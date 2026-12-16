@@ -5,7 +5,7 @@
      own. Keep and Discard each, or all; Discard all asks first. -->
 <script lang="ts">
   import CardHtml from "../card/CardHtml.svelte";
-  import type { DraftCard, DraftNote } from "../core/api";
+  import { MOST_DRAFTS_SHOWN, type DraftCard, type DraftNote } from "../core/api";
   import { useApp } from "../nav/context";
 
   const { onempty }: { onempty: () => void } = $props();
@@ -21,6 +21,8 @@
   let failed = $state(false);
   let asking = $state(false);
   let busy = $state(false);
+  /** How many the last Keep or Discard left waiting because they changed since they showed. */
+  let changed = $state(0);
   /** Bumped by Try again: reads the list afresh. */
   let tries = $state(0);
   let reads = 0;
@@ -33,7 +35,11 @@
     void (async () => {
       try {
         const all = await library.core.draftIds();
-        const shown = await library.core.draftCards(all.slice(0, want));
+        // In reads of at most what one read takes.
+        const shown: DraftCard[] = [];
+        for (let from = 0; from < Math.min(want, all.length); from += MOST_DRAFTS_SHOWN) {
+          shown.push(...(await library.core.draftCards(all.slice(from, Math.min(want, from + MOST_DRAFTS_SHOWN)))));
+        }
         if (read !== reads) return;
         ids = all;
         cards = shown;
@@ -64,8 +70,12 @@
   async function act(keep: boolean, which: readonly string[]): Promise<void> {
     if (busy || which.length === 0) return;
     busy = true;
+    // What showed of each: one changed since is left waiting, to look at again.
+    const set = new Set(which);
+    const shown = Object.fromEntries(cards.filter((c) => set.has(c.id)).map((c) => [c.id, c.version]));
     try {
-      await (keep ? library.core.keepCards([...which]) : library.core.discardCards([...which]));
+      const counts = await (keep ? library.core.keepCards([...which], shown) : library.core.discardCards([...which], shown));
+      changed = counts.changed ?? 0;
       asking = false;
       await library.settle();
     } catch {
@@ -107,6 +117,11 @@
         </div>
       </div>
     {/if}
+    {#if changed > 0}
+      <p class="note changed" role="status" data-changed>
+        {changed === 1 ? "1 card" : `${changed.toLocaleString("en-AU")} cards`} changed since {changed === 1 ? "it" : "they"} showed, so {changed === 1 ? "it still waits" : "they still wait"}: look at {changed === 1 ? "it" : "them"} again.
+      </p>
+    {/if}
     <ol class="list">
       {#each cards as card (card.id)}
         <li>
@@ -117,6 +132,11 @@
                 <CardHtml html={card.frontHtml} />
                 <hr />
                 <CardHtml html={card.backHtml} />
+                {#if card.choicesHtml.length > 0}
+                  <ul class="choices" aria-label="Other choices" data-choices>
+                    {#each card.choicesHtml as choice, i (i)}<li><CardHtml html={choice} /></li>{/each}
+                  </ul>
+                {/if}
                 {#if card.extraHtml}<div class="extra"><CardHtml html={card.extraHtml} /></div>{/if}
               </div>
               {#if card.tags.length > 0}<p class="tags">{card.tags.join(", ")}</p>{/if}
@@ -276,6 +296,12 @@
     margin: 0.5rem 0;
     border: 0;
     border-top: 1px solid var(--rule);
+  }
+
+  .choices {
+    margin: 0.5rem 0 0;
+    padding-left: 1.25rem;
+    color: var(--muted);
   }
 
   .extra {

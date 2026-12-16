@@ -394,11 +394,11 @@ export class TauriCore implements CoreApi {
     return call("draft_cards", { ids });
   }
 
-  keepCards(ids: string[]): Promise<KeepCounts> {
-    return call("keep_cards", { ids });
+  keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
+    return call("keep_cards", { ids, shown });
   }
 
-  discardCards(ids: string[]): Promise<KeepCounts> {
-    return call("discard_cards", { ids });
+  discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
+    return call("discard_cards", { ids, shown });
   }
 }

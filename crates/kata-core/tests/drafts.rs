@@ -112,7 +112,7 @@ fn browse_leaves_drafts_out_unless_asked() {
 fn keeping_a_draft_makes_it_an_ordinary_card() {
     let (mut lib, deck, _, drafts) = with_drafts();
     let counts = lib.keep_drafts(&drafts[..1]).unwrap();
-    assert_eq!(counts, KeepCounts { drafts: 1, suggestions: 0, gone: 0 });
+    assert_eq!(counts, KeepCounts { drafts: 1, ..KeepCounts::default() });
     assert_eq!(lib.card(drafts[0]).unwrap().unwrap().draft, None);
     assert_eq!(summary(&lib, deck).total, 2);
     assert_eq!(study_fronts(&lib, StudyMode::Flip), ["Kept", "D1"]);
@@ -185,6 +185,38 @@ fn a_draft_changed_again_takes_in_a_suggestion_it_held() {
     assert_eq!((kept.front.as_str(), kept.back.as_str()), ("New front", "Old back"));
 }
 
+/// Keep and Discard act only on what the person saw: a card whose waiting
+/// content changed since it showed is left waiting, to be looked at again.
+#[test]
+fn keep_and_discard_leave_a_card_that_changed_since_it_showed() {
+    let (mut lib, _, kept, drafts) = with_drafts();
+    lib.suggest(kept, suggestion("A")).unwrap();
+    let shown = |lib: &Library, id| lib.waiting_version(id).unwrap().unwrap();
+    let seen: std::collections::HashMap<CardId, String> =
+        [kept, drafts[0], drafts[1]].into_iter().map(|id| (id, shown(&lib, id))).collect();
+    assert_eq!(
+        lib.waiting_version(drafts[0]).unwrap(),
+        Some(seen[&drafts[0]].clone()),
+        "the same while unchanged"
+    );
+    lib.suggest(kept, suggestion("B")).unwrap();
+    lib.suggest(drafts[0], Suggestion { tags: None, ..suggestion("D1, changed") }).unwrap();
+
+    let counts = lib.keep_drafts_seen(&[kept, drafts[0], drafts[1]], &seen).unwrap();
+    assert_eq!(counts, KeepCounts { drafts: 1, changed: 2, ..KeepCounts::default() });
+    let card = lib.card(kept).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.suggestion.map(|s| s.front)), ("Kept", Some(Some("B".into()))));
+    assert!(lib.card(drafts[0]).unwrap().unwrap().draft.is_some(), "still waiting");
+
+    let counts = lib.discard_drafts_seen(&[kept, drafts[0]], &seen).unwrap();
+    assert_eq!(counts, KeepCounts { changed: 2, ..KeepCounts::default() });
+    assert!(lib.card(drafts[0]).unwrap().is_some(), "not discarded");
+
+    // Without what was seen (an assistant's own Keep): as before.
+    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { suggestions: 1, ..KeepCounts::default() });
+    assert_eq!(lib.card(kept).unwrap().unwrap().front, "B");
+}
+
 #[test]
 fn a_suggestion_leaves_the_card_studied_as_it_was() {
     let (mut lib, _, kept, _) = with_drafts();
@@ -202,7 +234,7 @@ fn a_suggestion_leaves_the_card_studied_as_it_was() {
 fn keeping_a_suggestion_applies_only_the_fields_it_names() {
     let (mut lib, _, kept, _) = with_drafts();
     lib.suggest(kept, suggestion("Kept, better")).unwrap();
-    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { drafts: 0, suggestions: 1, gone: 0 });
+    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { suggestions: 1, ..KeepCounts::default() });
     let detail = lib.card(kept).unwrap().unwrap();
     assert_eq!((detail.front.as_str(), detail.back.as_str()), ("Kept, better", "A"));
     assert_eq!(detail.tags, ["new"]);
@@ -222,7 +254,7 @@ fn a_suggestion_for_a_card_deleted_meanwhile_is_counted_gone() {
     let (mut lib, _, kept, _) = with_drafts();
     lib.suggest(kept, suggestion("Kept, better")).unwrap();
     lib.delete(EntityRef::Card(kept)).unwrap();
-    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { drafts: 0, suggestions: 0, gone: 1 });
+    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { gone: 1, ..KeepCounts::default() });
     assert!(matches!(lib.suggest(kept, suggestion("x")), Err(CoreError::NotFound(_))));
 }
 

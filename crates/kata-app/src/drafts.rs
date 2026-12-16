@@ -3,6 +3,9 @@
 //! changes they suggested, each shown with who wrote it and what from, and
 //! kept or discarded by id.
 
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
 use kata_core::event::DraftNote;
 use kata_core::ids::{CardId, DeckId};
 use kata_core::model::CardKind;
@@ -35,7 +38,12 @@ pub struct DraftCard {
     pub front_html: String,
     pub back_html: String,
     pub extra_html: String,
+    /// A multiple-choice card's other choices, as Keep keeps them.
+    pub choices_html: Vec<String>,
     pub tags: Vec<String>,
+    /// Which content this is: Keep and Discard given it leave the card
+    /// waiting if it has changed since.
+    pub version: String,
     /// Who wrote it, while it is a draft.
     pub draft: Option<DraftNote>,
     pub suggestion: Option<SuggestionView>,
@@ -78,7 +86,8 @@ pub fn draft_cards(lib: &Library, ids: &[String]) -> Result<Vec<DraftCard>, Comm
     }
     let mut shown = Vec::with_capacity(ids.len());
     for id in ids {
-        let Some(card) = lib.card(card_id(id)?)? else { continue };
+        let id = card_id(id)?;
+        let (Some(card), Some(version)) = (lib.card(id)?, lib.waiting_version(id)?) else { continue };
         if card.draft.is_none() && card.suggestion.is_none() {
             continue;
         }
@@ -106,7 +115,9 @@ pub fn draft_cards(lib: &Library, ids: &[String]) -> Result<Vec<DraftCard>, Comm
             front_html: card.front_html,
             back_html: card.back_html,
             extra_html: card.extra_html,
+            choices_html: card.choices_html,
             tags: card.tags,
+            version,
             draft: card.draft,
             suggestion,
         });
@@ -118,19 +129,34 @@ fn parsed(ids: &[String]) -> Result<Vec<CardId>, CommandError> {
     ids.iter().map(|id| card_id(id)).collect()
 }
 
-/// Keeps the drafts and suggested changes `ids` names.
+fn versions<S: BuildHasher>(
+    shown: &HashMap<String, String, S>,
+) -> Result<HashMap<CardId, String>, CommandError> {
+    shown.iter().map(|(id, version)| Ok((card_id(id)?, version.clone()))).collect()
+}
+
+/// Keeps the drafts and suggested changes `ids` names, but not one whose
+/// version `shown` gives and which has changed since.
 ///
 /// # Errors
 /// `BadId`; the library's own errors.
-pub fn keep_cards(lib: &mut Library, ids: &[String]) -> Result<KeepCounts, CommandError> {
-    Ok(lib.keep_drafts(&parsed(ids)?)?)
+pub fn keep_cards<S: BuildHasher>(
+    lib: &mut Library,
+    ids: &[String],
+    shown: &HashMap<String, String, S>,
+) -> Result<KeepCounts, CommandError> {
+    Ok(lib.keep_drafts_seen(&parsed(ids)?, &versions(shown)?)?)
 }
 
 /// Discards the drafts (to Recently deleted) and suggested changes `ids`
-/// names.
+/// names, but not one that changed since `shown`'s version of it.
 ///
 /// # Errors
 /// `BadId`; the library's own errors.
-pub fn discard_cards(lib: &mut Library, ids: &[String]) -> Result<KeepCounts, CommandError> {
-    Ok(lib.discard_drafts(&parsed(ids)?)?)
+pub fn discard_cards<S: BuildHasher>(
+    lib: &mut Library,
+    ids: &[String],
+    shown: &HashMap<String, String, S>,
+) -> Result<KeepCounts, CommandError> {
+    Ok(lib.discard_drafts_seen(&parsed(ids)?, &versions(shown)?)?)
 }

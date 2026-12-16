@@ -160,9 +160,9 @@ function tauriOver(fake: FakeCore): TauriCore {
         case "draft_cards":
           return await fake.draftCards(a["ids"] as string[]);
         case "keep_cards":
-          return await fake.keepCards(a["ids"] as string[]);
+          return await fake.keepCards(a["ids"] as string[], a["shown"] as Record<string, string>);
         case "discard_cards":
-          return await fake.discardCards(a["ids"] as string[]);
+          return await fake.discardCards(a["ids"] as string[], a["shown"] as Record<string, string>);
         default:
           throw new Error(`no command ${command}`);
       }
@@ -1121,8 +1121,8 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     const change = shown.find((c) => c.id === card)?.suggestion;
     expect([change?.frontHtml, change?.backHtml?.includes("Power plant"), change?.note.by]).toEqual([null, true, "Claude Code"]);
     expect(shown.find((c) => c.id === one)?.draft?.by).toBe("Claude Desktop");
-    expect(await core.keepCards([one ?? "", card])).toEqual({ drafts: 1, suggestions: 1, gone: 0 });
-    expect(await core.discardCards([two ?? ""])).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
+    expect(await core.keepCards([one ?? "", card], {})).toEqual({ drafts: 1, suggestions: 1, gone: 0 });
+    expect(await core.discardCards([two ?? ""], {})).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
     expect(await core.draftIds()).toEqual([]);
     // A discarded draft comes back from Recently deleted as a draft, as in the core.
     const [binned] = await core.recentlyDeleted();
@@ -1130,8 +1130,39 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     await core.restoreDeleted(binned.what);
     expect(await core.draftIds()).toEqual([two]);
     expect(await core.draftCounts()).toEqual({ drafts: 1, suggestions: 0 });
-    await core.discardCards([two ?? ""]);
+    await core.discardCards([two ?? ""], {});
     expect((await failure(core.draftCards(["x"]))).kind).toBe("badId");
+  });
+
+  test("Keep and Discard leave a card that changed since it showed, and keep suggested tags", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
+    const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
+    fake.suggestChange(card, { front: null, back: null, extra: null, tags: ["organelle"], note });
+    const shown = Object.fromEntries((await core.draftCards([card, draft])).map((c) => [c.id, c.version]));
+    fake.suggestChange(draft, { front: "Ribosomes", back: null, extra: null, tags: null, note });
+    expect(await core.keepCards([card, card, draft], shown)).toEqual({ drafts: 0, suggestions: 1, gone: 0, changed: 1 });
+    expect(await core.discardCards([draft], shown)).toEqual({ drafts: 0, suggestions: 0, gone: 0, changed: 1 });
+    expect((await core.draftCards([draft]))[0]?.draft?.by).toBe("Claude Desktop");
+    // The kept tags show once something waits on the card again.
+    fake.suggestChange(card, { front: "Mitochondrion", back: null, extra: null, tags: null, note });
+    expect((await core.draftCards([card]))[0]?.tags).toEqual(["organelle"]);
+  });
+
+  test("a draft goes with its deck, and comes back with it", async () => {
+    const fake = new FakeCore({ decks: 0, cards: 0 });
+    const core = over(fake);
+    const deck = await core.createDeck("Cells", null);
+    const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
+    await core.deleteTree(deck);
+    expect(await core.draftIds()).toEqual([]);
+    expect(await core.keepCards([draft], {})).toEqual({ drafts: 0, suggestions: 0, gone: 1 });
+    const [binned] = await core.recentlyDeleted();
+    if (!binned) throw new Error("nothing in Recently deleted");
+    await core.restoreDeleted(binned.what);
+    expect(await core.draftIds()).toEqual([draft]);
   });
 
   test("a draft kept joins its deck in card order, so paging finds it", async () => {
@@ -1140,7 +1171,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     const deck = await core.createDeck("Cells", null);
     const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
     const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
-    await core.keepCards([draft]);
+    await core.keepCards([draft], {});
     const query = { text: "", state: null, deck };
     const first = await core.browse(query, null, 1);
     const second = await core.browse(query, first.next, 1);
@@ -1154,7 +1185,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
     const read = await core.cardForEdit(card);
     fake.suggestChange(card, { front: null, back: "Power plant", extra: "Has its own genome", tags: null, note });
-    await core.keepCards([card]);
+    await core.keepCards([card], {});
     const stale = await core.editCard(card, read?.seen ?? "", { back: "Energy" });
     expect(stale).toMatchObject({ kind: "changedElsewhere", card: { back: "Power plant" } });
     const found = await core.browse({ text: "genome", state: null, deck: null }, null, 10);

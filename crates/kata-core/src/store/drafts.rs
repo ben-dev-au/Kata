@@ -4,8 +4,11 @@
 //! discard it. A draft is never studied or counted until kept; a card with a
 //! suggestion is studied as it is.
 
+use std::collections::{HashMap, HashSet};
+
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::codec::{card_field_value, from_optional_json};
@@ -23,6 +26,15 @@ pub struct KeepCounts {
     pub suggestions: u32,
     /// Cards deleted meanwhile, left alone.
     pub gone: u32,
+    /// Cards left waiting because what waits changed since the person saw
+    /// it; never for an assistant's own Keep, which names no version.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changed: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// How many drafts and suggested changes are waiting.
@@ -150,16 +162,35 @@ impl Library {
     /// # Errors
     /// Database or decoding errors.
     pub fn keep_drafts(&mut self, ids: &[CardId]) -> Result<KeepCounts> {
+        self.keep_drafts_seen(ids, &HashMap::new())
+    }
+
+    /// [`Library::keep_drafts`], leaving waiting each card whose
+    /// [`Library::waiting_version`] is no longer the one `shown` gives it:
+    /// the person keeps only what they saw. Cards `shown` doesn't name are
+    /// kept whatever they hold.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn keep_drafts_seen(
+        &mut self,
+        ids: &[CardId],
+        shown: &HashMap<CardId, String>,
+    ) -> Result<KeepCounts> {
         self.in_write(|lib| {
             let mut counts = KeepCounts::default();
             let mut ops = Vec::new();
             // Each card once, though it is named twice.
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             for &id in ids.iter().filter(|id| seen.insert(**id)) {
                 let Some((draft, suggestion)) = lib.waiting(id.as_uuid())? else {
                     counts.gone += 1;
                     continue;
                 };
+                if lib.changed_since(id, shown)? {
+                    counts.changed += 1;
+                    continue;
+                }
                 let mut fields = Vec::new();
                 if draft.is_some() {
                     counts.drafts += 1;
@@ -194,16 +225,33 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn discard_drafts(&mut self, ids: &[CardId]) -> Result<KeepCounts> {
+        self.discard_drafts_seen(ids, &HashMap::new())
+    }
+
+    /// [`Library::discard_drafts`], leaving waiting each card that changed
+    /// since `shown`'s version of it, as [`Library::keep_drafts_seen`].
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn discard_drafts_seen(
+        &mut self,
+        ids: &[CardId],
+        shown: &HashMap<CardId, String>,
+    ) -> Result<KeepCounts> {
         self.in_write(|lib| {
             let mut counts = KeepCounts::default();
             let mut ops = Vec::new();
             // Each card once, though it is named twice.
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             for &id in ids.iter().filter(|id| seen.insert(**id)) {
                 let Some((draft, suggestion)) = lib.waiting(id.as_uuid())? else {
                     counts.gone += 1;
                     continue;
                 };
+                if lib.changed_since(id, shown)? {
+                    counts.changed += 1;
+                    continue;
+                }
                 if draft.is_some() {
                     counts.drafts += 1;
                     ops.push(Op::Delete { target: EntityRef::Card(id), batch: None });
@@ -251,6 +299,41 @@ impl Library {
             .prepare_cached(&sql)?
             .query_map(params![id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A short mark of everything Drafts shows of a live card (its kind,
+    /// fields, tags, choices, draft and suggestion), which changes whenever
+    /// any of them does; `None` if the card isn't live.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn waiting_version(&self, id: CardId) -> Result<Option<String>> {
+        let row = self
+            .conn
+            .prepare_cached(
+                "SELECT kind, front, back, extra, tags, choices, draft, suggestion
+                 FROM cards WHERE id = ?1 AND live = 1",
+            )?
+            .query_row(params![id.as_uuid()], |r| {
+                (0..8).map(|i| r.get::<_, Option<String>>(i)).collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .optional()?;
+        Ok(row.map(|columns| {
+            let mut hash = Sha256::new();
+            for column in columns {
+                // Each column's length first, so no two rows run together alike.
+                let text = column.unwrap_or_default();
+                hash.update((text.len() as u64).to_le_bytes());
+                hash.update(text.as_bytes());
+            }
+            super::search::to_hex(hash.finalize()[..12].iter().copied())
+        }))
+    }
+
+    /// Whether `shown` names a version of `id` it no longer has.
+    fn changed_since(&self, id: CardId, shown: &HashMap<CardId, String>) -> Result<bool> {
+        let Some(was) = shown.get(&id) else { return Ok(false) };
+        Ok(self.waiting_version(id)?.as_ref() != Some(was))
     }
 
     /// A live card's draft and suggestion, or `None` if it isn't live.

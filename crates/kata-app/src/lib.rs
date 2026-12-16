@@ -330,8 +330,9 @@ async fn keep_cards(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     ids: Vec<String>,
+    shown: std::collections::HashMap<String, String>,
 ) -> Result<kata_core::store::KeepCounts, CommandError> {
-    write_after_writes(shared, timing, move |lib| drafts::keep_cards(lib, &ids)).await
+    write_after_writes(shared, timing, move |lib| drafts::keep_cards(lib, &ids, &shown)).await
 }
 
 #[tauri::command]
@@ -339,8 +340,9 @@ async fn discard_cards(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     ids: Vec<String>,
+    shown: std::collections::HashMap<String, String>,
 ) -> Result<kata_core::store::KeepCounts, CommandError> {
-    write_after_writes(shared, timing, move |lib| drafts::discard_cards(lib, &ids)).await
+    write_after_writes(shared, timing, move |lib| drafts::discard_cards(lib, &ids, &shown)).await
 }
 
 #[tauri::command]

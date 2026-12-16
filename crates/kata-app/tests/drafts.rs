@@ -65,11 +65,14 @@ fn drafts_and_suggestions_list_keep_and_discard() {
     assert_eq!(draft.draft.as_ref().unwrap().by, "Claude Desktop");
     assert!(draft.front_html.contains("Draft one"));
 
-    let kept = keep_cards(&mut lib, &[drafts[0].to_string(), own.to_string()]).unwrap();
+    let kept =
+        keep_cards(&mut lib, &[drafts[0].to_string(), own.to_string()], &std::collections::HashMap::new())
+            .unwrap();
     assert_eq!((kept.drafts, kept.suggestions), (1, 1));
     assert!(lib.card(drafts[0]).unwrap().unwrap().draft.is_none());
     assert_eq!(lib.card(own).unwrap().unwrap().back, "**Better** back");
-    let discarded = discard_cards(&mut lib, &[drafts[1].to_string()]).unwrap();
+    let discarded =
+        discard_cards(&mut lib, &[drafts[1].to_string()], &std::collections::HashMap::new()).unwrap();
     assert_eq!(discarded.drafts, 1);
     assert_eq!(draft_ids(&lib).unwrap(), Vec::<String>::new());
     assert!(draft_cards(&lib, &["not an id".into()]).is_err());
@@ -144,4 +147,45 @@ fn the_kata_command_installs_as_a_link_and_leaves_others_alone() {
     // A build without the command says so.
     let missing = install_cli_at(&dir.path().join("other"), &dir.path().join("nothing/kata")).unwrap_err();
     assert!(missing.contains("doesn't carry"), "{missing}");
+}
+
+/// What Drafts shows carries the card's version, and Keep or Discard given
+/// it leave a card that changed meanwhile waiting; a multiple-choice
+/// draft shows the choices Keep keeps.
+#[test]
+fn a_draft_changed_since_it_showed_waits_and_shows_its_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(SystemClock)).unwrap();
+    let deck = lib.create_deck("Biology", None).unwrap();
+    let mc = NewCard { kind: CardKind::MultipleChoice, ..card("Which organelle?") };
+    let drafts = lib
+        .add_cards_as(
+            deck,
+            vec![(mc, vec!["*Ribosome*".into()]), (card("Draft two"), vec![])],
+            Some(&note("Claude Desktop")),
+        )
+        .unwrap();
+    let ids: Vec<String> = drafts.iter().map(ToString::to_string).collect();
+    let shown = draft_cards(&lib, &ids).unwrap();
+    assert_eq!(shown[0].choices_html.len(), 1);
+    assert!(shown[0].choices_html[0].contains("<em>Ribosome</em>"));
+
+    let versions: std::collections::HashMap<String, String> =
+        shown.iter().map(|c| (c.id.to_string(), c.version.clone())).collect();
+    lib.suggest(
+        drafts[0],
+        Suggestion {
+            front: Some("Which organelle, again?".into()),
+            back: None,
+            extra: None,
+            tags: None,
+            note: note("Claude Code"),
+        },
+    )
+    .unwrap();
+    let kept = keep_cards(&mut lib, &ids, &versions).unwrap();
+    assert_eq!((kept.drafts, kept.changed), (1, 1));
+    assert!(lib.card(drafts[0]).unwrap().unwrap().draft.is_some(), "left waiting");
+    let discarded = discard_cards(&mut lib, &ids[..1], &versions).unwrap();
+    assert_eq!((discarded.drafts, discarded.changed), (0, 1));
 }

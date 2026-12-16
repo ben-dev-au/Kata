@@ -179,3 +179,29 @@ test("another_app_asking_to_show_several_searches_browse", async ({ page }) => {
   await expect(top(page)).toHaveAttribute("data-page", "browse");
   await expect(top(page).getByRole("searchbox")).toHaveValue("Ribosome");
 });
+
+test("more_than_a_hundred_drafts_all_show", async ({ page }) => {
+  await library(page, 101);
+  await openBrowse(page);
+  await chip(page).click();
+  const more = drafts(page).getByRole("button", { name: /Show more/ });
+  for (let i = 0; i < 5; i += 1) await more.click();
+  await expect(drafts(page).locator("[data-draft]")).toHaveCount(101);
+  await expect(page.locator("[data-drafts-failed]")).toHaveCount(0);
+});
+
+test("a_draft_changed_since_it_showed_waits_and_says_so", async ({ page }) => {
+  const { drafts: [draft] } = await library(page, 1);
+  await openBrowse(page);
+  await chip(page).click();
+  await expect(drafts(page).locator("[data-draft]")).toHaveCount(1);
+  // Changed with no word to the screen, as one landing between a read and a press.
+  await page.evaluate(
+    ({ draft, note }) => (window as unknown as { kataFake: Fake }).kataFake.suggestChange(draft ?? "", { front: "Ribosomes", back: null, extra: null, tags: null, note }),
+    { draft, note: DESKTOP },
+  );
+  await drafts(page).getByRole("button", { name: "Keep", exact: true }).click();
+  await expect(drafts(page).locator("[data-changed]")).toHaveText("1 card changed since it showed, so it still waits: look at it again.");
+  await expect(drafts(page).locator("[data-draft]")).toContainText("Ribosomes");
+  expect(await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.draftIds())).toEqual([draft]);
+});

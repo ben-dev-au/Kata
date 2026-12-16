@@ -232,6 +232,8 @@ interface FakeCard {
   draft?: DraftNote;
   /** An assistant's change waiting beside it. */
   suggestion?: Suggestion;
+  /** Its tags, once a suggestion has given it some. */
+  tags?: string[];
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -353,6 +355,17 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
 }
 
 /** Where the first card with an id after `id` sits in `cards` (in id order). */
+/** Everything Drafts shows of a card, as one mark: the core hashes the same. */
+function version(card: FakeCard): string {
+  return JSON.stringify([card.kind, card.front, card.back, card.extra, card.tags ?? [], card.choices, card.draft ?? null, card.suggestion ?? null]);
+}
+
+/** Whether `shown` names a version of `card` it no longer has. */
+function changedSince(card: FakeCard, shown: Record<string, string>): boolean {
+  const was = shown[card.id];
+  return was !== undefined && was !== version(card);
+}
+
 function firstAfter(cards: readonly FakeCard[], id: string): number {
   let low = 0;
   let high = cards.length;
@@ -1044,6 +1057,11 @@ export class FakeCore implements CoreApi {
         binned.cards.push(card);
       }
       this.#cards.delete(deckId);
+      // Its drafts go with it, and come back drafts.
+      for (const draft of [...this.#drafts.values()].filter((d) => d.deck === deckId)) {
+        this.#drafts.delete(draft.id);
+        binned.cards.push(draft);
+      }
     }
     this.#bin.push(binned);
     this.#sortDecks();
@@ -1602,7 +1620,9 @@ export class FakeCore implements CoreApi {
           frontHtml: html(card.front),
           backHtml: html(card.back),
           extraHtml: html(card.extra),
-          tags: [],
+          choicesHtml: card.choices.map(html),
+          tags: card.tags ?? [],
+          version: version(card),
           draft: card.draft ?? null,
           suggestion: change
             ? {
@@ -1619,19 +1639,19 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  keepCards(ids: string[]): Promise<KeepCounts> {
+  keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
     return this.#answer(() => {
       ids.forEach(parsedId);
       this.#writable();
-      return this.keepDrafts(ids);
+      return this.keepDrafts(ids, shown);
     });
   }
 
-  discardCards(ids: string[]): Promise<KeepCounts> {
+  discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
     return this.#answer(() => {
       ids.forEach(parsedId);
       this.#writable();
-      return this.discardDrafts(ids);
+      return this.discardDrafts(ids, shown);
     });
   }
 
@@ -1707,13 +1727,17 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: keep drafts (they join their decks) and suggested changes (their fields replace the card's). */
-  keepDrafts(ids: string[]): KeepCounts {
+  keepDrafts(ids: string[], shown: Record<string, string> = {}): KeepCounts {
     const counts: KeepCounts = { drafts: 0, suggestions: 0, gone: 0 };
-    for (const cardId of ids) {
+    for (const cardId of new Set(ids)) {
       const draft = this.#drafts.get(cardId);
       const card = draft ?? this.#cardsById.get(cardId);
       if (!card) {
         counts.gone += 1;
+        continue;
+      }
+      if (changedSince(card, shown)) {
+        counts.changed = (counts.changed ?? 0) + 1;
         continue;
       }
       if (draft) {
@@ -1730,6 +1754,7 @@ export class FakeCore implements CoreApi {
       if (change) {
         counts.suggestions += 1;
         delete card.suggestion;
+        if (change.tags !== null) card.tags = [...change.tags];
         // As an edit, so prompts, stamps and search follow the new text.
         this.#set(card, {
           ...(change.front === null ? {} : { front: change.front }),
@@ -1742,13 +1767,16 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: discard drafts (one entry in Recently deleted) and suggested changes. */
-  discardDrafts(ids: string[]): KeepCounts {
+  discardDrafts(ids: string[], shown: Record<string, string> = {}): KeepCounts {
     const counts: KeepCounts = { drafts: 0, suggestions: 0, gone: 0 };
     const gone: FakeCard[] = [];
-    for (const cardId of ids) {
+    for (const cardId of new Set(ids)) {
       const draft = this.#drafts.get(cardId);
       const card = this.#cardsById.get(cardId);
-      if (draft) {
+      const either = draft ?? card;
+      if (either && changedSince(either, shown)) {
+        counts.changed = (counts.changed ?? 0) + 1;
+      } else if (draft) {
         counts.drafts += 1;
         this.#drafts.delete(cardId);
         gone.push(draft);

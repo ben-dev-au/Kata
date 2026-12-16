@@ -786,9 +786,9 @@ test("keeping or discarding drafts while writes fail changes nothing, and works 
   const note = { by: "Claude Desktop", source: null, passage: null };
   const draft = core.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
   core.failWrites(true);
-  await expect(core.keepCards([draft])).rejects.toMatchObject({ detail: { kind: "failed" } });
-  await expect(core.discardCards([draft])).rejects.toMatchObject({ detail: { kind: "failed" } });
+  await expect(core.keepCards([draft], {})).rejects.toMatchObject({ detail: { kind: "failed" } });
+  await expect(core.discardCards([draft], {})).rejects.toMatchObject({ detail: { kind: "failed" } });
   expect(await core.draftIds()).toEqual([draft]);
   core.failWrites(false);
-  expect(await core.keepCards([draft])).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
+  expect(await core.keepCards([draft], {})).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
 });

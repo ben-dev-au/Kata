@@ -99,6 +99,8 @@ export interface KeepCounts {
   drafts: number;
   suggestions: number;
   gone: number;
+  /** Left waiting: what waits changed since it showed. Absent for none. */
+  changed?: number;
 }
 
 /** How many drafts and suggested changes wait. */
@@ -124,7 +126,11 @@ export interface DraftCard {
   frontHtml: string;
   backHtml: string;
   extraHtml: string;
+  /** A multiple-choice card's other choices, as Keep keeps them. */
+  choicesHtml: string[];
   tags: string[];
+  /** Which content this is: Keep and Discard given it leave the card waiting if it has changed since. */
+  version: string;
   draft: DraftNote | null;
   suggestion: SuggestionView | null;
 }
@@ -887,7 +893,7 @@ export interface CoreApi {
   /** The cards `ids` names that still wait, at most `MOST_DRAFTS_SHOWN`. */
   draftCards(ids: string[]): Promise<DraftCard[]>;
   /** Keeps drafts (they join their decks) and suggested changes (their fields replace the card's). */
-  keepCards(ids: string[]): Promise<KeepCounts>;
+  keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
   /** Discards drafts (to Recently deleted, together) and suggested changes (the card stays as it is). */
-  discardCards(ids: string[]): Promise<KeepCounts>;
+  discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
 }
