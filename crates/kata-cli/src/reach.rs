@@ -140,10 +140,14 @@ mod tests {
         let working = backend(dir.path()).unwrap();
         let (told, waited) = mpsc::channel();
         let folder = dir.path().to_owned();
+        let (noted, noticed) = mpsc::channel();
         let kata = thread::spawn(move || {
-            told.send(kata_api::lock::wait_for_direct(&folder, Duration::from_secs(60)).unwrap()).unwrap();
+            let waiting = move || noted.send(()).unwrap();
+            let long = Duration::from_secs(60);
+            told.send(kata_api::lock::wait_for_direct_noting(&folder, long, waiting).unwrap()).unwrap();
         });
-        assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "Kata waits for the command");
+        noticed.recv_timeout(Duration::from_secs(60)).expect("Kata finds the command at work, and waits");
+        assert!(waited.try_recv().is_err(), "still waiting");
         drop(working);
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(kata_api::lock::Waited::Finished));
         kata.join().unwrap();

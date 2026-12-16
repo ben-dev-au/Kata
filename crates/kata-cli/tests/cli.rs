@@ -370,11 +370,14 @@ fn a_command_waiting_to_print_leaves_kata_free_to_open() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    // Let the command reach its printing, the pipe unread.
-    std::thread::sleep(Duration::from_millis(1500));
+    // The command is printing once its first line comes; the rest, more
+    // than a pipe holds, waits unread.
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 16];
+    stdout.read_exact(&mut first).unwrap();
     let waited = kata_api::lock::wait_for_direct(dir.path(), Duration::from_secs(5)).unwrap();
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let mut out = String::from_utf8_lossy(&first).into_owned();
+    stdout.read_to_string(&mut out).unwrap();
     assert!(child.wait().unwrap().success());
     assert!(out.len() > 64 * 1024, "the list fills a pipe: {} bytes", out.len());
     assert_ne!(waited, kata_api::lock::Waited::StillAtWork, "Kata was kept waiting by a command printing");

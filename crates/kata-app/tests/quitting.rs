@@ -3030,17 +3030,17 @@ fn opening_waits_for_a_command_working_on_the_library_directly_and_says_so() {
     let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0))));
     let turn = kata_api::lock::direct_turn(dir.path()).unwrap().unwrap();
     let (told, waited) = std::sync::mpsc::channel();
+    let (noted, noticed) = std::sync::mpsc::channel();
+    let long = std::time::Duration::from_secs(60);
     let waiting = {
         let (shared, folder) = (Arc::clone(&shared), dir.path().to_owned());
         std::thread::spawn(move || {
-            shared.wait_for_commands(&folder);
+            shared.wait_for_commands_within(&folder, long, move || noted.send(()).unwrap());
             told.send(()).unwrap();
         })
     };
-    assert!(
-        waited.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
-        "Kata waits for the command"
-    );
+    noticed.recv_timeout(long).expect("Kata finds the command at work, and waits");
+    assert!(waited.try_recv().is_err(), "still waiting");
     drop(turn);
     waited.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     waiting.join().unwrap();
@@ -3049,7 +3049,7 @@ fn opening_waits_for_a_command_working_on_the_library_directly_and_says_so() {
     // One at work past the wait: Kata opens beside it, and says so.
     let stuck = kata_api::lock::direct_turn(dir.path()).unwrap().unwrap();
     let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0))));
-    shared.wait_for_commands_within(dir.path(), std::time::Duration::from_millis(200));
+    shared.wait_for_commands_within(dir.path(), std::time::Duration::from_millis(200), || ());
     shared.opener().finish(Ok(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap()));
     assert_eq!(shared.opening_notices(), Ok(vec![Notice::WaitedForCommand { finished: false }]));
     drop(stuck);

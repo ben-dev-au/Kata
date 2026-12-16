@@ -69,8 +69,18 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 /// # Errors
 /// When the file can't be made, or the disk takes no locks.
 pub fn wait_for_direct(folder: &Path, most: Duration) -> io::Result<Waited> {
+    wait_for_direct_noting(folder, most, || ())
+}
+
+/// As [`wait_for_direct`], calling `waiting` once if a command is found at
+/// work, before waiting for it.
+///
+/// # Errors
+/// As [`wait_for_direct`].
+pub fn wait_for_direct_noting(folder: &Path, most: Duration, waiting: impl FnOnce()) -> io::Result<Waited> {
     let file = direct_file(folder)?;
     let started = Instant::now();
+    let mut waiting = Some(waiting);
     let mut waited = false;
     loop {
         match file.try_lock() {
@@ -81,6 +91,9 @@ pub fn wait_for_direct(folder: &Path, most: Duration) -> io::Result<Waited> {
             Err(TryLockError::WouldBlock) if started.elapsed() >= most => return Ok(Waited::StillAtWork),
             Err(TryLockError::WouldBlock) => {
                 waited = true;
+                if let Some(waiting) = waiting.take() {
+                    waiting();
+                }
                 std::thread::sleep(LOOK_EVERY);
             }
             Err(TryLockError::Error(e)) => return Err(e),
@@ -124,11 +137,15 @@ mod tests {
         let first = direct_turn(dir.path()).unwrap().unwrap();
         let second = direct_turn(dir.path()).unwrap().unwrap();
         let (told, waited) = mpsc::channel();
+        let (noted, noticed) = mpsc::channel();
         let folder = dir.path().to_owned();
-        let kata = std::thread::spawn(move || told.send(wait_for_direct(&folder, long).unwrap()).unwrap());
-        assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "waits while turns are held");
+        let kata = std::thread::spawn(move || {
+            let waiting = move || noted.send(()).unwrap();
+            told.send(wait_for_direct_noting(&folder, long, waiting).unwrap()).unwrap();
+        });
+        noticed.recv_timeout(long).expect("Kata found the turns held");
         drop(first);
-        assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "and for the last");
+        assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "and waits for the last");
         drop(second);
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(Waited::Finished));
         kata.join().unwrap();

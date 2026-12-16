@@ -229,12 +229,13 @@ impl Shared {
     /// open if it had to. Called once this Kata holds the folder, so none
     /// begins after.
     pub fn wait_for_commands(&self, folder: &Path) {
-        self.wait_for_commands_within(folder, COMMANDS_TIME);
+        self.wait_for_commands_within(folder, COMMANDS_TIME, || ());
     }
 
     /// As [`Shared::wait_for_commands`], for at most `most`: for tests.
-    pub fn wait_for_commands_within(&self, folder: &Path, most: Duration) {
-        let told = match kata_api::lock::wait_for_direct(folder, most) {
+    /// `waiting` is called once if a command is found at work.
+    pub fn wait_for_commands_within(&self, folder: &Path, most: Duration, waiting: impl FnOnce()) {
+        let told = match kata_api::lock::wait_for_direct_noting(folder, most, waiting) {
             Ok(Waited::Not) => None,
             Ok(Waited::Finished) => Some(Notice::WaitedForCommand { finished: true }),
             Ok(Waited::StillAtWork) => Some(Notice::WaitedForCommand { finished: false }),
