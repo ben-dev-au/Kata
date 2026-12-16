@@ -277,8 +277,11 @@ impl<'a> Planner<'a> {
         if listed {
             self.counts.edited_in_kata.push(state.card);
         }
-        let mut answers: Vec<ImportReview> =
-            answers.into_iter().filter(|r| r.at_ms > state.answers_to).collect();
+        let mut answers: Vec<ImportReview> = answers
+            .into_iter()
+            // Past the card's mark, or one it holds only as undone (decision 149).
+            .filter(|r| r.at_ms > state.answers_to || state.undone.contains(&(r.key, r.at_ms)))
+            .collect();
         let (new, converted, inline) = if take_fields {
             let Some(fields) = self.fields(from) else { return };
             keep_shown(&mut answers, &fields.new);

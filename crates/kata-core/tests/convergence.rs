@@ -410,6 +410,7 @@ impl Device {
         let id = format!("anki:g{source}");
         let state = self.lib.sources("anki:").unwrap().remove(&id);
         let collection = state
+            .as_ref()
             .and_then(|s| s.collection)
             .filter(|c| self.collections().contains(c))
             .map_or_else(|| ImportCollection::New("File".into()), ImportCollection::Existing);

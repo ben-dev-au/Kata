@@ -235,7 +235,7 @@ Rewind (decision 71) puts the library back as it was at an earlier point by writ
 - What wasn't live at the point and is now is deleted: cards first, then decks, then collections.
 - Answers given after the point are undone. Answers from before it, undone since, are given again as new answers with the same prompt, grade, mode, time and duration, so they land where they were. A card the rewind deletes keeps its answers, so rewinding the rewind brings it back as it was.
 - A setting changed since is set back by name to its value then, or its default.
-- Import marks (`source`, `source_answers`) are left as they are, so importing a file again finds the cards it made.
+- Import marks (`source`, `source_answers`) are left as they are, so importing a file again finds the cards it made. Importing it again also gives back the file's answers that a card holds only as undone (same prompt and time, every copy undone), so rewinding past an import and importing again brings its answers back. An answer undone by hand comes back the same way if it was one of that file's own.
 
 **Rewinds are kept** in the `rewinds` setting, which syncs and is never set back. Undoing one rewinds to just before its first change, on any device.
 
@@ -260,7 +260,7 @@ Each device applies the events it gets from other devices. Every device that has
 
 **An imported card's answer mark only rises.** `source_answers` takes the largest value any change gives it, not the latest change, so a device importing a file after another's import has reached it can't lower the mark and bring an answer in again. Two devices that import the same file before either has synced the other's import both write its new answers, each as its own review, and after syncing those answers count twice (and new cards come in twice). So import a file on one device and let sync carry it to the others.
 
-**Undoing a review always wins.** A `retract` adds its review to a set of undone reviews that only grows; a prompt's schedule leaves out every review in it. So devices agree whatever order a review and its undoing arrive in: one that arrives first is kept, and takes effect when its review comes. An undone review stays stored and can't be redone (a new answer is a new review). Undoing changes no card, so it never brings back a deleted one. A prompt the card no longer asks, with every review of it undone, is left with no schedule, as if never asked.
+**Undoing a review always wins.** A `retract` adds its review to a set of undone reviews that only grows; a prompt's schedule leaves out every review in it. So devices agree whatever order a review and its undoing arrive in: one that arrives first is kept, and takes effect when its review comes. An undone review stays stored and can't be redone (a new answer is a new review; a rewind or an import that gives one back writes a new review with its prompt and time). Undoing changes no card, so it never brings back a deleted one. A prompt the card no longer asks, with every review of it undone, is left with no schedule, as if never asked.
 
 **Getting an event twice changes nothing.** An event already stored is skipped. This includes a device's own events coming back to it.
 

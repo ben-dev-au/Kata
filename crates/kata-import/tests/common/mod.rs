@@ -178,6 +178,11 @@ pub const LEGACY_SCHEMA: &str = "
 /// A legacy package of Basic notes, one card each in deck 1, the note `i`
 /// with guid `g{i}` and the given fields, each card answered once.
 pub fn basic_package(fields: &[(String, String)]) -> Vec<u8> {
+    basic_package_answered(fields, 1)
+}
+
+/// As [`basic_package`], each card answered `times` times, a day apart.
+pub fn basic_package_answered(fields: &[(String, String)], times: i64) -> Vec<u8> {
     let fields = fields.to_vec();
     legacy_with(move |c| {
         c.execute_batch(LEGACY_SCHEMA).unwrap();
@@ -193,11 +198,13 @@ pub fn basic_package(fields: &[(String, String)]) -> Vec<u8> {
                 rusqlite::params![i, 1_700_000_000_000 + i],
             )
             .unwrap();
-            c.execute(
-                "INSERT INTO revlog VALUES (?1, ?2, 3, 4000, 1)",
-                rusqlite::params![1_700_000_100_000 + i, i],
-            )
-            .unwrap();
+            for t in 0..times {
+                c.execute(
+                    "INSERT INTO revlog VALUES (?1, ?2, 3, 4000, 1)",
+                    rusqlite::params![1_700_000_100_000 + t * 86_400_000 + i, i],
+                )
+                .unwrap();
+            }
         }
         c.execute_batch("COMMIT").unwrap();
     })

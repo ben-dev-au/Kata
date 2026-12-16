@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::{basic_package, fixture, numbered, read, write};
+use common::{basic_package, basic_package_answered, fixture, numbered, read, write};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
 use kata_core::store::{Library, SourceState};
@@ -129,6 +129,50 @@ fn importing_again_after_a_stop_finishes() {
     assert_eq!(cards_in(&lib), 1_200, "no card twice");
     assert_eq!(known(&lib).len(), 1_200);
     assert_eq!(lib.lock().unwrap().collections().unwrap().len(), 1, "the rest join the same collection");
+}
+
+/// The answers in the library that aren't undone.
+fn answers_counted(dir: &Path) -> i64 {
+    let conn = rusqlite::Connection::open(dir.join("library.kata")).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM reviews r
+         WHERE NOT EXISTS (SELECT 1 FROM retracted t WHERE t.device = r.device AND t.seq = r.seq)",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Decision 149, through the planner: a file imported again after a
+/// rewind past the import that brought its later answers brings them back,
+/// counts them in the preview, and never doubles them.
+#[test]
+fn importing_again_after_a_rewind_brings_its_answers_back() {
+    const HOUR_MS: i64 = 3_600_000;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(NOW);
+    let lib = Mutex::new(Library::open(&dir.path().join("library.kata"), Box::new(clock.clone())).unwrap());
+    let (once, _) = package(dir.path(), &basic_package_answered(&numbered(2), 1));
+    run(&plan::build(&once, &HashMap::new(), Again::Update, NOW), None, &lib, None);
+    clock.set(NOW + HOUR_MS);
+    let point = lib.lock().unwrap().rewind_points().unwrap()[0].key.clone();
+    clock.set(NOW + 2 * HOUR_MS);
+    let (twice, _) = package(dir.path(), &basic_package_answered(&numbered(2), 2));
+    let summary = run(&plan::build(&twice, &known(&lib), Again::Update, NOW + 2 * HOUR_MS), None, &lib, None);
+    assert_eq!((summary.answers, answers_counted(dir.path())), (2, 4));
+    clock.set(NOW + 3 * HOUR_MS);
+    lib.lock().unwrap().rewind(&point, &|_, _| {}).unwrap();
+    assert_eq!(answers_counted(dir.path()), 2, "the rewind undoes the second answers");
+    clock.set(NOW + 4 * HOUR_MS);
+    let plan = plan::build(&twice, &known(&lib), Again::Update, NOW + 4 * HOUR_MS);
+    assert_eq!(plan.again.as_ref().map(|a| a.new_answers), Some(2), "the preview counts them");
+    let summary = run(&plan, None, &lib, None);
+    assert_eq!((summary.answers, answers_counted(dir.path())), (2, 4), "importing again brings them back");
+    clock.set(NOW + 5 * HOUR_MS);
+    let plan = plan::build(&twice, &known(&lib), Again::Update, NOW + 5 * HOUR_MS);
+    assert_eq!(plan.again.as_ref().map(|a| a.new_answers), Some(0));
+    let summary = run(&plan, None, &lib, None);
+    assert_eq!((summary.answers, answers_counted(dir.path())), (0, 4), "and never doubles them");
 }
 
 #[test]

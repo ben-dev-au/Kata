@@ -79,7 +79,7 @@ Anki and Mochi cards are matched by the file's own ids, kept on each imported ca
 - **Replace:** new cards are added; every matched card takes the file's version, including ones you edited.
 - **Add new only:** matched cards are left as they are.
 
-In all three, progress and history stay. A matched card takes only the answers the file gained since the last import. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
+In all three, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
 
 **Import a file on one device.** Sync then carries it to the others. Two devices that import the same file before either has synced each add its new cards and answers, so after syncing they show twice. (See the data model's note on answer marks.)
 

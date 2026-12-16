@@ -14,6 +14,17 @@ use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review,
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::{Grade, NewCard, StudyMode};
 
+/// Undone answers a card, beyond which [`Library::undone_held`] asks card
+/// by card rather than reading every undone answer.
+const UNDONE_PER_CARD: i64 = 4;
+
+/// SQL: the undone review `r` has no copy (same card, prompt and time)
+/// that isn't undone. Found by time, which few answers share.
+const ONLY_UNDONE: &str = "NOT EXISTS (
+    SELECT 1 FROM reviews o INDEXED BY reviews_by_time
+    WHERE o.card = r.card AND o.key = r.key AND o.at = r.at
+      AND NOT EXISTS (SELECT 1 FROM retracted u WHERE u.device = o.device AND u.seq = o.seq))";
+
 /// The longest source id a card keeps, in bytes.
 pub const MAX_SOURCE_ID_BYTES: usize = 200;
 
@@ -93,7 +104,7 @@ pub struct BatchReport {
 }
 
 /// What the library holds from one source id.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SourceState {
     pub card: CardId,
     /// The collection the card's deck sits in, if any.
@@ -105,6 +116,9 @@ pub struct SourceState {
     /// A content field was edited after the card last took the file's.
     pub edited_since: bool,
     pub deleted: bool,
+    /// Answers the card holds only as undone (every copy of that prompt
+    /// and time undone, as by a rewind): importing again gives them back.
+    pub undone: HashSet<(PromptKey, i64)>,
 }
 
 impl Library {
@@ -158,7 +172,7 @@ impl Library {
              ORDER BY c.id",
             edited_since_sql("c.id")
         ))?;
-        let mut found = HashMap::new();
+        let mut found: HashMap<String, SourceState> = HashMap::new();
         let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| {
             Ok((
                 r.get::<_, String>(2)?,
@@ -169,12 +183,38 @@ impl Library {
                     answers_to: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
+                    undone: HashSet::new(),
                 },
             ))
         })?;
         for row in rows {
             let (source, state) = row?;
             found.entry(source).or_insert(state);
+        }
+        if self.any_undone()? {
+            let mut stmt = self.conn.prepare_cached(&format!(
+                "SELECT c.source, c.id, r.key, r.at
+                 FROM retracted t CROSS JOIN reviews r ON r.device = t.device AND r.seq = t.seq
+                      CROSS JOIN cards c ON c.id = r.card
+                 WHERE c.source >= ?1 AND c.source < ?2 AND {ONLY_UNDONE}"
+            ))?;
+            let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Uuid>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (source, card, key, at) = row?;
+                let (Some(state), Ok(key)) = (found.get_mut(&source), key.parse::<PromptKey>()) else {
+                    continue;
+                };
+                if state.card.as_uuid() == card {
+                    state.undone.insert((key, at));
+                }
+            }
         }
         Ok(found)
     }
@@ -207,7 +247,8 @@ impl Library {
         let mut decks = HashMap::new();
         // Every answer the batch takes, with its card, sorted by the
         // source's own time below so those moved back keep their order.
-        let mut answers: Vec<(CardId, ImportReview)> = Vec::new();
+        let mut answers: Vec<(CardId, ImportReview, bool)> = Vec::new();
+        let undone = self.undone_held(&batch.cards)?;
         for c in &batch.cards {
             let (id, mark, mut fields) = if let Some(id) = c.matched {
                 let (live, mark) = self.matched_state(id)?;
@@ -231,6 +272,7 @@ impl Library {
                 report.added += 1;
                 (CardId::new(), None, fields)
             };
+            let undone = undone.get(&id);
             let mut seen = HashSet::new();
             let mut latest = mark;
             for r in &c.reviews {
@@ -240,13 +282,13 @@ impl Library {
                 if mark.is_some_and(|m| r.at_ms <= m) {
                     // Taken before: given again only if every copy here is
                     // undone (a rewind past the import that brought it).
-                    if self.held_only_undone(id, r)? {
-                        answers.push((id, *r));
+                    if undone.is_some_and(|u| u.contains(&(r.key, r.at_ms))) {
+                        answers.push((id, *r, true));
                     }
                     continue;
                 }
                 latest = Some(latest.map_or(r.at_ms, |l| l.max(r.at_ms)));
-                answers.push((id, *r));
+                answers.push((id, *r, false));
             }
             if let Some(latest) = latest.filter(|&l| Some(l) != mark) {
                 fields.push(CardField::SourceAnswers(latest));
@@ -255,9 +297,10 @@ impl Library {
                 ops.push(Op::SetCard { id, fields });
             }
         }
-        answers.sort_by_key(|(_, r)| r.at_ms);
-        for (card, r) in answers {
-            let reviewed_at_ms = if r.at_ms > batch.started_ms {
+        answers.sort_by_key(|(_, r, _)| r.at_ms);
+        for (card, r, given_back) in answers {
+            // One given back keeps the time it was first stored at.
+            let reviewed_at_ms = if r.at_ms > batch.started_ms && !given_back {
                 // Each a millisecond after the last moved, in their own order.
                 let at = batch.started_ms.saturating_add(i64::from(report.moved_from_future));
                 report.moved_from_future += 1;
@@ -278,31 +321,77 @@ impl Library {
         Ok(report)
     }
 
-    /// Whether `card` holds the file's answer `r` (same prompt, same time)
-    /// and every copy of it is undone: importing again gives it back.
-    fn held_only_undone(&self, card: CardId, r: &ImportReview) -> Result<bool> {
-        let (held, live): (i64, i64) = self
+    /// Whether any answer in the library is undone: when none is, nothing
+    /// can be given back and the lookups below are skipped.
+    fn any_undone(&self) -> Result<bool> {
+        Ok(self
             .conn
-            .prepare_cached(
-                "SELECT COUNT(*), COUNT(*) - COUNT(t.seq) FROM reviews r
-                 LEFT JOIN retracted t ON t.device = r.device AND t.seq = r.seq
-                 WHERE r.card = ?1 AND r.key = ?2 AND r.at = ?3",
-            )?
-            .query_row(params![card.as_uuid(), r.key.to_string(), r.at_ms], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        Ok(held > 0 && live == 0)
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM retracted)")?
+            .query_row([], |r| r.get(0))?)
     }
 
-    /// Whether any of the file's answers at or before `mark` comes back.
-    fn brings_back(&self, card: CardId, mark: Option<i64>, reviews: &[ImportReview]) -> Result<bool> {
-        let Some(mark) = mark else { return Ok(false) };
-        for r in reviews.iter().filter(|r| r.at_ms <= mark) {
-            if self.held_only_undone(card, r)? {
-                return Ok(true);
+    /// The answers each matched card in `cards` holds only as undone, for
+    /// those that bring an answer at or before their mark: none at all when
+    /// nothing is undone. Reads the undone answers once when they are few
+    /// beside the cards asked about, else asks card by card.
+    fn undone_held<'a>(
+        &self,
+        cards: impl IntoIterator<Item = &'a ImportCard>,
+    ) -> Result<HashMap<CardId, HashSet<(PromptKey, i64)>>> {
+        let mut held: HashMap<CardId, HashSet<(PromptKey, i64)>> = HashMap::new();
+        if !self.any_undone()? {
+            return Ok(held);
+        }
+        let mut asked = HashSet::new();
+        for c in cards {
+            let Some(card) = c.matched else { continue };
+            let (_, mark) = self.matched_state(card)?;
+            if mark.is_some_and(|m| c.reviews.iter().any(|r| r.at_ms <= m)) {
+                asked.insert(card);
             }
         }
-        Ok(false)
+        if asked.is_empty() {
+            return Ok(held);
+        }
+        // Each card holds tens of answers: past a few undone ones a card,
+        // reading them all costs more than asking card by card.
+        let few = i64::try_from(asked.len()).unwrap_or(i64::MAX).saturating_mul(UNDONE_PER_CARD);
+        let undone: i64 = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM retracted LIMIT ?1)")?
+            .query_row(params![few], |r| r.get(0))?;
+        let mut add = |card: Uuid, key: String, at: i64| {
+            let card = CardId::from_uuid(card);
+            if let (true, Ok(key)) = (asked.contains(&card), key.parse::<PromptKey>()) {
+                held.entry(card).or_default().insert((key, at));
+            }
+        };
+        if undone < few {
+            let mut stmt = self.conn.prepare_cached(&format!(
+                "SELECT r.card, r.key, r.at
+                 FROM retracted t CROSS JOIN reviews r ON r.device = t.device AND r.seq = t.seq
+                 WHERE {ONLY_UNDONE}"
+            ))?;
+            for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+                let (card, key, at) = row?;
+                add(card, key, at);
+            }
+        } else {
+            let mut stmt = self.conn.prepare_cached(&format!(
+                "SELECT r.card, r.key, r.at FROM reviews r INDEXED BY reviews_by_prompt
+                     JOIN retracted t ON t.device = r.device AND t.seq = r.seq
+                 WHERE r.card = ?1 AND {ONLY_UNDONE}"
+            ))?;
+            for &card in &asked.clone() {
+                for row in
+                    stmt.query_map(params![card.as_uuid()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                {
+                    let (card, key, at) = row?;
+                    add(card, key, at);
+                }
+            }
+        }
+        Ok(held)
     }
 
     /// Whether a matched card is live, and its source answer mark.
@@ -398,8 +487,9 @@ impl Library {
     /// The archived collections and decks importing `cards` into
     /// `collection` adds to or updates, collections first, then decks top
     /// first, each once. A new card restores `collection` and each archived
-    /// deck on its path; a matched card the file changes (its fields, or
-    /// answers past its mark) restores its own collection and each archived
+    /// deck on its path; a matched card the file changes (its fields,
+    /// answers past its mark, or answers it holds only as undone, which come
+    /// back) restores its own collection and each archived
     /// deck holding it, wherever it is. A matched card with nothing new,
     /// or keeping its own edit, restores nothing. The import puts each back.
     ///
@@ -419,12 +509,18 @@ impl Library {
         let mut decks = Vec::new();
         let mut seen = HashSet::new();
         let mut paths = HashSet::new();
+        let cards: Vec<&ImportCard> = cards.into_iter().collect();
+        let undone = self.undone_held(cards.iter().copied())?;
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
                 let changes = self.takes_fields(c, card)?
                     || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m))
-                    || self.brings_back(card, mark, &c.reviews)?;
+                    || undone.get(&card).is_some_and(|u| {
+                        c.reviews
+                            .iter()
+                            .any(|r| mark.is_some_and(|m| r.at_ms <= m) && u.contains(&(r.key, r.at_ms)))
+                    });
                 if !(live && changes) {
                     continue;
                 }

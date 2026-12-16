@@ -388,6 +388,38 @@ fn importing_again_after_a_rewind_brings_its_answers_back() {
     assert_eq!(third.reviews, 0);
 }
 
+/// A file that lists an undone answer twice, imported on a device whose
+/// clock is behind the answers, gives each back once and at its own time,
+/// so importing again finds it live and gives nothing more.
+#[test]
+fn an_answer_given_back_keeps_its_time_and_comes_back_once() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let mut with_answers = from_file(ImportCollection::Existing(first.collection), Some(id), "One", 1);
+    with_answers.cards[0].take_fields = false;
+    let answer =
+        ImportReview { key: PromptKey::Front, grade: Grade::Good, at_ms: T0 - DAY_MS, duration_ms: 4_000 };
+    with_answers.cards[0].reviews = vec![answer, answer];
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 1);
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(answers_counted(&lib, id), 0);
+    // This device's clock is behind: the import starts before the answer.
+    with_answers.started_ms = T0 - 2 * DAY_MS;
+    lib.at(T0 + 4 * HOUR_MS);
+    let again = lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!((again.reviews, again.moved_from_future, answers_counted(&lib, id)), (1, 0, 1));
+    lib.at(T0 + 5 * HOUR_MS);
+    lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 1, "found live at its own time, so not given again");
+}
+
 #[test]
 fn rewind_past_an_import_keeps_an_edit_made_before_the_point() {
     let mut lib = open();
