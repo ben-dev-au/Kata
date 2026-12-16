@@ -13,7 +13,7 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use kata_api::{ApiError, Caller, CardEdit, CardInput, DraftFrom, Request, Response};
+use kata_api::{ApiError, Caller, CardEdit, CardInput, CardView, DraftFrom, Request, Response};
 use kata_core::event::Suggestion;
 use kata_core::model::CardKind;
 use serde::Deserialize;
@@ -473,14 +473,26 @@ fn waits(folder: &Path, caller: &Caller, asked: &Request, answer: &Response) -> 
         Response::Card(card) => Some(match asked {
             Request::AddCards { .. } if card.draft.is_some() => Landed::Waits,
             Request::AddCards { .. } => Landed::Straight,
+            // A draft takes every change at once, and stays a draft.
+            _ if card.draft.is_some() => Landed::DraftChanged,
+            // The card itself holds it: in, whatever older suggestion waits.
+            Request::EditCard { edit, .. } if card_holds(&card, edit) => Landed::Straight,
             Request::EditCard { edit, .. } if card.suggestion.as_ref().is_some_and(|s| holds(s, edit)) => {
                 Landed::Waits
             }
-            _ if card.draft.is_some() => Landed::DraftChanged,
             _ => Landed::Straight,
         }),
         _ => None,
     }
+}
+
+/// Whether the card's own fields are what `edit` asked for.
+fn card_holds(card: &CardView, edit: &CardEdit) -> bool {
+    let same = |asked: &Option<String>, held: &str| asked.as_deref().is_none_or(|a| a == held);
+    same(&edit.front, &card.front)
+        && same(&edit.back, &card.back)
+        && same(&edit.extra, &card.extra)
+        && edit.tags.as_ref().is_none_or(|t| *t == card.tags)
 }
 
 /// Whether the waiting suggestion holds what `edit` asked for: one left
@@ -543,36 +555,66 @@ fn counted(n: usize) -> String {
     if n == 1 { "1 card".into() } else { format!("{n} cards") }
 }
 
-/// `value` as text of at most [`RESULT_CHARS`]: a card's longest fields
-/// cut, and said so.
+/// `value` as JSON text of at most [`RESULT_CHARS`]: its longest texts
+/// (a card's fields, a suggestion's, a passage) cut until it fits, and said
+/// so. The JSON stays whole.
 fn fitted(mut value: Value) -> String {
-    let mut text = value.to_string();
+    let text = value.to_string();
     if text.chars().count() <= RESULT_CHARS {
         return text;
     }
-    if let Some(object) = value.as_object_mut() {
-        let share = RESULT_CHARS / 4;
-        let mut cut = Vec::new();
-        for field in ["front", "back", "extra"] {
-            if let Some(Value::String(s)) = object.get_mut(field)
-                && s.chars().count() > share
-            {
-                *s = s.chars().take(share).collect();
-                cut.push(field);
-            }
+    // Room for the note saying what was cut.
+    let room = RESULT_CHARS - 400;
+    let mut cut: Vec<String> = Vec::new();
+    loop {
+        let text = value.to_string();
+        if text.chars().count() <= room {
+            break;
         }
-        if let Some(Value::Object(draft)) = object.get_mut("draft")
-            && let Some(Value::String(passage)) = draft.get_mut("passage")
-        {
-            *passage = passage.chars().take(share / 4).collect();
+        let Some(at) = longest_text(&value, String::new()).map(|(at, _)| at) else { break };
+        let Some(Value::String(long)) = value.pointer_mut(&at) else { break };
+        let chars = long.chars().count();
+        if chars <= 40 {
+            break;
         }
-        object.insert(
-            "shortened".into(),
-            json!(format!("Kata cut {} to fit; the card itself is whole.", cut.join(", "))),
-        );
-        text = value.to_string();
+        *long = long.chars().take(chars / 2).collect();
+        let name = at.trim_start_matches('/').replace('/', ".");
+        if !cut.contains(&name) {
+            cut.push(name);
+        }
     }
-    text.chars().take(RESULT_CHARS).collect()
+    let note = format!("Kata cut {} to fit; the card itself is whole.", cut.join(", "));
+    match value.as_object_mut() {
+        Some(object) if !cut.is_empty() => {
+            object.insert("shortened".into(), json!(note));
+        }
+        _ => {}
+    }
+    let text = value.to_string();
+    if text.chars().count() <= RESULT_CHARS {
+        text
+    } else {
+        // Too many short texts to cut: none of it, rather than broken JSON.
+        json!({"shortened": "Kata's answer is too long to show; ask for less at a time."}).to_string()
+    }
+}
+
+/// Where in `value` its longest text is, as a JSON pointer, and its length
+/// as written out (quotes and escapes count).
+fn longest_text(value: &Value, at: String) -> Option<(String, usize)> {
+    let step = |key: &str| format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+    match value {
+        Value::String(text) => Some((at, Value::String(text.clone()).to_string().len())),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| longest_text(item, step(&i.to_string())))
+            .max_by_key(|(_, n)| *n),
+        Value::Object(fields) => {
+            fields.iter().filter_map(|(key, item)| longest_text(item, step(key))).max_by_key(|(_, n)| *n)
+        }
+        _ => None,
+    }
 }
 
 /// A page of matches that fits: as many as fit of [`PAGE`], with `after`
@@ -602,6 +644,36 @@ fn find(folder: &Path, caller: &Caller, query: &str, after: Option<&str>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a long card reads as: whole JSON within the budget, saying what was cut.
+    fn read_back(value: &Value) -> Value {
+        let text = fitted(value.clone());
+        assert!(text.chars().count() <= RESULT_CHARS, "{}", text.chars().count());
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: not whole JSON"))
+    }
+
+    #[test]
+    fn a_long_suggestion_is_shortened_and_the_answer_stays_whole() {
+        let card = json!({"id": "c1", "front": "Short", "suggestion": {"front": "s".repeat(30_000), "note": {"by": "A"}}});
+        let shown = read_back(&card);
+        assert_eq!(shown["front"], "Short", "what fits is left alone");
+        assert!(shown["suggestion"]["front"].as_str().unwrap().len() < 30_000);
+        assert!(shown["shortened"].as_str().unwrap().contains("suggestion.front"), "{shown}");
+    }
+
+    #[test]
+    fn text_that_grows_when_written_out_still_fits() {
+        let card = json!({"id": "c1", "front": "\"".repeat(9_000), "back": "\"".repeat(9_000)});
+        let shown = read_back(&card);
+        let said = shown["shortened"].as_str().unwrap();
+        assert!(said.contains("front") && said.contains("back"), "{said}");
+    }
+
+    #[test]
+    fn a_short_answer_is_as_it_was() {
+        let card = json!({"id": "c1", "front": "Short"});
+        assert_eq!(fitted(card.clone()), card.to_string());
+    }
 
     #[test]
     fn skipping_a_line_stops_after_its_newline() {

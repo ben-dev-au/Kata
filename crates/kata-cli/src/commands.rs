@@ -165,10 +165,30 @@ fn add(args: &Args, input: &mut Input, deck: &str) -> Result<Vec<Request>, Failu
             tags: input.flag(args, "tags")?.as_deref().map_or_else(Vec::new, tags),
         }]
     };
-    Ok(cards
-        .chunks(MAX_CARDS)
-        .map(|batch| Request::AddCards { deck: deck.to_owned(), cards: batch.to_vec(), draft: None })
-        .collect())
+    Ok(batches(deck, cards))
+}
+
+/// Adds of at most [`MAX_CARDS`] cards each, and each small enough for
+/// one request: a thousand long cards would be past what Kata takes.
+fn batches(deck: &str, cards: Vec<CardInput>) -> Vec<Request> {
+    // Room for the deck's name and the rest of the request around the cards.
+    let room = kata_api::server::Limits::DEFAULT.body_bytes - 64 * 1024 - deck.len() * 6;
+    let mut sent = Vec::new();
+    let (mut batch, mut size) = (Vec::new(), 0);
+    for card in cards {
+        // As sent: JSON, a comma between cards.
+        let bytes = serde_json::to_string(&card).map_or(0, |json| json.len()) + 1;
+        if !batch.is_empty() && (batch.len() == MAX_CARDS || size + bytes > room) {
+            sent.push(std::mem::take(&mut batch));
+            size = 0;
+        }
+        size += bytes;
+        batch.push(card);
+    }
+    if !batch.is_empty() {
+        sent.push(batch);
+    }
+    sent.into_iter().map(|cards| Request::AddCards { deck: deck.to_owned(), cards, draft: None }).collect()
 }
 
 fn edit(args: &Args, input: &mut Input) -> Result<CardEdit, Failure> {
@@ -292,4 +312,38 @@ fn shown(answer: &Response) -> String {
 /// `n` and `thing`, plural unless there is one.
 fn counted(n: u32, thing: &str) -> String {
     if n == 1 { format!("1 {thing}") } else { format!("{n} {thing}s") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn long(n: usize) -> CardInput {
+        CardInput {
+            kind: CardKind::Basic,
+            front: format!("{n} {}", "x".repeat(250 * 1024)),
+            back: String::new(),
+            extra: String::new(),
+            choices: Vec::new(),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn long_cards_are_sent_in_adds_kata_takes_whole_and_in_order() {
+        let most = kata_api::server::Limits::DEFAULT.body_bytes;
+        let cards: Vec<CardInput> = (0..300).map(long).collect();
+        let sent = batches("Biology", cards.clone());
+        assert!(sent.len() > 1);
+        let mut again = Vec::new();
+        for request in sent {
+            let wire = serde_json::to_value(&request).unwrap();
+            assert!(wire["params"].to_string().len() <= most, "within one request");
+            let Request::AddCards { cards, .. } = request else { panic!() };
+            again.extend(cards);
+        }
+        assert_eq!(again, cards);
+        let short = vec![CardInput { front: "Short".into(), ..long(0) }; MAX_CARDS + 1];
+        assert_eq!(batches("Biology", short).len(), 2, "and at most a thousand at once");
+    }
 }

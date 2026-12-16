@@ -241,6 +241,11 @@ fn an_edit_straight_in_says_so_beside_an_older_waiting_suggestion() {
     assert!(!refused, "{edited}");
     let note = edited["note"].as_str().unwrap();
     assert!(note.starts_with("Changed") && !note.contains("unchanged"), "{note}");
+    // The same field and text the older one waits with: still straight in.
+    let (edited, refused) = session.call("edit_card", json!({"id": id.to_string(), "back": "Makes ATP"}));
+    assert!(!refused, "{edited}");
+    let note = edited["note"].as_str().unwrap();
+    assert!(note.starts_with("Changed") && !note.contains("unchanged"), "{note}");
     session.end();
 }
 

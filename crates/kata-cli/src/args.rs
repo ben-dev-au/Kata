@@ -53,8 +53,9 @@ pub const USAGE: &str = "Usage: kata <command> [--json]
   kata import <file> [--add-new-only | --replace]
   kata mcp                         Kata's MCP server, for an assistant to start
 
-A value of `-` is read from standard input. With Kata open, the command goes
-through You › Connections; with Kata closed, it opens the library itself.";
+A value of `-` is read from standard input (all but `--kind` and `--format`).
+With Kata open, the command goes through You › Connections; with Kata closed,
+it opens the library itself.";
 
 /// Reads the command line (without the program's name).
 ///

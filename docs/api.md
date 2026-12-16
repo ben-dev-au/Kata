@@ -118,7 +118,7 @@ kata mcp                         Kata's MCP server, for an assistant to start
 ```
 
 - `--json` prints JSON instead of words.
-- A value of `-` is read from standard input.
+- A value of `-` is read from standard input, for every flag but `--kind` and `--format`.
 - It exits with 0 when done, 1 when Kata refused, and 2 when the command line was wrong.
 
 **With Kata open,** the command goes through the local server. If Connections are off, it says "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata." and changes nothing. **With Kata closed,** it opens the library itself.
