@@ -410,11 +410,14 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
         "Kata waits for the command"
     );
     assert!(half.exists(), "opening the library waits too: it clears what a write left half done");
+    assert!(kata_api::lock::kata_is_open(&folder), "held while it waits, so no new command begins on it");
+    assert!(kata_api::lock::kata_is_open(dir.path()), "the open library stays held until the switch");
     drop(turn);
     assert_eq!(switched.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     switching.join().unwrap();
     let told = shared.opening_notices().unwrap();
-    assert!(told.iter().all(|n| *n == Notice::WaitedForCommand { finished: true }), "{told:?}");
+    assert_eq!(told, vec![Notice::WaitedForCommand { finished: true }]);
+    assert!(!kata_api::lock::kata_is_open(dir.path()), "the library switched from is let go");
     sync.stop();
 }
 

@@ -111,6 +111,17 @@ impl Shared {
     /// `Locked` while another Kata holds it, `Disk` when it can't be made:
     /// the library is not opened then, and nothing is kept.
     pub fn hold_folder(&self, folder: &Path, local: &Path) -> Result<(), OpenFailed> {
+        self.use_folder(Self::hold(folder, local)?);
+        Ok(())
+    }
+
+    /// Hold `folder` beside the one in use, which stays held until
+    /// [`Shared::use_folder`] takes this in its place: for a switch, so the
+    /// library open now is never left unheld while it is still written to.
+    ///
+    /// # Errors
+    /// As [`Shared::hold_folder`].
+    pub fn hold(folder: &Path, local: &Path) -> Result<DataFolder, OpenFailed> {
         let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
         match DataFolder::hold(folder, local) {
             Ok(held) => {
@@ -120,8 +131,7 @@ impl Shared {
                 if let Err(e) = kata_api::listening::record(folder, None) {
                     eprintln!("kata: the port the last Kata listened on can't be forgotten: {e}");
                 }
-                self.use_folder(held);
-                Ok(())
+                Ok(held)
             }
             Err(NotHeld::Elsewhere) => Err(failed(OpenFailure::Locked)),
             Err(NotHeld::Disk(e)) => {

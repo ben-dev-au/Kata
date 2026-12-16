@@ -328,25 +328,16 @@ pub fn switch(
             unlocked: 0,
         });
     }
-    // A `kata` command at work on it directly finishes before it opens:
-    // opening clears what a write left half done, such as an image being
-    // added.
+    // Held first, beside the library open now (which stays held, open and
+    // syncing if this fails), so no `kata` command begins on it directly.
+    let held = Shared::hold(&folder, local).map_err(CommandError::OpenFailed)?;
+    // One already at work on it finishes before it opens: opening clears
+    // what a write left half done, such as an image being added.
     shared.wait_for_commands(&folder);
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
-    // The library open now: the list may not name it, if it couldn't
-    // record an earlier switch.
-    let open = sync.data_dir();
     sync.stop();
-    if let Err(e) = shared.hold_folder(&folder, local) {
-        // The open library stays open, and syncs on.
-        if let Some(open) = open {
-            crate::start_sync(shared, sync, &open);
-        }
-        return Err(CommandError::OpenFailed(e));
-    }
-    // Held now, so no `kata` command begins on it directly: one begun
-    // since the wait above finishes first.
-    shared.wait_for_commands(&folder);
+    // The library open now is let go only as this one takes its place.
+    shared.use_folder(held);
     shared.replay_kept(&mut library);
     shared.replace(library);
     // It is open now, so it syncs, and the page goes to it, even if the
