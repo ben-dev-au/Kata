@@ -167,6 +167,24 @@ fn suggestion(front: &str) -> Suggestion {
     }
 }
 
+/// A draft holding a suggestion (as an earlier build left them) takes it
+/// in when changed again: what Drafts shows is what Keep keeps, and the
+/// waiting fields the new change doesn't name stand.
+#[test]
+fn a_draft_changed_again_takes_in_a_suggestion_it_held() {
+    let (mut lib, _, _, drafts) = with_drafts();
+    let waiting = Suggestion { back: Some("Old back".into()), ..suggestion("Old front") };
+    lib.edit_card(drafts[0], vec![CardField::Suggestion(Some(waiting))]).unwrap();
+    lib.suggest(drafts[0], Suggestion { tags: None, ..suggestion("New front") }).unwrap();
+    let detail = lib.card(drafts[0]).unwrap().unwrap();
+    assert_eq!(detail.suggestion, None, "taken in");
+    assert_eq!((detail.front.as_str(), detail.back.as_str()), ("New front", "Old back"));
+    assert_eq!(detail.tags, ["new"], "the waiting tags stand");
+    lib.keep_drafts(&drafts[..1]).unwrap();
+    let kept = lib.card(drafts[0]).unwrap().unwrap();
+    assert_eq!((kept.front.as_str(), kept.back.as_str()), ("New front", "Old back"));
+}
+
 #[test]
 fn a_suggestion_leaves_the_card_studied_as_it_was() {
     let (mut lib, _, kept, _) = with_drafts();

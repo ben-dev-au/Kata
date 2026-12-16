@@ -80,8 +80,9 @@ impl Sql {
                 format!("kata_has({word}, k.front, k.back, k.extra)")
             }
             CardMatch::Field(field, pattern) => {
-                let pattern = self.value(Value::Text(like(pattern)));
-                format!("{} LIKE {pattern} ESCAPE '\\'", field.column())
+                // Both sides in lower case: `LIKE` itself ignores A to Z only.
+                let pattern = self.value(Value::Text(like(pattern).to_lowercase()));
+                format!("kata_lower({}) LIKE {pattern} ESCAPE '\\'", field.column())
             }
             CardMatch::Decks(decks) if decks.is_empty() => "0".into(),
             CardMatch::Decks(decks) => {
@@ -95,10 +96,10 @@ impl Sql {
                 format!("k.deck IN ({})", super::tree::subtree_of_sql(&seeds))
             }
             CardMatch::Tag(pattern) => {
-                let exact = self.value(Value::Text(like(pattern)));
-                let under = self.value(Value::Text(format!("{}::%", like(pattern))));
+                let exact = self.value(Value::Text(like(pattern).to_lowercase()));
+                let under = self.value(Value::Text(format!("{}::%", like(pattern).to_lowercase())));
                 format!(
-                    "EXISTS (SELECT 1 FROM json_each(k.tags) t WHERE t.value LIKE {exact} ESCAPE '\\' OR t.value LIKE {under} ESCAPE '\\')"
+                    "EXISTS (SELECT 1 FROM json_each(k.tags) t WHERE kata_lower(t.value) LIKE {exact} ESCAPE '\\' OR kata_lower(t.value) LIKE {under} ESCAPE '\\')"
                 )
             }
             CardMatch::ApiIds(ids) => {
@@ -111,6 +112,10 @@ impl Sql {
         }
     }
 }
+
+/// The live cards whose ids lie from `?1` to `?2`, by id, at most `?3`.
+const ID_START_SQL: &str =
+    "SELECT id FROM cards WHERE id >= ?1 AND id <= ?2 AND live = 1 ORDER BY id LIMIT ?3";
 
 /// `pattern` for SQL's `LIKE`: `*` any run, `%`, `_` and `\` only text.
 fn like(pattern: &str) -> String {
@@ -175,20 +180,54 @@ impl Library {
         Ok(rows)
     }
 
-    /// The live cards whose id starts with `prefix` (hex digits, dashes
-    /// ignored), at most `most` of them.
+    /// The live cards whose id starts with `prefix` (hex digits in either
+    /// case, dashes ignored), at most `most` of them, by id.
     ///
     /// # Errors
     /// `InvalidInput` for a prefix that isn't hex digits.
     pub fn cards_starting(&self, prefix: &str, most: u32) -> Result<Vec<CardId>> {
-        let digits: String = prefix.chars().filter(|&c| c != '-').collect::<String>().to_uppercase();
-        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(CoreError::InvalidInput(format!("`{prefix}` isn't the start of an id.")));
+        let digits: Vec<u8> = prefix
+            .chars()
+            .filter(|&c| c != '-')
+            .map(|c| c.to_digit(16).and_then(|d| u8::try_from(d).ok()))
+            .collect::<Option<_>>()
+            .filter(|d: &Vec<u8>| !d.is_empty() && d.len() <= 32)
+            .ok_or_else(|| CoreError::InvalidInput(format!("`{prefix}` isn't the start of an id.")))?;
+        // The ids it starts are a range of the key: from the start with
+        // every digit after it 0, to the start with every digit after it f.
+        let (mut low, mut high) = ([0_u8; 16], [0xff_u8; 16]);
+        for (i, &d) in digits.iter().enumerate() {
+            let shift = if i % 2 == 0 { 4 } else { 0 };
+            low[i / 2] = (low[i / 2] & !(0x0f << shift)) | (d << shift);
+            high[i / 2] = (high[i / 2] & !(0x0f << shift)) | (d << shift);
         }
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM cards WHERE live = 1 AND substr(hex(id), 1, length(?1)) = ?1 ORDER BY id LIMIT ?2",
-        )?;
-        let ids = stmt.query_map(rusqlite::params![digits, most], |r| r.get::<_, uuid::Uuid>(0))?;
+        let mut stmt = self.conn.prepare_cached(ID_START_SQL)?;
+        let ids = stmt
+            .query_map(rusqlite::params![low.to_vec(), high.to_vec(), most], |r| r.get::<_, uuid::Uuid>(0))?;
         Ok(ids.map(|id| id.map(CardId::from_uuid)).collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::clock::ManualClock;
+    use crate::store::Library;
+
+    /// Each id start is a range of the cards' primary key, not a walk
+    /// through every card: a request may name thousands of them.
+    #[test]
+    fn an_id_start_searches_the_id_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(&dir.path().join("l.kata"), Box::new(ManualClock::new(0))).unwrap();
+        let plan: Vec<String> = lib
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", super::ID_START_SQL))
+            .unwrap()
+            .query_map(rusqlite::params![vec![0_u8; 16], vec![0xff_u8; 16], 10], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.starts_with("SEARCH cards")), "{plan:?}");
+        assert!(!plan.iter().any(|step| step.starts_with("SCAN cards")), "{plan:?}");
     }
 }

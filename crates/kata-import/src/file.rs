@@ -100,7 +100,10 @@ pub fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ImportError> {
     // Read to one byte past the cap: a file grown since it was measured is
     // still refused.
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(fs::File::open(path)?, cap + 1), &mut bytes)?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(fs::File::open(path)?, cap.saturating_add(1)),
+        &mut bytes,
+    )?;
     if bytes.len() as u64 > cap {
         return Err(ImportError::TooLarge { what: "the file" });
     }
@@ -118,4 +121,19 @@ pub fn known_rows<L: LibraryAccess>(
 ) -> kata_core::Result<HashMap<String, SourceState>> {
     let Some(prefix) = plan::row_prefix(name) else { return Ok(HashMap::new()) };
     library.with(|lib| lib.sources(&prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_read_whole_up_to_its_cap_whatever_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one.txt");
+        fs::write(&path, b"x").unwrap();
+        assert_eq!(read_capped(&path, 1).unwrap(), b"x");
+        assert_eq!(read_capped(&path, u64::MAX).unwrap(), b"x", "the largest cap too");
+        assert!(matches!(read_capped(&path, 0), Err(ImportError::TooLarge { .. })));
+    }
 }

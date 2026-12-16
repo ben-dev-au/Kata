@@ -212,14 +212,22 @@ pub(crate) fn sort_key(text: &str) -> String {
 }
 
 /// Adds `kata_has(word, front, back, extra)` to `conn`: whether any of the
-/// three fields holds `word`, which must already be folded; and
-/// `kata_sort_key(name)`, [`sort_key`] (NULL stays NULL).
+/// three fields holds `word`, which must already be folded;
+/// `kata_sort_key(name)`, [`sort_key`]; and `kata_lower(text)`, its
+/// lower case in full Unicode, which SQLite's own `lower` and `LIKE` keep
+/// to A to Z (NULL stays NULL in both).
 pub(super) fn register(conn: &Connection) -> rusqlite::Result<()> {
     let flags =
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
     conn.create_scalar_function("kata_sort_key", 1, flags, |ctx| {
         Ok(match ctx.get_raw(0) {
             ValueRef::Text(bytes) => Some(sort_key(&String::from_utf8_lossy(bytes))),
+            _ => None,
+        })
+    })?;
+    conn.create_scalar_function("kata_lower", 1, flags, |ctx| {
+        Ok(match ctx.get_raw(0) {
+            ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).to_lowercase()),
             _ => None,
         })
     })?;

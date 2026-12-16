@@ -99,6 +99,47 @@ fn deleted_cards_never_match() {
     assert_eq!(found(&lib, &CardMatch::All(vec![])), [ids[1]]);
 }
 
+/// Case is ignored beyond ASCII too: SQLite's own `LIKE` folds only A to Z.
+#[test]
+fn named_fields_and_tags_ignore_case_beyond_ascii() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![note("ÉTUDE", "ΣΟΦΊΑ", &["ÉCOLE::Été"])]).unwrap();
+    assert_eq!(found(&lib, &CardMatch::Field(MatchField::Front, "étude".into())), ids);
+    assert_eq!(found(&lib, &CardMatch::Field(MatchField::Back, "σοφ*".into())), ids);
+    assert_eq!(found(&lib, &CardMatch::Tag("école".into())), ids, "and a tag under it");
+    assert_eq!(found(&lib, &CardMatch::Tag("école::été".into())), ids);
+    assert_eq!(
+        found(&lib, &CardMatch::Field(MatchField::Front, "etude".into())),
+        Vec::<CardId>::new(),
+        "accents still count"
+    );
+}
+
+#[test]
+fn an_id_start_of_any_length_finds_its_cards() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids =
+        lib.add_cards(deck, (0..20).map(|i| card(CardKind::Basic, &format!("Card {i}"))).collect()).unwrap();
+    for id in &ids {
+        let whole = id.to_string();
+        for len in [5, 6, 9, 13, 36] {
+            let start = &whole[..len];
+            let starts: Vec<CardId> = lib.cards_starting(start, 100).unwrap();
+            let expected: Vec<CardId> = {
+                let mut all: Vec<CardId> =
+                    ids.iter().copied().filter(|i| i.to_string().starts_with(start)).collect();
+                all.sort_by_key(|i| *i.as_uuid().as_bytes());
+                all
+            };
+            assert_eq!(starts, expected, "{start}");
+            assert_eq!(lib.cards_starting(&start.to_uppercase(), 100).unwrap(), expected, "upper case too");
+        }
+    }
+    assert_eq!(lib.cards_starting("ffffffff-ffff-ffff-ffff-ffffffffffff", 10).unwrap(), Vec::<CardId>::new());
+}
+
 #[test]
 fn rows_and_id_starts_find_cards() {
     let (mut lib, _) = device_at(T0);

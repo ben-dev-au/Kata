@@ -107,11 +107,18 @@ impl Library {
             let (draft, before) = lib.waiting(id.as_uuid())?.unwrap_or_default();
             let Suggestion { front, back, extra, tags, note } = suggestion;
             if draft.is_some() {
+                // A suggestion an earlier build left on a draft is taken in
+                // first, under the new change: Keep then keeps what shows.
+                let held = from_optional_json::<Suggestion>(before.as_deref())?;
+                let held = held.as_ref();
                 let mut fields = Vec::new();
-                fields.extend(front.map(CardField::Front));
-                fields.extend(back.map(CardField::Back));
-                fields.extend(extra.map(CardField::Extra));
-                fields.extend(tags.map(CardField::Tags));
+                fields.extend(front.or_else(|| held.and_then(|h| h.front.clone())).map(CardField::Front));
+                fields.extend(back.or_else(|| held.and_then(|h| h.back.clone())).map(CardField::Back));
+                fields.extend(extra.or_else(|| held.and_then(|h| h.extra.clone())).map(CardField::Extra));
+                fields.extend(tags.or_else(|| held.and_then(|h| h.tags.clone())).map(CardField::Tags));
+                if held.is_some() {
+                    fields.push(CardField::Suggestion(None));
+                }
                 return lib.edit_card(id, fields);
             }
             let merged = match from_optional_json::<Suggestion>(before.as_deref())? {
