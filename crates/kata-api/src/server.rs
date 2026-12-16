@@ -136,11 +136,14 @@ struct Context {
     door: Option<Arc<dyn AnkiDoor>>,
     limits: Limits,
     port: u16,
+    /// What it proves it knows (`prove`).
+    mark: String,
 }
 
 /// A running server.
 pub struct ServerHandle {
     port: u16,
+    mark: String,
     stopping: Arc<AtomicBool>,
     slots: Arc<Slots>,
     accepting: Option<JoinHandle<()>>,
@@ -151,6 +154,13 @@ impl ServerHandle {
     #[must_use]
     pub const fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Its mark, made when it started, which it proves it knows; kept
+    /// beside its port for the `kata` command.
+    #[must_use]
+    pub fn mark(&self) -> &str {
+        &self.mark
     }
 
     /// Stops listening, and waits for the requests under way to be
@@ -192,7 +202,8 @@ pub fn serve(
     let port = listener.local_addr().map_err(ServeError::Io)?.port();
     let stopping = Arc::new(AtomicBool::new(false));
     let slots = Arc::new(Slots::default());
-    let context = Arc::new(Context { config, backend, door, limits, port });
+    let mark = crate::prove::new_mark().map_err(ServeError::Io)?;
+    let context = Arc::new(Context { config, backend, door, limits, port, mark: mark.clone() });
     let accepting = {
         let (stopping, slots) = (Arc::clone(&stopping), Arc::clone(&slots));
         thread::Builder::new()
@@ -200,7 +211,7 @@ pub fn serve(
             .spawn(move || accept(&listener, &context, &stopping, &slots))
             .map_err(ServeError::Io)?
     };
-    Ok(ServerHandle { port, stopping, slots, accepting: Some(accepting) })
+    Ok(ServerHandle { port, mark, stopping, slots, accepting: Some(accepting) })
 }
 
 fn accept(listener: &TcpListener, context: &Arc<Context>, stopping: &AtomicBool, slots: &Arc<Slots>) {
@@ -459,7 +470,8 @@ fn checked(stream: &mut TcpStream, deadline: Instant, context: &Context, head: H
     let Ok(length) = length.trim().parse::<usize>() else {
         return Some(Reply { origin, ..Reply::bare(400) });
     };
-    if length > context.limits.body_bytes {
+    let proving = head.path == crate::prove::PROVE_PATH;
+    if length > context.limits.body_bytes || (proving && length > crate::prove::MOST_CHALLENGE_BYTES) {
         return Some(Reply { origin, ..Reply::bare(413) });
     }
     let caller_name = head.header("Kata-Assistant").map(str::to_owned);
@@ -471,6 +483,14 @@ fn checked(stream: &mut TcpStream, deadline: Instant, context: &Context, head: H
         drop(stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"));
     }
     let body = read_body(stream, deadline, head.rest, length)?;
+    if proving {
+        let challenge = String::from_utf8_lossy(&body);
+        return Some(Reply::json(
+            200,
+            &json!({ "proof": crate::prove::proof(&context.mark, &challenge) }),
+            origin,
+        ));
+    }
     Some(match own {
         Some(op) => own_operation(context, &op, &body, caller_name, origin),
         None => match &context.door {
@@ -619,6 +639,11 @@ impl Switch {
             State::Off
         };
         running.1
+    }
+
+    /// The port it listens on now, with its server's mark.
+    pub fn listening(&self) -> Option<(u16, String)> {
+        self.running().0.as_ref().map(|server| (server.port(), server.mark().to_owned()))
     }
 
     /// Where the server stands.

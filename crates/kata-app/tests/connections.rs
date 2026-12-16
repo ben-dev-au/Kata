@@ -251,10 +251,12 @@ fn an_assistant_cant_import_through_kata() {
 fn kata_keeps_the_port_it_really_listens_on_for_the_kata_command() {
     let dir = tempfile::tempdir().unwrap();
     // One left by a Kata that stopped without clearing it.
-    kata_api::listening::record(dir.path(), Some(1234)).unwrap();
+    kata_api::listening::record(dir.path(), Some((1234, "m"))).unwrap();
     let connections = started(&dir, &shared_in(&dir));
     let port = listening(&connections.view());
     assert_eq!(kata_api::listening::port(dir.path()), Some(port));
+    let (_, mark) = kata_api::listening::read(dir.path()).unwrap();
+    assert!(kata_api::prove::proves(port, &mark), "its server proves the mark kept beside it");
     connections.set(false, port, vec![]).unwrap();
     assert_eq!(kata_api::listening::port(dir.path()), None, "off listens on none");
     connections.set(true, port, vec![]).unwrap();
@@ -272,7 +274,7 @@ fn kata_keeps_the_port_it_really_listens_on_for_the_kata_command() {
 #[test]
 fn a_second_kata_leaves_the_first_ones_port_alone() {
     let dir = tempfile::tempdir().unwrap();
-    kata_api::listening::record(dir.path(), Some(8766)).unwrap();
+    kata_api::listening::record(dir.path(), Some((8766, "m"))).unwrap();
     Config { on: true, ..Config::fresh().unwrap() }.save(dir.path()).unwrap();
     let backend = Arc::new(ApiBackend::new(shared_in(&dir), Arc::new(Window::default())));
     let second = Connections::start(dir.path(), backend, None, false).unwrap();

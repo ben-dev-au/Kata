@@ -104,7 +104,7 @@ fn listen(folder: &Path, port: u16) -> ServerHandle {
     let backend: Arc<dyn Backend> = Arc::new(Direct::new(library(folder)));
     let server = serve(Arc::new(RwLock::new(config)), backend, None, Limits::DEFAULT).unwrap();
     // As Kata keeps the port it listens on for the command.
-    kata_api::listening::record(folder, Some(server.port())).unwrap();
+    kata_api::listening::record(folder, Some((server.port(), server.mark()))).unwrap();
     server
 }
 
@@ -281,4 +281,71 @@ fn the_key_goes_only_to_the_port_kata_says_it_listens_on() {
     assert!(ok(folder, &["decks"]).contains("Biology"), "through the port Kata listens on");
     assert!(bystander.accept().is_err(), "nothing was sent to the other program");
     drop(open);
+}
+
+/// A program on a port Kata no longer listens on, still named in Kata's
+/// record (a clear that failed): it answers like any server, and hears
+/// whatever is sent until told to stop.
+struct Squatter {
+    port: u16,
+    heard: Arc<std::sync::Mutex<Vec<u8>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Squatter {
+    fn new() -> Self {
+        use std::io::Read;
+        use std::sync::atomic::Ordering;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = {
+            let (heard, stop) = (Arc::clone(&heard), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+                    let mut buffer = vec![0u8; 64 * 1024];
+                    while let Ok(n) = stream.read(&mut buffer) {
+                        if n == 0 {
+                            break;
+                        }
+                        heard.lock().unwrap().extend_from_slice(&buffer[..n]);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                    }
+                }
+            })
+        };
+        Self { port, heard, stop, thread: Some(thread) }
+    }
+
+    fn heard(mut self) -> String {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.take().unwrap().join().unwrap();
+        String::from_utf8_lossy(&self.heard.lock().unwrap()).into_owned()
+    }
+}
+
+#[test]
+fn the_key_never_goes_to_a_port_kata_no_longer_listens_on() {
+    let dir = seeded();
+    let folder = dir.path();
+    let _lock = lock(folder);
+    let squatter = Squatter::new();
+    Config { on: true, port: squatter.port, key: KEY.into(), allowed: vec![] }.save(folder).unwrap();
+    // Kata listened there once, and couldn't clear the record when it stopped.
+    kata_api::listening::record(folder, Some((squatter.port, "a mark only Kata's server knew"))).unwrap();
+    let out = kata(folder, &["decks"], None);
+    let heard = squatter.heard();
+    assert!(!heard.contains(KEY), "the key was sent to another program: {heard}");
+    assert!(!out.status.success(), "it says Kata isn't answering");
 }

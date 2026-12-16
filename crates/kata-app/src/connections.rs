@@ -96,13 +96,14 @@ impl Connections {
     /// when the port is another program's).
     fn apply(&self) {
         self.listening_on(None);
-        if let State::Listening(port) = self.switch.apply() {
-            self.listening_on(Some(port));
+        if let State::Listening(_) = self.switch.apply() {
+            let now = self.switch.listening();
+            self.listening_on(now.as_ref().map(|(port, mark)| (*port, mark.as_str())));
         }
     }
 
-    fn listening_on(&self, port: Option<u16>) {
-        if let Err(e) = kata_api::listening::record(&self.folder, port) {
+    fn listening_on(&self, listening: Option<(u16, &str)>) {
+        if let Err(e) = kata_api::listening::record(&self.folder, listening) {
             // The command then waits and says Kata isn't answering.
             eprintln!("kata: the port Kata listens on can't be kept: {e}");
         }

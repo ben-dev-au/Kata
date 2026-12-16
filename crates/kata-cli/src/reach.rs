@@ -36,14 +36,13 @@ pub fn folder() -> Result<PathBuf, ApiError> {
     Ok(Path::new(&home).join("Library/Application Support/au.ben-dev.kata"))
 }
 
-/// The port Kata says it listens on, when something answers there. Only
-/// that port hears the key: the one Connections names may be another
-/// program's.
+/// The port Kata says it listens on, when the server there proves it is
+/// Kata's. Only that port hears the key: the one Connections names may be
+/// another program's, and so may one Kata left without clearing its record.
 fn listening(folder: &Path) -> Option<u16> {
-    let port = kata_api::listening::port(folder)?;
-    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LOOK_EVERY)
-        .is_ok()
-        .then_some(port)
+    let (port, mark) = kata_api::listening::read(folder)?;
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LOOK_EVERY).ok()?;
+    kata_api::prove::proves(port, &mark).then_some(port)
 }
 
 /// Where requests go now: Kata's server, or the library opened here.

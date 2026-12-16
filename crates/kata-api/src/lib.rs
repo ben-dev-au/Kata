@@ -15,6 +15,7 @@ pub mod listening;
 pub mod lock;
 pub mod names;
 mod ops;
+pub mod prove;
 mod request;
 mod search;
 pub mod server;

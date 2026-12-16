@@ -464,3 +464,15 @@ fn a_request_that_panics_gives_its_place_back() {
     });
     assert!(stopped.recv_timeout(Duration::from_secs(5)).is_ok(), "stopping finished");
 }
+
+/// The `kata` command sends the key only to a server that proves it knows
+/// the mark Kata kept beside its port; no key is asked for to prove it.
+#[test]
+fn a_server_proves_it_knows_its_own_mark_and_no_other() {
+    let served = served_with(&[], Limits::DEFAULT);
+    let mark = served.server.as_ref().unwrap().mark().to_owned();
+    assert!(kata_api::prove::proves(served.port, &mark));
+    assert!(!kata_api::prove::proves(served.port, "another server's mark"));
+    let other = served_with(&[], Limits::DEFAULT);
+    assert_ne!(other.server.as_ref().unwrap().mark(), mark, "each server its own");
+}
