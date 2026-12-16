@@ -354,7 +354,6 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
   };
 }
 
-/** Where the first card with an id after `id` sits in `cards` (in id order). */
 /** Everything Drafts shows of a card, as one mark: the core hashes the same. */
 function version(card: FakeCard): string {
   return JSON.stringify([card.kind, card.front, card.back, card.extra, card.tags ?? [], card.choices, card.draft ?? null, card.suggestion ?? null]);
@@ -366,6 +365,7 @@ function changedSince(card: FakeCard, shown: Record<string, string>): boolean {
   return was !== undefined && was !== version(card);
 }
 
+/** Where the first card with an id after `id` sits in `cards` (in id order). */
 function firstAfter(cards: readonly FakeCard[], id: string): number {
   let low = 0;
   let high = cards.length;
@@ -1041,7 +1041,6 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  /** Delete these decks (each before what it holds) and their cards, as one delete. */
   /** The live cards in `decks`, drafts included, as the core counts them. */
   #cardsIn(decks: readonly string[]): number {
     const held = new Set(decks);
@@ -1050,6 +1049,7 @@ export class FakeCore implements CoreApi {
     return decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), drafts);
   }
 
+  /** Delete these decks (each before what it holds) and their cards, as one delete. */
   #take(decks: readonly string[], what: EntityRef, name: string): Binned<FakeDeck, FakeCard> {
     const binned: Binned<FakeDeck, FakeCard> = { what, at: Date.now(), name, decks: [], cards: [], members: [] };
     for (const deckId of decks) {

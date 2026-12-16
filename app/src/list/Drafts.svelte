@@ -70,6 +70,8 @@
   async function act(keep: boolean, which: readonly string[]): Promise<void> {
     if (busy || which.length === 0) return;
     busy = true;
+    // The last action's count says nothing about this one.
+    changed = 0;
     // What showed of each: one changed since is left waiting, to look at again.
     const set = new Set(which);
     const shown = Object.fromEntries(cards.filter((c) => set.has(c.id)).map((c) => [c.id, c.version]));

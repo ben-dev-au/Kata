@@ -13,7 +13,7 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use kata_api::{ApiError, Caller, CardEdit, CardInput, CardView, DraftFrom, Request, Response};
+use kata_api::{ApiError, Caller, CardEdit, CardInput, CardView, DeckLine, DraftFrom, Request, Response};
 use kata_core::event::Suggestion;
 use kata_core::model::CardKind;
 use serde::Deserialize;
@@ -258,8 +258,8 @@ fn tools() -> Vec<Value> {
         tool(
             "list_decks",
             "List decks",
-            "Every deck: its path (`A::B` is B inside A), id, cards and cards due.",
-            json!({}),
+            "Every deck: its path (`A::B` is B inside A), id, cards and cards due. A long list comes a page at a time: `left` says how many more; pass `after` back for them.",
+            json!({"after": text("From the page before, for the next.")}),
             &[],
             true,
         ),
@@ -308,7 +308,10 @@ fn tools() -> Vec<Value> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoArguments {}
+struct ListArguments {
+    #[serde(default)]
+    after: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -393,7 +396,13 @@ fn call(folder: &Path, name: Option<String>, params: &Value) -> Result<Value, Fa
     let caller =
         Caller::Assistant { name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| NO_NAME.into()) };
     let request = match tool {
-        "list_decks" => arguments::<NoArguments>(tool, &given).map(|_| Request::Decks)?,
+        "list_decks" => {
+            let ListArguments { after } = arguments(tool, &given)?;
+            return Ok(match list_decks(folder, &caller, after.as_deref()) {
+                Ok(text) => result(text, false),
+                Err(e) => result(e.to_string(), true),
+            });
+        }
         "find_cards" => {
             let FindArguments { query, after } = arguments(tool, &given)?;
             return Ok(match find(folder, &caller, &query, after.as_deref()) {
@@ -556,8 +565,9 @@ fn counted(n: usize) -> String {
 }
 
 /// `value` as JSON text of at most [`RESULT_CHARS`]: its longest texts
-/// (a card's fields, a suggestion's, a passage) cut until it fits, and said
-/// so. The JSON stays whole.
+/// (a card's fields, a suggestion's, a passage, a choice) cut until it fits,
+/// and said so. Nothing else is ever cut (a path or a tag cut short would
+/// name something else). The JSON stays whole.
 fn fitted(mut value: Value) -> String {
     let text = value.to_string();
     if text.chars().count() <= RESULT_CHARS {
@@ -599,12 +609,12 @@ fn fitted(mut value: Value) -> String {
     }
 }
 
-/// Where in `value` its longest text is, as a JSON pointer, and its length
-/// as written out (quotes and escapes count).
+/// Where in `value` its longest text that may be cut is, as a JSON
+/// pointer, and its length as written out (quotes and escapes count).
 fn longest_text(value: &Value, at: String) -> Option<(String, usize)> {
     let step = |key: &str| format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
     match value {
-        Value::String(text) => Some((at, Value::String(text.clone()).to_string().len())),
+        Value::String(text) if cuttable(&at) => Some((at, Value::String(text.clone()).to_string().len())),
         Value::Array(items) => items
             .iter()
             .enumerate()
@@ -615,6 +625,65 @@ fn longest_text(value: &Value, at: String) -> Option<(String, usize)> {
         }
         _ => None,
     }
+}
+
+/// Kata's decks, as [`deck_page`] gives them.
+fn list_decks(folder: &Path, caller: &Caller, after: Option<&str>) -> Result<String, ApiError> {
+    match reach::backend(folder)?.call(caller, Request::Decks)? {
+        Response::Decks(decks) => deck_page(&decks, after),
+        other => Ok(serde_json::to_string(&other).unwrap_or_default()),
+    }
+}
+
+/// The decks after `after` (the id a page ended on), whole, as many as fit
+/// one answer. A list that fits is the decks alone, as ever; a longer one
+/// comes a page at a time, with `after` for the next and how many are `left`.
+///
+/// # Errors
+/// `BadInput` when the deck a page ended on is gone.
+fn deck_page(decks: &[DeckLine], after: Option<&str>) -> Result<String, ApiError> {
+    let start = match after {
+        None => 0,
+        Some(id) => decks.iter().position(|d| d.id == id).map(|at| at + 1).ok_or_else(|| {
+            ApiError::BadInput(
+                "The deck that page ended on is gone; list the decks again from the start.".into(),
+            )
+        })?,
+    };
+    let rest = &decks[start..];
+    if after.is_none() {
+        let whole = serde_json::to_string(rest).unwrap_or_default();
+        if whole.chars().count() <= RESULT_CHARS {
+            return Ok(whole);
+        }
+    }
+    // Room for the page's own keys around the decks.
+    let room = RESULT_CHARS - 200;
+    let (mut size, mut taken) = (0, 0);
+    for deck in rest {
+        let chars = serde_json::to_string(deck).map_or(0, |json| json.chars().count()) + 1;
+        if taken > 0 && size + chars > room {
+            break;
+        }
+        size += chars;
+        taken += 1;
+    }
+    let page = &rest[..taken];
+    let left = rest.len() - taken;
+    let mut answer = json!({"decks": page});
+    if let (Some(last), true) = (page.last(), left > 0) {
+        answer["after"] = json!(last.id);
+        answer["left"] = json!(left);
+    }
+    Ok(answer.to_string())
+}
+
+/// Whether the text at pointer `at` is a card's own words: its fields, a
+/// suggestion's, a draft's passage, or one of its choices.
+fn cuttable(at: &str) -> bool {
+    let mut steps = at.rsplit('/');
+    let (last, before) = (steps.next(), steps.next());
+    matches!(last, Some("front" | "back" | "extra" | "passage")) || before == Some("choices")
 }
 
 /// A page of matches that fits: as many as fit of [`PAGE`], with `after`
@@ -667,6 +736,50 @@ mod tests {
         let shown = read_back(&card);
         let said = shown["shortened"].as_str().unwrap();
         assert!(said.contains("front") && said.contains("back"), "{said}");
+    }
+
+    #[test]
+    fn only_a_cards_own_text_is_ever_cut() {
+        let tags: Vec<String> = (0..200).map(|i| format!("{i:03}{}", "t".repeat(57))).collect();
+        let deck = format!("Medicine::{}", "d".repeat(5000));
+        let card = json!({"id": "c1", "deck": deck, "front": "f".repeat(30_000), "tags": tags});
+        let back = read_back(&card);
+        assert_eq!(back["deck"], card["deck"], "a path is never cut");
+        assert_eq!(back["tags"], card["tags"], "nor a tag");
+        assert!(back["front"].as_str().unwrap().len() < 30_000);
+    }
+
+    #[test]
+    fn a_long_deck_list_comes_whole_a_page_at_a_time() {
+        let path = |i: usize| format!("Medicine::Cardiology::Arrhythmias and conduction::Deck {i:03}");
+        let decks: Vec<DeckLine> = (0..400)
+            .map(|i| DeckLine {
+                id: format!("{i:032x}"),
+                path: path(i),
+                cards: 10,
+                due: 2,
+                api_id: i64::try_from(i).unwrap(),
+            })
+            .collect();
+        let (mut seen, mut after, mut pages) = (Vec::new(), None::<String>, 0);
+        loop {
+            let Ok(text) = deck_page(&decks, after.as_deref()) else { panic!("refused") };
+            assert!(text.chars().count() <= RESULT_CHARS);
+            let page: Value = serde_json::from_str(&text).unwrap();
+            for deck in page["decks"].as_array().unwrap() {
+                seen.push(deck["path"].as_str().unwrap().to_owned());
+            }
+            pages += 1;
+            match page.get("after").and_then(Value::as_str) {
+                Some(next) => after = Some(next.to_owned()),
+                None => break,
+            }
+        }
+        assert!(pages > 1);
+        assert_eq!(seen, (0..400).map(path).collect::<Vec<_>>());
+        // A list that fits is as it always was: the decks alone.
+        let few: Value = serde_json::from_str(&deck_page(&decks[..3], None).unwrap()).unwrap();
+        assert_eq!(few, serde_json::to_value(&decks[..3]).unwrap());
     }
 
     #[test]

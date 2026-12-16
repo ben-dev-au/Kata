@@ -129,7 +129,7 @@ kata mcp                         Kata's MCP server, for an assistant to start
 
 | Tool | What it does |
 |---|---|
-| `list_decks` | Every deck: its path, id, cards and cards due |
+| `list_decks` | Every deck: its path, id, cards and cards due; a long list a page at a time |
 | `find_cards` | Cards matching Kata's search, a page at a time |
 | `read_card` | One card in full, by its id |
 | `add_cards` | Up to 500 cards to a deck, with the `source` and `passage` they came from |

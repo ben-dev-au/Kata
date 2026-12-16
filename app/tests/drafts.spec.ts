@@ -204,4 +204,13 @@ test("a_draft_changed_since_it_showed_waits_and_says_so", async ({ page }) => {
   await expect(drafts(page).locator("[data-changed]")).toHaveText("1 card changed since it showed, so it still waits: look at it again.");
   await expect(drafts(page).locator("[data-draft]")).toContainText("Ribosomes");
   expect(await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.draftIds())).toEqual([draft]);
+  // A later Keep that fails says so, and the earlier count doesn't come back with the list.
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(true));
+  await drafts(page).getByRole("button", { name: "Keep", exact: true }).click();
+  const failed = page.locator("[data-page=browse] [data-drafts-failed]");
+  await expect(failed).toContainText("couldn't");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(false));
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(drafts(page).locator("[data-draft]")).toHaveCount(1);
+  await expect(drafts(page).locator("[data-changed]")).toHaveCount(0);
 });
