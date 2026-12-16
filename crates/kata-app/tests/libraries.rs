@@ -203,6 +203,31 @@ fn a_damaged_list_is_kept_aside() {
     assert_eq!(std::fs::read(dir.path().join("libraries.json.damaged")).unwrap(), b"{ not json");
 }
 
+/// A backup that doesn't read whole (cut short, or changed on the way) is
+/// `Unreadable`, which the page words as "it may still be downloading".
+#[test]
+fn a_damaged_backup_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    let id = backup_id(dir.path());
+    let file = dir.path().join("backups").join(&id);
+    let whole = std::fs::read(&file).unwrap();
+    // A gzip file ends with its checksum and length: change the checksum.
+    let mut changed = whole.clone();
+    let end = changed.len();
+    for b in &mut changed[end - 8..end - 4] {
+        *b ^= 0xff;
+    }
+    for (how, bytes) in [("cut short", whole[..whole.len() / 2].to_vec()), ("changed", changed)] {
+        std::fs::write(&file, &bytes).unwrap();
+        let refused = libraries.restore(&folder, &id, &main, Box::new(clock.clone()));
+        assert!(matches!(refused, Err(CommandError::Unreadable { .. })), "{how}: {refused:?}");
+    }
+}
+
 #[test]
 fn a_second_damaged_list_keeps_the_first() {
     let dir = tempfile::tempdir().unwrap();

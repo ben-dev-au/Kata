@@ -41,7 +41,7 @@ const FILE: &str = "sync.json";
 impl SyncSettings {
     /// The settings in `dir`; a missing or damaged file gives fresh ones
     /// (a new install id, no folder), saved at once, the damaged file kept
-    /// aside as `sync.json.damaged`.
+    /// aside (`sync.json.damaged`, or `.damaged 2` and on).
     ///
     /// # Errors
     /// The file couldn't be read (it is left as it is), or writing fresh

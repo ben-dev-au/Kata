@@ -951,7 +951,8 @@ fn apply(library: &mut Library, lines: EventLines<'_>, report: &mut SyncReport) 
 }
 
 /// A file that may become readable soon: a placeholder read too early.
-fn is_passing(e: &io::Error) -> bool {
+#[must_use]
+pub fn is_passing(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut)
 }
 

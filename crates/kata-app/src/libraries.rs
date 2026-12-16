@@ -115,7 +115,7 @@ impl Libraries {
     }
 
     /// The list to change and save back. A missing one is the main library
-    /// alone, and a damaged one too, kept aside as `libraries.json.damaged`;
+    /// alone, and a damaged one too, kept aside (`libraries.json.damaged`, or `.damaged 2` and on);
     /// one that can't be read now is an error, so nothing is saved over it.
     fn load_to_change(&self) -> io::Result<List> {
         let path = self.root.join(LIST_FILE);
@@ -202,7 +202,8 @@ impl Libraries {
     ///
     /// # Errors
     /// `BadId` for a backup that isn't listed; `Unreadable` for one that
-    /// doesn't read whole; `Failed` when the library can't be made.
+    /// can't be read yet or doesn't read whole; `Failed` for this device's
+    /// own faults (the list, the disk) and when the library can't be made.
     pub fn restore(
         &self,
         folder: &dyn Folder,
@@ -213,16 +214,15 @@ impl Libraries {
         let listed = list_backups(folder).map_err(failed)?;
         let backup =
             listed.iter().find(|b| b.name == id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
-        let bytes = folder.read(&format!("backups/{}", backup.name), MAX_FILE).map_err(failed)?;
+        let bytes =
+            folder.read(&format!("backups/{}", backup.name), MAX_FILE).map_err(|e| read_failure(&e))?;
         let mut list = self.load_to_change().map_err(failed)?;
         let new = Uuid::now_v7();
         let place = self.folder(new);
         let made = (|| {
             std::fs::create_dir_all(&place).map_err(failed)?;
             let library = Library::import_export(&place.join(LIBRARY_FILE), wall, &mut reader(&bytes[..]))
-                .map_err(|e| CommandError::Unreadable {
-                    message: format!("the backup doesn't read whole: {e}"),
-                })?;
+                .map_err(import_failure)?;
             let mut settings = SyncSettings::load(&place).map_err(failed)?;
             settings.choose(FolderChoice::DeviceOnly);
             settings.save(&place).map_err(failed)?;
@@ -346,6 +346,37 @@ pub fn switch(
     Ok(())
 }
 
+/// A backup that couldn't be read from the folder: `Unreadable` when it
+/// may be readable soon (not downloaded yet, or cut short), else `Failed`.
+fn read_failure(e: &io::Error) -> CommandError {
+    if kata_sync::transport::is_passing(e) || e.kind() == io::ErrorKind::UnexpectedEof {
+        CommandError::Unreadable { message: format!("the backup can't be read yet: {e}") }
+    } else {
+        failed(e)
+    }
+}
+
+/// A backup read that couldn't be made into a library: `Unreadable` when
+/// the backup itself doesn't read whole, `Failed` for this device's own
+/// faults (a full disk, a database write).
+fn import_failure(e: kata_core::CoreError) -> CommandError {
+    use kata_core::CoreError as E;
+    let damaged = match &e {
+        E::Json(_) | E::InvalidInput(_) => true,
+        // The gzip reader says a damaged stream is invalid input or data.
+        E::Io(io) => matches!(
+            io.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    };
+    if damaged {
+        CommandError::Unreadable { message: format!("the backup doesn't read whole: {e}") }
+    } else {
+        failed(e)
+    }
+}
+
 fn failed(e: impl std::fmt::Display) -> CommandError {
     CommandError::Failed { message: e.to_string() }
 }
@@ -355,6 +386,48 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+
+    fn unreadable(e: &CommandError) -> bool {
+        matches!(e, CommandError::Unreadable { .. })
+    }
+
+    /// "It may still be downloading" only for a backup not there yet or that
+    /// doesn't read whole; a fault of this device's disk is "Try again".
+    #[test]
+    fn a_restore_names_unreadable_only_what_the_backup_itself_caused() {
+        use io::{Error, ErrorKind};
+        for kind in
+            [ErrorKind::TimedOut, ErrorKind::WouldBlock, ErrorKind::Interrupted, ErrorKind::UnexpectedEof]
+        {
+            assert!(unreadable(&read_failure(&Error::from(kind))), "reading: {kind:?}");
+        }
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::NotFound] {
+            assert!(!unreadable(&read_failure(&Error::from(kind))), "reading: {kind:?}");
+        }
+        let damaged = [
+            kata_core::CoreError::Io(Error::from(ErrorKind::InvalidData)),
+            kata_core::CoreError::Io(Error::from(ErrorKind::UnexpectedEof)),
+            kata_core::CoreError::Io(Error::new(ErrorKind::InvalidInput, "corrupt gzip stream")),
+            kata_core::CoreError::InvalidInput("not an export".into()),
+            kata_core::CoreError::Json(serde_json::from_str::<u8>("x").unwrap_err()),
+        ];
+        for e in damaged {
+            let shown = e.to_string();
+            assert!(unreadable(&import_failure(e)), "importing: {shown}");
+        }
+        let disk = [
+            kata_core::CoreError::Io(Error::from(ErrorKind::StorageFull)),
+            kata_core::CoreError::Io(Error::from(ErrorKind::PermissionDenied)),
+            kata_core::CoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                None,
+            )),
+        ];
+        for e in disk {
+            let shown = e.to_string();
+            assert!(!unreadable(&import_failure(e)), "importing: {shown}");
+        }
+    }
 
     #[test]
     fn an_open_isnt_recorded_over_a_list_that_cant_be_read() {
