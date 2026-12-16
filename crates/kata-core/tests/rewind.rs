@@ -329,6 +329,65 @@ fn rewind_past_an_import_that_updated_a_card_leaves_it_unedited() {
     assert_eq!(front_of(&lib, id), "Two", "not edited here, so importing again takes the file's fields");
 }
 
+/// The answers a card holds that aren't undone.
+fn answers_counted(lib: &Kept, id: CardId) -> i64 {
+    let conn = Connection::open(&lib.path).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM reviews r WHERE r.card = ?1
+         AND NOT EXISTS (SELECT 1 FROM retracted t WHERE t.device = r.device AND t.seq = r.seq)",
+        params![id.as_uuid()],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Decision 149: importing a file again after rewinding past it brings
+/// back the answers the rewind undid, and never doubles one.
+#[test]
+fn importing_again_after_a_rewind_brings_its_answers_back() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    let mut with_answers = from_file(here, Some(id), "One", 1);
+    // Only its answers: so they alone decide whether the deck comes back.
+    with_answers.cards[0].take_fields = false;
+    with_answers.cards[0].reviews = (0..2)
+        .map(|r| ImportReview {
+            key: PromptKey::Front,
+            grade: Grade::Good,
+            at_ms: T0 - DAY_MS + r * HOUR_MS,
+            duration_ms: 4_000,
+        })
+        .collect();
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 2);
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(answers_counted(&lib, id), 0, "the rewind undoes them");
+    // Its deck archived meanwhile: answers coming back put it back, as new ones do.
+    let conn = Connection::open(&lib.path).unwrap();
+    let deck: Vec<u8> =
+        conn.query_row("SELECT deck FROM cards WHERE id = ?1", params![id.as_uuid()], |r| r.get(0)).unwrap();
+    lib.lib
+        .set_archived(EntityRef::Deck(DeckId::from_uuid(uuid::Uuid::from_slice(&deck).unwrap())), true)
+        .unwrap();
+    assert_eq!(lib.lib.archived().unwrap().len(), 1);
+    lib.at(T0 + 4 * HOUR_MS);
+    let again = lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 2, "importing again brings them back");
+    assert!(lib.lib.archived().unwrap().is_empty(), "and puts its deck back");
+    assert_eq!(again.reviews, 2);
+    lib.at(T0 + 5 * HOUR_MS);
+    let third = lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 2, "and never doubles them");
+    assert_eq!(third.reviews, 0);
+}
+
 #[test]
 fn rewind_past_an_import_keeps_an_edit_made_before_the_point() {
     let mut lib = open();

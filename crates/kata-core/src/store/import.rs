@@ -113,8 +113,9 @@ impl Library {
     /// batch's collection, made (parents first) if missing. A matched card
     /// takes the file's fields only when `take_fields` is set (and, with
     /// `keep_edits`, it has no edit since), and one that is deleted is never
-    /// written. Answers at or before a card's mark, or
-    /// given twice, are skipped; the rest keep their own times, except those
+    /// written. Answers given twice, or at or before a card's mark, are
+    /// skipped, except one the card holds only as undone, which is given
+    /// again (a rewind past the import that brought it); the rest keep their own times, except those
     /// after `started_ms`, which move back to it in order.
     ///
     /// # Errors
@@ -233,7 +234,15 @@ impl Library {
             let mut seen = HashSet::new();
             let mut latest = mark;
             for r in &c.reviews {
-                if mark.is_some_and(|m| r.at_ms <= m) || !seen.insert((r.key, r.at_ms)) {
+                if !seen.insert((r.key, r.at_ms)) {
+                    continue;
+                }
+                if mark.is_some_and(|m| r.at_ms <= m) {
+                    // Taken before: given again only if every copy here is
+                    // undone (a rewind past the import that brought it).
+                    if self.held_only_undone(id, r)? {
+                        answers.push((id, *r));
+                    }
                     continue;
                 }
                 latest = Some(latest.map_or(r.at_ms, |l| l.max(r.at_ms)));
@@ -267,6 +276,33 @@ impl Library {
         }
         self.commit_whole(ops)?;
         Ok(report)
+    }
+
+    /// Whether `card` holds the file's answer `r` (same prompt, same time)
+    /// and every copy of it is undone: importing again gives it back.
+    fn held_only_undone(&self, card: CardId, r: &ImportReview) -> Result<bool> {
+        let (held, live): (i64, i64) = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*), COUNT(*) - COUNT(t.seq) FROM reviews r
+                 LEFT JOIN retracted t ON t.device = r.device AND t.seq = r.seq
+                 WHERE r.card = ?1 AND r.key = ?2 AND r.at = ?3",
+            )?
+            .query_row(params![card.as_uuid(), r.key.to_string(), r.at_ms], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        Ok(held > 0 && live == 0)
+    }
+
+    /// Whether any of the file's answers at or before `mark` comes back.
+    fn brings_back(&self, card: CardId, mark: Option<i64>, reviews: &[ImportReview]) -> Result<bool> {
+        let Some(mark) = mark else { return Ok(false) };
+        for r in reviews.iter().filter(|r| r.at_ms <= mark) {
+            if self.held_only_undone(card, r)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a matched card is live, and its source answer mark.
@@ -386,8 +422,9 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
-                let changes =
-                    self.takes_fields(c, card)? || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m));
+                let changes = self.takes_fields(c, card)?
+                    || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m))
+                    || self.brings_back(card, mark, &c.reviews)?;
                 if !(live && changes) {
                     continue;
                 }
