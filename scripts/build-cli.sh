@@ -7,6 +7,11 @@ set -eu
 cd "$(dirname "$0")/.."
 host=$(rustc -vV | sed -n 's/^host: //p')
 target=${TAURI_ENV_TARGET_TRIPLE:-$host}
+case $target in universal-apple-darwin)
+    # Decision 147: the Mac release is for Apple silicon; Intel isn't built.
+    echo "build-cli.sh: Kata's Mac build is for Apple silicon only; build with --target aarch64-apple-darwin." >&2
+    exit 2 ;;
+esac
 if [ "${TAURI_ENV_DEBUG:-false}" = true ]; then profile=debug; flag=; else profile=release; flag=--release; fi
 # Where Cargo writes, as it is told: CARGO_TARGET_DIR, or target/.
 dir=${CARGO_TARGET_DIR:-target}

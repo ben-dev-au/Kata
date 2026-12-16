@@ -35,7 +35,7 @@ Widen or narrow the window to see the phone and desktop layouts.
 
 ## Other apps and assistants
 
-Apps built for AnkiConnect (Yomitan, Obsidian_to_Anki), the `kata` command and assistants such as Claude Desktop reach your cards through You › Connections, on this computer only and off until you turn it on. [docs/api.md](docs/api.md) lists every operation, the safety rules and the setup lines.
+With Kata open, apps built for AnkiConnect (Yomitan, Obsidian_to_Anki), the `kata` command and assistants such as Claude Desktop reach your cards through You › Connections, on this computer only and off until you turn it on. With Kata closed, the `kata` command and assistants open the library themselves. [docs/api.md](docs/api.md) lists every operation, the safety rules and the setup lines.
 
 ## Building
 

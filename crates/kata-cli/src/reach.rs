@@ -76,5 +76,5 @@ pub fn backend(folder: &Path) -> Result<Box<dyn Backend>, ApiError> {
         .map_err(|e| ApiError::Failed(format!("Kata's folder can't be made: {e}.")))?;
     let library = Library::open(&folder.join(LIBRARY_FILE), Box::new(SystemClock))
         .map_err(|e| ApiError::Failed(format!("Kata's library can't be opened: {e}.")))?;
-    Ok(Box::new(Direct::new(library)))
+    Ok(Box::new(Direct::in_folder(library, folder)))
 }

@@ -628,3 +628,29 @@ fn an_id_start_the_library_cant_look_up_is_a_failure_not_a_bad_id() {
     let answer = call(&mut lib, &Caller::Cli, "card", json!({ "id": "0123abcd" }));
     assert!(matches!(answer, Err(ApiError::Failed(_))), "{answer:?}");
 }
+
+/// Two `kata import`s with Kata closed take turns across processes: the
+/// second plans after the first has written, so a row isn't added twice.
+#[test]
+fn a_direct_import_waits_its_turn_behind_another_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("verbs.tsv");
+    std::fs::write(&file, "hablar\tto speak\n").unwrap();
+    let lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
+    let direct = Direct::in_folder(lib, dir.path());
+    // Another process importing: it holds the turn.
+    let held = std::fs::File::create(dir.path().join(kata_api::lock::IMPORT_LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let importing = std::thread::spawn(move || {
+        let answer = direct.call(&Caller::Cli, request("import", json!({ "path": file })));
+        done.send(answer.is_ok()).unwrap();
+    });
+    assert!(
+        finished.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+        "waits while the turn is held"
+    );
+    held.unlock().unwrap();
+    assert!(finished.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), "then imports");
+    importing.join().unwrap();
+}

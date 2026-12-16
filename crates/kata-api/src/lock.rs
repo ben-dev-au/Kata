@@ -8,6 +8,10 @@ use std::path::Path;
 /// The lock file's name in Kata's folder.
 pub const LOCK_FILE: &str = "kata.lock";
 
+/// The file imports from the library opened directly take turns on, one
+/// process at a time.
+pub const IMPORT_LOCK_FILE: &str = "import.lock";
+
 /// Whether a Kata holds the folder now. Asking takes a shared lock for a
 /// moment and lets go at once: Kata's own is exclusive, so two commands
 /// asking together never take each other for Kata.
