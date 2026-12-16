@@ -104,7 +104,13 @@ fn relaunch(root: &Path, clock: &ManualClock, old: Device) -> Device {
     start_in(dir, root, clock, clock, WATCHING)
 }
 
-fn start_in(dir: tempfile::TempDir, root: &Path, clock: &ManualClock, writes: &ManualClock, timing: Timing) -> Device {
+fn start_in(
+    dir: tempfile::TempDir,
+    root: &Path,
+    clock: &ManualClock,
+    writes: &ManualClock,
+    timing: Timing,
+) -> Device {
     let file = dir.path().join("library.kata");
     let study = Library::open(&file, Box::new(writes.clone())).unwrap();
     let knobs = Knobs::default();
@@ -496,7 +502,8 @@ fn a_relaunch_keeps_one_media_use_file() {
     }
     a.sync.now();
     after(&clock, 0, &[&a]);
-    let notes: Vec<_> = std::fs::read_dir(root.join("media-use")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let notes: Vec<_> =
+        std::fs::read_dir(root.join("media-use")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(notes.len(), 1, "one note per install, however often it opens: {notes:?}");
 }
 
@@ -859,7 +866,11 @@ fn a_paused_worker_with_a_write_owed_waits_rather_than_spins() {
     let study = Library::open(&file, Box::new(clock.clone())).unwrap();
     let sync = SyncService::start(Parts {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
-        folder: Some(Picked { folder: Box::new(LocalFolder::new(root.clone())), name: "Kata sync".into(), may_lag: true }),
+        folder: Some(Picked {
+            folder: Box::new(LocalFolder::new(root.clone())),
+            name: "Kata sync".into(),
+            may_lag: true,
+        }),
         data_dir: dir.path().to_path_buf(),
         study_writer: Some(study.device()),
         timing: WATCHING,

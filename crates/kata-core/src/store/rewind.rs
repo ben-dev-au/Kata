@@ -551,14 +551,21 @@ impl Library {
         };
         match &event.op {
             Op::Review(_) => Ok(!self.is_retracted(event.id)?),
-            Op::SetCollection { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(CollectionField::name)),
+            Op::SetCollection { id, fields } => {
+                any_holds(id.as_uuid(), &mut fields.iter().map(CollectionField::name))
+            }
             Op::SetDeck { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(DeckField::name)),
             Op::SetCard { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(CardField::name)),
             Op::Setting { name, .. } => holds(SETTING_ENTITY, name),
             Op::Delete { .. } => {
                 let Some((table, id)) = target(&event.op) else { return Ok(false) };
-                let sql = format!("SELECT 1 FROM {} WHERE id = ?1 AND live = 0 AND deleted = ?2", table.name());
-                Ok(self.conn.query_row(&sql, params![id.as_bytes(), key.as_slice()], |_| Ok(())).optional()?.is_some())
+                let sql =
+                    format!("SELECT 1 FROM {} WHERE id = ?1 AND live = 0 AND deleted = ?2", table.name());
+                Ok(self
+                    .conn
+                    .query_row(&sql, params![id.as_bytes(), key.as_slice()], |_| Ok(()))
+                    .optional()?
+                    .is_some())
             }
             Op::Retract { .. } => Ok(false),
         }

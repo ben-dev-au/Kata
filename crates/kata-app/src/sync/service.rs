@@ -385,10 +385,14 @@ struct Worker {
 impl Worker {
     fn new(parts: Parts, shared: Arc<Shared>) -> Worker {
         let now = parts.clock.now_ms();
-        let read = SyncSettings::load(&parts.data_dir).map_err(|e| eprintln!("kata: sync settings couldn't be read: {e}"));
+        let read = SyncSettings::load(&parts.data_dir)
+            .map_err(|e| eprintln!("kata: sync settings couldn't be read: {e}"));
         let settings_read = read.is_ok();
-        let settings = read
-            .unwrap_or_else(|()| SyncSettings { install: uuid::Uuid::now_v7(), choice: None, seen_format: false });
+        let settings = read.unwrap_or_else(|()| SyncSettings {
+            install: uuid::Uuid::now_v7(),
+            choice: None,
+            seen_format: false,
+        });
         let may_lag = parts.folder.as_ref().is_some_and(|picked| picked.may_lag);
         let transport = parts.folder.map(|picked| {
             let progress = Arc::clone(&shared);
@@ -441,7 +445,8 @@ impl Worker {
                 self.schedule.nudge(Nudge::Now, now);
             }
             if let Some(how) = inbox.stop {
-                let last = matches!(how, Stop::SendingWaiting) && inbox.paused == 0 && self.schedule.owes_write();
+                let last =
+                    matches!(how, Stop::SendingWaiting) && inbox.paused == 0 && self.schedule.owes_write();
                 if last && self.transport.is_some() {
                     inbox.in_round = true;
                     drop(inbox);
@@ -661,6 +666,10 @@ mod tests {
         // A new schedule owes its opening round now.
         let owed = Schedule::new(Timing::WATCHING, 1_000);
         assert_eq!(idle_wait(&owed, 1_000, false), LOOK_AGAIN, "no folder, or paused: nothing to hurry for");
-        assert_eq!(idle_wait(&owed, 1_000, true), Duration::from_millis(1), "a round owed and runnable: at once");
+        assert_eq!(
+            idle_wait(&owed, 1_000, true),
+            Duration::from_millis(1),
+            "a round owed and runnable: at once"
+        );
     }
 }

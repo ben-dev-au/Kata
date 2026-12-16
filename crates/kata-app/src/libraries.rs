@@ -151,12 +151,16 @@ impl Libraries {
         let list = self.load();
         let listed = self.open_id();
         let is_open = |id: &str, folder: &Path| open.map_or(id == listed, |open| open == folder);
-        std::iter::once(LibraryInfo { id: MAIN.into(), label: "Your library".into(), open: is_open(MAIN, &self.root) })
-            .chain(list.restored.into_iter().map(|r| {
-                let id = r.id.to_string();
-                LibraryInfo { open: is_open(&id, &self.folder(r.id)), id, label: r.label }
-            }))
-            .collect()
+        std::iter::once(LibraryInfo {
+            id: MAIN.into(),
+            label: "Your library".into(),
+            open: is_open(MAIN, &self.root),
+        })
+        .chain(list.restored.into_iter().map(|r| {
+            let id = r.id.to_string();
+            LibraryInfo { open: is_open(&id, &self.folder(r.id)), id, label: r.label }
+        }))
+        .collect()
     }
 
     /// The folder of the library `id`, if it is one in the list.
@@ -357,7 +361,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let libraries = Libraries::new(dir.path());
         let id = Uuid::now_v7();
-        libraries.save(&List { open: None, restored: vec![Restored { id, label: "Restored".into() }] }).unwrap();
+        libraries
+            .save(&List { open: None, restored: vec![Restored { id, label: "Restored".into() }] })
+            .unwrap();
         let file = dir.path().join(LIST_FILE);
         let before = std::fs::read(&file).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();

@@ -276,7 +276,12 @@ fn rewind_past_a_big_import() {
 }
 
 /// One card from a made-up file, as its `version`, kept edits and all.
-fn from_file(collection: ImportCollection, matched: Option<CardId>, front: &str, version: i64) -> ImportBatch {
+fn from_file(
+    collection: ImportCollection,
+    matched: Option<CardId>,
+    front: &str,
+    version: i64,
+) -> ImportBatch {
     ImportBatch {
         collection,
         cards: vec![ImportCard {
@@ -307,7 +312,8 @@ fn front_of(lib: &Kept, id: CardId) -> String {
 #[test]
 fn rewind_past_an_import_that_updated_a_card_leaves_it_unedited() {
     let mut lib = open();
-    let first = lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
     let here = ImportCollection::Existing(first.collection);
     lib.at(T0 + HOUR_MS);
@@ -326,7 +332,8 @@ fn rewind_past_an_import_that_updated_a_card_leaves_it_unedited() {
 #[test]
 fn rewind_past_an_import_keeps_an_edit_made_before_the_point() {
     let mut lib = open();
-    let first = lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
     let here = ImportCollection::Existing(first.collection);
     lib.at(T0 + HOUR_MS);
@@ -627,7 +634,11 @@ fn what_another_device_added_and_the_rewind_removed_isnt_late() {
     assert!(a.lib.card(added[0]).unwrap().is_none(), "the rewind removed b's card");
     let c_mark = c.lib.change_mark().unwrap();
     exchange(&mut a.lib, &mut c.lib);
-    assert_eq!(c.lib.late_for_rewind(c_mark).unwrap(), None, "b's additions were undone by the rewind, not late");
+    assert_eq!(
+        c.lib.late_for_rewind(c_mark).unwrap(),
+        None,
+        "b's additions were undone by the rewind, not late"
+    );
 }
 
 #[test]

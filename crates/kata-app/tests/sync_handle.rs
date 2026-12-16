@@ -16,10 +16,7 @@ fn files_in(dir: &Path) -> usize {
 
 fn walk(dir: &Path) -> usize {
     std::fs::read_dir(dir).map_or(0, |entries| {
-        entries
-            .map(|e| e.unwrap().path())
-            .map(|p| if p.is_dir() { walk(&p) } else { 1 })
-            .sum()
+        entries.map(|e| e.unwrap().path()).map(|p| if p.is_dir() { walk(&p) } else { 1 }).sum()
     })
 }
 
@@ -114,7 +111,11 @@ fn a_choice_that_cant_be_kept_changes_nothing() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(kept.is_err(), "the page hears it wasn't kept");
     sync.settle();
-    assert_eq!(sync.status().folder.as_deref(), first.path().file_name().and_then(|n| n.to_str()), "still the first");
+    assert_eq!(
+        sync.status().folder.as_deref(),
+        first.path().file_name().and_then(|n| n.to_str()),
+        "still the first"
+    );
     assert!(!second.path().join("Kata").exists(), "nothing written to the second");
     assert_eq!(
         SyncSettings::load(dir.path()).unwrap().choice,

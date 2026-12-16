@@ -369,7 +369,11 @@ impl SyncHandle {
         };
         let parts = Parts {
             library,
-            folder: Some(Picked { folder: Box::new(Unreachable), name: "the sync folder".to_string(), may_lag: false }),
+            folder: Some(Picked {
+                folder: Box::new(Unreachable),
+                name: "the sync folder".to_string(),
+                may_lag: false,
+            }),
             data_dir,
             study_writer: Some(writer),
             timing: timing_for(CAN_WATCH),

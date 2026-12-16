@@ -364,7 +364,8 @@ fn a_switch_the_list_missed_still_goes_by_the_library_open() {
     let main = main_with_backup(dir.path(), &clock);
     let libraries = Libraries::new(dir.path());
     let backups = LocalFolder::new(dir.path().to_path_buf());
-    let restored = libraries.restore(&backups, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
+    let restored =
+        libraries.restore(&backups, &backup_id(dir.path()), &main, Box::new(clock.clone())).unwrap();
     let main_writer = main.device();
     let shared = Arc::new(Shared::default());
     shared.hold_folder(dir.path(), local.path()).unwrap();
@@ -372,7 +373,8 @@ fn a_switch_the_list_missed_still_goes_by_the_library_open() {
     let sync = Arc::new(SyncHandle::default());
     sync.opened(dir.path(), main_writer);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-    let unrecorded = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+    let unrecorded =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
     let open_now = |listed: Vec<kata_app::libraries::LibraryInfo>| {

@@ -58,7 +58,8 @@ impl Device {
         drop(old);
         self.lib = Library::open(&path, Box::new(sim.clock())).unwrap();
         assert_ne!(self.lib.device(), before, "each opening writes as a new writer");
-        let folder = std::mem::replace(&mut self.sync, FolderTransport::new(sim.device(), Box::new(sim.clock())));
+        let folder =
+            std::mem::replace(&mut self.sync, FolderTransport::new(sim.device(), Box::new(sim.clock())));
         drop(folder);
         self.sync = FolderTransport::new(sim.device(), Box::new(sim.clock())).for_install(install);
     }
