@@ -5,6 +5,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// The lock file's name in Kata's folder.
 pub const LOCK_FILE: &str = "kata.lock";
@@ -22,35 +23,69 @@ pub const DIRECT_LOCK_FILE: &str = "direct.lock";
 
 /// A turn to work on the library in `folder` directly: shared with other
 /// commands, waited on by Kata. Held until dropped (the system lets go
-/// however the process ends).
+/// however the process ends). `None` on a disk that takes no locks: there
+/// nothing says Kata is open either, and the command goes on as it did
+/// before turns were taken.
 ///
 /// # Errors
-/// When the file can't be made, or the disk takes no locks.
-pub fn direct_turn(folder: &Path) -> io::Result<File> {
-    let file = direct_file(folder)?;
-    file.lock_shared()?;
-    Ok(file)
+/// When the file can't be made.
+pub fn direct_turn(folder: &Path) -> io::Result<Option<File>> {
+    direct_turn_with(folder, File::lock_shared)
 }
 
-/// Waits until no command works on the library in `folder` directly;
-/// whether it had to. New turns are taken only after a command checks
+/// As [`direct_turn`], taking the turn with `lock`: for tests, a disk that
+/// takes no locks.
+///
+/// # Errors
+/// As [`direct_turn`].
+pub fn direct_turn_with(
+    folder: &Path,
+    lock: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<Option<File>> {
+    let file = direct_file(folder)?;
+    Ok(lock(&file).is_ok().then_some(file))
+}
+
+/// How waiting for the commands at work went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// None was at work.
+    Not,
+    /// Every one finished.
+    Finished,
+    /// One was still at work when the wait ran out: stopped, say, or
+    /// writing to a reader that never reads.
+    StillAtWork,
+}
+
+/// How often a wait looks again.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// Waits, for at most `most`, until no command works on the library in
+/// `folder` directly. New turns are taken only after a command checks
 /// that Kata is closed, so once this returns with Kata holding its lock,
 /// none begins.
 ///
 /// # Errors
 /// When the file can't be made, or the disk takes no locks.
-pub fn wait_for_direct(folder: &Path) -> io::Result<bool> {
+pub fn wait_for_direct(folder: &Path, most: Duration) -> io::Result<Waited> {
     let file = direct_file(folder)?;
-    let waited = match file.try_lock() {
-        Ok(()) => false,
-        Err(TryLockError::WouldBlock) => {
-            file.lock()?;
-            true
+    let started = Instant::now();
+    let mut waited = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                file.unlock()?;
+                return Ok(if waited { Waited::Finished } else { Waited::Not });
+            }
+            Err(TryLockError::WouldBlock) if started.elapsed() >= most => return Ok(Waited::StillAtWork),
+            Err(TryLockError::WouldBlock) => {
+                waited = true;
+                std::thread::sleep(LOOK_EVERY);
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
         }
-        Err(TryLockError::Error(e)) => return Err(e),
-    };
-    file.unlock()?;
-    Ok(waited)
+    }
 }
 
 fn direct_file(folder: &Path) -> io::Result<File> {
@@ -84,17 +119,35 @@ mod tests {
     #[test]
     fn kata_waits_for_every_direct_turn_and_turns_share() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(!wait_for_direct(dir.path()).unwrap(), "no turn held: no wait");
-        let first = direct_turn(dir.path()).unwrap();
-        let second = direct_turn(dir.path()).unwrap();
+        let long = Duration::from_secs(60);
+        assert_eq!(wait_for_direct(dir.path(), long).unwrap(), Waited::Not, "no turn held: no wait");
+        let first = direct_turn(dir.path()).unwrap().unwrap();
+        let second = direct_turn(dir.path()).unwrap().unwrap();
         let (told, waited) = mpsc::channel();
         let folder = dir.path().to_owned();
-        let kata = std::thread::spawn(move || told.send(wait_for_direct(&folder).unwrap()).unwrap());
+        let kata = std::thread::spawn(move || told.send(wait_for_direct(&folder, long).unwrap()).unwrap());
         assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "waits while turns are held");
         drop(first);
         assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "and for the last");
         drop(second);
-        assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(Waited::Finished));
         kata.join().unwrap();
+    }
+
+    #[test]
+    fn on_a_disk_that_takes_no_locks_a_command_goes_on_without_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = |_: &File| Err(io::Error::from(io::ErrorKind::Unsupported));
+        assert!(direct_turn_with(dir.path(), refused).unwrap().is_none());
+        assert!(direct_turn(dir.path()).unwrap().is_some(), "a disk that takes them gives one");
+    }
+
+    #[test]
+    fn a_turn_held_too_long_is_waited_for_only_so_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let _stuck = direct_turn(dir.path()).unwrap().unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(wait_for_direct(dir.path(), Duration::from_millis(200)).unwrap(), Waited::StillAtWork);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

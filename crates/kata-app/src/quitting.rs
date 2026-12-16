@@ -9,12 +9,21 @@
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use kata_api::lock::Waited;
 
 use crate::commands::CommandError;
 use crate::data_folder::{DataFolder, NotHeld};
 use crate::state::{OpenFailed, OpenFailure, Shared};
 use crate::unsaved::{self, Batch, Notice, Replayed, Waiting};
 use crate::writes::{Unsaved, message};
+
+/// The longest Kata waits, before opening the library, for a `kata`
+/// command or an assistant working on it directly to finish. Their
+/// requests take moments; one still at work after this is stopped or
+/// stuck, or a long import, and Kata opens anyway and says so.
+const COMMANDS_TIME: Duration = Duration::from_secs(15);
 
 /// What asking to quit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,16 +229,23 @@ impl Shared {
     /// open if it had to. Called once this Kata holds the folder, so none
     /// begins after.
     pub fn wait_for_commands(&self, folder: &Path) {
-        match kata_api::lock::wait_for_direct(folder) {
-            Ok(true) => self
-                .quitting
-                .notices
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(Notice::WaitedForCommand),
-            Ok(false) => {}
+        self.wait_for_commands_within(folder, COMMANDS_TIME);
+    }
+
+    /// As [`Shared::wait_for_commands`], for at most `most`: for tests.
+    pub fn wait_for_commands_within(&self, folder: &Path, most: Duration) {
+        let told = match kata_api::lock::wait_for_direct(folder, most) {
+            Ok(Waited::Not) => None,
+            Ok(Waited::Finished) => Some(Notice::WaitedForCommand { finished: true }),
+            Ok(Waited::StillAtWork) => Some(Notice::WaitedForCommand { finished: false }),
             // A disk that takes no locks: nothing to wait on.
-            Err(e) => eprintln!("kata: whether a kata command is at work can't be told: {e}"),
+            Err(e) => {
+                eprintln!("kata: whether a kata command is at work can't be told: {e}");
+                None
+            }
+        };
+        if let Some(notice) = told {
+            self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).push(notice);
         }
     }
 

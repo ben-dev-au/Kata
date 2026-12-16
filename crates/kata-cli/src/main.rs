@@ -39,8 +39,11 @@ fn main() -> ExitCode {
     let mut input = Input::default();
     let outcome = commands::requests(&args, &mut input).and_then(|requests| {
         let folder = reach::folder()?;
-        let backend = reach::backend(&folder)?;
-        commands::run(backend.as_ref(), requests, args.json)
+        let (text, outcome) = commands::run(reach::backend(&folder)?, requests, args.json);
+        if !text.is_empty() {
+            println!("{text}");
+        }
+        outcome
     });
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

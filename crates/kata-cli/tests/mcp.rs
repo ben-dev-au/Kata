@@ -355,6 +355,10 @@ fn the_session_lets_go_of_the_library_once_kata_opens() {
     let (answer, refused) = session.call("create_deck", json!({"path": "Chemistry"}));
     assert!(refused);
     assert_eq!(answer, CONNECTIONS_OFF);
+    // Let go outright: a child another test starts just now shares the
+    // open file until it runs its own program, and dropping ours alone
+    // would leave the lock held through that copy.
+    lock.unlock().unwrap();
     drop(lock);
     let (_, refused) = session.call("create_deck", json!({"path": "Chemistry"}));
     assert!(!refused, "Kata quit: the library again");

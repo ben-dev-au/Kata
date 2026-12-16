@@ -217,9 +217,10 @@ fn edit(args: &Args, input: &mut Input) -> Result<CardEdit, Failure> {
     Ok(edit)
 }
 
-/// Runs `requests` in order, stopping at the first refusal; the answers so
-/// far are printed either way, so cards already added are named.
-pub fn run(backend: &dyn Backend, requests: Vec<Request>, json: bool) -> Result<(), Failure> {
+/// Runs `requests` in order, stopping at the first refusal, and lets go of
+/// `backend`: the text to print, and how it went. The answers so far are
+/// in the text either way, so cards already added are named.
+pub fn run(backend: Box<dyn Backend>, requests: Vec<Request>, json: bool) -> (String, Result<(), Failure>) {
     let mut answers = Vec::new();
     let mut refused = None;
     for request in requests {
@@ -231,6 +232,10 @@ pub fn run(backend: &dyn Backend, requests: Vec<Request>, json: bool) -> Result<
             }
         }
     }
+    // Let go of the library before anything is printed: a reader that's
+    // slow to take the output (a pager, a full pipe) mustn't keep Kata
+    // waiting to open it.
+    drop(backend);
     let answer = match answers.len() {
         1 => answers.pop(),
         0 => None,
@@ -242,14 +247,10 @@ pub fn run(backend: &dyn Backend, requests: Vec<Request>, json: bool) -> Result<
                 .collect(),
         )),
     };
-    if let Some(answer) = answer {
-        let text =
-            if json { serde_json::to_string_pretty(&answer).unwrap_or_default() } else { shown(&answer) };
-        if !text.is_empty() {
-            println!("{text}");
-        }
-    }
-    refused.map_or(Ok(()), |e| Err(Failure::Refused(e)))
+    let text = answer.map_or_else(String::new, |answer| {
+        if json { serde_json::to_string_pretty(&answer).unwrap_or_default() } else { shown(&answer) }
+    });
+    (text, refused.map_or(Ok(()), |e| Err(Failure::Refused(e))))
 }
 
 /// An answer as lines to read.

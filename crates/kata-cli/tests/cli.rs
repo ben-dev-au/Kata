@@ -349,3 +349,33 @@ fn the_key_never_goes_to_a_port_kata_no_longer_listens_on() {
     assert!(!heard.contains(KEY), "the key was sent to another program: {heard}");
     assert!(!out.status.success(), "it says Kata isn't answering");
 }
+
+/// A command whose output nobody reads yet (a pager, a full pipe) has let
+/// go of the library already: Kata opening meanwhile doesn't wait on it.
+#[test]
+fn a_command_waiting_to_print_leaves_kata_free_to_open() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = library(dir.path());
+    // Enough decks that the list is more than a pipe holds.
+    for n in 0..1500 {
+        lib.create_deck(&format!("A deck with a long name to fill the pipe, number {n}"), None).unwrap();
+    }
+    drop(lib);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kata"))
+        .args(["decks"])
+        .env("KATA_FOLDER", dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Let the command reach its printing, the pipe unread.
+    std::thread::sleep(Duration::from_millis(1500));
+    let waited = kata_api::lock::wait_for_direct(dir.path(), Duration::from_secs(5)).unwrap();
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(out.len() > 64 * 1024, "the list fills a pipe: {} bytes", out.len());
+    assert_ne!(waited, kata_api::lock::Waited::StillAtWork, "Kata was kept waiting by a command printing");
+}

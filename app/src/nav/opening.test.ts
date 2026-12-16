@@ -48,8 +48,13 @@ test("kept writes still being saved are said so, calmly", () => {
 });
 
 test("waiting for a kata command to finish before opening is said", () => {
-  expect(told({ kind: "waitedForCommand" })).toEqual({
+  expect(told({ kind: "waitedForCommand", finished: true })).toEqual({
     words: "Kata waited for a kata command or an assistant to finish with your cards before it opened, so the two didn't change them at once.",
+    file: null,
+    after: "",
+  });
+  expect(told({ kind: "waitedForCommand", finished: false })).toEqual({
+    words: "A kata command or an assistant was still working on your cards after 15 seconds, so Kata opened anyway. If it was an import, look for cards added twice.",
     file: null,
     after: "",
   });

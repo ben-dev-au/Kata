@@ -121,7 +121,7 @@ kata mcp                         Kata's MCP server, for an assistant to start
 - A value of `-` is read from standard input, for every flag but `--kind` and `--format`.
 - It exits with 0 when done, 1 when Kata refused, and 2 when the command line was wrong.
 
-**With Kata open,** the command goes through the local server. If Connections are off, it says "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata." and changes nothing. **With Kata closed,** it opens the library itself. If Kata opens while such a command is at work, Kata waits for it to finish before opening your cards, and says so. The command sends its key only to a server that proves it is Kata's, so a port Kata has left is never sent the key.
+**With Kata open,** the command goes through the local server. If Connections are off, it says "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata." and changes nothing. **With Kata closed,** it opens the library itself. If Kata opens while such a command is at work, Kata waits up to 15 seconds for it to finish before opening your cards, and says which happened. The command sends its key only to a server that proves, before each request, that it is Kata's, so a port Kata has left is never sent the key.
 
 ## The MCP server
 

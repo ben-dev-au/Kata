@@ -430,8 +430,8 @@ export type OpeningNotice =
    * Kata's data folder the edit is kept in, or `null` if it couldn't be kept.
    */
   | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null }
-  /** Kata waited, before opening, for a `kata` command or an assistant working on the library directly (begun with Kata closed) to finish. */
-  | { kind: "waitedForCommand" };
+  /** Kata waited, before opening, for a `kata` command or an assistant working on the library directly (begun with Kata closed): until it `finished`, or as long as it waits, opening beside it then. */
+  | { kind: "waitedForCommand"; finished: boolean };
 
 /**
  * Why a kept edit wasn't written: the card had changed elsewhere and that

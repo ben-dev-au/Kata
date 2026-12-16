@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -21,7 +21,8 @@ pub const PROVE_PATH: &str = "/kata/prove";
 /// The longest challenge a server reads.
 pub const MOST_CHALLENGE_BYTES: usize = 256;
 
-/// How long a server has to prove itself.
+/// How long a server has to prove itself, all told: a program sending
+/// its answer a byte at a time gets no longer.
 const PROVE_TIME: Duration = Duration::from_secs(2);
 
 /// A new random mark, or challenge: 32 bytes, in hex.
@@ -63,9 +64,10 @@ pub fn proves(port: u16, mark: &str) -> bool {
 
 fn asked(port: u16, challenge: &str) -> Option<String> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let by = Instant::now() + PROVE_TIME;
+    let left = || by.checked_duration_since(Instant::now()).filter(|left| !left.is_zero());
     let mut stream = TcpStream::connect_timeout(&address, PROVE_TIME).ok()?;
-    stream.set_read_timeout(Some(PROVE_TIME)).ok()?;
-    stream.set_write_timeout(Some(PROVE_TIME)).ok()?;
+    stream.set_write_timeout(left()).ok()?;
     let request = format!(
         "POST {PROVE_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{challenge}",
         challenge.len()
@@ -73,7 +75,15 @@ fn asked(port: u16, challenge: &str) -> Option<String> {
     stream.write_all(request.as_bytes()).ok()?;
     // A proof's answer is short: more than this is no server of Kata's.
     let mut reply = Vec::new();
-    stream.take(4096).read_to_end(&mut reply).ok()?;
+    let mut chunk = [0u8; 512];
+    loop {
+        stream.set_read_timeout(Some(left()?)).ok()?;
+        match stream.read(&mut chunk).ok()? {
+            0 => break,
+            n if reply.len() + n > 4096 => return None,
+            n => reply.extend_from_slice(&chunk[..n]),
+        }
+    }
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut parsed = httparse::Response::new(&mut headers);
     let httparse::Status::Complete(len) = parsed.parse(&reply).ok()? else { return None };
@@ -87,6 +97,24 @@ fn asked(port: u16, challenge: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_that_answers_a_byte_at_a_time_is_given_up_on_in_time() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for _ in 0..40 {
+                if stream.write_all(b"H").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(!proves(port, "mark"));
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    }
 
     #[test]
     fn the_proof_is_hmac_sha_256() {

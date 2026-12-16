@@ -20,11 +20,10 @@ const IN_DATA_FOLDER = "in Kata's data folder.";
 /** What `notice` says. */
 export function told(notice: OpeningNotice): Told {
   if (notice.kind === "waitedForCommand") {
-    return {
-      words: "Kata waited for a kata command or an assistant to finish with your cards before it opened, so the two didn't change them at once.",
-      file: null,
-      after: "",
-    };
+    const words = notice.finished
+      ? "Kata waited for a kata command or an assistant to finish with your cards before it opened, so the two didn't change them at once."
+      : "A kata command or an assistant was still working on your cards after 15 seconds, so Kata opened anyway. If it was an import, look for cards added twice.";
+    return { words, file: null, after: "" };
   }
   if (notice.kind === "stillSaving") {
     return { words: "Some changes from last time are still being saved.", file: null, after: "" };
