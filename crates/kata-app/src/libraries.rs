@@ -340,6 +340,9 @@ pub fn switch(
         }
         return Err(CommandError::OpenFailed(e));
     }
+    // Held now, so no `kata` command begins on it directly: one begun
+    // while it wasn't open finishes first.
+    shared.wait_for_commands(&folder);
     shared.replay_kept(&mut library);
     shared.replace(library);
     // It is open now, so it syncs, and the page goes to it, even if the

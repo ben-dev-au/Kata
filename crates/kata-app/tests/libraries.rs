@@ -13,6 +13,7 @@ use kata_app::sync::app::SyncHandle;
 use kata_app::sync::folder_choice::{FolderChoice, SyncSettings};
 use kata_app::sync::schedule::Timing;
 use kata_app::sync::service::{Parts, SharedClock, SyncService};
+use kata_app::unsaved::Notice;
 use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
@@ -358,6 +359,53 @@ fn switching_library_restarts_sync_under_the_new_writer() {
     assert_eq!(sync.study_writer(), Some(reopened));
     assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()));
     assert_eq!(Libraries::new(dir.path()).open_folder(), dir.path());
+    sync.stop();
+}
+
+/// A `kata` command working directly on the library switched to, begun
+/// while it wasn't open, finishes before Kata uses it, and Kata says so.
+#[test]
+fn a_switch_waits_for_a_command_working_on_that_library_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    assert_eq!(shared.opening_notices(), Ok(vec![]));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    let folder = libraries.folder_of(&restored.id).unwrap();
+    let turn = kata_api::lock::direct_turn(&folder).unwrap().unwrap();
+    let (told, switched) = std::sync::mpsc::channel();
+    let switching = {
+        let (shared, sync, root, local) =
+            (Arc::clone(&shared), Arc::clone(&sync), dir.path().to_owned(), local.path().to_owned());
+        let id = restored.id.clone();
+        std::thread::spawn(move || {
+            let done = kata_app::libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, None);
+            told.send(done.is_ok()).unwrap();
+        })
+    };
+    assert!(
+        switched.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+        "Kata waits for the command"
+    );
+    drop(turn);
+    assert_eq!(switched.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    switching.join().unwrap();
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::WaitedForCommand { finished: true }]));
     sync.stop();
 }
 
