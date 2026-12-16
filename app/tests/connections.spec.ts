@@ -9,6 +9,9 @@ const BREAKPOINT = 760;
 interface Fake {
   connections(): Promise<{ on: boolean; port: number; key: string; allowed: string[] } | null>;
   takePort(port: number): void;
+  slowWrites(ms: number): void;
+  failWorkloadReads(fail: boolean): void;
+  setConnections(on: boolean, port: number, allowed: string[]): Promise<unknown>;
   workload(): Promise<{ assistantCards: string; toolCards: string }>;
 }
 
@@ -25,7 +28,7 @@ async function copied(page: Page): Promise<string[]> {
   return page.evaluate(() => (window as unknown as { copied: string[] }).copied);
 }
 
-async function openConnections(page: Page): Promise<Locator> {
+async function openConnections(page: Page, first?: () => Promise<unknown>): Promise<Locator> {
   await page.addInitScript(() => {
     const w = window as unknown as { copied: string[] };
     w.copied = [];
@@ -36,6 +39,7 @@ async function openConnections(page: Page): Promise<Locator> {
   });
   await page.goto("/");
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await first?.();
   if ((page.viewportSize()?.width ?? 0) < BREAKPOINT) await page.locator("[data-place=you]").first().click();
   await page.locator("[data-page-link=connections]").first().click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Connections");
@@ -130,4 +134,22 @@ test("a_port_another_app_holds_names_the_likely_one", async ({ page }) => {
   await expect(screen.locator("[data-connections-state]")).toHaveText(
     "Port 9000 is in use by another app. Quit it, or choose another port below.",
   );
+});
+
+test("two_removes_at_once_remove_both", async ({ page }) => {
+  const screen = await openConnections(page, () => fake(page, (f) => f.setConnections(false, 8765, ["https://a.example", "https://b.example"])));
+  await fake(page, (f) => Promise.resolve(f.slowWrites(300)));
+  await screen.getByRole("button", { name: "Remove https://a.example" }).click();
+  await screen.getByRole("button", { name: "Remove https://b.example" }).click();
+  await expect(screen.locator("[data-allowed] li")).toHaveCount(0);
+  expect((await fake(page, (f) => f.connections()))?.allowed).toEqual([]);
+});
+
+test("new_cards_settings_that_cant_be_read_say_so_and_try_again", async ({ page }) => {
+  const screen = await openConnections(page, () => fake(page, (f) => Promise.resolve(f.failWorkloadReads(true))));
+  await expect(screen.locator("[data-arrivals-failed]")).toContainText("couldn't be read");
+  await expect(screen.getByRole("group", { name: "Cards from assistants" })).toHaveCount(0);
+  await fake(page, (f) => Promise.resolve(f.failWorkloadReads(false)));
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await expect(screen.getByRole("group", { name: "Cards from assistants" }).getByRole("button", { name: "As drafts" })).toHaveAttribute("aria-pressed", "true");
 });

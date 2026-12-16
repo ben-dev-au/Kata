@@ -8,13 +8,20 @@
   import type { Params } from "../nav/router.svelte";
   import { WorkloadSettings } from "../settings/workload.svelte";
   import PageHead from "./PageHead.svelte";
+  import { claudeCodeLine, desktopSettings } from "./setup-lines";
 
   // Every opened page is given its params; this one needs none.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the prop is declared, not used
   const { params: _params }: { params: Params } = $props();
   const { library } = useApp();
   const time = new WorkloadSettings(library.core, () => library.settle());
-  void time.load().catch(() => undefined);
+  /** The New cards choices show once their settings are read. */
+  let timeFailed = $state(false);
+  function readTime(): void {
+    timeFailed = false;
+    void time.load().catch(() => (timeFailed = true));
+  }
+  readTime();
 
   const ARRIVALS: readonly [Arrival, string][] = [
     ["drafts", "As drafts"],
@@ -33,6 +40,8 @@
   /** The port typed; a number field gives `null` while it is empty. */
   let port = $state<number | null>(null);
   let installed = $state<Installed | null>(null);
+  /** A change under way: each sends the whole of Connections, so the next waits for the one before. */
+  let pending = $state(false);
 
   library.core.connections().then(
     (read) => {
@@ -58,6 +67,8 @@
 
   /** Changes Connections; what went wrong shows in `problem`, or in `addressProblem` for an address. */
   async function change(on: boolean, nextPort: number, allowed: string[], forAddress = false): Promise<boolean> {
+    if (pending) return false;
+    pending = true;
     problem = "";
     addressProblem = "";
     try {
@@ -68,6 +79,8 @@
       if (forAddress) addressProblem = words(error);
       else problem = words(error);
       return false;
+    } finally {
+      pending = false;
     }
   }
 
@@ -78,12 +91,16 @@
   }
 
   async function newKey(): Promise<void> {
+    if (pending) return;
+    pending = true;
     problem = "";
     try {
       now = await library.core.newConnectionsKey();
       copied = "";
     } catch (error) {
       problem = words(error);
+    } finally {
+      pending = false;
     }
   }
 
@@ -102,10 +119,6 @@
     } catch {
       installed = { kind: "refused", message: "Kata couldn't install the command." };
     }
-  }
-
-  function desktopSettings(command: string): string {
-    return JSON.stringify({ mcpServers: { kata: { command, args: ["mcp"] } } }, null, 2);
   }
 </script>
 
@@ -135,7 +148,7 @@
   {@const c = now}
   <section aria-labelledby="server">
     <h2 id="server" class="section">Local server</h2>
-    <button class="toggle" aria-pressed={c.on} onclick={() => void change(!c.on, c.port, c.allowed)}>Let other apps use Kata</button>
+    <button class="toggle" aria-pressed={c.on} disabled={pending} onclick={() => void change(!c.on, c.port, c.allowed)}>Let other apps use Kata</button>
     <p class="state" data-state={c.state}>
       <span class="mark" aria-hidden="true"></span>
       <span data-connections-state>{STATES[c.state](c.port)}</span>
@@ -148,7 +161,7 @@
       }}
     >
       <label class="field">Port <input type="number" inputmode="numeric" min="1024" max="65535" bind:value={port} /></label>
-      {#if port !== null && port !== c.port}<button class="plain" type="submit">Use port {port}</button>{/if}
+      {#if port !== null && port !== c.port}<button class="plain" type="submit" disabled={pending}>Use port {port}</button>{/if}
     </form>
     <p class="note">Only apps on this computer can connect. Tools built for AnkiConnect, such as Yomitan, use port 8765.</p>
     {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
@@ -161,7 +174,7 @@
       <div class="row">
         <button class="plain" onclick={() => (keyShown = !keyShown)}>{keyShown ? "Hide key" : "Show key"}</button>
         <button class="plain" aria-label="Copy key" onclick={() => void copy("key", c.key)}>{copied === "key" ? "Copied" : "Copy"}</button>
-        <button class="plain" onclick={() => void newKey()}>New key</button>
+        <button class="plain" disabled={pending} onclick={() => void newKey()}>New key</button>
       </div>
       <p class="note">Apps send this to be let in; the kata command and assistants read it themselves. A new key shuts out apps holding the old one.</p>
     </section>
@@ -172,7 +185,7 @@
     {#if c.allowed.length > 0}
       <ul class="allowed" data-allowed aria-labelledby="allowed">
         {#each c.allowed as a (a)}
-          <li><span dir="ltr">{a}</span><button class="plain" aria-label="Remove {a}" onclick={() => void change(c.on, c.port, c.allowed.filter((x) => x !== a))}>Remove</button></li>
+          <li><span dir="ltr">{a}</span><button class="plain" aria-label="Remove {a}" disabled={pending} onclick={() => void change(c.on, c.port, c.allowed.filter((x) => x !== a))}>Remove</button></li>
         {/each}
       </ul>
     {/if}
@@ -184,7 +197,7 @@
       }}
     >
       <input class="address" type="text" inputmode="url" aria-label="Web address" placeholder="https://example.com" bind:value={address} />
-      <button class="plain" type="submit">Add address</button>
+      <button class="plain" type="submit" disabled={pending}>Add address</button>
     </form>
     {#if addressProblem}<p class="note problem" role="alert" data-address-problem>{addressProblem}</p>{/if}
     <p class="note">Web pages at these addresses don't need the key. Browser extensions always send it.</p>
@@ -192,8 +205,15 @@
 
   <section aria-labelledby="arrive">
     <h2 id="arrive" class="section">New cards</h2>
-    {@render arrival("from-assistants", "Cards from assistants", "assistants", time.workload?.assistantCards, "Drafts wait in Browse until you keep them; an assistant's edit waits there too, as a suggested change.")}
-    {@render arrival("from-tools", "Cards from other apps", "tools", time.workload?.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
+    {#if timeFailed}
+      <div class="failed" role="alert" data-arrivals-failed>
+        <p class="note">How new cards arrive couldn't be read.</p>
+        <button class="plain" onclick={readTime}>Try again</button>
+      </div>
+    {:else if time.workload}
+      {@render arrival("from-assistants", "Cards from assistants", "assistants", time.workload.assistantCards, "Drafts wait in Browse until you keep them; an assistant's edit waits there too, as a suggested change.")}
+      {@render arrival("from-tools", "Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
+    {/if}
     {#if time.problem}<p class="note problem" role="alert">{time.problem}</p>{/if}
   </section>
 
@@ -206,7 +226,7 @@
       {@render copyable("desktop", "Copy the Claude Desktop settings", desktopSettings(command))}
       <p class="label">Claude Code</p>
       <p class="note">In a terminal:</p>
-      {@render copyable("code", "Copy the Claude Code line", `claude mcp add kata -- ${command} mcp`)}
+      {@render copyable("code", "Copy the Claude Code line", claudeCodeLine(command))}
       <p class="note">Both start the kata command, installed below. Other assistants take the same command, with <code>mcp</code> after it.</p>
     </section>
 

@@ -56,9 +56,10 @@
   onMount(() =>
     library.core.onBrowseAsked((query, card) => {
       browse.search(query);
-      router.go("browse");
-      // Back from it comes to Browse, with focus on Browse's own tab.
-      if (card !== null) router.push("card", { id: card }, document.querySelector<HTMLElement>("[data-place=browse]"));
+      // As one move, which an editor holding the page refuses whole until it is let go.
+      // Back from the card comes to Browse, with focus on Browse's own tab.
+      if (card === null) router.go("browse");
+      else router.open("browse", "card", { id: card }, document.querySelector<HTMLElement>("[data-place=browse]"));
     }),
   );
 

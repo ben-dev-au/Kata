@@ -566,6 +566,7 @@ export class FakeCore implements CoreApi {
   #checkDelay = 0;
   #studyDelay = 0;
   #readsFail = false;
+  #workloadFails = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
   /**
@@ -1563,6 +1564,14 @@ export class FakeCore implements CoreApi {
   }
 
   setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setConnections(on, port, allowed));
+    }
+    return this.#setConnections(on, port, allowed);
+  }
+
+  #setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections> {
     return this.#answer(() => {
       if (!Number.isInteger(port) || port < 1024 || port > 65_535) {
         throw new CoreError({ kind: "badInput", message: `Port ${String(port)} is kept for the system; choose one from 1024 to 65535.` });
@@ -1847,7 +1856,12 @@ export class FakeCore implements CoreApi {
   }
 
   workload(): Promise<Workload> {
-    return this.#afterOwnWrites(() => this.#answer(() => this.#workload()));
+    return this.#afterOwnWrites(() =>
+      this.#answer(() => {
+        if (this.#workloadFails) throw new CoreError({ kind: "failed", message: "the settings can't be read" });
+        return this.#workload();
+      }),
+    );
   }
 
   setSetting(name: string, value: string): Promise<void> {
@@ -1957,6 +1971,11 @@ export class FakeCore implements CoreApi {
       card.suspended = true;
       card.edited = Date.now();
     }
+  }
+
+  /** For tests: make the workload settings fail to read, or read again. */
+  failWorkloadReads(fail: boolean): void {
+    this.#workloadFails = fail;
   }
 
   /** For tests: make a session's later pages fail to read, or read again. */
