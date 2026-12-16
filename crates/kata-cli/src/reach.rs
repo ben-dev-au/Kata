@@ -51,6 +51,7 @@ struct Proven {
     client: Client,
     port: u16,
     mark: String,
+    folder: PathBuf,
 }
 
 impl Backend for Proven {
@@ -60,6 +61,11 @@ impl Backend for Proven {
         request: kata_api::Request,
     ) -> Result<kata_api::Response, ApiError> {
         if !kata_api::prove::proves(self.port, &self.mark) {
+            // Kata stops listening when Connections go off: say that.
+            let off = kata_is_open(&self.folder) && Config::load(&self.folder).is_ok_and(|config| !config.on);
+            if off {
+                return Err(ApiError::Unsupported(CONNECTIONS_OFF.into()));
+            }
             return Err(ApiError::Busy(format!(
                 "Kata stopped answering on 127.0.0.1:{}; open it again, or see You › Connections.",
                 self.port
@@ -85,7 +91,12 @@ pub fn backend(folder: &Path) -> Result<Box<dyn Backend>, ApiError> {
                 return Err(ApiError::Unsupported(CONNECTIONS_OFF.into()));
             }
             if let Some((port, mark)) = listening(folder) {
-                return Ok(Box::new(Proven { client: Client::new(Config { port, ..config }), port, mark }));
+                return Ok(Box::new(Proven {
+                    client: Client::new(Config { port, ..config }),
+                    port,
+                    mark,
+                    folder: folder.to_owned(),
+                }));
             }
             // Kata may be opening: it holds the lock before it listens.
             if started.elapsed() > OPENING_TIME {
@@ -151,6 +162,36 @@ mod tests {
         drop(working);
         assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(kata_api::lock::Waited::Finished));
         kata.join().unwrap();
+    }
+
+    /// Connections turned off in the middle of a command: the next request
+    /// says so, not that Kata stopped.
+    #[test]
+    fn connections_turned_off_during_a_command_are_named() {
+        use std::sync::{Arc, RwLock};
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let lock = std::fs::File::create(folder.join(kata_api::lock::LOCK_FILE)).unwrap();
+        lock.lock().unwrap();
+        let config = Config { on: true, port: 0, key: "k".repeat(64), allowed: vec![] };
+        let library = Library::open_in_memory(Box::new(SystemClock)).unwrap();
+        let server = kata_api::server::serve(
+            Arc::new(RwLock::new(config.clone())),
+            Arc::new(Direct::new(library)),
+            None,
+            kata_api::server::Limits::DEFAULT,
+        )
+        .unwrap();
+        let port = server.port();
+        Config { port, ..config.clone() }.save(folder).unwrap();
+        kata_api::listening::record(folder, Some((port, server.mark()))).unwrap();
+        let working = backend(folder).unwrap();
+        // As Kata does when Connections go off: it stops listening.
+        Config { on: false, port, ..config }.save(folder).unwrap();
+        server.stop();
+        let refused = working.call(&kata_api::Caller::Cli, kata_api::Request::Decks).err().unwrap();
+        assert_eq!(refused.to_string(), CONNECTIONS_OFF);
     }
 
     /// Kata stops in the middle of a command, and another program takes
