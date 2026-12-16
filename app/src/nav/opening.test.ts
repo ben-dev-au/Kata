@@ -47,6 +47,14 @@ test("kept writes still being saved are said so, calmly", () => {
   expect(told({ kind: "stillSaving" })).toEqual({ words: "Some changes from last time are still being saved.", file: null, after: "" });
 });
 
+test("waiting for a kata command to finish before opening is said", () => {
+  expect(told({ kind: "waitedForCommand" })).toEqual({
+    words: "Kata waited for a kata command or an assistant to finish with your cards before it opened, so the two didn't change them at once.",
+    file: null,
+    after: "",
+  });
+});
+
 test("still saving is said until the kept writes are written, then what that found", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });

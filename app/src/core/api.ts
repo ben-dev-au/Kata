@@ -412,7 +412,7 @@ export interface Unsaved {
   undos: number;
 }
 
-/** What opening found of the writes kept from quitting anyway last time, to tell once. */
+/** What opening found, to tell once: of the writes kept from quitting anyway last time, or a command it waited for. */
 export type OpeningNotice =
   /** Some kept writes couldn't be written yet: they are written before anything else, and what that finds is told then. */
   | { kind: "stillSaving" }
@@ -429,7 +429,9 @@ export type OpeningNotice =
    * reads now, or last read if it was deleted; `keptIn` is the file in
    * Kata's data folder the edit is kept in, or `null` if it couldn't be kept.
    */
-  | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null };
+  | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null }
+  /** Kata waited, before opening, for a `kata` command or an assistant working on the library directly (begun with Kata closed) to finish. */
+  | { kind: "waitedForCommand" };
 
 /**
  * Why a kept edit wasn't written: the card had changed elsewhere and that

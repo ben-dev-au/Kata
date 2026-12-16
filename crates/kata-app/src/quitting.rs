@@ -215,6 +215,24 @@ impl Shared {
         }
     }
 
+    /// Waits, before the library opens, for any `kata` command working on
+    /// it directly to finish (it began with Kata closed), and says so once
+    /// open if it had to. Called once this Kata holds the folder, so none
+    /// begins after.
+    pub fn wait_for_commands(&self, folder: &Path) {
+        match kata_api::lock::wait_for_direct(folder) {
+            Ok(true) => self
+                .quitting
+                .notices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Notice::WaitedForCommand),
+            Ok(false) => {}
+            // A disk that takes no locks: nothing to wait on.
+            Err(e) => eprintln!("kata: whether a kata command is at work can't be told: {e}"),
+        }
+    }
+
     /// Once the library is open: what writing the writes kept last time
     /// found, each told once.
     ///

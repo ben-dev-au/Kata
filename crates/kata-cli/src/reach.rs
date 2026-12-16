@@ -53,27 +53,73 @@ fn listening(folder: &Path) -> Option<u16> {
 /// opened.
 pub fn backend(folder: &Path) -> Result<Box<dyn Backend>, ApiError> {
     let started = Instant::now();
-    while kata_is_open(folder) {
-        let config = Config::load(folder)
-            .map_err(|e| ApiError::Failed(format!("Kata's connections.json can't be read: {e}.")))?;
-        if !config.on {
-            return Err(ApiError::Unsupported(CONNECTIONS_OFF.into()));
+    loop {
+        while kata_is_open(folder) {
+            let config = Config::load(folder)
+                .map_err(|e| ApiError::Failed(format!("Kata's connections.json can't be read: {e}.")))?;
+            if !config.on {
+                return Err(ApiError::Unsupported(CONNECTIONS_OFF.into()));
+            }
+            if let Some(port) = listening(folder) {
+                return Ok(Box::new(Client::new(Config { port, ..config })));
+            }
+            // Kata may be opening: it holds the lock before it listens.
+            if started.elapsed() > OPENING_TIME {
+                return Err(ApiError::Busy(format!(
+                    "Kata is open but isn't answering on 127.0.0.1:{}; see You › Connections.",
+                    config.port
+                )));
+            }
+            thread::sleep(LOOK_EVERY);
         }
-        if let Some(port) = listening(folder) {
-            return Ok(Box::new(Client::new(Config { port, ..config })));
+        std::fs::create_dir_all(folder)
+            .map_err(|e| ApiError::Failed(format!("Kata's folder can't be made: {e}.")))?;
+        // A turn Kata waits on before it opens, then a second look: a Kata
+        // that opened between the two goes through its server instead.
+        let turn = kata_api::lock::direct_turn(folder)
+            .map_err(|e| ApiError::Failed(format!("Kata's library can't be reserved: {e}.")))?;
+        if kata_is_open(folder) {
+            continue;
         }
-        // Kata may be opening: it holds the lock before it listens.
-        if started.elapsed() > OPENING_TIME {
-            return Err(ApiError::Busy(format!(
-                "Kata is open but isn't answering on 127.0.0.1:{}; see You › Connections.",
-                config.port
-            )));
-        }
-        thread::sleep(LOOK_EVERY);
+        let library = Library::open(&folder.join(LIBRARY_FILE), Box::new(SystemClock))
+            .map_err(|e| ApiError::Failed(format!("Kata's library can't be opened: {e}.")))?;
+        return Ok(Box::new(Turned { direct: Direct::in_folder(library, folder), _turn: turn }));
     }
-    std::fs::create_dir_all(folder)
-        .map_err(|e| ApiError::Failed(format!("Kata's folder can't be made: {e}.")))?;
-    let library = Library::open(&folder.join(LIBRARY_FILE), Box::new(SystemClock))
-        .map_err(|e| ApiError::Failed(format!("Kata's library can't be opened: {e}.")))?;
-    Ok(Box::new(Direct::in_folder(library, folder)))
+}
+
+/// The library opened here, with the turn Kata waits on until it's done.
+struct Turned {
+    direct: Direct,
+    _turn: std::fs::File,
+}
+
+impl Backend for Turned {
+    fn call(
+        &self,
+        caller: &kata_api::Caller,
+        request: kata_api::Request,
+    ) -> Result<kata_api::Response, ApiError> {
+        self.direct.call(caller, request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn kata_opening_waits_while_a_command_works_on_the_library_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let working = backend(dir.path()).unwrap();
+        let (told, waited) = mpsc::channel();
+        let folder = dir.path().to_owned();
+        let kata =
+            thread::spawn(move || told.send(kata_api::lock::wait_for_direct(&folder).unwrap()).unwrap());
+        assert!(waited.recv_timeout(Duration::from_millis(300)).is_err(), "Kata waits for the command");
+        drop(working);
+        assert_eq!(waited.recv_timeout(Duration::from_secs(5)), Ok(true));
+        kata.join().unwrap();
+    }
 }

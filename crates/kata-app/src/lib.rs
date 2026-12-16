@@ -561,6 +561,10 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     connections::manage(app, shared, folder.as_deref(), holds);
     let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
+        // A `kata` command begun with Kata closed finishes first.
+        if holds && let Some(folder) = folder.as_deref() {
+            replaying.wait_for_commands(folder);
+        }
         let library = held.and_then(|_| state::open_in(folder.as_deref(), logs.as_deref())).map(|mut lib| {
             // Writes kept from quitting anyway go first, before anything
             // else reads or writes the library.
