@@ -388,6 +388,10 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
     sync.opened(dir.path(), main_writer);
     let folder = libraries.folder_of(&restored.id).unwrap();
     let turn = kata_api::lock::direct_turn(&folder).unwrap().unwrap();
+    // An image the command is part way through adding.
+    let half = folder.join("media").join(".half-added.tmp");
+    std::fs::create_dir_all(half.parent().unwrap()).unwrap();
+    std::fs::write(&half, b"half an image").unwrap();
     let (told, switched) = std::sync::mpsc::channel();
     let switching = {
         let (shared, sync, root, local) =
@@ -405,6 +409,7 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
         switched.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
         "Kata waits for the command"
     );
+    assert!(half.exists(), "opening the library waits too: it clears what a write left half done");
     drop(turn);
     assert_eq!(switched.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     switching.join().unwrap();

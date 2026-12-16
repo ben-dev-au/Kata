@@ -328,6 +328,10 @@ pub fn switch(
             unlocked: 0,
         });
     }
+    // A `kata` command at work on it directly finishes before it opens:
+    // opening clears what a write left half done, such as an image being
+    // added.
+    shared.wait_for_commands(&folder);
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
     // The library open now: the list may not name it, if it couldn't
     // record an earlier switch.
@@ -341,7 +345,7 @@ pub fn switch(
         return Err(CommandError::OpenFailed(e));
     }
     // Held now, so no `kata` command begins on it directly: one begun
-    // while it wasn't open finishes first.
+    // since the wait above finishes first.
     shared.wait_for_commands(&folder);
     shared.replay_kept(&mut library);
     shared.replace(library);
