@@ -41,9 +41,12 @@ impl Window {
     /// Tell `channel` from now on (a page loaded again opens a new one).
     pub fn watch(&self, channel: Channel<Elsewhere>) {
         let mut listening = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
-        if std::mem::take(&mut *self.missed.lock().unwrap_or_else(PoisonError::into_inner)) {
-            drop(channel.send(Elsewhere::Changed));
+        let mut missed = self.missed.lock().unwrap_or_else(PoisonError::into_inner);
+        // Told only once heard: a page gone already leaves it for the next.
+        if *missed && channel.send(Elsewhere::Changed).is_ok() {
+            *missed = false;
         }
+        drop(missed);
         *listening = Some(channel);
     }
 

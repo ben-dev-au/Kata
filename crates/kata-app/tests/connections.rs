@@ -56,6 +56,19 @@ fn a_change_before_the_window_listens_is_told_when_it_does() {
     assert_eq!(*again.lock().unwrap(), Vec::<String>::new(), "told once only");
 }
 
+/// A page gone before it heard (its channel refuses) leaves the change
+/// for the next page that listens.
+#[test]
+fn a_change_a_gone_page_couldnt_hear_waits_for_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let window = Arc::new(Window::default());
+    let backend = ApiBackend::new(shared_in(&dir), Arc::clone(&window));
+    backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).unwrap();
+    window.watch(Channel::new(|_| Err(std::io::Error::other("the page has gone").into())));
+    let told = listen(&window);
+    assert_eq!(*told.lock().unwrap(), [r#"{"kind":"changed"}"#]);
+}
+
 fn decks(backend: &dyn Backend) -> usize {
     match backend.call(&Caller::Cli, Request::Decks).unwrap() {
         Response::Decks(lines) => lines.len(),

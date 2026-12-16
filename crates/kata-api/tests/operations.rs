@@ -615,3 +615,16 @@ fn a_lone_dash_between_words_is_still_ignored() {
         assert!(found.is_ok(), "{query}: {found:?}");
     }
 }
+
+/// A library that can't be read says so, rather than that the id start is
+/// wrong: the caller would otherwise go looking for a better id.
+#[test]
+fn an_id_start_the_library_cant_look_up_is_a_failure_not_a_bad_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("DROP TABLE cards").unwrap();
+    let answer = call(&mut lib, &Caller::Cli, "card", json!({ "id": "0123abcd" }));
+    assert!(matches!(answer, Err(ApiError::Failed(_))), "{answer:?}");
+}

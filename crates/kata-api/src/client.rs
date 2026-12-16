@@ -16,8 +16,19 @@ use crate::request::{ApiError, Request, Response};
 /// How long to wait for Kata to take the connection.
 const CONNECT_TIME: Duration = Duration::from_secs(2);
 
-/// How long an answer may take: an import of a large file is the longest.
-const ANSWER_TIME: Duration = Duration::from_secs(600);
+/// How long Kata may take over each part of a request.
+#[derive(Clone, Copy)]
+struct Times {
+    /// For the answer: an import of a large file is the longest.
+    answer: Duration,
+    /// For Kata to take each part sent: it reads a request whole before
+    /// doing anything with it, so a pause this long means it never will.
+    send: Duration,
+}
+
+impl Times {
+    const DEFAULT: Self = Self { answer: Duration::from_secs(600), send: Duration::from_secs(30) };
+}
 
 /// The most an assistant's name sent in a header may hold.
 const NAME_CHARS: usize = 120;
@@ -50,6 +61,15 @@ fn lost(e: &std::io::Error) -> ApiError {
 /// The request refused, in Kata's words; `Busy` when Kata can't be
 /// reached.
 pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Response, ApiError> {
+    call_within(config, caller, request, Times::DEFAULT)
+}
+
+fn call_within(
+    config: &Config,
+    caller: &Caller,
+    request: &Request,
+    times: Times,
+) -> Result<Response, ApiError> {
     let wire = serde_json::to_value(request).map_err(|e| ApiError::Failed(e.to_string()))?;
     let op = wire.get("op").and_then(Value::as_str).unwrap_or_default();
     let body = wire.get("params").map_or_else(String::new, Value::to_string);
@@ -70,7 +90,8 @@ pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Respo
             config.port
         ))
     })?;
-    stream.set_read_timeout(Some(ANSWER_TIME)).map_err(|e| lost(&e))?;
+    stream.set_read_timeout(Some(times.answer)).map_err(|e| lost(&e))?;
+    stream.set_write_timeout(Some(times.send)).map_err(|e| lost(&e))?;
     let mut head = format!(
         "POST /v1/{op} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         config.port,
@@ -117,5 +138,41 @@ pub fn call(config: &Config, caller: &Caller, request: &Request) -> Result<Respo
             .ok()
             .and_then(|v| v.get("error").map(ApiError::from_wire))
             .unwrap_or_else(|| ApiError::Failed(format!("Kata refused the request ({status}).")))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::checks::CardInput;
+
+    /// Kata taking the connection but never reading it (hung, or another
+    /// program on the port) ends the send in time, not never.
+    #[test]
+    fn a_send_nothing_reads_gives_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let held = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
+        let config = Config { on: true, port, key: "k".repeat(64), allowed: Vec::new() };
+        // More than the system buffers between the two ends.
+        let front = "x".repeat(32 * 1024 * 1024);
+        let card = CardInput {
+            kind: kata_core::model::CardKind::Basic,
+            front,
+            back: String::new(),
+            extra: String::new(),
+            choices: Vec::new(),
+            tags: Vec::new(),
+        };
+        let request = Request::AddCards { deck: "D".into(), cards: vec![card], draft: None };
+        let started = Instant::now();
+        let times = Times { send: Duration::from_millis(300), ..Times::DEFAULT };
+        let answer = call_within(&config, &Caller::Cli, &request, times);
+        assert!(matches!(answer, Err(ApiError::Busy(_))), "{answer:?}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+        drop(held.join());
     }
 }

@@ -169,7 +169,12 @@ fn card_id(lib: &Library, caller: &Caller, id: &str) -> Result<CardId, ApiError>
     if id.chars().filter(|&c| c != '-').count() < SHORTEST_ID {
         return Err(bad());
     }
-    match lib.cards_starting(id, 2).map_err(|_| bad())?[..] {
+    // Only a start that isn't hex is the caller's; anything else is Kata's.
+    let found = lib.cards_starting(id, 2).map_err(|e| match e {
+        kata_core::CoreError::InvalidInput(_) => bad(),
+        e => e.into(),
+    })?;
+    match found[..] {
         [one] => Ok(one),
         [] => Err(gone(caller, id)),
         _ => {
