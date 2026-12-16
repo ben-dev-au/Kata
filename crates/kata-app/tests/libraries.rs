@@ -17,7 +17,7 @@ use kata_core::clock::ManualClock;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_sync::backup::DeviceBackups;
-use kata_sync::folder::LocalFolder;
+use kata_sync::folder::{Folder, Listed, LocalFolder};
 
 const T0: i64 = 1_800_000_000_000;
 const DAY_MS: i64 = 86_400_000;
@@ -228,6 +228,37 @@ fn a_damaged_backup_is_unreadable() {
     }
 }
 
+/// A folder that notes each file asked for from the provider.
+struct Asking {
+    inner: LocalFolder,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Folder for Asking {
+    fn list(&self, dir: &str) -> std::io::Result<Vec<Listed>> {
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> std::io::Result<()> {
+        self.asked.lock().unwrap().push(path.to_owned());
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> std::io::Result<Vec<u8>> {
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> std::io::Result<()> {
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> std::io::Result<()> {
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
 /// A backup the cloud provider hasn't downloaded yet (an iCloud
 /// placeholder) is `Unreadable`, so the page says it may still be
 /// downloading rather than only "Try again".
@@ -237,13 +268,15 @@ fn a_backup_not_downloaded_yet_is_unreadable() {
     let clock = ManualClock::new(T0);
     let main = main_with_backup(dir.path(), &clock);
     let libraries = Libraries::new(dir.path());
-    let folder = LocalFolder::new(dir.path().to_path_buf());
+    let folder =
+        Asking { inner: LocalFolder::new(dir.path().to_path_buf()), asked: std::sync::Mutex::default() };
     let id = backup_id(dir.path());
     let backups = dir.path().join("backups");
     std::fs::rename(backups.join(&id), backups.join(format!(".{id}.icloud"))).unwrap();
     assert_eq!(backup_id(dir.path()), id, "the placeholder is listed under the backup's own name");
     let refused = libraries.restore(&folder, &id, &main, Box::new(clock.clone()));
     assert!(matches!(refused, Err(CommandError::Unreadable { .. })), "{refused:?}");
+    assert_eq!(*folder.asked.lock().unwrap(), [format!("backups/{id}")], "and asked for");
 }
 
 #[test]
