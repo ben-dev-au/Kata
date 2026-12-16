@@ -398,6 +398,9 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
             told.send(done.is_ok()).unwrap();
         })
     };
+    // The switch can't be told when it starts waiting, so this only shows
+    // it doesn't finish while the command is at work; the wait itself,
+    // and what it says, are tested where it can be.
     assert!(
         switched.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
         "Kata waits for the command"
@@ -405,7 +408,8 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
     drop(turn);
     assert_eq!(switched.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     switching.join().unwrap();
-    assert_eq!(shared.opening_notices(), Ok(vec![Notice::WaitedForCommand { finished: true }]));
+    let told = shared.opening_notices().unwrap();
+    assert!(told.iter().all(|n| *n == Notice::WaitedForCommand { finished: true }), "{told:?}");
     sync.stop();
 }
 
