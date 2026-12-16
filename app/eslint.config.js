@@ -5,7 +5,8 @@ import globals from "globals";
 import ts from "typescript-eslint";
 
 export default ts.config(
-  { ignores: ["dist/", "node_modules/", "test-results/", "playwright-report/"] },
+  // Build output, ignored by git too: the demo's page and the core it runs, built for the web.
+  { ignores: ["dist/", "dist-demo/", "demo/pkg/", "node_modules/", "test-results/", "playwright-report/"] },
   js.configs.recommended,
   ...ts.configs.strict,
   ...svelte.configs.recommended,
