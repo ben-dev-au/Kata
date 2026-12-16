@@ -16,7 +16,9 @@ fn kinds(source: &notes::NotesSource) -> (usize, usize, usize) {
 
 #[test]
 fn every_sample_deck_reads_whole() {
-    for (name, expected) in [("Rust", (7, 0, 1)), ("Git", (9, 0, 0)), ("Maths", (7, 0, 1)), ("Spanish", (0, 8, 0))] {
+    for (name, expected) in
+        [("Rust", (7, 0, 1)), ("Git", (9, 0, 0)), ("Maths", (7, 0, 1)), ("Spanish", (0, 8, 0))]
+    {
         let source = deck(name);
         assert_eq!(source.skipped, 0, "{name}: a paragraph held no card");
         assert_eq!(kinds(&source), expected, "{name}: basic, both ways, cloze");
