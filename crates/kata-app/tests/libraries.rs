@@ -228,6 +228,24 @@ fn a_damaged_backup_is_unreadable() {
     }
 }
 
+/// A backup the cloud provider hasn't downloaded yet (an iCloud
+/// placeholder) is `Unreadable`, so the page says it may still be
+/// downloading rather than only "Try again".
+#[test]
+fn a_backup_not_downloaded_yet_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = LocalFolder::new(dir.path().to_path_buf());
+    let id = backup_id(dir.path());
+    let backups = dir.path().join("backups");
+    std::fs::rename(backups.join(&id), backups.join(format!(".{id}.icloud"))).unwrap();
+    assert_eq!(backup_id(dir.path()), id, "the placeholder is listed under the backup's own name");
+    let refused = libraries.restore(&folder, &id, &main, Box::new(clock.clone()));
+    assert!(matches!(refused, Err(CommandError::Unreadable { .. })), "{refused:?}");
+}
+
 #[test]
 fn a_second_damaged_list_keeps_the_first() {
     let dir = tempfile::tempdir().unwrap();

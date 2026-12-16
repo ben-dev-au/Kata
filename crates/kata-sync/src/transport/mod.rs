@@ -950,7 +950,9 @@ fn apply(library: &mut Library, lines: EventLines<'_>, report: &mut SyncReport) 
     Ok(true)
 }
 
-/// A file that may become readable soon: a placeholder read too early.
+/// A read that may work if tried again soon. A file a cloud provider has
+/// listed but not downloaded can also give `NotFound`: check `Listed::ready`
+/// (or `NotFound` on a file listed not ready) as well.
 #[must_use]
 pub fn is_passing(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut)

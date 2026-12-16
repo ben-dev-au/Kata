@@ -687,6 +687,9 @@ pub struct BackupFile {
     /// Its name in `backups/`.
     pub name: String,
     pub len: u64,
+    /// Whether it can be read now: false for one the cloud provider has
+    /// listed but not downloaded yet.
+    pub ready: bool,
 }
 
 /// The backups in `folder`'s `backups/`, newest day first, each day's own
@@ -708,7 +711,7 @@ pub fn list_backups<F: Folder + ?Sized>(folder: &F) -> io::Result<Vec<BackupFile
             } else {
                 BackupKind::Own
             };
-            Some(BackupFile { day, kind, name: listed.name, len: listed.len })
+            Some(BackupFile { day, kind, name: listed.name, len: listed.len, ready: listed.ready })
         })
         .collect();
     found.sort_by(|a, b| b.day.cmp(&a.day).then(a.kind.cmp(&b.kind)).then_with(|| a.name.cmp(&b.name)));

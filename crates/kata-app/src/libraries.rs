@@ -214,8 +214,13 @@ impl Libraries {
         let listed = list_backups(folder).map_err(failed)?;
         let backup =
             listed.iter().find(|b| b.name == id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
-        let bytes =
-            folder.read(&format!("backups/{}", backup.name), MAX_FILE).map_err(|e| read_failure(&e))?;
+        let path = format!("backups/{}", backup.name);
+        if !backup.ready {
+            // Listed by the provider but not downloaded: ask for it, and say so.
+            let _ = folder.request(&path);
+            return Err(CommandError::Unreadable { message: "the backup hasn't downloaded yet".into() });
+        }
+        let bytes = folder.read(&path, MAX_FILE).map_err(|e| read_failure(&e))?;
         let mut list = self.load_to_change().map_err(failed)?;
         let new = Uuid::now_v7();
         let place = self.folder(new);
