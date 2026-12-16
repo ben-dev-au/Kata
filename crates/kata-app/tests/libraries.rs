@@ -272,6 +272,12 @@ impl Folder for Asking {
     fn place(&self) -> String {
         self.inner.place()
     }
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
 }
 
 /// A backup the cloud provider hasn't downloaded yet (an iCloud

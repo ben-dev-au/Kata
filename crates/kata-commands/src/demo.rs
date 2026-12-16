@@ -346,8 +346,16 @@ fn on_library(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comm
         "draft_counts" => answer(drafts::draft_counts(lib)?),
         "draft_ids" => answer(drafts::draft_ids(lib)?),
         "draft_cards" => answer(drafts::draft_cards(lib, &take!(value, { ids: Vec<String> }))?),
-        "keep_cards" => answer(drafts::keep_cards(lib, &take!(value, { ids: Vec<String> }))?),
-        "discard_cards" => answer(drafts::discard_cards(lib, &take!(value, { ids: Vec<String> }))?),
+        "keep_cards" => {
+            let (ids, shown) =
+                take!(value, { ids: Vec<String>, shown: std::collections::HashMap<String, String> });
+            answer(drafts::keep_cards(lib, &ids, &shown)?)
+        }
+        "discard_cards" => {
+            let (ids, shown) =
+                take!(value, { ids: Vec<String>, shown: std::collections::HashMap<String, String> });
+            answer(drafts::discard_cards(lib, &ids, &shown)?)
+        }
         _ => studying(lib, name, value),
     }
 }
