@@ -1038,3 +1038,30 @@ fn what_a_rewind_deletes_is_one_delete_in_recently_deleted() {
         .collect();
     assert_eq!(deleted, [(EntityRef::Deck(later), "Later".to_owned(), 1, 2)]);
 }
+
+/// A card edited after the point and then edited back has the same text,
+/// but counts as edited; the rewind still makes it unedited, as it was.
+#[test]
+fn rewind_past_an_edit_made_back_still_leaves_the_card_unedited() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("Changed".into())]).unwrap();
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("One".into())]).unwrap();
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(front_of(&lib, id), "One");
+    lib.at(T0 + 5 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(
+        front_of(&lib, id),
+        "Two",
+        "unedited at the point, so importing again takes the file's fields"
+    );
+}

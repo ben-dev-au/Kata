@@ -470,9 +470,11 @@ impl Library {
                 // Content written back is the rewind's, not an edit: a card
                 // that hadn't been edited since its import at the point
                 // takes its import mark again with it, so importing again
-                // still takes the file's fields.
-                if fields.iter().any(|f| CONTENT.contains(&f.name()))
-                    && let Some(source) = past.unedited_source()
+                // still takes the file's fields. So does one edited since
+                // whose text is the same again: still an edit to importing.
+                if let Some(source) = past.unedited_source()
+                    && (fields.iter().any(|f| CONTENT.contains(&f.name()))
+                        || (is && now.unedited_source().is_none()))
                 {
                     fields.push(source.clone());
                 }
@@ -517,14 +519,24 @@ impl Library {
                 plan.undone += 1;
             }
         }
+        // Each card's history read once, however many answers it gets back.
+        let mut live_then: HashMap<Uuid, bool> = HashMap::new();
         for op in self.answers_from_before(&after.undone, key)? {
             // Only for a card live at the point: an answer touches its
             // card, so one given back would bring back a card deleted then
             // (and one this rewind deletes).
-            if let Op::Review(review) = &op
-                && !self.fold(Table::Cards, review.prompt.card.as_uuid(), key)?.past.live(Table::Cards)
-            {
-                continue;
+            if let Op::Review(review) = &op {
+                let card = review.prompt.card.as_uuid();
+                let live = if let Some(&live) = live_then.get(&card) {
+                    live
+                } else {
+                    let live = self.fold(Table::Cards, card, key)?.past.live(Table::Cards);
+                    live_then.insert(card, live);
+                    live
+                };
+                if !live {
+                    continue;
+                }
             }
             plan.answers.push(op);
             plan.restored += 1;
