@@ -617,6 +617,8 @@ export class FakeCore implements CoreApi {
   #studyDelay = 0;
   #statsDelay = 0;
   #statsFail = false;
+  #holdUnused = false;
+  #heldUnused: (() => void) | null = null;
   #readsFail = false;
   #workloadFails = false;
   /** Every answer recorded, by review id. */
@@ -2236,7 +2238,23 @@ export class FakeCore implements CoreApi {
 
   unusedMedia(): Promise<UnusedImages> {
     if (this.#syncListsFail) return Promise.reject(new Error("the images couldn't be counted"));
-    return Promise.resolve({ ...this.#unused });
+    const counted = { ...this.#unused };
+    if (!this.#holdUnused) return Promise.resolve(counted);
+    this.#holdUnused = false;
+    // Counted now, answered when the test lets it go.
+    return new Promise((resolve) => (this.#heldUnused = () => resolve(counted)));
+  }
+
+  /** For tests: hold the next count of unused images until `releaseUnused`. */
+  holdUnused(): void {
+    this.#holdUnused = true;
+  }
+
+  /** For tests: answer the held count, once the page has taken it in. */
+  async releaseUnused(): Promise<void> {
+    this.#heldUnused?.();
+    this.#heldUnused = null;
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
   removeUnused(): Promise<number> {

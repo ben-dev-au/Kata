@@ -14,15 +14,22 @@
   let problem = $state<string | null>(null);
   // The count's own failure, cleared when it next reads.
   let uncounted = $state(false);
+  // Each count asked for: only the latest one's answer is shown, so a
+  // slow count started before a removal never shows the images again.
+  let counts = 0;
 
   $effect(() => {
     void library.changes;
+    const asked = ++counts;
     library.core.unusedMedia().then(
       (found) => {
+        if (asked !== counts) return;
         unused = found;
         uncounted = false;
       },
-      () => (uncounted = true),
+      () => {
+        if (asked === counts) uncounted = true;
+      },
     );
   });
 
@@ -30,6 +37,8 @@
     if (busy) return;
     busy = true;
     problem = null;
+    // Counts asked for before the removal no longer show.
+    ++counts;
     try {
       freed = await library.core.removeUnused();
       // Every unused image went: shown as gone even if the count after fails.
@@ -40,11 +49,15 @@
       return;
     }
     // Removed: only the count after can fail now, and says so as its own.
+    const asked = ++counts;
     try {
-      unused = await library.core.unusedMedia();
-      uncounted = false;
+      const found = await library.core.unusedMedia();
+      if (asked === counts) {
+        unused = found;
+        uncounted = false;
+      }
     } catch {
-      uncounted = true;
+      if (asked === counts) uncounted = true;
     } finally {
       busy = false;
     }

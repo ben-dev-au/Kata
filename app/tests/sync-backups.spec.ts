@@ -21,6 +21,8 @@ interface Fake {
   changedElsewhere(): void;
   slowRewind(ms: number): void;
   setUnusedImages(count: number, bytes: number): void;
+  holdUnused(): void;
+  releaseUnused(): Promise<void>;
   cancelExport(cancel: boolean): void;
   exports(): number;
 }
@@ -234,6 +236,21 @@ test("unused_images_show_their_size_and_remove", async ({ page }) => {
   await openSync(page);
   await expect(page.locator("[data-unused]")).toHaveText("3 images no card uses, 2.5 MB.");
   await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
+});
+
+test("an_older_count_never_shows_over_a_removal", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setUnusedImages", 3, 2_500_000);
+  await openSync(page);
+  await expect(page.locator("[data-unused]")).toHaveText("3 images no card uses, 2.5 MB.");
+  // A change elsewhere counts again, and that count answers late.
+  await fake(page, "holdUnused");
+  await fake(page, "changedElsewhere");
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await fake(page, "releaseUnused");
   await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
