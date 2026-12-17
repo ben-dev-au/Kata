@@ -14,6 +14,11 @@
     { "undo": 0 },
     { "stats": { "studiedYesterday": 2, "rightFirstTime": 0.75 } },
     { "wait": 1728000000 },
-    { "stats": { "studiedToday": 0, "studiedYesterday": 0, "rightFirstTime": 0.75, "nextWeekPrompts": [3, 0, 0, 0, 0, 0, 0] } }
+    { "stats": { "studiedToday": 0, "studiedYesterday": 0, "rightFirstTime": 0.75, "nextWeekPrompts": [3, 0, 0, 0, 0, 0, 0] } },
+    { "wait": 86400000 },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "answer": { "card": 1, "key": "front", "grade": "again" } },
+    { "answer": { "card": 2, "key": "front", "grade": "again" } },
+    { "stats": { "studiedToday": 3, "rightFirstTime": 0.42857142857142855 } }
   ]
 }

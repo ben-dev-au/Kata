@@ -359,7 +359,10 @@ impl Story {
                     assert_eq!(json!(stats.studied[STUDIED_DAYS - 2]), *expected, "{at}: {field}");
                 }
                 "rightFirstTime" => {
-                    assert_eq!(stats.right_first_time.map(f64::from), expected.as_f64(), "{at}: {field}");
+                    // The core keeps the share as an f32: compare at that precision.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let expected = expected.as_f64().map(|share| share as f32);
+                    assert_eq!(stats.right_first_time, expected, "{at}: {field}");
                 }
                 "nextWeekPrompts" => {
                     let prompts: Vec<u32> = stats.next_week.iter().map(|d| d.prompts).collect();
