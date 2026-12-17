@@ -516,6 +516,54 @@ fn an_answer_undone_on_two_devices_comes_back_once() {
     assert_eq!(answers_counted(&a, id), 1);
 }
 
+/// An answer given back never brings back a card deleted at the point:
+/// another device, offline, undid it after the point.
+#[test]
+fn an_answer_given_back_leaves_its_deleted_card_deleted() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 60_000);
+    a.lib.delete(EntityRef::Card(id)).unwrap();
+    let point = a.now_point();
+    let copy = a.copy("point.kata");
+    b.at(T0 + HOUR_MS);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert!(a.lib.card(id).unwrap().is_none(), "still deleted");
+    same_as(&a, &copy);
+}
+
+/// Nor one the rewind deletes again: deleted at the point, brought back
+/// from Recently deleted since.
+#[test]
+fn an_answer_given_back_leaves_a_card_the_rewind_deletes_deleted() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 60_000);
+    a.lib.delete(EntityRef::Card(id)).unwrap();
+    let point = a.now_point();
+    let copy = a.copy("point.kata");
+    a.at(T0 + HOUR_MS);
+    a.lib.restore_deleted(EntityRef::Card(id)).unwrap();
+    b.at(T0 + HOUR_MS);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert!(a.lib.card(id).unwrap().is_none(), "deleted again");
+    same_as(&a, &copy);
+}
+
 /// An answer already undone at the point stays undone, though another
 /// device, offline, undid it again after the point.
 #[test]
@@ -577,6 +625,31 @@ fn a_deck_shown_through_a_card_gets_its_name_back() {
     let point = a.now_point();
     a.at(T0 + HOUR_MS);
     a.lib.set_deck(deck, vec![DeckField::Name("New".into())]).unwrap();
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    let names: Vec<String> =
+        a.lib.decks(&Day::utc(T0)).unwrap().into_iter().filter(|d| d.id == deck).map(|d| d.name).collect();
+    assert_eq!(names, ["Old"]);
+}
+
+/// The same, when the deck was deleted again since: renaming it brought
+/// it back, and the rewind still gives it its old name.
+#[test]
+fn a_deck_shown_through_a_card_and_deleted_again_gets_its_name_back() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("Old", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    b.at(T0 + 60_000);
+    b.lib.add_card(deck, card(CardKind::Basic, "K")).unwrap();
+    a.at(T0 + 120_000);
+    a.lib.delete(EntityRef::Deck(deck)).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.set_deck(deck, vec![DeckField::Name("New".into())]).unwrap();
+    a.at(T0 + HOUR_MS + 60_000);
+    a.lib.delete(EntityRef::Deck(deck)).unwrap();
     a.at(T0 + 2 * HOUR_MS);
     a.rewind(&point);
     let names: Vec<String> =

@@ -421,18 +421,23 @@ impl Library {
                 if !fields.is_empty() {
                     sets.push(set_op(table, id, fields));
                 }
-            } else if is {
+            } else {
                 // Deleted at the point yet changed since (a deck a card
-                // still showed): its fields go back first, so what shows
-                // through the card is as it was.
+                // still showed, live now or deleted again): its fields go
+                // back, then its delete, so what shows through the card is
+                // as it was and the write never brings it back.
+                let mut set = false;
                 if past.touch.is_some() && !matches!(table, Table::Cards) {
                     let fields = fields_back(table, &past, &now, true);
                     if !fields.is_empty() {
                         sets.push(set_op(table, id, fields));
+                        set = true;
                     }
                 }
-                deletes.push(Op::Delete { target: entity(table, id), batch: None });
-                if matches!(table, Table::Cards) {
+                if is || set {
+                    deletes.push(Op::Delete { target: entity(table, id), batch: None });
+                }
+                if is && matches!(table, Table::Cards) {
                     dying.insert(id);
                 }
             }
@@ -454,6 +459,14 @@ impl Library {
         }
         report.undone = u32::try_from(answers.len()).unwrap_or(u32::MAX);
         for op in self.answers_from_before(&after.undone, key)? {
+            // Only for a card live at the point: an answer touches its
+            // card, so one given back would bring back a card deleted then
+            // (and one this rewind deletes).
+            if let Op::Review(review) = &op
+                && !self.fold(Table::Cards, review.prompt.card.as_uuid(), key)?.past.live(Table::Cards)
+            {
+                continue;
+            }
             answers.push(op);
             report.restored_answers += 1;
         }
