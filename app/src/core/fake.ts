@@ -2320,7 +2320,7 @@ export class FakeCore implements CoreApi {
   }
 
   openLibrary(id: string): Promise<void> {
-    if (this.#opensFail !== null) return Promise.reject(new CoreError({ kind: "failed", message: this.#opensFail }));
+    if (this.#opensFail !== null) return Promise.reject(new CoreError({ kind: "notYet", message: this.#opensFail }));
     try {
       this.#libraries.open(id);
       return Promise.resolve();

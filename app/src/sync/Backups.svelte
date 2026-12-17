@@ -78,7 +78,7 @@
   /** Why opening was refused for now (another opening, an import or a
    *  `kata` command at work), as the core says it, or `null`. */
   function notYet(error: unknown): string | null {
-    if (!(error instanceof CoreError) || error.detail.kind !== "failed") return null;
+    if (!(error instanceof CoreError) || error.detail.kind !== "notYet") return null;
     const why = error.detail.message;
     return why.charAt(0).toUpperCase() + why.slice(1);
   }

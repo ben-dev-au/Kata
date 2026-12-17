@@ -73,6 +73,10 @@ pub enum CommandError {
     /// data folder; `unlocked`, how many of them wait because this Kata
     /// holds no lock on it.
     AnswersWaiting { answers: u32, elsewhere: bool, unlocked: u32 },
+    /// Refused for now, while something else finishes (another library
+    /// opening, an import, a `kata` command at work), in words for the
+    /// person: what is at work, and when to try again.
+    NotYet { message: String },
 }
 
 impl CommandError {

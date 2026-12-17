@@ -355,7 +355,7 @@ pub fn switch(
     // A screen import writes to the library open now: not across a switch,
     // and one planned before it must be planned again.
     let _no_imports = with.imports.map(crate::import_session::Imports::claim).transpose().map_err(|_| {
-        CommandError::Failed {
+        CommandError::NotYet {
             message: "an import is still running; open the library once it has finished".into(),
         }
     })?;

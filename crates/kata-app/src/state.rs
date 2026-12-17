@@ -176,7 +176,7 @@ impl Shared {
     /// `Failed` while another is under way.
     pub fn changing_libraries(self: &Arc<Self>) -> Result<LibrariesChanging, CommandError> {
         if self.changing_libraries.swap(true, Ordering::SeqCst) {
-            return Err(CommandError::Failed {
+            return Err(CommandError::NotYet {
                 message: "Kata is opening or restoring a library; try again once it has".into(),
             });
         }

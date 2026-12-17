@@ -607,7 +607,9 @@ export type CoreErrorDetail =
    * another copy of Kata holds the library; `unlocked`, how many of them
    * wait because Kata couldn't lock its data folder.
    */
-  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number };
+  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number }
+  /** Refused for now while something else finishes (another library opening, an import, a `kata` command at work): words to show as they are, saying when to try again. */
+  | { kind: "notYet"; message: string };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;

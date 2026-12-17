@@ -273,7 +273,7 @@ impl Shared {
                 self.tell(Notice::WaitedForCommand { finished: true });
                 Ok(())
             }
-            Waited::StillAtWork => Err(CommandError::Failed {
+            Waited::StillAtWork => Err(CommandError::NotYet {
                 message: "a kata command is still working on that library; open it once it has finished"
                     .into(),
             }),

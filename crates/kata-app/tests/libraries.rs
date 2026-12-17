@@ -735,7 +735,7 @@ fn while_a_library_opens_a_second_switch_and_new_answers_are_refused() {
         None,
         &OpenWith::default(),
     );
-    assert!(matches!(second_switch, Err(CommandError::Failed { .. })), "{second_switch:?}");
+    assert!(matches!(second_switch, Err(CommandError::NotYet { .. })), "{second_switch:?}");
     let prompt = commands::PromptInput { card: card.to_string(), key: "front".into() };
     let answer =
         shared.review_later(&prompt, kata_core::model::Grade::Good, kata_core::model::StudyMode::Flip, 1_000);
@@ -781,7 +781,7 @@ fn a_switch_and_a_screen_import_never_overlap() {
     let with = OpenWith { imports: Some(&imports), ..OpenWith::default() };
     let refused =
         kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, &with);
-    assert!(matches!(refused, Err(CommandError::Failed { .. })), "{refused:?}");
+    assert!(matches!(refused, Err(CommandError::NotYet { .. })), "{refused:?}");
     assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()), "the main library stays open");
     drop(importing);
     let folder = libraries.folder_of(&restored.id).unwrap();
@@ -980,7 +980,7 @@ fn a_switch_is_refused_while_a_command_is_still_at_work_on_that_library() {
     let with = OpenWith { commands_time: Some(std::time::Duration::from_millis(50)), ..OpenWith::default() };
     let refused =
         kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, &with);
-    assert!(matches!(refused, Err(CommandError::Failed { .. })), "{refused:?}");
+    assert!(matches!(refused, Err(CommandError::NotYet { .. })), "{refused:?}");
     assert!(half.exists(), "what the command has half written is left alone");
     assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()), "the library open stays");
     assert!(!kata_api::lock::kata_is_open(&folder), "let go, so the command can finish");
