@@ -312,6 +312,8 @@ struct PageWire {
 #[derive(Deserialize)]
 struct EditedWire {
     waits: bool,
+    /// Missing from an app older than this answer: no draft is told.
+    #[serde(default)]
     draft: bool,
 }
 

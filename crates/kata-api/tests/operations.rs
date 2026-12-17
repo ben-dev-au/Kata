@@ -207,6 +207,15 @@ fn an_assistant_edit_is_a_suggestion() {
     assert!(matches!(refused, Err(ApiError::BadInput(_))), "{refused:?}");
 }
 
+/// An app from before drafts were told apart answers an edit with where
+/// it went alone: read as no draft, not as an error after the edit is in.
+#[test]
+fn an_edit_answered_by_an_older_app_reads_as_no_draft() {
+    let params = json!({ "id": "c-1", "edit": { "back": "B" } });
+    let read = Response::read(&request("editCard", params), json!({ "waits": true }));
+    assert_eq!(read.unwrap(), Response::Edited { waits: true, draft: false });
+}
+
 #[test]
 fn an_edit_answers_where_it_went_and_whether_the_card_is_a_draft() {
     let mut lib = library();
