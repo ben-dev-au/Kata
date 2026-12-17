@@ -54,6 +54,22 @@ fn an_image_no_card_uses_is_listed_with_its_size() {
     assert_eq!(gif.bytes, 506);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_read_is_an_error_not_left_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    lib.add_media(&gif(500)).unwrap();
+    let media = dir.path().join("media");
+    // The names can be listed, but not one file's size read.
+    std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let found = lib.unused_media();
+    std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(found.is_err(), "not an empty list: {found:?}");
+}
+
 #[test]
 fn an_image_named_in_any_field_is_used() {
     let dir = tempfile::tempdir().unwrap();

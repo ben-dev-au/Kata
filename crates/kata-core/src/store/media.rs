@@ -232,6 +232,12 @@ impl Library {
         path.is_file().then_some(path)
     }
 
+    /// Where the stored file `name` lives, whether or not it is there, so
+    /// the caller can tell a missing file from one that can't be read.
+    pub(crate) fn media_file(&self, name: &str) -> Option<PathBuf> {
+        is_media_name(name).then(|| self.media_dir.as_ref().map(|dir| dir.join(name))).flatten()
+    }
+
     /// Every stored file's name, images and text, sorted.
     ///
     /// # Errors

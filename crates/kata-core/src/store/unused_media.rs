@@ -59,13 +59,16 @@ impl Library {
             }
         }
         tx.commit()?;
-        let mut found: Vec<UnusedMedia> = unused
-            .into_iter()
-            .filter_map(|name| {
-                let bytes = fs::metadata(self.media_path(&name)?).ok()?.len();
-                Some(UnusedMedia { name, bytes })
-            })
-            .collect();
+        let mut found = Vec::with_capacity(unused.len());
+        for name in unused {
+            let Some(path) = self.media_file(&name) else { continue };
+            match fs::metadata(path) {
+                Ok(meta) => found.push(UnusedMedia { name, bytes: meta.len() }),
+                // Gone since the names were read: nothing to list.
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         found.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(found)
     }
@@ -128,7 +131,7 @@ impl Library {
             let today = lib.wall.now_ms().div_euclid(DAY_MS);
             let mut freed = 0;
             for name in names.iter().filter(|name| unused.contains(name.as_str())) {
-                let Some(path) = lib.media_path(name) else { continue };
+                let Some(path) = lib.media_file(name) else { continue };
                 let bytes = match fs::metadata(&path) {
                     Ok(meta) => meta.len(),
                     // Gone meanwhile, by other means: nothing to remove.
