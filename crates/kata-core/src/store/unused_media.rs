@@ -121,7 +121,9 @@ impl Library {
     /// # Errors
     /// Database errors, or `Io` if a file can't be removed.
     pub fn remove_media(&mut self, names: &[String]) -> Result<u64> {
-        let (freed, failed) = self.in_write(|lib| {
+        // Each file gone so far, in case the whole write is lost.
+        let mut gone: Vec<&String> = Vec::new();
+        let written = self.in_write(|lib| {
             let unused = lib.unused_names()?;
             let today = lib.wall.now_ms().div_euclid(DAY_MS);
             let mut freed = 0;
@@ -135,22 +137,19 @@ impl Library {
                 };
                 lib.conn.execute_batch("SAVEPOINT remove_one")?;
                 let removed = (|| -> Result<()> {
-                    // Kept, marked removed, with the day it was first seen unused.
-                    lib.conn
-                        .prepare_cached(
-                            "INSERT INTO media_unused_since (name, day, removed) VALUES (?1, ?2, 1)
-                             ON CONFLICT (name) DO UPDATE SET removed = 1",
-                        )?
-                        .execute(params![name, today])?;
+                    lib.mark_removed(name, today)?;
                     Ok(fs::remove_file(&path)?)
                 })();
                 // A file that went keeps its record, whatever failed.
-                let gone = matches!(path.try_exists(), Ok(false));
-                let end = if removed.is_ok() || gone {
+                let gone_now = matches!(path.try_exists(), Ok(false));
+                let end = if removed.is_ok() || gone_now {
                     "RELEASE remove_one"
                 } else {
                     "ROLLBACK TO remove_one; RELEASE remove_one"
                 };
+                if gone_now {
+                    gone.push(name);
+                }
                 lib.conn.execute_batch(end)?;
                 if let Err(e) = removed {
                     // Those removed so far stay recorded.
@@ -159,7 +158,25 @@ impl Library {
                 freed += bytes;
             }
             Ok((freed, None))
-        })?;
+        });
+        let (freed, failed) = match written {
+            Ok(done) => done,
+            Err(e) => {
+                // A failure that ended the whole write (a full disk, or the
+                // commit itself) lost the records of files already gone:
+                // written again on their own, so sync still learns of them.
+                if !gone.is_empty() {
+                    let today = self.wall.now_ms().div_euclid(DAY_MS);
+                    let _ = self.in_write(|lib| {
+                        for name in &gone {
+                            lib.mark_removed(name, today)?;
+                        }
+                        Ok(())
+                    });
+                }
+                return Err(e);
+            }
+        };
         failed.map_or(Ok(freed), Err)
     }
 
@@ -186,6 +203,18 @@ impl Library {
     }
 
     /// The stored files' names that no card names now.
+    /// Records `name` as removed here, kept with the day it was first seen
+    /// unused (`today` if it wasn't), so sync tells the folder.
+    fn mark_removed(&self, name: &str, today: i64) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO media_unused_since (name, day, removed) VALUES (?1, ?2, 1)
+                 ON CONFLICT (name) DO UPDATE SET removed = 1",
+            )?
+            .execute(params![name, today])?;
+        Ok(())
+    }
+
     fn unused_names(&self) -> Result<HashSet<String>> {
         let used = self.media_in_use()?;
         Ok(self.media_names()?.into_iter().filter(|name| !used.contains(name)).collect())

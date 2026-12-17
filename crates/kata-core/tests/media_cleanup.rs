@@ -151,6 +151,32 @@ fn a_removal_that_cant_be_recorded_leaves_the_file_and_keeps_the_others() {
     assert!(lib.media_path(bare(&second)).is_some(), "still here, to remove again");
 }
 
+/// A failure that ends the whole write (a full disk, or one that fails as
+/// it commits) still leaves a record of each file already gone.
+#[test]
+fn a_removal_whose_write_is_lost_still_records_the_files_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let first = lib.add_media(&gif(10)).unwrap();
+    let second = lib.add_media(&gif(20)).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other
+        .execute(
+            &format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON media_unused_since WHEN NEW.name = '{}' \
+                 BEGIN SELECT RAISE(ROLLBACK, 'the disk is full'); END;",
+                bare(&second)
+            ),
+            [],
+        )
+        .unwrap();
+    assert!(lib.remove_media(&[bare(&first).to_owned(), bare(&second).to_owned()]).is_err());
+    assert!(lib.media_path(bare(&first)).is_none(), "the first went");
+    assert!(lib.removed_media().unwrap().contains_key(bare(&first)), "and is recorded");
+    assert!(lib.media_path(bare(&second)).is_some());
+}
+
 #[test]
 fn remove_never_touches_a_name_that_isnt_a_stored_files() {
     let dir = tempfile::tempdir().unwrap();
