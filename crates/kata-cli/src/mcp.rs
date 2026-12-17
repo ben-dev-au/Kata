@@ -13,8 +13,7 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use kata_api::{ApiError, Caller, CardEdit, CardInput, CardView, DeckLine, DraftFrom, Request, Response};
-use kata_core::event::Suggestion;
+use kata_api::{ApiError, Caller, CardEdit, CardInput, DeckLine, DraftFrom, Request, Response};
 use kata_core::model::CardKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -479,40 +478,20 @@ fn waits(folder: &Path, caller: &Caller, asked: &Request, answer: &Response) -> 
         _ => return None,
     };
     match ask(folder, caller, Request::Card { id }).ok()? {
-        Response::Card(card) => Some(match asked {
-            Request::AddCards { .. } if card.draft.is_some() => Landed::Waits,
-            Request::AddCards { .. } => Landed::Straight,
+        Response::Card(card) => Some(match (asked, answer) {
+            (Request::AddCards { .. }, _) if card.draft.is_some() => Landed::Waits,
+            (Request::AddCards { .. }, _) => Landed::Straight,
             // A draft takes every change at once, and stays a draft.
             _ if card.draft.is_some() => Landed::DraftChanged,
-            // The card itself holds it: in, whatever older suggestion waits.
-            Request::EditCard { edit, .. } if card_holds(&card, edit) => Landed::Straight,
-            Request::EditCard { edit, .. } if card.suggestion.as_ref().is_some_and(|s| holds(s, edit)) => {
-                Landed::Waits
-            }
-            _ => Landed::Straight,
+            // Kata says where it went: an edit to what the card already
+            // says can wait as well, and an older suggestion can wait
+            // beside one that went straight in.
+            (_, Response::Edited { waits: true }) => Landed::Waits,
+            (_, Response::Edited { waits: false }) => Landed::Straight,
+            _ => return None,
         }),
         _ => None,
     }
-}
-
-/// Whether the card's own fields are what `edit` asked for.
-fn card_holds(card: &CardView, edit: &CardEdit) -> bool {
-    let same = |asked: &Option<String>, held: &str| asked.as_deref().is_none_or(|a| a == held);
-    same(&edit.front, &card.front)
-        && same(&edit.back, &card.back)
-        && same(&edit.extra, &card.extra)
-        && edit.tags.as_ref().is_none_or(|t| *t == card.tags)
-}
-
-/// Whether the waiting suggestion holds what `edit` asked for: one left
-/// from before, when the person has since let changes go straight in,
-/// doesn't make this edit one that waits.
-fn holds(waiting: &Suggestion, edit: &CardEdit) -> bool {
-    let same = |asked: &Option<String>, held: &Option<String>| asked.is_none() || asked == held;
-    same(&edit.front, &waiting.front)
-        && same(&edit.back, &waiting.back)
-        && same(&edit.extra, &waiting.extra)
-        && (edit.tags.is_none() || edit.tags == waiting.tags)
 }
 
 fn ask(folder: &Path, caller: &Caller, request: Request) -> Result<Response, ApiError> {

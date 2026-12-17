@@ -63,7 +63,7 @@ A failure answers `{"error": {"kind", "message"}}`, plus `"field"` inside it for
 | `find` | `query`, `after`, `limit` | A page of cards (`cards`, `after`, `left`) |
 | `card` | `id` (whole, or the first 8 characters or more when no other card shares them) | One card in full |
 | `addCards` | `deck`, `cards` (at most 1,000), `draft` (`source`, `passage`) | The new cards' ids |
-| `editCard` | `id`, `edit` (any of `deck`, `kind`, `front`, `back`, `extra`, `choices`, `nice`, `tags`), `suggest` | Done |
+| `editCard` | `id`, `edit` (any of `deck`, `kind`, `front`, `back`, `extra`, `choices`, `nice`, `tags`), `suggest` | `waits`: true when it went to Drafts, false when straight onto the card |
 | `addMedia` | `name`, `bytes` (base64) | The image's link for a field |
 | `import` | `path` (a full path), `how` (`update`, `replace` or `addNewOnly`) | What the import added and updated |
 | `keep`, `discard` | `ids` | What was kept or discarded |

@@ -249,6 +249,20 @@ fn an_edit_straight_in_says_so_beside_an_older_waiting_suggestion() {
     session.end();
 }
 
+/// An edit to what the card already says still waits in Drafts when the
+/// person has changes wait, and the answer says so.
+#[test]
+fn an_edit_the_card_already_holds_says_it_waits() {
+    let (dir, id) = seeded();
+    let mut session = Session::opened(dir.path(), "Test Assistant");
+    let (edited, refused) = session.call("edit_card", json!({"id": id.to_string(), "back": "Powerhouse"}));
+    assert!(!refused, "{edited}");
+    let note = edited["note"].as_str().unwrap();
+    assert!(note.starts_with("Suggested") && note.contains("unchanged"), "{note}");
+    session.end();
+    assert!(library(dir.path()).card(id).unwrap().unwrap().suggestion.is_some(), "it waits in Drafts");
+}
+
 #[test]
 fn edit_card_is_a_suggestion() {
     let (dir, id) = seeded();

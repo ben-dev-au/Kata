@@ -190,6 +190,11 @@ pub enum Response {
     Flags(Vec<bool>),
     ApiIds(Vec<i64>),
     Cards(Vec<CardView>),
+    /// An edit: `waits` when it went to Drafts (as a suggested change, or
+    /// into a card that is itself a draft) rather than straight in.
+    Edited {
+        waits: bool,
+    },
     Done,
 }
 
@@ -302,6 +307,11 @@ struct PageWire {
 }
 
 #[derive(Deserialize)]
+struct EditedWire {
+    waits: bool,
+}
+
+#[derive(Deserialize)]
 struct MediaWire {
     link: String,
 }
@@ -329,8 +339,11 @@ impl Response {
             Request::Duplicates { .. } => Self::Flags(from(value)?),
             Request::FindIds { .. } => Self::ApiIds(from(value)?),
             Request::CardsByApiId { .. } => Self::Cards(from(value)?),
-            Request::EditCard { .. }
-            | Request::DeleteCards { .. }
+            Request::EditCard { .. } => {
+                let EditedWire { waits } = from(value)?;
+                Self::Edited { waits }
+            }
+            Request::DeleteCards { .. }
             | Request::SetTags { .. }
             | Request::MoveCards { .. }
             | Request::Browse { .. } => Self::Done,

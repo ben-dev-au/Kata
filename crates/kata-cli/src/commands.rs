@@ -307,6 +307,7 @@ fn shown(answer: &Response) -> String {
             out.push('.');
         }
         Response::Done
+        | Response::Edited { .. }
         | Response::Media { .. }
         | Response::Counts(_)
         | Response::Tags(_)

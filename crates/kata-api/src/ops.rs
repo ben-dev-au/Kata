@@ -441,12 +441,12 @@ fn edit_card(
         checks::fits(FieldName::Tags, tags.as_deref().map_or(0, checks::list_bytes))?;
         let note = note(caller, suggest)?;
         lib.suggest(card, Suggestion { front, back, extra, tags, note })?;
-        return Ok(Response::Done);
+        return Ok(Response::Edited { waits: true });
     }
     let tree = Tree::read(lib)?;
     let fields = checks::edit_fields(edit, |deck| deck_in(&tree, caller, deck))?;
     lib.edit_card(card, fields)?;
-    Ok(Response::Done)
+    Ok(Response::Edited { waits: false })
 }
 
 fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, ApiError> {
