@@ -942,3 +942,45 @@ fn a_restored_library_whose_file_is_gone_isnt_made_again_empty() {
     assert!(!file.exists(), "none made in its place");
     assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()));
 }
+
+/// A `kata` command still at work on the library switched to once the
+/// wait is up: the switch is refused, as opening would clear what the
+/// command has half written, and the library open stays as it was.
+#[test]
+fn a_switch_is_refused_while_a_command_is_still_at_work_on_that_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    let folder = libraries.folder_of(&restored.id).unwrap();
+    let turn = kata_api::lock::direct_turn(&folder).unwrap().unwrap();
+    let half = folder.join("media").join(".half-added.tmp");
+    std::fs::create_dir_all(half.parent().unwrap()).unwrap();
+    std::fs::write(&half, b"half an image").unwrap();
+    let with = OpenWith { commands_time: Some(std::time::Duration::from_millis(50)), ..OpenWith::default() };
+    let refused =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, &with);
+    assert!(matches!(refused, Err(CommandError::Failed { .. })), "{refused:?}");
+    assert!(half.exists(), "what the command has half written is left alone");
+    assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()), "the library open stays");
+    assert!(!kata_api::lock::kata_is_open(&folder), "let go, so the command can finish");
+    assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()), "sync stays on it");
+    assert_eq!(shared.opening_notices(), Ok(vec![]), "nothing to say about a switch that didn't happen");
+    drop(turn);
+    sync.stop();
+}

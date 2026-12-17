@@ -305,6 +305,9 @@ pub struct OpenWith<'a> {
     pub connections: Option<&'a crate::connections::Connections>,
     /// The screen's imports: none may write across a switch.
     pub imports: Option<&'a crate::import_session::Imports>,
+    /// How long to wait for a `kata` command at work on the library
+    /// switched to; the usual time when `None`. Tests shorten it.
+    pub commands_time: Option<std::time::Duration>,
 }
 
 /// Close the open library and open `id` in its place, with sync started
@@ -363,8 +366,9 @@ pub fn switch(
     // syncing if this fails), so no `kata` command begins on it directly.
     let held = Shared::hold(&folder, local).map_err(CommandError::OpenFailed)?;
     // One already at work on it finishes before it opens: opening clears
-    // what a write left half done, such as an image being added.
-    shared.wait_for_commands(&folder);
+    // what a write left half done, such as an image being added. One that
+    // doesn't in time refuses the switch, letting the folder go.
+    shared.wait_to_switch(&folder, with.commands_time.unwrap_or(crate::quitting::COMMANDS_TIME))?;
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
     sync.stop();
     // Connections answer for the main library only, so they stop before

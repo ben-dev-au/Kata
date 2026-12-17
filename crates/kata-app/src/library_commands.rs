@@ -252,7 +252,11 @@ pub async fn open_library<R: Runtime>(
     let connections = app.try_state::<Arc<crate::connections::Connections>>().map(|c| Arc::clone(&c));
     let imports = app.try_state::<Arc<crate::import_session::Imports>>().map(|i| Arc::clone(&i));
     tauri::async_runtime::spawn_blocking(move || {
-        let with = libraries::OpenWith { connections: connections.as_deref(), imports: imports.as_deref() };
+        let with = libraries::OpenWith {
+            connections: connections.as_deref(),
+            imports: imports.as_deref(),
+            ..libraries::OpenWith::default()
+        };
         libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, logs.as_deref(), &with)
     })
     .await
