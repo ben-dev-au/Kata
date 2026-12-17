@@ -38,6 +38,20 @@ allow = [
 crate = "target-lexicon"
 allow = ["Apache-2.0 WITH LLVM-exception"]
 
+# The sync folder's file watcher, and its Linux backend. CC0 and ISC are
+# permissive and fit AGPL, so each is allowed for these crates alone.
+[[licenses.exceptions]]
+crate = "notify"
+allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+crate = "inotify"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "inotify-sys"
+allow = ["ISC"]
+
 [licenses.private]
 ignore = true
 
