@@ -18,3 +18,10 @@ export function dayWords(day: number, today: number): string {
 export function clockWords(ms: number): string {
   return new Date(ms).toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
+
+/** A UTC date, `yyyy-mm-dd`, as "14 Dec 2026"; anything else as it is. */
+export function dateWords(day: string): string {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T00:00:00Z`) : null;
+  if (!date || Number.isNaN(date.getTime())) return day;
+  return date.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}

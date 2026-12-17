@@ -4,6 +4,8 @@
 
 pub mod app;
 pub mod folder_choice;
+#[cfg(target_os = "ios")]
+pub mod ios;
 pub mod schedule;
 pub mod service;
 pub mod status;

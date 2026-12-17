@@ -191,10 +191,12 @@ pub enum Response {
     ApiIds(Vec<i64>),
     Cards(Vec<CardView>),
     /// An edit: `waits` when the person has assistants' changes wait in
-    /// Drafts, so it went there; false when it went straight in. A card
-    /// that is itself a draft takes the change and stays one either way.
+    /// Drafts, so it went there; false when it went straight in. `draft`
+    /// when the card is itself a draft: it takes the change at once and
+    /// stays a draft, whatever `waits` says.
     Edited {
         waits: bool,
+        draft: bool,
     },
     Done,
 }
@@ -310,6 +312,9 @@ struct PageWire {
 #[derive(Deserialize)]
 struct EditedWire {
     waits: bool,
+    /// Missing from an app older than this answer: no draft is told.
+    #[serde(default)]
+    draft: bool,
 }
 
 #[derive(Deserialize)]
@@ -341,8 +346,8 @@ impl Response {
             Request::FindIds { .. } => Self::ApiIds(from(value)?),
             Request::CardsByApiId { .. } => Self::Cards(from(value)?),
             Request::EditCard { .. } => {
-                let EditedWire { waits } = from(value)?;
-                Self::Edited { waits }
+                let EditedWire { waits, draft } = from(value)?;
+                Self::Edited { waits, draft }
             }
             Request::DeleteCards { .. }
             | Request::SetTags { .. }

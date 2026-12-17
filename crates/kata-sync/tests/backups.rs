@@ -1746,3 +1746,37 @@ fn a_backup_fetched_slowly_is_read_once_it_arrives() {
     }
     assert!(!device.has(&again), "a whole backup written again");
 }
+
+#[test]
+fn backups_are_listed_by_day_and_kind_newest_first() {
+    use kata_sync::backup::{BackupKind, list_backups};
+    use kata_sync::folder::LocalFolder;
+    let dir = tempfile::tempdir().unwrap();
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    for (name, len) in [
+        ("2026-12-05.jsonl.gz", 10),
+        ("2026-12-06 partial.jsonl.gz", 20),
+        ("2026-12-07 fresh.jsonl.gz", 30),
+        ("2026-12-07.jsonl.gz", 40),
+        ("2026-12-08 again.jsonl.gz", 50),
+        ("2026-12-08 2.jsonl.gz", 60),
+        ("notes.txt", 5),
+    ] {
+        std::fs::write(backups.join(name), vec![0u8; len]).unwrap();
+    }
+    let listed = list_backups(&LocalFolder::new(dir.path().to_path_buf())).unwrap();
+    let shown: Vec<(String, BackupKind, u64, &str)> =
+        listed.iter().map(|b| (b.day.to_string(), b.kind, b.len, b.name.as_str())).collect();
+    assert_eq!(
+        shown,
+        [
+            ("2026-12-08".into(), BackupKind::Own, 60, "2026-12-08 2.jsonl.gz"),
+            ("2026-12-08".into(), BackupKind::Own, 50, "2026-12-08 again.jsonl.gz"),
+            ("2026-12-07".into(), BackupKind::Own, 40, "2026-12-07.jsonl.gz"),
+            ("2026-12-07".into(), BackupKind::Fresh, 30, "2026-12-07 fresh.jsonl.gz"),
+            ("2026-12-06".into(), BackupKind::Partial, 20, "2026-12-06 partial.jsonl.gz"),
+            ("2026-12-05".into(), BackupKind::Own, 10, "2026-12-05.jsonl.gz"),
+        ]
+    );
+}

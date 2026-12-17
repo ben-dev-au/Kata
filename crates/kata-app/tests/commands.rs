@@ -758,6 +758,7 @@ fn each_error() -> Vec<CommandError> {
         CommandError::Failed { message: String::new() },
         CommandError::Unreadable { message: String::new() },
         CommandError::AnswersWaiting { answers: 1, elsewhere: false, unlocked: 0 },
+        CommandError::NotYet { message: String::new() },
     ];
     let mut seen = std::collections::HashSet::new();
     for error in &all {
@@ -773,6 +774,7 @@ fn each_error() -> Vec<CommandError> {
             CommandError::Failed { .. } => 8,
             CommandError::Unreadable { .. } => 9,
             CommandError::AnswersWaiting { .. } => 10,
+            CommandError::NotYet { .. } => 11,
         };
         seen.insert(kind);
     }

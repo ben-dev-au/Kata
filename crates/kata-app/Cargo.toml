@@ -41,6 +41,10 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow"] }
 
+# The iPhone's folder picker; Swift only picks and holds access.
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-syncfolder = { path = "plugins/syncfolder" }
+
 [dev-dependencies]
 tauri = { version = "=2.13.0", features = ["test"] }
 tempfile = { workspace = true }

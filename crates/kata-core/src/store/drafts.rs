@@ -105,12 +105,13 @@ impl Library {
     /// Fields it names replace those of a suggestion already there; the
     /// rest of that one stands. A card that is itself a draft takes the
     /// change at once and stays a draft, so what the person reviews is what
-    /// Keep keeps.
+    /// Keep keeps. Returns true when the card was a draft, as the same
+    /// write found it.
     ///
     /// # Errors
     /// `NotFound` if the card isn't live; `InvalidInput` for a note past its
     /// lengths; `FieldTooLarge` for a suggestion past 256 KB in all.
-    pub fn suggest(&mut self, id: CardId, suggestion: Suggestion) -> Result<()> {
+    pub fn suggest(&mut self, id: CardId, suggestion: Suggestion) -> Result<bool> {
         check(&suggestion.note)?;
         // Read and written in one write transaction: a Keep another program
         // commits between them would otherwise let this change in unseen.
@@ -131,7 +132,7 @@ impl Library {
                 if held.is_some() {
                     fields.push(CardField::Suggestion(None));
                 }
-                return lib.edit_card(id, fields);
+                return lib.edit_card(id, fields).map(|()| true);
             }
             let merged = match from_optional_json::<Suggestion>(before.as_deref())? {
                 Some(was) => {
@@ -151,7 +152,7 @@ impl Library {
                 }
                 None => Suggestion { front, back, extra, tags, note },
             };
-            lib.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(merged))] }]).map(drop)
+            lib.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(merged))] }]).map(|_| false)
         })
     }
 
@@ -348,6 +349,14 @@ impl Library {
     fn changed_since(&self, id: CardId, shown: &HashMap<CardId, String>) -> Result<bool> {
         let Some(was) = shown.get(&id) else { return Ok(false) };
         Ok(self.waiting_version(id)?.as_ref() != Some(was))
+    }
+
+    /// Whether a live card is itself a draft; false for any other card.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn is_draft(&self, id: CardId) -> Result<bool> {
+        Ok(self.waiting(id.as_uuid())?.is_some_and(|(draft, _)| draft.is_some()))
     }
 
     /// A live card's draft and suggestion, or `None` if it isn't live.

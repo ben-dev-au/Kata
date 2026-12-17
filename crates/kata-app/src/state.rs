@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -106,6 +107,11 @@ pub struct Shared {
     asked: Condvar,
     pub(crate) writes: Writes,
     pub(crate) quitting: Quitting,
+    /// A library is being opened in the open one's place, or restored.
+    changing_libraries: AtomicBool,
+    /// Which library is open: odd while one opens in another's place,
+    /// moving on as each switch begins and again as it ends.
+    era: AtomicU64,
     /// When a queued answer was given.
     pub(crate) clock: Box<dyn WallClock + Sync>,
 }
@@ -113,6 +119,34 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self::with_clock(Box::new(SystemClock))
+    }
+}
+
+/// A switch under way: see [`Shared::switching_era`].
+pub(crate) struct Era<'a> {
+    shared: &'a Shared,
+    /// The library opened is in place: a new era. Else the switch changed
+    /// nothing, and the era goes back to what it was, so commands asked for
+    /// before it still reach the library open.
+    pub(crate) placed: bool,
+}
+
+impl Drop for Era<'_> {
+    fn drop(&mut self) {
+        if self.placed {
+            self.shared.era.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.shared.era.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A change to the libraries under way: see [`Shared::changing_libraries`].
+pub struct LibrariesChanging(Arc<Shared>);
+
+impl Drop for LibrariesChanging {
+    fn drop(&mut self) {
+        self.0.changing_libraries.store(false, Ordering::SeqCst);
     }
 }
 
@@ -127,8 +161,26 @@ impl Shared {
             asked: Condvar::new(),
             writes: Writes::default(),
             quitting: Quitting::begun_at(clock.now_ms()),
+            changing_libraries: AtomicBool::new(false),
+            era: AtomicU64::new(0),
             clock,
         }
+    }
+
+    /// The one change to the libraries under way (opening one in the open
+    /// one's place, or restoring one) until the returned guard is dropped:
+    /// a second, which would read or replace the library mid-change, is
+    /// refused rather than waiting.
+    ///
+    /// # Errors
+    /// `Failed` while another is under way.
+    pub fn changing_libraries(self: &Arc<Self>) -> Result<LibrariesChanging, CommandError> {
+        if self.changing_libraries.swap(true, Ordering::SeqCst) {
+            return Err(CommandError::NotYet {
+                message: "Kata is opening or restoring a library; try again once it has".into(),
+            });
+        }
+        Ok(LibrariesChanging(Arc::clone(self)))
     }
 
     /// The one way to settle the library: whoever opens it holds this, and
@@ -165,6 +217,45 @@ impl Shared {
             Opening::Failed(failed) => Err(CommandError::OpenFailed(failed.clone())),
             Opening::Pending => unreachable!("waited above"),
         }
+    }
+
+    /// Which library is open, as a number a command notes when it begins:
+    /// see [`Shared::same_era`].
+    #[must_use]
+    pub fn era(&self) -> u64 {
+        self.era.load(Ordering::SeqCst)
+    }
+
+    /// For a command begun in `era`, run inside [`Shared::with`]: refused
+    /// if a switch began since, or was under way when it began, so it never
+    /// reaches a library other than the one open when it was asked for.
+    ///
+    /// # Errors
+    /// `Failed` when the library open has changed or is changing.
+    pub fn same_era(&self, era: u64) -> Result<(), CommandError> {
+        if era % 2 == 1 || self.era() != era {
+            return Err(CommandError::Failed {
+                message: "Kata opened another library meanwhile; the page goes to it".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// A switch begins: odd until the returned guard is dropped, then a
+    /// new era if it put the library opened in place, else the one before.
+    pub(crate) fn switching_era(&self) -> Era<'_> {
+        self.era.fetch_add(1, Ordering::SeqCst);
+        Era { shared: self, placed: false }
+    }
+
+    /// Wait for any command at work on the library open now, then put
+    /// what `ready` gives in its place, holding the library throughout:
+    /// nothing reaches either library meanwhile.
+    pub fn replace_once(&self, ready: impl FnOnce() -> Library) {
+        let mut opening = self.lock();
+        *opening = Opening::Open(Box::new(ready()));
+        drop(opening);
+        self.opened.notify_all();
     }
 
     /// A command that panicked mid-way leaves the library as SQLite does:

@@ -6,6 +6,7 @@
   import { Library } from "./nav/library.svelte";
   import Shell from "./nav/Shell.svelte";
   import QuitDialog from "./nav/QuitDialog.svelte";
+  import FirstLaunch from "./pages/FirstLaunch.svelte";
   import OpenError from "./pages/OpenError.svelte";
 
   interface Props {
@@ -17,6 +18,8 @@
 
   let library = $state<Library | null>(null);
   let failed = $state<{ reason: OpenFailure; folder: string } | null>(null);
+  /** Decision 70: where the cards live is asked once, before Home. */
+  let asking = $state(false);
   /** The core chosen, once it is: the quit dialog asks it whether a quit is held. */
   let chosenCore = $state.raw<CoreApi | null>(null);
 
@@ -42,9 +45,12 @@
         chosenCore = chosen;
         const loading = new Library(chosen);
         await loading.load();
+        // Unknown, it isn't asked: Sync and backups can choose a folder later.
+        const first = await chosen.firstLaunch().catch(() => false);
         if (unmounted) {
           return;
         }
+        asking = first;
         library = loading;
         stopWatchingDay = loading.watchDay();
       } catch (error) {
@@ -69,6 +75,8 @@
 
 {#if failed}
   <OpenError reason={failed.reason} folder={failed.folder} />
+{:else if library && asking}
+  <FirstLaunch core={library.core} onchosen={() => (asking = false)} />
 {:else if library}
   <Shell {library} />
 {/if}

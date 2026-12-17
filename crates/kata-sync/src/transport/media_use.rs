@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Images no card uses, through the folder (decision 72). Once a day each
-//! device writes `media-use/<writer>-<yyyy-mm-dd>.json`, the names its cards
-//! use, and removes its older ones. Pressing Remove on a device writes
-//! `media-remove/<writer>-<ms>.json`, each name removed there with the day
+//! install writes `media-use/<install>-<yyyy-mm-dd>.json`, the names its
+//! cards use, and removes its older ones. Pressing Remove on a device writes
+//! `media-remove/<install>-<ms>.json`, each name removed there with the day
 //! it was first unused. A name leaves the folder's `media/` only once it is
 //! in such a mark, has been unused 30 days, and no use file of the last 30
 //! days names it: a device gone longer holds nothing, and nothing goes
@@ -97,10 +97,10 @@ impl<F: Folder> FolderTransport<F> {
         library: &mut Library,
         report: &mut SyncReport,
     ) -> Result<(), SyncError> {
-        let me = library.device();
+        let me = self.note_writer(library);
         let now = self.wall.now_ms();
         let today = day_of(now);
-        self.mark_removed(library, now, report)?;
+        self.mark_removed(&me, library, now, report)?;
         let listed = match self.folder.list(USE_DIR) {
             Ok(listed) => listed,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -130,14 +130,29 @@ impl<F: Folder> FolderTransport<F> {
             // Gone already, or failing for a moment: tried again tomorrow.
             let _ = self.folder.remove(&format!("{USE_DIR}/{}", old.name));
         }
-        let others: Vec<&Listed> = listed.iter().filter(|l| !l.name.starts_with(&own)).collect();
-        self.clean_folder(me, today, MediaUse { day: today, names }, &others, report);
+        // Another install's note past its 30 days holds nothing, so it isn't
+        // read; one twice that old is from an install long gone, and goes.
+        let (others, past): (Vec<&Listed>, Vec<&Listed>) = listed
+            .iter()
+            .filter(|l| !l.name.starts_with(&own))
+            .partition(|l| today.since(use_day(&l.name, today)) < KEPT_DAYS);
+        for old in past.iter().filter(|l| today.since(use_day(&l.name, today)) >= 2 * KEPT_DAYS) {
+            let _ = self.folder.remove(&format!("{USE_DIR}/{}", old.name));
+        }
+        self.clean_folder(&me, today, MediaUse { day: today, names }, &others, report);
         Ok(())
+    }
+
+    /// The name this device's notes and marks go by: its install's, which
+    /// outlives each opening, else this opening's writer.
+    fn note_writer(&self, library: &Library) -> String {
+        self.install.clone().unwrap_or_else(|| library.device().to_string())
     }
 
     /// Write a mark for what was removed here since the last round.
     fn mark_removed(
         &self,
+        me: &str,
         library: &mut Library,
         now: i64,
         report: &mut SyncReport,
@@ -152,7 +167,7 @@ impl<F: Folder> FolderTransport<F> {
         let names: BTreeMap<String, String> =
             removed.iter().map(|(name, &day)| (name.clone(), Day::from_number(day).to_string())).collect();
         let bytes = serde_json::to_vec(&RemoveFile { names }).map_err(std::io::Error::other)?;
-        match self.folder.create(&format!("{REMOVE_DIR}/{}-{now}.json", library.device()), &bytes) {
+        match self.folder.create(&format!("{REMOVE_DIR}/{me}-{now}.json"), &bytes) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return failed(e, report),
@@ -168,7 +183,7 @@ impl<F: Folder> FolderTransport<F> {
     /// names are all gone. Anything unreadable leaves everything in place.
     fn clean_folder(
         &self,
-        me: kata_core::ids::DeviceId,
+        me: &str,
         today: Day,
         mine: MediaUse,
         others: &[&Listed],

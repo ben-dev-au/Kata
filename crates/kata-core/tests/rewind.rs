@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use common::{HOUR_MS, T0, UNDO_V12, UNDO_V13, UNDO_V14, card, exchange};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField, EntityRef};
+use kata_core::event::{CardField, DeckField, DraftNote, EntityRef, Suggestion};
 use kata_core::ids::{CardId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::Setting;
@@ -81,7 +81,7 @@ fn differences(library: &Path, copy: &Path) -> Vec<(&'static str, i64)> {
         (
             "cards",
             "SELECT id, deck, kind, front, back, extra, tags, suspended, choices, nice, added, asked, reviewed, \
-             strong, progress FROM {s}cards WHERE live = 1",
+             strong, progress, draft, suggestion FROM {s}cards WHERE live = 1",
         ),
         (
             "prompts",
@@ -91,9 +91,11 @@ fn differences(library: &Path, copy: &Path) -> Vec<(&'static str, i64)> {
         ),
         (
             "answers counted",
-            "SELECT r.card, r.key, r.grade, r.mode, r.at, r.duration FROM {s}reviews r \
+            // Counted, so an answer given back twice shows.
+            "SELECT r.card, r.key, r.grade, r.mode, r.at, r.duration, count(*) FROM {s}reviews r \
              JOIN {s}cards c ON c.id = r.card WHERE c.live = 1 \
-             AND NOT EXISTS (SELECT 1 FROM {s}retracted x WHERE x.device = r.device AND x.seq = r.seq)",
+             AND NOT EXISTS (SELECT 1 FROM {s}retracted x WHERE x.device = r.device AND x.seq = r.seq) \
+             GROUP BY 1, 2, 3, 4, 5, 6",
         ),
         // Known settings are compared by meaning in `same_as`: a default
         // written back reads as no row.
@@ -275,6 +277,175 @@ fn rewind_past_a_big_import() {
     assert!(report.deleted >= 600, "{report:?}");
 }
 
+/// One card from a made-up file, as its `version`, kept edits and all.
+fn from_file(
+    collection: ImportCollection,
+    matched: Option<CardId>,
+    front: &str,
+    version: i64,
+) -> ImportBatch {
+    ImportBatch {
+        collection,
+        cards: vec![ImportCard {
+            matched,
+            take_fields: true,
+            keep_edits: true,
+            deck: vec!["Imported".into()],
+            new: card(CardKind::Basic, front),
+            source: Some(kata_core::event::SourceMark { id: "made-up:one".into(), version }),
+            added: None,
+            suspended: false,
+            reviews: Vec::new(),
+        }],
+        started_ms: T0,
+    }
+}
+
+fn only_card(lib: &Kept) -> CardId {
+    let conn = Connection::open(&lib.path).unwrap();
+    let id: Vec<u8> = conn.query_row("SELECT id FROM cards WHERE live = 1", [], |r| r.get(0)).unwrap();
+    CardId::from_uuid(uuid::Uuid::from_slice(&id).unwrap())
+}
+
+fn front_of(lib: &Kept, id: CardId) -> String {
+    lib.lib.card(id).unwrap().unwrap().front
+}
+
+#[test]
+fn rewind_past_an_import_that_updated_a_card_leaves_it_unedited() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here.clone(), Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "Two");
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(front_of(&lib, id), "One");
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "Two", "not edited here, so importing again takes the file's fields");
+}
+
+/// The answers a card holds that aren't undone.
+fn answers_counted(lib: &Kept, id: CardId) -> i64 {
+    let conn = Connection::open(&lib.path).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM reviews r WHERE r.card = ?1
+         AND NOT EXISTS (SELECT 1 FROM retracted t WHERE t.device = r.device AND t.seq = r.seq)",
+        params![id.as_uuid()],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Decision 149: importing a file again after rewinding past it brings
+/// back the answers the rewind undid, and never doubles one.
+#[test]
+fn importing_again_after_a_rewind_brings_its_answers_back() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    let mut with_answers = from_file(here, Some(id), "One", 1);
+    // Only its answers: so they alone decide whether the deck comes back.
+    with_answers.cards[0].take_fields = false;
+    with_answers.cards[0].reviews = (0..2)
+        .map(|r| ImportReview {
+            key: PromptKey::Front,
+            grade: Grade::Good,
+            at_ms: T0 - DAY_MS + r * HOUR_MS,
+            duration_ms: 4_000,
+        })
+        .collect();
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 2);
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(answers_counted(&lib, id), 0, "the rewind undoes them");
+    // Its deck archived meanwhile: answers coming back put it back, as new ones do.
+    let conn = Connection::open(&lib.path).unwrap();
+    let deck: Vec<u8> =
+        conn.query_row("SELECT deck FROM cards WHERE id = ?1", params![id.as_uuid()], |r| r.get(0)).unwrap();
+    lib.lib
+        .set_archived(EntityRef::Deck(DeckId::from_uuid(uuid::Uuid::from_slice(&deck).unwrap())), true)
+        .unwrap();
+    assert_eq!(lib.lib.archived().unwrap().len(), 1);
+    lib.at(T0 + 4 * HOUR_MS);
+    let again = lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 2, "importing again brings them back");
+    assert!(lib.lib.archived().unwrap().is_empty(), "and puts its deck back");
+    assert_eq!(again.reviews, 2);
+    lib.at(T0 + 5 * HOUR_MS);
+    let third = lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 2, "and never doubles them");
+    assert_eq!(third.reviews, 0);
+}
+
+/// A file that lists an undone answer twice, imported on a device whose
+/// clock is behind the answers, gives each back once and at its own time,
+/// so importing again finds it live and gives nothing more.
+#[test]
+fn an_answer_given_back_keeps_its_time_and_comes_back_once() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let mut with_answers = from_file(ImportCollection::Existing(first.collection), Some(id), "One", 1);
+    with_answers.cards[0].take_fields = false;
+    let answer =
+        ImportReview { key: PromptKey::Front, grade: Grade::Good, at_ms: T0 - DAY_MS, duration_ms: 4_000 };
+    with_answers.cards[0].reviews = vec![answer, answer];
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 1);
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(answers_counted(&lib, id), 0);
+    // This device's clock is behind: the import starts before the answer.
+    with_answers.started_ms = T0 - 2 * DAY_MS;
+    lib.at(T0 + 4 * HOUR_MS);
+    let again = lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!((again.reviews, again.moved_from_future, answers_counted(&lib, id)), (1, 0, 1));
+    lib.at(T0 + 5 * HOUR_MS);
+    lib.lib.import_batch(&with_answers).unwrap();
+    assert_eq!(answers_counted(&lib, id), 1, "found live at its own time, so not given again");
+}
+
+#[test]
+fn rewind_past_an_import_keeps_an_edit_made_before_the_point() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("Mine".into())]).unwrap();
+    lib.at(T0 + 2 * HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 3 * HOUR_MS);
+    // Taking the file's fields over the edit: asked for without keeping edits.
+    let mut over = from_file(here.clone(), Some(id), "Two", 2);
+    over.cards[0].keep_edits = false;
+    lib.lib.import_batch(&over).unwrap();
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.rewind(&point);
+    assert_eq!(front_of(&lib, id), "Mine");
+    lib.at(T0 + 5 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "Mine", "edited here before the point, so the edit is kept");
+}
+
 #[test]
 fn rewind_to_before_a_deck_was_made() {
     let mut lib = open();
@@ -321,6 +492,169 @@ fn rewind_restores_an_answer_undone_after_the_point() {
     let report = lib.rewind(&point);
     assert_eq!(report.restored_answers, 1);
     same_as(&lib, &copy);
+}
+
+/// Two devices, each offline, undo the same answer after the point: the
+/// rewind gives it back once.
+#[test]
+fn an_answer_undone_on_two_devices_comes_back_once() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.retract(given).unwrap();
+    b.at(T0 + HOUR_MS + 5 * 60_000);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    let report = a.rewind(&point);
+    assert_eq!(report.restored_answers, 1);
+    assert_eq!(answers_counted(&a, id), 1);
+}
+
+/// An answer given back never brings back a card deleted at the point:
+/// another device, offline, undid it after the point.
+#[test]
+fn an_answer_given_back_leaves_its_deleted_card_deleted() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 60_000);
+    a.lib.delete(EntityRef::Card(id)).unwrap();
+    let point = a.now_point();
+    let copy = a.copy("point.kata");
+    b.at(T0 + HOUR_MS);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert!(a.lib.card(id).unwrap().is_none(), "still deleted");
+    same_as(&a, &copy);
+}
+
+/// Nor one the rewind deletes again: deleted at the point, brought back
+/// from Recently deleted since.
+#[test]
+fn an_answer_given_back_leaves_a_card_the_rewind_deletes_deleted() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 60_000);
+    a.lib.delete(EntityRef::Card(id)).unwrap();
+    let point = a.now_point();
+    let copy = a.copy("point.kata");
+    a.at(T0 + HOUR_MS);
+    a.lib.restore_deleted(EntityRef::Card(id)).unwrap();
+    b.at(T0 + HOUR_MS);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert!(a.lib.card(id).unwrap().is_none(), "deleted again");
+    same_as(&a, &copy);
+}
+
+/// An answer already undone at the point stays undone, though another
+/// device, offline, undid it again after the point.
+#[test]
+fn an_answer_undone_before_the_point_stays_undone() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 60_000);
+    a.lib.retract(given).unwrap();
+    let point = a.now_point();
+    b.at(T0 + HOUR_MS);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    let report = a.rewind(&point);
+    assert_eq!(report.restored_answers, 0);
+    assert_eq!(answers_counted(&a, id), 0);
+}
+
+/// A change suggested after the point is gone after the rewind, as it
+/// wasn't waiting then.
+#[test]
+fn a_suggestion_made_after_the_point_is_rewound_away() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let id = lib.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let point = lib.now_point();
+    let copy = lib.copy("point.kata");
+    lib.at(T0 + HOUR_MS);
+    let note = DraftNote { by: "Test Assistant".into(), source: None, passage: None };
+    lib.lib
+        .suggest(
+            id,
+            Suggestion { front: Some("Q, reworded".into()), back: None, extra: None, tags: None, note },
+        )
+        .unwrap();
+    lib.rewind(&point);
+    assert_eq!(lib.lib.card(id).unwrap().unwrap().suggestion, None);
+    same_as(&lib, &copy);
+}
+
+/// A deck deleted on one device while another, offline, added a card to
+/// it still shows through that card; renamed after the point, a rewind
+/// gives it its name back.
+#[test]
+fn a_deck_shown_through_a_card_gets_its_name_back() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("Old", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    b.at(T0 + 60_000);
+    b.lib.add_card(deck, card(CardKind::Basic, "K")).unwrap();
+    a.at(T0 + 120_000);
+    a.lib.delete(EntityRef::Deck(deck)).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.set_deck(deck, vec![DeckField::Name("New".into())]).unwrap();
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    let names: Vec<String> =
+        a.lib.decks(&Day::utc(T0)).unwrap().into_iter().filter(|d| d.id == deck).map(|d| d.name).collect();
+    assert_eq!(names, ["Old"]);
+}
+
+/// The same, when the deck was deleted again since: renaming it brought
+/// it back, and the rewind still gives it its old name.
+#[test]
+fn a_deck_shown_through_a_card_and_deleted_again_gets_its_name_back() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("Old", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    b.at(T0 + 60_000);
+    b.lib.add_card(deck, card(CardKind::Basic, "K")).unwrap();
+    a.at(T0 + 120_000);
+    a.lib.delete(EntityRef::Deck(deck)).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.set_deck(deck, vec![DeckField::Name("New".into())]).unwrap();
+    a.at(T0 + HOUR_MS + 60_000);
+    a.lib.delete(EntityRef::Deck(deck)).unwrap();
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    let names: Vec<String> =
+        a.lib.decks(&Day::utc(T0)).unwrap().into_iter().filter(|d| d.id == deck).map(|d| d.name).collect();
+    assert_eq!(names, ["Old"]);
 }
 
 #[test]
@@ -512,6 +846,57 @@ fn changes_from_before_the_last_rewind_are_noticed_as_they_arrive() {
     assert_eq!(a.lib.late_for_rewind(mark).unwrap(), None);
 }
 
+/// A device that was offline takes in another device's changes and the
+/// rewind that undid them together: none came late, so nothing is said.
+#[test]
+fn changes_the_rewinder_had_and_undid_arent_late_on_a_device_that_was_offline() {
+    let (mut a, mut b, mut c) = (open(), open(), open());
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let ids = a.lib.add_cards(deck, vec![card(CardKind::Basic, "Q1"), card(CardKind::Basic, "Q2")]).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    exchange(&mut a.lib, &mut c.lib);
+    let point = a.now_point();
+    b.at(T0 + HOUR_MS);
+    b.lib.edit_card(ids[1], vec![CardField::Extra("Note from b".into())]).unwrap();
+    // An answer too, which the rewind undoes.
+    b.answer(ids[0], Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert_eq!(a.lib.card(ids[1]).unwrap().unwrap().extra, "", "the rewind undid b's note");
+    let c_mark = c.lib.change_mark().unwrap();
+    exchange(&mut a.lib, &mut c.lib);
+    assert_eq!(c.lib.card(ids[1]).unwrap().unwrap().extra, "");
+    assert_eq!(c.lib.late_for_rewind(c_mark).unwrap(), None, "b's work was undone by the rewind, not late");
+}
+
+/// Cards and decks another device added after the point, and its answers
+/// on them, are removed by the rewind's deletes: not late either.
+#[test]
+fn what_another_device_added_and_the_rewind_removed_isnt_late() {
+    let (mut a, mut b, mut c) = (open(), open(), open());
+    let deck = a.lib.create_deck("D", None).unwrap();
+    a.lib.add_cards(deck, vec![card(CardKind::Basic, "Q1")]).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    exchange(&mut a.lib, &mut c.lib);
+    let point = a.now_point();
+    b.at(T0 + HOUR_MS);
+    let added = b.lib.add_cards(deck, vec![card(CardKind::Basic, "New on b")]).unwrap();
+    b.answer(added[0], Grade::Good);
+    b.lib.create_deck("New deck on b", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    assert!(a.lib.card(added[0]).unwrap().is_none(), "the rewind removed b's card");
+    let c_mark = c.lib.change_mark().unwrap();
+    exchange(&mut a.lib, &mut c.lib);
+    assert_eq!(
+        c.lib.late_for_rewind(c_mark).unwrap(),
+        None,
+        "b's additions were undone by the rewind, not late"
+    );
+}
+
 #[test]
 fn a_rewind_on_one_of_three_devices_converges() {
     let (mut a, mut b, mut c) = (open(), open(), open());
@@ -579,4 +964,24 @@ fn a_version_9_file_gains_the_indexes_and_rewinds() {
     assert_eq!(indexes, 2);
     lib.rewind(&point);
     same_as(&lib, &copy);
+}
+
+#[test]
+fn what_a_rewind_deletes_is_one_delete_in_recently_deleted() {
+    let mut lib = open();
+    lib.lib.create_deck("Kept", None).unwrap();
+    let point = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    let later = lib.lib.create_deck("Later", None).unwrap();
+    lib.lib.add_cards(later, vec![card(CardKind::Basic, "one"), card(CardKind::Basic, "two")]).unwrap();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.rewind(&point);
+    let deleted: Vec<(EntityRef, String, u32, u32)> = lib
+        .lib
+        .recently_deleted(T0 + 2 * HOUR_MS)
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.what, d.name, d.decks, d.cards))
+        .collect();
+    assert_eq!(deleted, [(EntityRef::Deck(later), "Later".to_owned(), 1, 2)]);
 }

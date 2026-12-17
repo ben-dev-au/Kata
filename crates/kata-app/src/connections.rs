@@ -5,6 +5,7 @@
 //! beside it does neither.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use kata_api::Backend;
@@ -55,8 +56,9 @@ pub struct Connections {
     folder: PathBuf,
     config: Arc<RwLock<Config>>,
     switch: Switch,
-    /// Whether this Kata holds the folder, and so may listen and change it.
-    holds: bool,
+    /// Whether this Kata holds the folder now, and so may listen and
+    /// change it: not while a library is open in the main one's place.
+    holds: AtomicBool,
     /// Held through each change, read to applied: two at once (a new key
     /// while the port changes) would otherwise lose one of them. `true`
     /// once stopped for quitting, so a change waiting behind the stop never
@@ -83,8 +85,13 @@ impl Connections {
         };
         let config = Arc::new(RwLock::new(config));
         let switch = Switch::new(Arc::clone(&config), backend, door, Limits::DEFAULT);
-        let connections =
-            Self { folder: folder.to_path_buf(), config, switch, holds, changing: Mutex::new(false) };
+        let connections = Self {
+            folder: folder.to_path_buf(),
+            config,
+            switch,
+            holds: AtomicBool::new(holds),
+            changing: Mutex::new(false),
+        };
         if holds {
             connections.apply();
         }
@@ -159,12 +166,13 @@ impl Connections {
     }
 
     fn change(&self, f: impl FnOnce(&mut Config)) -> Result<ConnectionsView, CommandError> {
-        if !self.holds {
+        let stopped = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.holds.load(Ordering::SeqCst) {
             return Err(CommandError::Failed {
-                message: "another copy of Kata has the library open; change Connections there".into(),
+                message: "Connections change only where the main library is open: open it here, or change them in the copy of Kata that has it"
+                    .into(),
             });
         }
-        let stopped = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         if *stopped {
             return Err(CommandError::Failed {
                 message: "Kata is quitting; Connections can't change now".into(),
@@ -184,10 +192,44 @@ impl Connections {
         // it, and none after: quitting takes no more requests.
         let mut stopped = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         *stopped = true;
-        if self.holds {
+        if self.holds.load(Ordering::SeqCst) {
             self.listening_on(None);
         }
         self.switch.stop();
+    }
+
+    /// The folder they are kept in: the main library's.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Whether this Kata holds their folder now. Other apps reach the main
+    /// library, so Kata answers them only while it has that one open; with
+    /// another open, they work on the main library directly. Let go before
+    /// the folder is, so nothing answers for a library no longer held, and
+    /// taken up once it is held again, saying where it listens.
+    pub fn holding(&self, holds: bool) {
+        let stopped = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        if *stopped {
+            return;
+        }
+        let held = self.holds.swap(holds, Ordering::SeqCst);
+        if holds {
+            // As kept: whatever had the main library meanwhile may have
+            // changed them. None kept or unreadable, they stay as they were
+            // (none kept would read as fresh, with a new key).
+            if self.folder.join(kata_api::config::CONFIG_FILE).exists() {
+                match Config::load(&self.folder) {
+                    Ok(kept) => *self.config.write().unwrap_or_else(PoisonError::into_inner) = kept,
+                    Err(e) => eprintln!("kata: the connections kept couldn't be read again: {e}"),
+                }
+            }
+            self.apply();
+        } else if held {
+            self.listening_on(None);
+            self.switch.stop();
+        }
     }
 }
 
@@ -374,11 +416,12 @@ pub async fn install_cli() -> Result<Installed, CommandError> {
 }
 
 /// Connections for the app: the window's channel always, and the
-/// connections in `folder` (none without one: the library can't open then).
+/// connections kept with the main library in `main` (none without one: the
+/// library can't open then), answering while this Kata `holds` it open.
 pub fn manage<R: tauri::Runtime>(
     app: &tauri::App<R>,
     shared: &Arc<Shared>,
-    folder: Option<&Path>,
+    main: Option<&Path>,
     holds: bool,
 ) {
     use tauri::Manager;
@@ -387,6 +430,7 @@ pub fn manage<R: tauri::Runtime>(
     window.bring_forward_with(move || {
         if let Some(main) = handle.get_webview_window("main") {
             // Best effort: a window that can't come forward still shows it.
+            #[cfg(desktop)]
             let _ = main.unminimize();
             let _ = main.show();
             let _ = main.set_focus();
@@ -402,7 +446,7 @@ pub fn manage<R: tauri::Runtime>(
     if cfg!(mobile) {
         return;
     }
-    if let Some(Ok(connections)) = folder.map(|folder| {
+    if let Some(Ok(connections)) = main.map(|folder| {
         Connections::start(folder, backend, Some(Arc::new(kata_api::anki::Door::default())), holds)
     }) {
         app.manage(Arc::new(connections));

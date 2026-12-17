@@ -11,8 +11,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use serde::Serialize;
 use tauri::Runtime;
 
+use kata_core::clock::SystemClock;
+use kata_sync::folder::LocalFolder;
+use tauri::Manager;
+
 use crate::commands::{self, CommandError};
+use crate::libraries::{self, BackupInfo, Libraries, LibraryInfo, RestoredLibrary};
 use crate::state::Shared;
+use crate::sync::app::SyncHandle;
 use crate::{Timing, after_own_writes, after_writes};
 
 /// How far the rewind under way has got, for the page to ask.
@@ -64,12 +70,14 @@ pub async fn rewind_preview(
     after_own_writes(shared, timing, move |lib| Ok(lib.rewind_preview(&point)?.into())).await
 }
 
-/// Rewinds to `point`, once the writes queued before it are written.
+/// Rewinds to `point`, once the writes queued before it are written. Sync
+/// holds still meanwhile: a round would wait on the rewind's long write.
 #[tauri::command]
 pub async fn rewind(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     progress: tauri::State<'_, Arc<RewindProgress>>,
+    sync: tauri::State<'_, Arc<crate::sync::app::SyncHandle>>,
     point: String,
 ) -> Result<commands::RewindReportView, CommandError> {
     let progress = Arc::clone(&progress);
@@ -78,7 +86,9 @@ pub async fn rewind(
     }
     progress.set(0, 0);
     let told = Arc::clone(&progress);
+    let sync = Arc::clone(&sync);
     let report = after_writes(shared, timing, move |lib| {
+        let _still = sync.pause();
         Ok(lib.rewind(&point, &|done, total| told.set(done, total))?.into())
     })
     .await;
@@ -174,4 +184,81 @@ mod macos {
         }
         panel.URL()?.path().map(|p| PathBuf::from(p.to_string()))
     }
+}
+
+/// The app's data folder, which holds every library.
+fn data_root<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, CommandError> {
+    app.path().app_data_dir().map_err(|e| CommandError::Failed { message: format!("no data folder: {e}") })
+}
+
+fn backup_folder(sync: &SyncHandle) -> Result<LocalFolder, CommandError> {
+    sync.backup_root()
+        .map(LocalFolder::new)
+        .ok_or_else(|| CommandError::Failed { message: "the library isn't open yet".into() })
+}
+
+/// The backups, newest first: the sync folder's, or the open library's own.
+#[tauri::command]
+pub async fn backups(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<Vec<BackupInfo>, CommandError> {
+    let sync = Arc::clone(&sync);
+    tauri::async_runtime::spawn_blocking(move || libraries::backups(&backup_folder(&sync)?))
+        .await
+        .map_err(|e| CommandError::Failed { message: format!("listing the backups stopped part way: {e}") })?
+}
+
+/// Restore backup `id` into a library of its own, kept on this device only.
+#[tauri::command]
+pub async fn restore_backup<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    sync: tauri::State<'_, Arc<SyncHandle>>,
+    id: String,
+) -> Result<RestoredLibrary, CommandError> {
+    let root = data_root(&app)?;
+    // Not while a library opens, so the backups and the images it links
+    // are read from the library open throughout.
+    let one = shared.changing_libraries()?;
+    let folder = backup_folder(&sync)?;
+    after_own_writes(shared, timing, move |lib| {
+        let _one = one;
+        Libraries::new(&root).restore(&folder, &id, lib, Box::new(SystemClock))
+    })
+    .await
+}
+
+/// The libraries: the main one, then each restored one.
+#[tauri::command]
+pub async fn libraries<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+) -> Result<Vec<LibraryInfo>, CommandError> {
+    Ok(Libraries::new(&data_root(&app)?).list(shared.open_folder().as_deref()))
+}
+
+/// Close the open library and open `id` in its place; the page then
+/// reloads, so everything is read from it afresh.
+#[tauri::command]
+pub async fn open_library<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    sync: tauri::State<'_, Arc<SyncHandle>>,
+    id: String,
+) -> Result<(), CommandError> {
+    let root = data_root(&app)?;
+    let local = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let logs = app.path().app_log_dir().ok();
+    let (shared, sync) = (Arc::clone(&shared), Arc::clone(&sync));
+    let connections = app.try_state::<Arc<crate::connections::Connections>>().map(|c| Arc::clone(&c));
+    let imports = app.try_state::<Arc<crate::import_session::Imports>>().map(|i| Arc::clone(&i));
+    tauri::async_runtime::spawn_blocking(move || {
+        let with = libraries::OpenWith {
+            connections: connections.as_deref(),
+            imports: imports.as_deref(),
+            ..libraries::OpenWith::default()
+        };
+        libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, logs.as_deref(), &with)
+    })
+    .await
+    .map_err(|e| CommandError::Failed { message: format!("opening the library stopped part way: {e}") })?
 }

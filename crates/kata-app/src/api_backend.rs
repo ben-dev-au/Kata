@@ -56,6 +56,12 @@ impl Window {
         *self.forward.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(forward));
     }
 
+    /// The library changed by some way other than this window (a sync
+    /// round, say): it reads the library again.
+    pub fn changed(&self) {
+        self.tell(Elsewhere::Changed);
+    }
+
     fn tell(&self, what: Elsewhere) {
         if matches!(what, Elsewhere::Browse { .. })
             && let Some(forward) = &*self.forward.lock().unwrap_or_else(PoisonError::into_inner)

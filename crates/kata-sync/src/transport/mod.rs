@@ -218,23 +218,13 @@ impl Memory {
     fn from_counts(all: &HashMap<String, u32>, place: &str) -> Self {
         let mut memory = Self::default();
         let (strike, wait) = (key(place, STRIKE, ""), key(place, WAIT, ""));
-        let (seen, seen_on, seen_fresh) =
-            (key(place, SEEN, ""), key(place, SEEN_ON, ""), key(place, SEEN_FRESH, ""));
-        let seen_since = key(place, SEEN_SINCE, "");
         let standing = key(place, STANDING, "");
+        memory.seen = seen_from_counts(all, place);
         for (k, &count) in all {
             if let Some(path) = k.strip_prefix(&strike) {
                 memory.strikes.insert(path.to_owned(), count);
             } else if let Some(id) = k.strip_prefix(&wait).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.waits.insert(id, count);
-            } else if let Some(day) = k.strip_prefix(&seen) {
-                memory.seen.restore(backup::Kept::Order, day, count);
-            } else if let Some(day) = k.strip_prefix(&seen_on) {
-                memory.seen.restore(backup::Kept::On, day, count);
-            } else if let Some(day) = k.strip_prefix(&seen_fresh) {
-                memory.seen.restore(backup::Kept::FreshOrder, day, count);
-            } else if *k == seen_since {
-                memory.seen.restore(backup::Kept::Since, "", count);
             } else if let Some(id) = k.strip_prefix(&standing).and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                 memory.standing.insert(id, i64::from(count) * MINUTE_MS);
             }
@@ -249,15 +239,7 @@ impl Memory {
     fn counts(&self, place: &str) -> HashMap<String, u32> {
         let strikes = self.strikes.iter().map(|(path, &n)| (key(place, STRIKE, path), n));
         let waits = self.waits.iter().map(|(id, &n)| (key(place, WAIT, &id.to_string()), n));
-        let seen = self.seen.saved().map(|(kept, day, n)| {
-            let kind = match kept {
-                backup::Kept::Order => SEEN,
-                backup::Kept::On => SEEN_ON,
-                backup::Kept::FreshOrder => SEEN_FRESH,
-                backup::Kept::Since => SEEN_SINCE,
-            };
-            (key(place, kind, &day), n)
-        });
+        let seen = seen_counts(&self.seen, place);
         // A clock before 1970 or past 10,000 counts as far ahead, so the
         // day starts again when it is read.
         let standing = self.standing.iter().map(|(id, &ms)| {
@@ -265,6 +247,42 @@ impl Memory {
         });
         strikes.chain(waits).chain(seen).chain(standing).collect()
     }
+}
+
+/// The order backups appeared in, as the library's counts for the folder
+/// at `place` keep it.
+pub(crate) fn seen_from_counts(all: &HashMap<String, u32>, place: &str) -> backup::Seen {
+    let mut seen = backup::Seen::default();
+    let (order, on, fresh) = (key(place, SEEN, ""), key(place, SEEN_ON, ""), key(place, SEEN_FRESH, ""));
+    let since = key(place, SEEN_SINCE, "");
+    for (k, &count) in all {
+        if let Some(day) = k.strip_prefix(&order) {
+            seen.restore(backup::Kept::Order, day, count);
+        } else if let Some(day) = k.strip_prefix(&on) {
+            seen.restore(backup::Kept::On, day, count);
+        } else if let Some(day) = k.strip_prefix(&fresh) {
+            seen.restore(backup::Kept::FreshOrder, day, count);
+        } else if *k == since {
+            seen.restore(backup::Kept::Since, "", count);
+        }
+    }
+    seen
+}
+
+/// `seen` as the library's counts for the folder at `place`.
+pub(crate) fn seen_counts<'a>(
+    seen: &'a backup::Seen,
+    place: &'a str,
+) -> impl Iterator<Item = (String, u32)> + 'a {
+    seen.saved().map(move |(kept, day, n)| {
+        let kind = match kept {
+            backup::Kept::Order => SEEN,
+            backup::Kept::On => SEEN_ON,
+            backup::Kept::FreshOrder => SEEN_FRESH,
+            backup::Kept::Since => SEEN_SINCE,
+        };
+        (key(place, kind, &day), n)
+    })
 }
 
 /// Kinds of count kept in the library.
@@ -301,6 +319,9 @@ pub struct FolderTransport<F: Folder> {
     study_writer: Option<DeviceId>,
     /// Told how far a round has got, as each file is applied.
     progress: Option<Arc<dyn Fn(RoundProgress) + Send + Sync>>,
+    /// The install whose notes of image use this device writes, which
+    /// outlives each opening's writer id.
+    install: Option<String>,
 }
 
 /// How far a round has got taking changes in.
@@ -333,6 +354,7 @@ impl<F: Folder> FolderTransport<F> {
             thresholds: Thresholds::default(),
             study_writer: None,
             progress: None,
+            install: None,
         }
     }
 
@@ -349,6 +371,14 @@ impl<F: Folder> FolderTransport<F> {
     #[must_use]
     pub fn answering_for(mut self, writer: DeviceId) -> Self {
         self.study_writer = Some(writer);
+        self
+    }
+
+    /// Name this device's notes of image use by `install`, the id kept with
+    /// the app's sync settings, so a relaunch carries on its own notes.
+    #[must_use]
+    pub fn for_install(mut self, install: uuid::Uuid) -> Self {
+        self.install = Some(install.to_string());
         self
     }
 
@@ -920,8 +950,11 @@ fn apply(library: &mut Library, lines: EventLines<'_>, report: &mut SyncReport) 
     Ok(true)
 }
 
-/// A file that may become readable soon: a placeholder read too early.
-fn is_passing(e: &io::Error) -> bool {
+/// A read that may work if tried again soon. A file a cloud provider has
+/// listed but not downloaded can also give `NotFound`: check `Listed::ready`
+/// (or `NotFound` on a file listed not ready) as well.
+#[must_use]
+pub fn is_passing(e: &io::Error) -> bool {
     matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut)
 }
 

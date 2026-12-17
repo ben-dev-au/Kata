@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kata_app::sync::folder_choice::{FolderChoice, SyncSettings, first_launch};
 use kata_app::sync::schedule::Timing;
 
 const WATCHING: Timing = Timing::WATCHING;
@@ -29,6 +30,8 @@ const T0: i64 = 1_800_000_000_000;
 struct Knobs {
     slow_ms: Arc<AtomicU64>,
     full: Arc<AtomicBool>,
+    /// Listing fails for a moment, as a provider still starting can.
+    list_fails: Arc<AtomicBool>,
 }
 
 struct Testing {
@@ -41,6 +44,9 @@ impl Folder for Testing {
         let slow = self.knobs.slow_ms.load(Ordering::SeqCst);
         if slow > 0 {
             std::thread::sleep(Duration::from_millis(slow));
+        }
+        if self.knobs.list_fails.load(Ordering::SeqCst) {
+            return Err(io::Error::new(ErrorKind::TimedOut, "the made-up provider is starting"));
         }
         self.inner.list(dir)
     }
@@ -73,7 +79,9 @@ struct Device {
     study: Library,
     sync: SyncService,
     knobs: Knobs,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    /// How often a round told the page the library changed.
+    told: Arc<AtomicU64>,
 }
 
 fn device(root: &Path, clock: &ManualClock, timing: Timing) -> Device {
@@ -83,20 +91,49 @@ fn device(root: &Path, clock: &ManualClock, timing: Timing) -> Device {
 /// A device whose study writes by `writes`, a clock that may be set wrong,
 /// while its service keeps time by `clock`.
 fn device_writing_at(root: &Path, clock: &ManualClock, writes: &ManualClock, timing: Timing) -> Device {
-    let dir = tempfile::tempdir().unwrap();
+    start_in(tempfile::tempdir().unwrap(), root, clock, writes, timing, Knobs::default())
+}
+
+/// Quit, then open again on the same data folder: new writers, the same
+/// install.
+fn relaunch(root: &Path, clock: &ManualClock, old: Device) -> Device {
+    let Device { study, sync, dir, .. } = old;
+    sync.stop();
+    drop(sync);
+    drop(study);
+    start_in(dir, root, clock, clock, WATCHING, Knobs::default())
+}
+
+fn start_in(
+    dir: tempfile::TempDir,
+    root: &Path,
+    clock: &ManualClock,
+    writes: &ManualClock,
+    timing: Timing,
+    knobs: Knobs,
+) -> Device {
     let file = dir.path().join("library.kata");
     let study = Library::open(&file, Box::new(writes.clone())).unwrap();
-    let knobs = Knobs::default();
     let folder = Testing { inner: LocalFolder::new(root.to_path_buf()), knobs: knobs.clone() };
+    let told = Arc::new(AtomicU64::new(0));
+    let telling = Arc::clone(&told);
     let sync = SyncService::start(Parts {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
-        folder: Some(Picked { folder: Box::new(folder), name: "Kata sync".into() }),
+        folder: Some(Picked {
+            folder: Box::new(folder),
+            name: "Kata sync".into(),
+            may_lag: true,
+            unreachable: false,
+        }),
         data_dir: dir.path().to_path_buf(),
         study_writer: Some(study.device()),
         timing,
         clock: SharedClock(Arc::new(clock.clone())),
+        on_changes: Some(Arc::new(move || {
+            telling.fetch_add(1, Ordering::SeqCst);
+        })),
     });
-    Device { study, sync, knobs, _dir: dir }
+    Device { study, sync, knobs, dir, told }
 }
 
 /// A shared folder's `Kata` root inside a made-up provider folder.
@@ -175,6 +212,27 @@ fn two_services_on_one_folder_converge() {
 }
 
 #[test]
+fn a_round_that_brings_changes_tells_the_page() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    let b = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a, &b]);
+    let before = b.told.load(Ordering::SeqCst);
+    add(&mut a.study, 3);
+    a.sync.poke();
+    after(&clock, 2_000, &[&a]);
+    b.sync.folder_changed();
+    after(&clock, 250, &[&b]);
+    assert_eq!(cards(&b.study), 3);
+    assert_eq!(b.told.load(Ordering::SeqCst), before + 1, "B's round took in A's cards");
+    b.sync.now();
+    after(&clock, 0, &[&b]);
+    assert_eq!(b.told.load(Ordering::SeqCst), before + 1, "a round with nothing new says nothing");
+    assert_eq!(a.told.load(Ordering::SeqCst), 0, "A's own writes bring A nothing new");
+}
+
+#[test]
 fn a_write_syncs_after_two_quiet_seconds() {
     let (_keep, root) = shared_root("made-up-provider");
     let clock = ManualClock::new(T0);
@@ -204,6 +262,7 @@ fn a_folder_once_used_that_looks_new_is_never_written() {
     // Emptied, as a provider swapping folders might.
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::create_dir_all(&root).unwrap();
+    clock.advance(GRACE_MS);
     a.sync.now();
     after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::FolderGone);
@@ -211,6 +270,48 @@ fn a_folder_once_used_that_looks_new_is_never_written() {
     a.sync.use_this_folder();
     after(&clock, 0, &[&a]);
     assert!(root.join("format.json").exists());
+    assert_eq!(a.sync.status().state, SyncState::Synced);
+}
+
+/// How long after starting a folder without its format still counts as
+/// on its way (a provider listing nothing while it starts).
+const GRACE_MS: i64 = 60_000;
+
+#[test]
+fn a_folder_that_looks_new_right_after_launch_waits_before_saying_missing() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert!(root.join("format.json").exists());
+    // Restarted while the provider lists nothing yet.
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let a = relaunch(&root, &clock, a);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Waiting, "not the missing folder, yet");
+    assert!(!root.join("format.json").exists(), "nothing written");
+    clock.advance(GRACE_MS);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::FolderGone);
+    assert!(!root.join("format.json").exists(), "nothing written");
+}
+
+#[test]
+fn a_folder_that_cant_be_listed_for_now_is_waited_for_not_missing() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    a.knobs.list_fails.store(true, Ordering::SeqCst);
+    clock.advance(GRACE_MS);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Waiting);
+    a.knobs.list_fails.store(false, Ordering::SeqCst);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::Synced);
 }
 
@@ -222,6 +323,7 @@ fn the_folder_gone_says_so_and_sync_resumes() {
     after(&clock, 0, &[&a]);
     let away = keep.path().join("moved away");
     std::fs::rename(root.parent().unwrap(), &away).unwrap();
+    clock.advance(GRACE_MS);
     a.sync.now();
     after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::FolderGone);
@@ -393,6 +495,36 @@ fn study_never_waits_on_a_round() {
 }
 
 #[test]
+fn a_relaunch_keeps_one_media_use_file() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    for _ in 0..3 {
+        a.sync.now();
+        after(&clock, 0, &[&a]);
+        clock.advance(24 * 3_600_000);
+        a = relaunch(&root, &clock, a);
+    }
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    let notes: Vec<_> =
+        std::fs::read_dir(root.join("media-use")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(notes.len(), 1, "one note per install, however often it opens: {notes:?}");
+}
+
+#[test]
+fn quitting_sends_a_write_still_waiting() {
+    let (_keep, clock, mut a, b) = pair();
+    after(&clock, 0, &[&a, &b]);
+    add(&mut a.study, 2);
+    a.sync.poke();
+    a.sync.finish();
+    b.sync.folder_changed();
+    after(&clock, 250, &[&b]);
+    assert_eq!(cards(&b.study), 2, "the last round carried them");
+}
+
+#[test]
 fn stop_finishes_the_round_in_hand() {
     let (_keep, _clock, a) = slowed();
     let before = a.sync.rounds();
@@ -518,7 +650,7 @@ fn a_card_deleted_elsewhere_is_set_aside_when_next_used() {
 }
 
 #[test]
-fn a_typed_card_changed_elsewhere_is_shown_and_set_aside() {
+fn a_typed_card_changed_elsewhere_shows_the_change() {
     let (_keep, clock, mut a, mut b) = pair();
     let deck = a.study.create_deck("Typed", None).unwrap();
     let card = NewCard {
@@ -587,7 +719,7 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     let handle = SyncHandle::default();
     handle.opened(data.path(), study.device());
     assert_eq!(handle.status().state, SyncState::Off);
-    handle.choose(shared.path());
+    handle.choose(shared.path()).unwrap();
     let status = handle.status();
     assert_eq!(status.folder.as_deref(), shared.path().file_name().and_then(|n| n.to_str()));
     assert!(shared.path().join("Kata").is_dir(), "sync files go in a Kata folder inside");
@@ -596,8 +728,205 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     let again = SyncHandle::default();
     again.opened(data.path(), study.device());
     assert_ne!(again.status().state, SyncState::Off);
-    again.device_only();
+    again.device_only().unwrap();
     assert_eq!(again.status().state, SyncState::Off);
     let kept = SyncSettings::load(data.path()).unwrap();
     assert_eq!(kept.choice, Some(FolderChoice::DeviceOnly));
+}
+
+#[test]
+fn joining_a_folder_fills_the_library_with_progress() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    add(&mut a.study, 40);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    // Slow from the first round, which starts at once: set after, a quick
+    // round could finish before there was progress to see.
+    let knobs = Knobs::default();
+    knobs.slow_ms.store(30, Ordering::SeqCst);
+    let b = start_in(tempfile::tempdir().unwrap(), &root, &clock, &clock, WATCHING, knobs);
+    let fresh = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+    assert!(
+        first_launch(SyncSettings::load(b.dir.path()).unwrap().choice.as_ref(), &fresh).unwrap(),
+        "a new device asks where cards live"
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while b.sync.rounds() == 0 && Instant::now() < until {
+                if let SyncState::Syncing { applied, claimed } = b.sync.status().state {
+                    seen.lock().unwrap().push((applied, claimed));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    });
+    b.sync.settle();
+    assert!(seen.lock().unwrap().iter().any(|&(applied, claimed)| claimed > 0 && applied <= claimed));
+    assert_eq!(cards(&b.study), 40);
+    assert!(
+        !first_launch(SyncSettings::load(b.dir.path()).unwrap().choice.as_ref(), &b.study).unwrap(),
+        "a filled library never asks again"
+    );
+}
+
+#[test]
+fn a_device_that_was_in_a_folder_before_keeps_its_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(PathBuf::from("/made/up/Shared")));
+    settings.save(dir.path()).unwrap();
+    // Its library is still empty: the folder hadn't reached it yet.
+    let empty = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    let back = SyncSettings::load(dir.path()).unwrap();
+    assert!(!first_launch(back.choice.as_ref(), &empty).unwrap());
+    assert_eq!(back.choice, Some(FolderChoice::Path(PathBuf::from("/made/up/Shared"))));
+    let mut only_here = back;
+    only_here.choose(FolderChoice::DeviceOnly);
+    assert!(!first_launch(only_here.choice.as_ref(), &empty).unwrap());
+}
+
+#[test]
+fn no_network_still_reaches_home() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    add(&mut a.study, 5);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    // iCloud offline: every change file is still a placeholder on this device.
+    let mut placed = 0;
+    for entry in walk(&root) {
+        let name = entry.file_name().unwrap().to_string_lossy().into_owned();
+        if entry.is_file() && name != "format.json" && !name.starts_with('.') {
+            std::fs::rename(&entry, entry.with_file_name(format!(".{name}.icloud"))).unwrap();
+            placed += 1;
+        }
+    }
+    assert!(placed > 0);
+    let b = device(&root, &clock, WATCHING);
+    b.sync.settle();
+    let status = b.sync.status();
+    assert_eq!(status.state, SyncState::Waiting, "{}", status.line);
+    assert_eq!(status.line, "Waiting for changes from your other devices to arrive");
+    assert_eq!(cards(&b.study), 0);
+    assert!(b.study.decks(&Day::utc(T0)).is_ok(), "the library opens for Home");
+}
+
+/// Every file under `dir`, folders walked.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn settings_that_cant_be_read_arent_written_over_by_a_round() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (_keep, root) = shared_root("unreadable");
+    let clock = ManualClock::new(T0);
+    let mut kept = SyncSettings::load(dir.path()).unwrap();
+    kept.choose(FolderChoice::Path(root.parent().unwrap().to_path_buf()));
+    kept.save(dir.path()).unwrap();
+    let file = dir.path().join("sync.json");
+    let before = std::fs::read(&file).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let d = start_in(dir, &root, &clock, &clock, WATCHING, Knobs::default());
+    d.sync.settle();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(root.join("format.json").is_file(), "the round ran");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the choice and install are still there");
+    d.sync.stop();
+}
+
+/// A clock that counts how often it is read: a worker that spins reads it
+/// every millisecond.
+struct Counting {
+    inner: ManualClock,
+    reads: Arc<AtomicU64>,
+}
+
+impl kata_core::clock::WallClock for Counting {
+    fn now_ms(&self) -> i64 {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        kata_core::clock::WallClock::now_ms(&self.inner)
+    }
+}
+
+#[test]
+fn a_paused_worker_with_a_write_owed_waits_rather_than_spins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_keep, root) = shared_root("spin");
+    let clock = ManualClock::new(T0);
+    let reads = Arc::new(AtomicU64::new(0));
+    let file = dir.path().join("library.kata");
+    let study = Library::open(&file, Box::new(clock.clone())).unwrap();
+    let sync = SyncService::start(Parts {
+        library: Library::open(&file, Box::new(clock.clone())).unwrap(),
+        folder: Some(Picked {
+            folder: Box::new(LocalFolder::new(root.clone())),
+            name: "Kata sync".into(),
+            may_lag: true,
+            unreachable: false,
+        }),
+        data_dir: dir.path().to_path_buf(),
+        study_writer: Some(study.device()),
+        timing: WATCHING,
+        clock: SharedClock(Arc::new(Counting { inner: clock.clone(), reads: Arc::clone(&reads) })),
+        on_changes: None,
+    });
+    sync.settle();
+    let held = sync.pause();
+    sync.poke();
+    sync.settle();
+    // The write is due now, but the pause holds it.
+    clock.advance(10_000);
+    sync.settle();
+    let before = reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(500));
+    let during = reads.load(Ordering::SeqCst) - before;
+    drop(held);
+    sync.stop();
+    assert!(during < 20, "the clock was read {during} times in half a second");
+}
+
+/// Kept on this device only (and every restored library): a write owed has
+/// nowhere to go, so the worker waits rather than looking again at once.
+#[test]
+fn a_device_only_worker_with_a_write_owed_waits_rather_than_spins() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let reads = Arc::new(AtomicU64::new(0));
+    let file = dir.path().join("library.kata");
+    let study = Library::open(&file, Box::new(clock.clone())).unwrap();
+    let sync = SyncService::start(Parts {
+        library: Library::open(&file, Box::new(clock.clone())).unwrap(),
+        folder: None,
+        data_dir: dir.path().to_path_buf(),
+        study_writer: Some(study.device()),
+        timing: WATCHING,
+        clock: SharedClock(Arc::new(Counting { inner: clock.clone(), reads: Arc::clone(&reads) })),
+        on_changes: None,
+    });
+    sync.settle();
+    sync.poke();
+    sync.settle();
+    clock.advance(10_000);
+    sync.settle();
+    let before = reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(500));
+    let during = reads.load(Ordering::SeqCst) - before;
+    sync.stop();
+    assert!(during < 20, "the clock was read {during} times in half a second");
 }

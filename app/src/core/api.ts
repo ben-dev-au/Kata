@@ -607,7 +607,9 @@ export type CoreErrorDetail =
    * another copy of Kata holds the library; `unlocked`, how many of them
    * wait because Kata couldn't lock its data folder.
    */
-  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number };
+  | { kind: "answersWaiting"; answers: number; elsewhere: boolean; unlocked: number }
+  /** Refused for now while something else finishes (another library opening, an import, a `kata` command at work): words to show as they are, saying when to try again. */
+  | { kind: "notYet"; message: string };
 
 export class CoreError extends Error {
   readonly detail: CoreErrorDetail;
@@ -828,6 +830,32 @@ export interface RewindProgress {
   total: number;
 }
 
+/** A daily backup. */
+export interface BackupInfo {
+  /** Handed back to restore it. */
+  id: string;
+  /** Its UTC date, `yyyy-mm-dd`. */
+  day: string;
+  size: number;
+  /** Made by a device that didn't hold every change. */
+  partial: boolean;
+}
+
+/** A backup restored into a library of its own, kept on this device only. */
+export interface RestoredLibrary {
+  id: string;
+  label: string;
+  /** Images its cards use that this device doesn't have. */
+  missingImages: number;
+}
+
+/** A library this device keeps: the main one, or a restored backup. */
+export interface LibraryInfo {
+  id: string;
+  label: string;
+  open: boolean;
+}
+
 /** Images no card uses, on this device. */
 export interface UnusedImages {
   count: number;
@@ -1020,6 +1048,10 @@ export interface CoreApi {
   syncStatus(): Promise<SyncStatus>;
   /** Choose a folder to sync through, in the system's own picker; the status after. */
   syncChoose(): Promise<SyncStatus>;
+  /** Sync through iCloud Drive; null when iCloud Drive is off on this device. */
+  syncIcloud(): Promise<SyncStatus | null>;
+  /** Decision 70: ask where the cards live (nothing chosen, and nothing in the library yet). */
+  firstLaunch(): Promise<boolean>;
   /** Keep this library on this device only. */
   syncDeviceOnly(): Promise<SyncStatus>;
   /** A round now. */
@@ -1042,4 +1074,12 @@ export interface CoreApi {
   removeUnused(): Promise<number>;
   /** Export the library to a file picked in the save panel: its name, or null if cancelled. */
   exportLibrary(): Promise<string | null>;
+  /** The daily backups, newest first: the sync folder's, or the library's own. */
+  backups(): Promise<BackupInfo[]>;
+  /** Restore a backup into a library of its own; the open library is untouched. */
+  restoreBackup(id: string): Promise<RestoredLibrary>;
+  /** The libraries this device keeps: the main one first. */
+  libraries(): Promise<LibraryInfo[]>;
+  /** Close the open library and open `id`; the page then reloads to read it afresh. */
+  openLibrary(id: string): Promise<void>;
 }

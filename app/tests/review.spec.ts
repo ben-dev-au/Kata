@@ -347,7 +347,7 @@ test("home_shows_the_tick_after_a_finished_deck", async ({ page }) => {
   await finish(page, "2");
   await layer(page).getByRole("button", { name: "Back to the deck" }).click();
   await expect(layer(page)).toHaveCount(0);
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   const item = page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("One due") }) });
   await expect(item.locator("[data-tick]")).toBeVisible();
   await expect(item).toHaveAccessibleName(/^One due, done today/);

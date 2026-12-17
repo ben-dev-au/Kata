@@ -12,12 +12,24 @@
   let freed = $state<number | null>(null);
   let busy = $state(false);
   let problem = $state<string | null>(null);
+  // The count's own failure, cleared when it next reads.
+  let uncounted = $state(false);
+  // Each count asked for: only the latest one's answer is shown, so a
+  // slow count started before a removal never shows the images again.
+  let counts = 0;
 
   $effect(() => {
     void library.changes;
+    const asked = ++counts;
     library.core.unusedMedia().then(
-      (found) => (unused = found),
-      () => (problem = "Kata couldn't count the images no card uses."),
+      (found) => {
+        if (asked !== counts) return;
+        unused = found;
+        uncounted = false;
+      },
+      () => {
+        if (asked === counts) uncounted = true;
+      },
     );
   });
 
@@ -27,9 +39,24 @@
     problem = null;
     try {
       freed = await library.core.removeUnused();
-      unused = await library.core.unusedMedia();
+      // Every unused image went: shown as gone even if the count after fails.
+      unused = { count: 0, bytes: 0 };
     } catch {
       problem = "Kata couldn't remove them. Try again.";
+      busy = false;
+      return;
+    }
+    // Removed: only the count after can fail now, and says so as its own.
+    // Counts asked for before it no longer show; had it failed, they would.
+    const asked = ++counts;
+    try {
+      const found = await library.core.unusedMedia();
+      if (asked === counts) {
+        unused = found;
+        uncounted = false;
+      }
+    } catch {
+      if (asked === counts) uncounted = true;
     } finally {
       busy = false;
     }
@@ -55,6 +82,7 @@
     </div>
     {#if unused.count > 0}<p class="note">Removes them from this device. A rewind to before they went unused can't bring them back.</p>{/if}
   {/if}
+  {#if uncounted}<p class="note problem" role="alert">Kata couldn't count the images no card uses.</p>{/if}
   {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
 </section>
 

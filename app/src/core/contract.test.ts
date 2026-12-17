@@ -163,6 +163,14 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.removeUnused();
         case "export_library":
           return await fake.exportLibrary();
+        case "backups":
+          return await fake.backups();
+        case "restore_backup":
+          return await fake.restoreBackup(text("id"));
+        case "libraries":
+          return await fake.libraries();
+        case "open_library":
+          return await fake.openLibrary(text("id"));
         case "rustfmt":
           return await fake.rustfmt();
         case "connections_get":
@@ -627,6 +635,10 @@ test("each argument reaches its command by name", async () => {
   await core.unusedMedia();
   await core.removeUnused();
   await core.exportLibrary();
+  await core.backups();
+  await core.restoreBackup("b");
+  await core.libraries();
+  await core.openLibrary("l");
   expect(calls).toEqual([
     ["decks", { day }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
@@ -680,6 +692,10 @@ test("each argument reaches its command by name", async () => {
     ["unused_media", {}],
     ["remove_unused", {}],
     ["export_library", {}],
+    ["backups", {}],
+    ["restore_backup", { id: "b" }],
+    ["libraries", {}],
+    ["open_library", { id: "l" }],
   ]);
 });
 

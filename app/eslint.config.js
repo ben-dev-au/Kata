@@ -9,7 +9,8 @@ export default ts.config(
   js.configs.recommended,
   ...ts.configs.strict,
   ...svelte.configs.recommended,
-  { languageOptions: { globals: { ...globals.browser } } },
+  // __KATA_VERSION__ is the app version, set at build time (vite.config.ts).
+  { languageOptions: { globals: { ...globals.browser, __KATA_VERSION__: "readonly" } } },
   {
     files: ["**/*.svelte", "**/*.svelte.ts"],
     languageOptions: { parserOptions: { parser: ts.parser } },

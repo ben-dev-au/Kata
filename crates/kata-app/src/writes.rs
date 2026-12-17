@@ -241,6 +241,9 @@ struct Queue {
     cards: HashMap<CardId, CardRecord>,
     writer: bool,
     closed: bool,
+    /// A library is being opened in place of the one these are written
+    /// to: nothing is taken meanwhile.
+    switching: bool,
     /// Quitting anyway has taken the items to keep: from then they are the
     /// kept file's, and none is dropped here.
     keeping: bool,
@@ -340,6 +343,17 @@ struct Stopped {
     elsewhere: bool,
 }
 
+/// Writes refused while a library opens: see [`Shared::taking_no_writes`].
+pub(crate) struct TakingNoWrites<'a>(&'a Writes);
+
+impl Drop for TakingNoWrites<'_> {
+    fn drop(&mut self) {
+        self.0.lock().switching = false;
+        // The writer may have kept writes of the library now open to write.
+        self.0.changed.notify_all();
+    }
+}
+
 /// The queue, held by [`Shared`] beside the library.
 #[derive(Default)]
 pub struct Writes {
@@ -362,6 +376,11 @@ impl Writes {
         let queue = self.lock();
         if queue.closed {
             return Err(CommandError::Failed { message: "the app is quitting".into() });
+        }
+        if queue.switching {
+            return Err(CommandError::Failed {
+                message: "Kata is opening another library; try again once it has".into(),
+            });
         }
         Ok(queue)
     }
@@ -1034,6 +1053,24 @@ impl Shared {
         self.writes().lock().left()
     }
 
+    /// Take no write until the returned guard is dropped, as the library
+    /// they would be written to is being replaced: anything taken meanwhile
+    /// would go to whichever is open when it is written. Only with nothing
+    /// left to write, which is checked under the same lock.
+    ///
+    /// # Errors
+    /// What is still to write, while anything is.
+    pub(crate) fn taking_no_writes(&self) -> Result<TakingNoWrites<'_>, Unsaved> {
+        let writes = self.writes();
+        let mut queue = writes.lock();
+        let left = queue.left();
+        if !left.is_empty() {
+            return Err(left);
+        }
+        queue.switching = true;
+        Ok(TakingNoWrites(writes))
+    }
+
     /// Opening couldn't write all the writes kept last time: `left` of them
     /// wait in their file, and are written first, before anything queued.
     pub(crate) fn kept_waiting(self: &Arc<Self>, left: Unsaved) {
@@ -1148,11 +1185,14 @@ impl Shared {
             if queue.closed {
                 return;
             }
+            // Not while a library opens in the open one's place: the kept
+            // writes are the new library's, and would go to the old one.
             if queue.kept.is_some()
                 && queue.failed.is_none()
                 && !queue.in_flight
                 && !queue.writing_kept
                 && !queue.held
+                && !queue.switching
             {
                 queue = self.write_kept_left(queue);
                 continue;

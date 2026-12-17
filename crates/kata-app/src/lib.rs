@@ -15,6 +15,7 @@ mod import_commands;
 pub mod import_session;
 pub mod import_view;
 pub mod launch;
+pub mod libraries;
 mod library_commands;
 pub mod logging;
 pub mod media_scheme;
@@ -131,6 +132,15 @@ async fn run_on_library<T: Send + 'static>(
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
+    // The library open as it is asked for, and only that one. Noted as the
+    // command starts here, a moment after the page sends it: a switch takes
+    // far longer than that gap.
+    let era = shared.era();
+    let checking = Arc::clone(&shared);
+    let f = move |lib: &mut kata_core::store::Library| {
+        checking.same_era(era)?;
+        f(lib)
+    };
     let answer = tauri::async_runtime::spawn_blocking(move || match order {
         Order::Now => shared.with(f),
         Order::AfterOwnWrites => shared.after_own_writes(f),
@@ -555,7 +565,12 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     #[cfg(not(debug_assertions))]
     let test_folder: Option<std::path::PathBuf> = None;
     let testing = test_folder.is_some();
-    let folder = test_folder.or_else(|| app.path().app_data_dir().ok());
+    // The library open last: the main one, or a backup restored into a
+    // library of its own.
+    let root = test_folder.or_else(|| app.path().app_data_dir().ok());
+    let folder = root
+        .as_deref()
+        .map(|root| if testing { root.to_path_buf() } else { libraries::Libraries::new(root).open_folder() });
     let logs = app.path().app_log_dir().ok();
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
@@ -572,12 +587,23 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     if holds && let Some(imports) = app.try_state::<Arc<import_session::Imports>>() {
         imports.clear_left();
     }
-    // Only the Kata holding the library listens for other apps.
-    connections::manage(app, shared, folder.as_deref(), holds);
+    // Only the Kata holding the main library listens for other apps.
+    connections::manage(app, shared, root.as_deref(), holds && folder == root);
     let replaying = Arc::clone(shared);
     let sync = (!testing).then(|| Arc::clone(app.state::<Arc<sync::app::SyncHandle>>().inner()));
+    if let Some(sync) = &sync {
+        let window = Arc::clone(app.state::<Arc<api_backend::Window>>().inner());
+        sync.tell_changes_with(Arc::new(move || window.changed()));
+    }
     let data_dir = folder.clone();
+    if let (Some(sync), Some(data_dir)) = (&sync, &data_dir) {
+        sync.will_open(data_dir);
+    }
+    // Opening at launch is a change to the libraries like a switch: none
+    // begins until it is open and syncing. A fresh Shared has none under way.
+    let opening = shared.changing_libraries().ok();
     std::thread::spawn(move || {
+        let _opening = opening;
         // A `kata` command begun with Kata closed finishes first.
         if holds && let Some(folder) = folder.as_deref() {
             replaying.wait_for_commands(folder);
@@ -604,7 +630,11 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
 
 /// Once the library is open: tell sync of each write, and start it on the
 /// folder chosen before, on its own handle.
-fn start_sync(shared: &Arc<Shared>, sync: &Arc<sync::app::SyncHandle>, data_dir: &std::path::Path) {
+pub(crate) fn start_sync(
+    shared: &Arc<Shared>,
+    sync: &Arc<sync::app::SyncHandle>,
+    data_dir: &std::path::Path,
+) {
     let told = Arc::downgrade(sync);
     let writer = shared.with(|lib| {
         lib.on_write(Box::new(move || {
@@ -630,12 +660,20 @@ pub fn run() {
     let shared = Arc::new(Shared::default());
     let shared_at_exit = Arc::clone(&shared);
     let shared_at_close = Arc::clone(&shared);
+    #[cfg(desktop)]
     let shared_at_menu = Arc::clone(&shared);
     let sync = Arc::new(sync::app::SyncHandle::default());
     let sync_at_exit = Arc::clone(&sync);
+    #[cfg(target_os = "ios")]
+    let sync_at_setup = Arc::clone(&sync);
     let builder = media_scheme::register(tauri::Builder::default(), &shared);
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_syncfolder::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_quit::menu);
+    #[cfg(desktop)]
+    let builder =
+        builder.on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event));
     builder
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
@@ -646,7 +684,6 @@ pub fn run() {
             sync_commands::on_window_event(window, event);
             app_quit::on_window_event(&shared_at_close, window, event);
         })
-        .on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event))
         .setup(move |app| {
             let timing = Timing(
                 app.path()
@@ -656,6 +693,9 @@ pub fn run() {
                     .map(|logs| Arc::new(Launch::new(Box::new(started), &logs))),
             );
             app.manage(timing.clone());
+            // Before the library opens, so a kept folder can be reached.
+            #[cfg(target_os = "ios")]
+            sync_at_setup.bookmarks(Arc::new(sync::ios::IosBookmarks(app.handle().clone())));
             import_commands::manage(app);
             open_in_background(app, &shared, timing);
             Ok(())
@@ -667,7 +707,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 leave(app, &shared_at_exit);
                 // After the writes are settled, so the last round carries them.
-                sync_at_exit.stop();
+                sync_at_exit.finish();
             }
         });
 }

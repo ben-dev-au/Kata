@@ -167,6 +167,17 @@ fn suggestion(front: &str) -> Suggestion {
     }
 }
 
+/// A suggestion says whether it changed a draft at once, from the same
+/// write that decided it, so a Keep just before can't make it wrong.
+#[test]
+fn a_suggestion_says_whether_it_changed_a_draft() {
+    let (mut lib, _, kept, drafts) = with_drafts();
+    assert!(lib.suggest(drafts[0], suggestion("D1, changed")).unwrap(), "a draft takes it at once");
+    assert!(!lib.suggest(kept, suggestion("A")).unwrap(), "a kept card has it wait");
+    lib.keep_drafts(&drafts[1..2]).unwrap();
+    assert!(!lib.suggest(drafts[1], suggestion("B")).unwrap(), "kept just before: it waits");
+}
+
 /// A draft holding a suggestion (as an earlier build left them) takes it
 /// in when changed again: what Drafts shows is what Keep keeps, and the
 /// waiting fields the new change doesn't name stand.

@@ -207,6 +207,40 @@ fn an_assistant_edit_is_a_suggestion() {
     assert!(matches!(refused, Err(ApiError::BadInput(_))), "{refused:?}");
 }
 
+/// An app from before drafts were told apart answers an edit with where
+/// it went alone: read as no draft, not as an error after the edit is in.
+#[test]
+fn an_edit_answered_by_an_older_app_reads_as_no_draft() {
+    let params = json!({ "id": "c-1", "edit": { "back": "B" } });
+    let read = Response::read(&request("editCard", params), json!({ "waits": true }));
+    assert_eq!(read.unwrap(), Response::Edited { waits: true, draft: false });
+}
+
+#[test]
+fn an_edit_answers_where_it_went_and_whether_the_card_is_a_draft() {
+    let mut lib = library();
+    lib.create_deck("Biology", None).unwrap();
+    let card = add(&mut lib, &Caller::Cli, "Biology", &["Q"]).remove(0);
+    let draft = add(&mut lib, &assistant(), "Biology", &["D"]).remove(0);
+    let mut edit = |caller: &Caller, id: &str| {
+        let params = json!({ "id": id, "edit": { "back": "B" } });
+        let answer = ok(&mut lib, caller, "editCard", params.clone());
+        let wire = serde_json::to_value(&answer).unwrap();
+        assert_eq!(Response::read(&request("editCard", params), wire.clone()).unwrap(), answer, "{wire}");
+        wire
+    };
+    assert_eq!(edit(&assistant(), &card), json!({ "waits": true, "draft": false }));
+    assert_eq!(edit(&assistant(), &draft), json!({ "waits": true, "draft": true }));
+    assert_eq!(edit(&Caller::Cli, &card), json!({ "waits": false, "draft": false }));
+    assert_eq!(edit(&Caller::Cli, &draft), json!({ "waits": false, "draft": true }));
+    lib.set_setting(Setting::AssistantCards, r#""straight""#).unwrap();
+    let params = json!({ "id": card, "edit": { "back": "B2" } });
+    assert_eq!(
+        ok(&mut lib, &assistant(), "editCard", params),
+        Response::Edited { waits: false, draft: false }
+    );
+}
+
 #[test]
 fn keep_and_discard_through_the_api() {
     let mut lib = library();

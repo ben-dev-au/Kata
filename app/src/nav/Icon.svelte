@@ -38,6 +38,10 @@
     plug: { paths: ["M7.5 3.5v3.5M12.5 3.5v3.5", "M5.5 7h9v2.5a4.5 4.5 0 0 1-9 0z", "M10 14v2.5"] },
     date: { paths: ["M4 5.6h12v10.6H4z", "M4 9h12", "M7.4 3.6v3.4M12.6 3.6v3.4"] },
     text: { paths: ["M3 15.5 6.6 4.5l3.6 11M4.2 12h4.8", "M12.4 9.5h4.2l-4.2 6h4.2"] },
+    // Where the cards live: a cloud, a folder, this device alone.
+    cloud: { paths: ["M6.2 15.5h8.1a3.2 3.2 0 0 0 .3-6.4 4.7 4.7 0 0 0-9.1 1.3 2.6 2.6 0 0 0 .7 5.1z"] },
+    folder: { paths: ["M3.5 6V15a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V7.6a1 1 0 0 0-1-1H10L8.3 4.5H4.5a1 1 0 0 0-1 1z"] },
+    device: { paths: ["M3.5 5h13v8.5h-13z", "M7.5 16.5h5M10 13.5v3"] },
   } satisfies Record<string, Shape>;
 
   export type IconName = keyof typeof ICONS;

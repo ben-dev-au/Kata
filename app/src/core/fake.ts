@@ -15,6 +15,9 @@ import {
   type RewindProgress,
   type RewindReport,
   type UnusedImages,
+  type BackupInfo,
+  type LibraryInfo,
+  type RestoredLibrary,
   type Accents,
   type AppInfo,
   type Archived,
@@ -78,6 +81,7 @@ import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { FakeImports } from "./fake-import";
 import { FakeRewinds, previewOf, type Counted, type FakePoint } from "./fake-rewind";
 import { syncLine } from "./fake-sync";
+import { FakeLibraries } from "./fake-libraries";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
 import { statsOf, type StatsPrompt } from "./fake-stats";
@@ -98,6 +102,8 @@ export interface DeckSpec {
 }
 
 export interface FakeOptions {
+  /** A new install: nothing chosen for sync, so the first launch asks where the cards live. */
+  firstLaunch?: boolean;
   /** How many decks. */
   decks?: number;
   /** Cards spread over the decks. */
@@ -145,6 +151,8 @@ const spec = (name: string, collection: number | null, cards: number, due: numbe
 export const PRESETS: Readonly<Record<string, FakeOptions>> = {
   large: LARGE,
   empty: { specs: [] },
+  /** A new install, before anything is chosen or made. */
+  new: { specs: [], collections: [], firstLaunch: true },
   /** Nothing to study (nothing due, no new cards); one deck reviewed today, one empty, one collection with no decks. */
   resting: {
     collections: ["Languages", "Medicine", "Music", "Programming"],
@@ -482,6 +490,14 @@ function sortedDates(list: readonly string[]): string[] {
   return [...new Set(list)].sort();
 }
 
+/** The stamped fields `next` sets to something other than `card` has. */
+function differing(next: Pick<FakeCard, "deck" | "kind" | "front" | "back" | "extra" | "choices" | "nice">, card: FakeCard): string[] {
+  return STAMPED.filter((field) => {
+    if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
+    return field === "nice" ? Boolean(next.nice) !== Boolean(card.nice) : next[field] !== card[field];
+  });
+}
+
 /** `changed` with each of `fields` set to change number `n`. */
 function changedNow(changed: Changes, fields: readonly string[], n: number): Changes {
   return STAMPED.map((field, at) => (fields.includes(field) ? n : (changed[at] ?? 0)));
@@ -549,6 +565,7 @@ interface FakeState {
   settings: Map<string, string>;
   lastFronts: Map<string, string>;
   lastDecks: Map<string, string>;
+  drafts: Map<string, FakeCard>;
 }
 
 /** Empties `into` and fills it from `from`. */
@@ -582,6 +599,9 @@ export class FakeCore implements CoreApi {
   readonly #drafts = new Map<string, FakeCard>();
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
+  #syncListsFail = false;
+  #restoresFail: "unreadable" | "failed" | null = null;
+  #opensFail: { kind: "notYet" | "failed"; message: string } | null = null;
   readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   /** Ports another app listens on, as Anki with AnkiConnect does on 8765. */
   readonly #takenPorts = new Set<number>();
@@ -607,6 +627,9 @@ export class FakeCore implements CoreApi {
   #studyDelay = 0;
   #statsDelay = 0;
   #statsFail = false;
+  #holdUnused = false;
+  #removalsFail = false;
+  #heldUnused: (() => void) | null = null;
   #readsFail = false;
   #workloadFails = false;
   /** Every answer recorded, by review id. */
@@ -652,6 +675,7 @@ export class FakeCore implements CoreApi {
   readonly #rewinds = new FakeRewinds<FakeState>(() => this.#captured());
 
   constructor(options: FakeOptions = SCREENSHOT) {
+    this.#syncChosen = options.firstLaunch !== true;
     const decks = options.decks ?? 0;
     const cards = options.cards ?? 0;
     this.#failure = options.failure;
@@ -1600,6 +1624,21 @@ export class FakeCore implements CoreApi {
     return () => this.#elsewhere.delete(listener);
   }
 
+  /** Tests: listing backups and libraries, and counting unused images, fail for now. */
+  syncListsFail(on: boolean): void {
+    this.#syncListsFail = on;
+  }
+
+  /** Tests: each restore fails: a backup that doesn't read whole, or for any other reason. */
+  restoresFail(kind: "unreadable" | "failed" | null): void {
+    this.#restoresFail = kind;
+  }
+
+  /** Tests: opening a library is refused with `message`, for now (`notYet`) or as a failure (`failed`), or not (`null`). */
+  opensFail(message: string | null, kind: "notYet" | "failed" = "notYet"): void {
+    this.#opensFail = message === null ? null : { kind, message };
+  }
+
   /** As if another app changed the library through Connections. */
   changedElsewhere(): void {
     for (const listener of this.#elsewhere) {
@@ -1766,6 +1805,12 @@ export class FakeCore implements CoreApi {
   #unused: UnusedImages = { count: 0, bytes: 0 };
   #exportCancelled = false;
   #exports = 0;
+  readonly #libraries = new FakeLibraries();
+  /** A folder or this device only has been chosen (decision 70). */
+  #syncChosen: boolean;
+  #pickerCancels = false;
+  #icloudOff = false;
+  #choicesNotKept = false;
 
   syncStatus(): Promise<SyncStatus> {
     // The line is as of when it is asked for, as the app's is.
@@ -1773,14 +1818,49 @@ export class FakeCore implements CoreApi {
   }
 
   syncChoose(): Promise<SyncStatus> {
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
+    if (this.#pickerCancels) return this.syncStatus();
+    this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: "Kata sync" };
     this.#synced();
     return this.syncStatus();
   }
 
+  syncIcloud(): Promise<SyncStatus | null> {
+    if (this.#icloudOff) return Promise.resolve(null);
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
+    // On the iPhone, iCloud Drive is chosen in Files' picker too.
+    if (this.#pickerCancels) return this.syncStatus();
+    this.#syncChosen = true;
+    this.#sync = { ...this.#sync, folder: "iCloud Drive" };
+    this.#synced();
+    return this.syncStatus();
+  }
+
+  firstLaunch(): Promise<boolean> {
+    return this.#answer(() => !this.#syncChosen && this.#decks.length === 0 && this.#collections.length === 0);
+  }
+
   syncDeviceOnly(): Promise<SyncStatus> {
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
+    this.#syncChosen = true;
     this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null };
     return this.syncStatus();
+  }
+
+  /** Tests: the folder picker cancelled, as the person closing it would. */
+  cancelPicker(cancel: boolean): void {
+    this.#pickerCancels = cancel;
+  }
+
+  /** Tests: sync choices can't be saved, as a data folder that can't be written; sync stays as it was. */
+  choicesNotKept(on: boolean): void {
+    this.#choicesNotKept = on;
+  }
+
+  /** Tests: iCloud Drive turned off on this device. */
+  icloudOff(off: boolean): void {
+    this.#icloudOff = off;
   }
 
   syncNow(): Promise<void> {
@@ -2096,10 +2176,12 @@ export class FakeCore implements CoreApi {
       settings: this.#settings,
       lastFronts: this.#lastFronts,
       lastDecks: this.#lastDecks,
+      drafts: this.#drafts,
     });
   }
 
   #restore(state: FakeState): void {
+    const before = new Map([...this.#cardsById, ...this.#drafts]);
     this.#decks.splice(0, this.#decks.length, ...state.decks);
     this.#collections.splice(0, this.#collections.length, ...state.collections);
     refill(this.#archivedCollections, state.archivedCollections);
@@ -2114,8 +2196,14 @@ export class FakeCore implements CoreApi {
     refill(this.#settings, state.settings);
     refill(this.#lastFronts, state.lastFronts);
     refill(this.#lastDecks, state.lastDecks);
-    // Seen stamps only move on: an editor open before the rewind sees a change.
+    refill(this.#drafts, state.drafts);
+    // Seen stamps only move on: each field the rewind set back is stamped
+    // anew, so an editor open before the rewind sees a change.
     this.#changes += 1;
+    for (const card of [...this.#cardsById.values(), ...this.#drafts.values()]) {
+      const was = before.get(card.id);
+      card.changed = was ? changedNow(was.changed, differing(card, was), this.#changes) : STAMPED.map(() => this.#changes);
+    }
   }
 
   /** Hours with writes, newest first. */
@@ -2135,6 +2223,7 @@ export class FakeCore implements CoreApi {
     for (const c of state.collections) things.set(c.id, JSON.stringify(c));
     for (const d of state.decks) things.set(d.id, JSON.stringify(d));
     for (const card of [...state.cards.values()].flat()) things.set(card.id, JSON.stringify(card));
+    for (const draft of state.drafts.values()) things.set(draft.id, JSON.stringify(draft));
     return { things, answers: new Set(state.reviews.keys()), settings: state.settings };
   }
 
@@ -2173,10 +2262,33 @@ export class FakeCore implements CoreApi {
   }
 
   unusedMedia(): Promise<UnusedImages> {
-    return Promise.resolve({ ...this.#unused });
+    if (this.#syncListsFail) return Promise.reject(new Error("the images couldn't be counted"));
+    const counted = { ...this.#unused };
+    if (!this.#holdUnused) return Promise.resolve(counted);
+    this.#holdUnused = false;
+    // Counted now, answered when the test lets it go.
+    return new Promise((resolve) => (this.#heldUnused = () => resolve(counted)));
+  }
+
+  /** For tests: removing unused images fails while `on`. */
+  removalsFail(on: boolean): void {
+    this.#removalsFail = on;
+  }
+
+  /** For tests: hold the next count of unused images until `releaseUnused`. */
+  holdUnused(): void {
+    this.#holdUnused = true;
+  }
+
+  /** For tests: answer the held count, once the page has taken it in. */
+  async releaseUnused(): Promise<void> {
+    this.#heldUnused?.();
+    this.#heldUnused = null;
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
   removeUnused(): Promise<number> {
+    if (this.#removalsFail) return Promise.reject(new Error("the images couldn't be removed"));
     const freed = this.#unused.bytes;
     this.#unused = { count: 0, bytes: 0 };
     return Promise.resolve(freed);
@@ -2186,6 +2298,40 @@ export class FakeCore implements CoreApi {
     if (this.#exportCancelled) return Promise.resolve(null);
     this.#exports += 1;
     return Promise.resolve("Kata export.jsonl");
+  }
+
+  backups(): Promise<BackupInfo[]> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the backups couldn't be listed"));
+    return Promise.resolve(this.#libraries.backups());
+  }
+
+  restoreBackup(id: string): Promise<RestoredLibrary> {
+    if (this.#restoresFail) return Promise.reject(new CoreError({ kind: this.#restoresFail, message: "the backup couldn't be restored" }));
+    try {
+      return Promise.resolve(this.#libraries.restore(id));
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  libraries(): Promise<LibraryInfo[]> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the libraries couldn't be listed"));
+    return Promise.resolve(this.#libraries.list());
+  }
+
+  openLibrary(id: string): Promise<void> {
+    if (this.#opensFail !== null) return Promise.reject(new CoreError({ kind: this.#opensFail.kind, message: this.#opensFail.message }));
+    try {
+      this.#libraries.open(id);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** Tests: the daily backups there are, newest first. */
+  setBackups(backups: BackupInfo[]): void {
+    this.#libraries.setBackups(backups);
   }
 
   /** Tests: each rewind takes `ms`, showing its progress meanwhile. */
@@ -2378,11 +2524,7 @@ export class FakeCore implements CoreApi {
       prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
-    const differ = STAMPED.filter((field) => {
-      if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
-      return field === "nice" ? next.nice !== Boolean(card.nice) : next[field] !== card[field];
-    });
-    Object.assign(card, next, { choices: [...next.choices], prompts, edited: Date.now(), changed: changedNow(card.changed, differ, this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    Object.assign(card, next, { choices: [...next.choices], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
     card.progress = progressNow(card);
   }
 

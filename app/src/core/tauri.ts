@@ -9,6 +9,9 @@ import {
   type RewindProgress,
   type RewindReport,
   type UnusedImages,
+  type BackupInfo,
+  type LibraryInfo,
+  type RestoredLibrary,
   type Stats,
   type Accents,
   type AppInfo,
@@ -342,6 +345,14 @@ export class TauriCore implements CoreApi {
     return call("sync_choose");
   }
 
+  syncIcloud(): Promise<SyncStatus | null> {
+    return call("sync_icloud");
+  }
+
+  firstLaunch(): Promise<boolean> {
+    return call("first_launch");
+  }
+
   syncDeviceOnly(): Promise<SyncStatus> {
     return call("sync_device_only");
   }
@@ -384,6 +395,22 @@ export class TauriCore implements CoreApi {
 
   exportLibrary(): Promise<string | null> {
     return call("export_library");
+  }
+
+  backups(): Promise<BackupInfo[]> {
+    return call("backups");
+  }
+
+  restoreBackup(id: string): Promise<RestoredLibrary> {
+    return call("restore_backup", { id });
+  }
+
+  libraries(): Promise<LibraryInfo[]> {
+    return call("libraries");
+  }
+
+  openLibrary(id: string): Promise<void> {
+    return call("open_library", { id });
   }
 
   rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {

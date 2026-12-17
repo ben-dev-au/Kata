@@ -394,6 +394,7 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
         answers_to: 0,
         edited_since: false,
         deleted,
+        undone: std::collections::HashSet::new(),
     };
     let (most, fewer) = (CollectionId::new(), CollectionId::new());
     let known = HashMap::from([
@@ -425,6 +426,7 @@ fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
         answers_to: 0,
         edited_since: false,
         deleted: false,
+        undone: std::collections::HashSet::new(),
     };
     let again = plan::build_notes(&notes, &HashMap::from([(key, state)]));
     assert_eq!((again.cards.len(), skipped(&again, SkipWhy::AlreadyHere)), (1, 1));

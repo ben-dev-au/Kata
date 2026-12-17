@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::Library;
-use super::apply::{Table, target};
+use super::apply::{DECK_IS_LIVE, SETTING_ENTITY, Table, target};
 use super::codec::{HLC_KEY_LEN, hlc_from_key, hlc_key};
 use super::media::named_media;
 use crate::clock::Hlc;
@@ -155,7 +155,18 @@ impl State {
     fn value(&self, name: &str) -> Option<&Field> {
         self.fields.get(name).map(|(_, field)| field)
     }
+
+    /// A card's import mark, when no content field was set after it: not
+    /// edited here since it last took the file's fields.
+    fn unedited_source(&self) -> Option<&Field> {
+        let (at, source) = self.fields.get("source")?;
+        let edited = CONTENT.iter().any(|name| self.fields.get(name).is_some_and(|(key, _)| key > at));
+        (!edited).then_some(source)
+    }
 }
+
+/// A card's content fields, as importing counts an edit (`CONTENT_FIELDS`).
+const CONTENT: [&str; 6] = ["kind", "front", "back", "extra", "tags", "choices"];
 
 /// A field's value before anything sets it. Fields with none (a card's
 /// kind and deck, which every card has, and import marks, which only grow)
@@ -178,8 +189,27 @@ fn default_of(table: Table, name: &str) -> Option<Field> {
         (Table::Cards, "suspended") => Field::Card(CardField::Suspended(false)),
         (Table::Cards, "choices") => Field::Card(CardField::Choices(Vec::new())),
         (Table::Cards, "nice") => Field::Card(CardField::Nice(false)),
+        (Table::Cards, "draft") => Field::Card(CardField::Draft(None)),
+        (Table::Cards, "suggestion") => Field::Card(CardField::Suggestion(None)),
         _ => return None,
     })
+}
+
+/// The fields to write so an entity reads as it did at the point: each
+/// that differs now, or, for one that isn't live now (`is` false), every
+/// one, as something brought back has every field written.
+fn fields_back(table: Table, past: &State, now: &State, is: bool) -> Vec<Field> {
+    let mut names: Vec<&'static str> = past.fields.keys().chain(now.fields.keys()).copied().collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .filter(|name| set_back(name))
+        .filter_map(|name| {
+            let want = past.value(name).cloned().or_else(|| default_of(table, name))?;
+            (!is || now.value(name) != Some(&want)).then_some(want)
+        })
+        .collect()
 }
 
 /// Import marks only grow (`source_answers`) or can't be cleared
@@ -378,25 +408,36 @@ impl Library {
             let Folded { past, now } = self.fold(table, id, key)?;
             let (was, is) = (past.live(table), now.live(table));
             if was {
-                let mut names: Vec<&'static str> =
-                    past.fields.keys().chain(now.fields.keys()).copied().collect();
-                names.sort_unstable();
-                names.dedup();
-                let fields: Vec<Field> = names
-                    .into_iter()
-                    .filter(|name| set_back(name))
-                    .filter_map(|name| {
-                        let want = past.value(name).cloned().or_else(|| default_of(table, name))?;
-                        // Something deleted since comes back with every field written.
-                        (!is || now.value(name) != Some(&want)).then_some(want)
-                    })
-                    .collect();
+                let mut fields = fields_back(table, &past, &now, is);
+                // Content written back is the rewind's, not an edit: a card
+                // that hadn't been edited since its import at the point
+                // takes its import mark again with it, so importing again
+                // still takes the file's fields.
+                if fields.iter().any(|f| CONTENT.contains(&f.name()))
+                    && let Some(source) = past.unedited_source()
+                {
+                    fields.push(source.clone());
+                }
                 if !fields.is_empty() {
                     sets.push(set_op(table, id, fields));
                 }
-            } else if is {
-                deletes.push(Op::Delete { target: entity(table, id), batch: None });
-                if matches!(table, Table::Cards) {
+            } else {
+                // Deleted at the point yet changed since (a deck a card
+                // still showed, live now or deleted again): its fields go
+                // back, then its delete, so what shows through the card is
+                // as it was and the write never brings it back.
+                let mut set = false;
+                if past.touch.is_some() && !matches!(table, Table::Cards) {
+                    let fields = fields_back(table, &past, &now, true);
+                    if !fields.is_empty() {
+                        sets.push(set_op(table, id, fields));
+                        set = true;
+                    }
+                }
+                if is || set {
+                    deletes.push(Op::Delete { target: entity(table, id), batch: None });
+                }
+                if is && matches!(table, Table::Cards) {
                     dying.insert(id);
                 }
             }
@@ -417,11 +458,17 @@ impl Library {
             }
         }
         report.undone = u32::try_from(answers.len()).unwrap_or(u32::MAX);
-        for review in &after.undone {
-            if let Some(op) = self.answer_from_before(*review, key)? {
-                answers.push(op);
-                report.restored_answers += 1;
+        for op in self.answers_from_before(&after.undone, key)? {
+            // Only for a card live at the point: an answer touches its
+            // card, so one given back would bring back a card deleted then
+            // (and one this rewind deletes).
+            if let Op::Review(review) = &op
+                && !self.fold(Table::Cards, review.prompt.card.as_uuid(), key)?.past.live(Table::Cards)
+            {
+                continue;
             }
+            answers.push(op);
+            report.restored_answers += 1;
         }
         report.set = u32::try_from(sets.len() + settings.len()).unwrap_or(u32::MAX);
         report.deleted = u32::try_from(deletes.len()).unwrap_or(u32::MAX);
@@ -477,13 +524,78 @@ impl Library {
     pub fn late_for_rewind(&self, mark: i64) -> Result<Option<String>> {
         let Some(latest) = self.rewinds()?.pop() else { return Ok(None) };
         let first = point_key(&latest.first_change)?;
+        let point = point_key(&latest.point)?;
         let rewinder = hlc_from_key(&first)?.device;
-        let late: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE rowid > ?1 AND hlc < ?2 AND device != ?3)",
-            params![mark, first, rewinder.as_uuid()],
-            |r| r.get(0),
-        )?;
-        Ok(late.then_some(latest.first_change))
+        // Changes from before the point were meant to stay; of those between
+        // it and the rewind, only one that still has its effect came late
+        // (one the rewinder had, it undid).
+        let bodies: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT body FROM events WHERE rowid > ?1 AND hlc > ?2 AND hlc < ?3 AND device != ?4",
+            )?
+            .query_map(params![mark, point, first, rewinder.as_uuid()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for body in bodies {
+            if self.still_counts(&serde_json::from_str(&body)?)? {
+                return Ok(Some(latest.first_change));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `event` still has its effect: an answer not undone, a field
+    /// or setting it set still holding its value, a delete still standing.
+    /// An answer or a field on something since deleted (as a rewind removes
+    /// what was added after its point) has none. An undo of an answer counts
+    /// as having none (rare, and the answer list shows it).
+    fn still_counts(&self, event: &Event) -> Result<bool> {
+        let key = hlc_key(&event.hlc);
+        if !matches!(event.op, Op::Delete { .. })
+            && let Some((table, id)) = target(&event.op)
+        {
+            let live = if matches!(table, Table::Decks) { DECK_IS_LIVE } else { "d.live = 1" };
+            let sql = format!("SELECT 1 FROM {} d WHERE d.id = ?1 AND {live}", table.name());
+            if self.conn.query_row(&sql, params![id.as_bytes()], |_| Ok(())).optional()?.is_none() {
+                return Ok(false);
+            }
+        }
+        let holds = |entity: &[u8], field: &str| -> Result<bool> {
+            Ok(self
+                .conn
+                .prepare_cached("SELECT 1 FROM field_clocks WHERE entity = ?1 AND field = ?2 AND hlc = ?3")?
+                .query_row(params![entity, field, key.as_slice()], |_| Ok(()))
+                .optional()?
+                .is_some())
+        };
+        let any_holds = |id: Uuid, names: &mut dyn Iterator<Item = &'static str>| -> Result<bool> {
+            for name in names {
+                if holds(id.as_bytes(), name)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        match &event.op {
+            Op::Review(_) => Ok(!self.is_retracted(event.id)?),
+            Op::SetCollection { id, fields } => {
+                any_holds(id.as_uuid(), &mut fields.iter().map(CollectionField::name))
+            }
+            Op::SetDeck { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(DeckField::name)),
+            Op::SetCard { id, fields } => any_holds(id.as_uuid(), &mut fields.iter().map(CardField::name)),
+            Op::Setting { name, .. } => holds(SETTING_ENTITY, name),
+            Op::Delete { .. } => {
+                let Some((table, id)) = target(&event.op) else { return Ok(false) };
+                let sql =
+                    format!("SELECT 1 FROM {} WHERE id = ?1 AND live = 0 AND deleted = ?2", table.name());
+                Ok(self
+                    .conn
+                    .query_row(&sql, params![id.as_bytes(), key.as_slice()], |_| Ok(()))
+                    .optional()?
+                    .is_some())
+            }
+            Op::Retract { .. } => Ok(false),
+        }
     }
 
     /// The point that undoes `record`: just before its first change.
@@ -584,10 +696,31 @@ impl Library {
             .is_some())
     }
 
-    /// An answer from before `key` that was undone after it, given again:
+    /// The answers from before `key` undone after it, each given again once:
     /// the same prompt, grade, mode, time and duration, so it lands where
-    /// the original was.
-    fn answer_from_before(&self, review: EventId, key: &[u8]) -> Result<Option<Op>> {
+    /// the original was. One some device had already undone by `key` wasn't
+    /// counted then, so stays undone.
+    fn answers_from_before(&self, undone: &[EventId], key: &[u8]) -> Result<Vec<Op>> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for &review in undone {
+            if seen.insert(review)
+                && let Some((at, op)) = self.answer_before(review, key)?
+            {
+                found.push((review, at, op));
+            }
+        }
+        let Some(earliest) = found.iter().map(|(_, at, _)| at.clone()).min() else { return Ok(Vec::new()) };
+        let undone_by_then = self.undone_between(&earliest, key)?;
+        Ok(found
+            .into_iter()
+            .filter(|(review, _, _)| !undone_by_then.contains(review))
+            .map(|(_, _, op)| op)
+            .collect())
+    }
+
+    /// The answer `review`, with its clock, if it was given at or before `key`.
+    fn answer_before(&self, review: EventId, key: &[u8]) -> Result<Option<(Vec<u8>, Op)>> {
         let found: Option<(Vec<u8>, String)> = self
             .conn
             .prepare_cached("SELECT hlc, body FROM events WHERE device = ?1 AND seq = ?2")?
@@ -600,9 +733,24 @@ impl Library {
             return Ok(None);
         }
         Ok(match serde_json::from_str::<Event>(&body)?.op {
-            op @ Op::Review(_) => Some(op),
+            op @ Op::Review(_) => Some((at, op)),
             _ => None,
         })
+    }
+
+    /// The answers undone by changes after `from`, up to and with `key`.
+    fn undone_between(&self, from: &[u8], key: &[u8]) -> Result<HashSet<EventId>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT body FROM events WHERE hlc > ?1 AND hlc <= ?2 AND json_extract(body, '$.op.type') = 'retract'",
+        )?;
+        let mut rows = stmt.query(params![from, key])?;
+        let mut undone = HashSet::new();
+        while let Some(row) = rows.next()? {
+            if let Op::Retract { review } = serde_json::from_str::<Event>(&row.get::<_, String>(0)?)?.op {
+                undone.insert(review);
+            }
+        }
+        Ok(undone)
     }
 }
 

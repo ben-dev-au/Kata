@@ -440,13 +440,15 @@ fn edit_card(
         }
         checks::fits(FieldName::Tags, tags.as_deref().map_or(0, checks::list_bytes))?;
         let note = note(caller, suggest)?;
-        lib.suggest(card, Suggestion { front, back, extra, tags, note })?;
-        return Ok(Response::Edited { waits: true });
+        let draft = lib.suggest(card, Suggestion { front, back, extra, tags, note })?;
+        return Ok(Response::Edited { waits: true, draft });
     }
     let tree = Tree::read(lib)?;
     let fields = checks::edit_fields(edit, |deck| deck_in(&tree, caller, deck))?;
+    // Only said, not acted on: a change leaves a draft a draft either way.
+    let draft = lib.is_draft(card)?;
     lib.edit_card(card, fields)?;
-    Ok(Response::Edited { waits: false })
+    Ok(Response::Edited { waits: false, draft })
 }
 
 fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, ApiError> {

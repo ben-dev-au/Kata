@@ -7,7 +7,7 @@
 //! Where the quit can't be held (the system ending the app), what is left
 //! is kept in that file all the same.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use crate::writes::{Unsaved, message};
 /// command or an assistant working on it directly to finish. Their
 /// requests take moments; one still at work after this is stopped or
 /// stuck, or a long import, and Kata opens anyway and says so.
-const COMMANDS_TIME: Duration = Duration::from_secs(15);
+pub(crate) const COMMANDS_TIME: Duration = Duration::from_secs(15);
 
 /// What asking to quit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +111,17 @@ impl Shared {
     /// `Locked` while another Kata holds it, `Disk` when it can't be made:
     /// the library is not opened then, and nothing is kept.
     pub fn hold_folder(&self, folder: &Path, local: &Path) -> Result<(), OpenFailed> {
+        self.use_folder(Self::hold(folder, local)?);
+        Ok(())
+    }
+
+    /// Hold `folder` beside the one in use, which stays held until
+    /// [`Shared::use_folder`] takes this in its place: for a switch, so the
+    /// library open now is never left unheld while it is still written to.
+    ///
+    /// # Errors
+    /// As [`Shared::hold_folder`].
+    pub fn hold(folder: &Path, local: &Path) -> Result<DataFolder, OpenFailed> {
         let failed = |reason| OpenFailed { reason, folder: folder.display().to_string() };
         match DataFolder::hold(folder, local) {
             Ok(held) => {
@@ -120,8 +131,7 @@ impl Shared {
                 if let Err(e) = kata_api::listening::record(folder, None) {
                     eprintln!("kata: the port the last Kata listened on can't be forgotten: {e}");
                 }
-                self.use_folder(held);
-                Ok(())
+                Ok(held)
             }
             Err(NotHeld::Elsewhere) => Err(failed(OpenFailure::Locked)),
             Err(NotHeld::Disk(e)) => {
@@ -129,6 +139,13 @@ impl Shared {
                 Err(failed(OpenFailure::Disk))
             }
         }
+    }
+
+    /// The data folder held now: the library actually open, whatever the
+    /// libraries list says.
+    #[must_use]
+    pub fn open_folder(&self) -> Option<PathBuf> {
+        self.quitting.folder().map(|f| f.path().to_path_buf())
     }
 
     /// Keep what is left on quitting anyway in `held`, the data folder
@@ -235,19 +252,36 @@ impl Shared {
     /// As [`Shared::wait_for_commands`], for at most `most`: for tests.
     /// `waiting` is called once if a command is found at work.
     pub fn wait_for_commands_within(&self, folder: &Path, most: Duration, waiting: impl FnOnce()) {
-        let told = match kata_api::lock::wait_for_direct_noting(folder, most, waiting) {
-            Ok(Waited::Not) => None,
-            Ok(Waited::Finished) => Some(Notice::WaitedForCommand { finished: true }),
-            Ok(Waited::StillAtWork) => Some(Notice::WaitedForCommand { finished: false }),
-            // A disk that takes no locks: nothing to wait on.
-            Err(e) => {
-                eprintln!("kata: whether a kata command is at work can't be told: {e}");
-                None
-            }
-        };
-        if let Some(notice) = told {
-            self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).push(notice);
+        match waited_for_commands(folder, most, waiting) {
+            Waited::Not => {}
+            Waited::Finished => self.tell(Notice::WaitedForCommand { finished: true }),
+            Waited::StillAtWork => self.tell(Notice::WaitedForCommand { finished: false }),
         }
+    }
+
+    /// As [`Shared::wait_for_commands_within`], before a switch: one still
+    /// at work once the wait is up refuses it, as opening would clear what
+    /// it has half written, and there is a library to stay on (at launch
+    /// there isn't, so it opens anyway).
+    ///
+    /// # Errors
+    /// `Failed` when a command is still at work on it.
+    pub fn wait_to_switch(&self, folder: &Path, most: Duration) -> Result<(), CommandError> {
+        match waited_for_commands(folder, most, || ()) {
+            Waited::Not => Ok(()),
+            Waited::Finished => {
+                self.tell(Notice::WaitedForCommand { finished: true });
+                Ok(())
+            }
+            Waited::StillAtWork => Err(CommandError::NotYet {
+                message: "a kata command is still working on that library; open it once it has finished"
+                    .into(),
+            }),
+        }
+    }
+
+    fn tell(&self, notice: Notice) {
+        self.quitting.notices.lock().unwrap_or_else(PoisonError::into_inner).push(notice);
     }
 
     /// Once the library is open: what writing the writes kept last time
@@ -389,4 +423,13 @@ impl Shared {
         self.forget_unsaved(count);
         Ok(())
     }
+}
+
+/// Waits up to `most` for a `kata` command at work on `folder` directly.
+/// A disk that takes no locks has nothing to wait on.
+fn waited_for_commands(folder: &Path, most: Duration, waiting: impl FnOnce()) -> Waited {
+    kata_api::lock::wait_for_direct_noting(folder, most, waiting).unwrap_or_else(|e| {
+        eprintln!("kata: whether a kata command is at work can't be told: {e}");
+        Waited::Not
+    })
 }
