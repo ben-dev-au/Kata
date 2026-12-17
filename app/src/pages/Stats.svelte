@@ -43,7 +43,9 @@
 <PageHead title="Stats" sub="Progress counts. Gaps don't." />
 
 {#if failed}
-  <p class="quiet" role="alert">Kata couldn't count your progress.</p>
+  <p class="quiet" role="alert">
+    {stats === null ? "Kata couldn't count your progress." : "Kata couldn't update your progress. These are the last counts."}
+  </p>
   <button class="btn" onclick={() => (tries += 1)}>Try again</button>
 {/if}
 {#if stats === null}

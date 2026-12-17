@@ -756,7 +756,13 @@ pub fn remove_unused(lib: &mut Library) -> Result<u64, CommandError> {
 pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandError> {
     use std::io::Write as _;
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let part = path.with_file_name(format!(".{name}.{}.part", uuid::Uuid::new_v4()));
+    // Cut short so the whole stays within the 255 bytes a name may have:
+    // a dot, the name, a dot, 32 for the id, and ".part".
+    let mut keep = name.len().min(255 - 39);
+    while !name.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    let part = path.with_file_name(format!(".{}.{}.part", &name[..keep], uuid::Uuid::new_v4().simple()));
     let written = (|| -> Result<(), CommandError> {
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
         let mut out = std::io::BufWriter::new(file.map_err(export_failed)?);

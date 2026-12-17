@@ -88,37 +88,67 @@ fn remove_frees_only_unused_images() {
     assert_eq!(lib.unused_media().unwrap(), []);
 }
 
-/// Removing waits for another program's write: a card it adds naming the
-/// image can't land between the check and the delete.
+/// Removing waits for another program's write: a card it saves naming the
+/// image while the removal starts keeps the image.
 #[test]
-fn remove_waits_for_another_programs_write() {
+fn an_image_a_card_names_meanwhile_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
     let mut lib = open(dir.path(), &clock);
+    let deck = lib.create_deck("D", None).unwrap();
+    let id = lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
     let image = lib.add_media(&gif(10)).unwrap();
-    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
-    other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert!(lib.remove_media(&[bare(&image).to_owned()]).is_err(), "busy while the other writes");
-    assert!(lib.media_path(bare(&image)).is_some(), "nothing removed");
-    other.execute_batch("ROLLBACK").unwrap();
+    let file = dir.path().join("library.kata");
+    let (held, holding) = std::sync::mpsc::channel();
+    let other = std::thread::spawn({
+        let image = image.clone();
+        move || {
+            // Another program, part way through saving the card.
+            let conn = rusqlite::Connection::open(file).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            conn.execute(
+                "UPDATE cards SET front = ?1 WHERE id = ?2",
+                rusqlite::params![format!("![]({image})"), id.as_uuid()],
+            )
+            .unwrap();
+            held.send(()).unwrap();
+            // Long enough for the removal to start; a removal that doesn't
+            // wait for the lock has read the old card by then.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            conn.execute_batch("COMMIT").unwrap();
+        }
+    });
+    holding.recv().unwrap();
+    assert_eq!(lib.remove_media(&[bare(&image).to_owned()]).unwrap(), 0);
+    other.join().unwrap();
+    assert!(lib.media_path(bare(&image)).is_some(), "the card names it");
 }
 
 /// A removal is recorded before the file goes, so one whose record can't
-/// be written leaves the file, and sync never misses a removal.
+/// be written leaves the file, and those removed before it stay recorded,
+/// so sync never misses a removal.
 #[test]
-fn a_removal_that_cant_be_recorded_leaves_the_file() {
+fn a_removal_that_cant_be_recorded_leaves_the_file_and_keeps_the_others() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
     let mut lib = open(dir.path(), &clock);
-    let image = lib.add_media(&gif(10)).unwrap();
+    let first = lib.add_media(&gif(10)).unwrap();
+    let second = lib.add_media(&gif(20)).unwrap();
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other
-        .execute_batch(
-            "CREATE TRIGGER refuse BEFORE INSERT ON media_unused_since BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        .execute(
+            &format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON media_unused_since WHEN NEW.name = '{}' \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+                bare(&second)
+            ),
+            [],
         )
         .unwrap();
-    assert!(lib.remove_media(&[bare(&image).to_owned()]).is_err());
-    assert!(lib.media_path(bare(&image)).is_some(), "still here, to remove again");
+    assert!(lib.remove_media(&[bare(&first).to_owned(), bare(&second).to_owned()]).is_err());
+    assert!(lib.media_path(bare(&first)).is_none(), "the first went");
+    assert!(lib.removed_media().unwrap().contains_key(bare(&first)), "and is recorded");
+    assert!(lib.media_path(bare(&second)).is_some(), "still here, to remove again");
 }
 
 #[test]

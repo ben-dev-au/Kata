@@ -101,6 +101,7 @@ test("stats_that_cant_be_read_say_so_and_can_be_tried_again", async ({ page }) =
   await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failStats(true));
   await openStats(page);
   await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't count your progress.");
+  await expect(top(page).getByText("Counting your progress.")).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failStats(false));
   await top(page).getByRole("button", { name: "Try again" }).click();
   await expect(top(page).getByRole("region", { name: "Mastered" })).toBeVisible();
@@ -117,7 +118,7 @@ test("a_refresh_that_fails_says_so_and_keeps_the_stats", async ({ page }) => {
     fake.failStats(true);
     fake.changedElsewhere();
   });
-  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't count your progress.");
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't update your progress. These are the last counts.");
   await expect(top(page).getByRole("region", { name: "Mastered" })).toBeVisible();
   await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failStats(false));
   await top(page).getByRole("button", { name: "Try again" }).click();

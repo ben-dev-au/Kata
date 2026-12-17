@@ -70,6 +70,17 @@ fn an_export_leaves_a_neighbour_named_like_its_temporary_file_alone() {
     assert_eq!(left.iter().filter(|n| n.to_string_lossy().ends_with(".part")).count(), 2, "{left:?}");
 }
 
+/// A long name the system allows is still one the export can be written
+/// under, though its half-written file's name is longer.
+#[test]
+fn an_export_with_a_long_name_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let out = dir.path().join(format!("{}.jsonl", "a".repeat(240)));
+    commands::export_to(&lib, &out).unwrap();
+    assert!(out.is_file());
+}
+
 #[test]
 fn unused_images_show_their_size_and_remove() {
     let dir = tempfile::tempdir().unwrap();

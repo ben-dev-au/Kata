@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 
 use rusqlite::params;
 
@@ -126,29 +127,35 @@ impl Library {
             let mut freed = 0;
             for name in names.iter().filter(|name| unused.contains(name.as_str())) {
                 let Some(path) = lib.media_path(name) else { continue };
-                let bytes = fs::metadata(&path)?.len();
+                let bytes = match fs::metadata(&path) {
+                    Ok(meta) => meta.len(),
+                    // Gone meanwhile, by other means: nothing to remove.
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                    Err(e) => return Ok((freed, Some(CoreError::from(e)))),
+                };
                 lib.conn.execute_batch("SAVEPOINT remove_one")?;
-                // Kept, marked removed, with the day it was first seen unused.
-                let marked = lib
-                    .conn
-                    .prepare_cached(
-                        "INSERT INTO media_unused_since (name, day, removed) VALUES (?1, ?2, 1)
-                         ON CONFLICT (name) DO UPDATE SET removed = 1",
-                    )
-                    .and_then(|mut insert| insert.execute(params![name, today]));
-                let removed = marked.map_err(CoreError::from).and_then(|_| Ok(fs::remove_file(&path)?));
+                let removed = (|| -> Result<()> {
+                    // Kept, marked removed, with the day it was first seen unused.
+                    lib.conn
+                        .prepare_cached(
+                            "INSERT INTO media_unused_since (name, day, removed) VALUES (?1, ?2, 1)
+                             ON CONFLICT (name) DO UPDATE SET removed = 1",
+                        )?
+                        .execute(params![name, today])?;
+                    Ok(fs::remove_file(&path)?)
+                })();
+                // A file that went keeps its record, whatever failed.
+                let gone = matches!(path.try_exists(), Ok(false));
+                let end = if removed.is_ok() || gone {
+                    "RELEASE remove_one"
+                } else {
+                    "ROLLBACK TO remove_one; RELEASE remove_one"
+                };
+                lib.conn.execute_batch(end)?;
                 if let Err(e) = removed {
-                    // Those removed so far stay recorded; this one only if
-                    // its file went after all.
-                    let undo = if path.exists() {
-                        "ROLLBACK TO remove_one; RELEASE remove_one"
-                    } else {
-                        "RELEASE remove_one"
-                    };
-                    lib.conn.execute_batch(undo)?;
+                    // Those removed so far stay recorded.
                     return Ok((freed, Some(e)));
                 }
-                lib.conn.execute_batch("RELEASE remove_one")?;
                 freed += bytes;
             }
             Ok((freed, None))
