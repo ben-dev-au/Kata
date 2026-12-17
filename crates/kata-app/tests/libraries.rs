@@ -662,9 +662,14 @@ fn connections_answer_only_while_the_main_library_is_open() {
     switch(&restored.id).unwrap();
     assert_eq!(kata_api::listening::read(dir.path()), None, "a restored library open: nothing listens");
     assert!(!matches!(connections.view().state, kata_api::server::State::Listening(_)));
+    // Changed meanwhile where they are kept (by whatever had the main
+    // library then): taken up as kept, not as they were.
+    let kept = Config { on: true, port: 0, ..Config::fresh().unwrap() };
+    kept.save(dir.path()).unwrap();
     switch(MAIN).unwrap();
     let (port, _) = kata_api::listening::read(dir.path()).expect("listening again on the main library");
     assert_eq!(connections.view().state, kata_api::server::State::Listening(port));
+    assert_eq!(connections.view().key, kept.key, "the key kept, not the one from before");
     connections.stop();
     sync.stop();
 }
@@ -982,5 +987,40 @@ fn a_switch_is_refused_while_a_command_is_still_at_work_on_that_library() {
     assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()), "sync stays on it");
     assert_eq!(shared.opening_notices(), Ok(vec![]), "nothing to say about a switch that didn't happen");
     drop(turn);
+    sync.stop();
+}
+
+/// Connections never kept (never turned on) keep the key the page shows
+/// over a switch away and back: none kept is no change.
+#[test]
+fn connections_never_kept_keep_their_key_over_a_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    let backend = Arc::new(kata_app::api_backend::ApiBackend::new(
+        Arc::clone(&shared),
+        Arc::new(kata_app::api_backend::Window::default()),
+    ));
+    let connections = kata_app::connections::Connections::start(dir.path(), backend, None, true).unwrap();
+    let before = connections.view().key;
+    let with = OpenWith { connections: Some(&connections), ..OpenWith::default() };
+    kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, &with).unwrap();
+    kata_app::libraries::switch(&shared, &sync, &libraries, MAIN, local.path(), None, &with).unwrap();
+    assert_eq!(connections.view().key, before);
+    connections.stop();
     sync.stop();
 }

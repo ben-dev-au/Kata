@@ -216,6 +216,15 @@ impl Connections {
         }
         let held = self.holds.swap(holds, Ordering::SeqCst);
         if holds {
+            // As kept: whatever had the main library meanwhile may have
+            // changed them. None kept or unreadable, they stay as they were
+            // (none kept would read as fresh, with a new key).
+            if self.folder.join(kata_api::config::CONFIG_FILE).exists() {
+                match Config::load(&self.folder) {
+                    Ok(kept) => *self.config.write().unwrap_or_else(PoisonError::into_inner) = kept,
+                    Err(e) => eprintln!("kata: the connections kept couldn't be read again: {e}"),
+                }
+            }
             self.apply();
         } else if held {
             self.listening_on(None);
