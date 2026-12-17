@@ -350,6 +350,14 @@ impl Library {
         Ok(self.waiting_version(id)?.as_ref() != Some(was))
     }
 
+    /// Whether a live card is itself a draft; false for any other card.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn is_draft(&self, id: CardId) -> Result<bool> {
+        Ok(self.waiting(id.as_uuid())?.is_some_and(|(draft, _)| draft.is_some()))
+    }
+
     /// A live card's draft and suggestion, or `None` if it isn't live.
     fn waiting(&self, card: Uuid) -> Result<Option<Waiting>> {
         Ok(self

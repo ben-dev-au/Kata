@@ -457,7 +457,7 @@ fn call(folder: &Path, name: Option<String>, params: &Value) -> Result<Value, Fa
     })
 }
 
-/// Where an add or an edit landed, read back from the card.
+/// Where an add or an edit landed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Landed {
     /// Straight in: the person lets assistants' cards or changes do so.
@@ -470,26 +470,24 @@ enum Landed {
 }
 
 /// For an add or an edit, where it landed (the person chooses, decision
-/// 67); `None` for other tools, or when the card couldn't be read.
+/// 67); `None` for other tools, or when a new card couldn't be read back.
+/// An edit's answer says where it went, so only an add reads the card.
 fn waits(folder: &Path, caller: &Caller, asked: &Request, answer: &Response) -> Option<Landed> {
-    let id = match (asked, answer) {
-        (Request::AddCards { .. }, Response::Ids(ids)) => ids.first()?.clone(),
-        (Request::EditCard { id, .. }, _) => id.clone(),
-        _ => return None,
-    };
-    match ask(folder, caller, Request::Card { id }).ok()? {
-        Response::Card(card) => Some(match (asked, answer) {
-            (Request::AddCards { .. }, _) if card.draft.is_some() => Landed::Waits,
-            (Request::AddCards { .. }, _) => Landed::Straight,
-            // A draft takes every change at once, and stays a draft.
-            _ if card.draft.is_some() => Landed::DraftChanged,
-            // Kata says where it went: an edit to what the card already
-            // says can wait as well, and an older suggestion can wait
-            // beside one that went straight in.
-            (_, Response::Edited { waits: true }) => Landed::Waits,
-            (_, Response::Edited { waits: false }) => Landed::Straight,
-            _ => return None,
-        }),
+    match (asked, answer) {
+        // A draft takes every change at once, and stays a draft. Otherwise
+        // Kata says where it went: an edit to what the card already says
+        // can wait as well, and an older suggestion can wait beside one
+        // that went straight in.
+        (Request::EditCard { .. }, Response::Edited { draft: true, .. }) => Some(Landed::DraftChanged),
+        (Request::EditCard { .. }, Response::Edited { waits: true, .. }) => Some(Landed::Waits),
+        (Request::EditCard { .. }, Response::Edited { waits: false, .. }) => Some(Landed::Straight),
+        (Request::AddCards { .. }, Response::Ids(ids)) => {
+            match ask(folder, caller, Request::Card { id: ids.first()?.clone() }).ok()? {
+                Response::Card(card) if card.draft.is_some() => Some(Landed::Waits),
+                Response::Card(_) => Some(Landed::Straight),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -698,6 +696,22 @@ mod tests {
         let text = fitted(value.clone());
         assert!(text.chars().count() <= RESULT_CHARS, "{}", text.chars().count());
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: not whole JSON"))
+    }
+
+    /// An edit's answer says where it went, so nothing is read back: with
+    /// no library to read, each answer still lands.
+    #[test]
+    fn an_edit_lands_from_its_answer_alone() {
+        let nowhere = tempfile::tempdir().unwrap();
+        let caller = Caller::Assistant { name: "Test Assistant".into() };
+        let asked = Request::EditCard { id: "c1".into(), edit: CardEdit::default(), suggest: None };
+        let landed = |went: bool, draft: bool| {
+            waits(nowhere.path(), &caller, &asked, &Response::Edited { waits: went, draft })
+        };
+        assert_eq!(landed(true, false), Some(Landed::Waits));
+        assert_eq!(landed(false, false), Some(Landed::Straight));
+        assert_eq!(landed(true, true), Some(Landed::DraftChanged));
+        assert_eq!(landed(false, true), Some(Landed::DraftChanged));
     }
 
     #[test]

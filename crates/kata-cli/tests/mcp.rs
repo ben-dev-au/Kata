@@ -263,6 +263,27 @@ fn an_edit_the_card_already_holds_says_it_waits() {
     assert!(library(dir.path()).card(id).unwrap().unwrap().suggestion.is_some(), "it waits in Drafts");
 }
 
+/// An edit to a card that is itself a draft changes it at once, and the
+/// answer says it still waits to be kept.
+#[test]
+fn an_edit_to_a_draft_says_the_draft_changed() {
+    let (dir, _) = seeded();
+    let mut session = Session::opened(dir.path(), "Test Assistant");
+    let (added, refused) = session.call(
+        "add_cards",
+        json!({"deck": "Biology", "cards": [{"front": "Ribosome", "back": "Makes protein"}]}),
+    );
+    assert!(!refused, "{added}");
+    let id = added["ids"][0].as_str().unwrap().to_owned();
+    let (edited, refused) = session.call("edit_card", json!({"id": id, "back": "Makes proteins"}));
+    assert!(!refused, "{edited}");
+    let note = edited["note"].as_str().unwrap();
+    assert!(note.starts_with("Changed the draft"), "{note}");
+    session.end();
+    let card = library(dir.path()).card(id.parse().unwrap()).unwrap().unwrap();
+    assert_eq!((card.back.as_str(), card.draft.is_some()), ("Makes proteins", true));
+}
+
 #[test]
 fn edit_card_is_a_suggestion() {
     let (dir, id) = seeded();

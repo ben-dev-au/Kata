@@ -421,6 +421,8 @@ fn edit_card(
     if let Some(tags) = &edit.tags {
         check_tags(tags)?;
     }
+    // Read before the change, which leaves a draft a draft either way.
+    let draft = lib.is_draft(card)?;
     let as_suggestion =
         suggest.is_some() && matches!(caller, Caller::Cli) || caller.arrival(lib)? == Arrival::Drafts;
     if as_suggestion {
@@ -441,12 +443,12 @@ fn edit_card(
         checks::fits(FieldName::Tags, tags.as_deref().map_or(0, checks::list_bytes))?;
         let note = note(caller, suggest)?;
         lib.suggest(card, Suggestion { front, back, extra, tags, note })?;
-        return Ok(Response::Edited { waits: true });
+        return Ok(Response::Edited { waits: true, draft });
     }
     let tree = Tree::read(lib)?;
     let fields = checks::edit_fields(edit, |deck| deck_in(&tree, caller, deck))?;
     lib.edit_card(card, fields)?;
-    Ok(Response::Edited { waits: false })
+    Ok(Response::Edited { waits: false, draft })
 }
 
 fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, ApiError> {
