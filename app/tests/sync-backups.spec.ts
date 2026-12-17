@@ -22,6 +22,7 @@ interface Fake {
   slowRewind(ms: number): void;
   setUnusedImages(count: number, bytes: number): void;
   holdUnused(): void;
+  removalsFail(on: boolean): void;
   releaseUnused(): Promise<void>;
   cancelExport(cancel: boolean): void;
   exports(): number;
@@ -201,7 +202,7 @@ test.describe(() => {
     await fake(page, "deleteDeck", deck);
     expect((await fake<{ drafts: number }>(page, "draftCounts")).drafts).toBe(0);
     await page.clock.fastForward("01:00:00");
-    // The oldest point: before the edit.
+    // The oldest point: before the delete.
     const point = (await fake<{ key: string }[]>(page, "rewindPoints")).at(-1);
     await fake(page, "rewind", point?.key);
     expect((await fake<{ drafts: number }>(page, "draftCounts")).drafts).toBe(1);
@@ -285,6 +286,22 @@ test("an_older_count_never_shows_over_a_removal", async ({ page }) => {
   await fake(page, "releaseUnused");
   await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
+});
+
+test("a_removal_that_fails_still_shows_the_latest_count", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setUnusedImages", 3, 2_500_000);
+  await openSync(page);
+  await expect(page.locator("[data-unused]")).toHaveText("3 images no card uses, 2.5 MB.");
+  // A change elsewhere counts again, late; the removal meanwhile fails.
+  await fake(page, "setUnusedImages", 5, 4_000_000);
+  await fake(page, "holdUnused");
+  await fake(page, "changedElsewhere");
+  await fake(page, "removalsFail", true);
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("Kata couldn't remove them. Try again.")).toBeVisible();
+  await fake(page, "releaseUnused");
+  await expect(page.locator("[data-unused]")).toHaveText("5 images no card uses, 4 MB.");
 });
 
 const BACKUPS = [

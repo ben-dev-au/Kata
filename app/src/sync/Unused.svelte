@@ -37,8 +37,6 @@
     if (busy) return;
     busy = true;
     problem = null;
-    // Counts asked for before the removal no longer show.
-    ++counts;
     try {
       freed = await library.core.removeUnused();
       // Every unused image went: shown as gone even if the count after fails.
@@ -49,6 +47,7 @@
       return;
     }
     // Removed: only the count after can fail now, and says so as its own.
+    // Counts asked for before it no longer show; had it failed, they would.
     const asked = ++counts;
     try {
       const found = await library.core.unusedMedia();

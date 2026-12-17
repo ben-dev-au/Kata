@@ -627,6 +627,7 @@ export class FakeCore implements CoreApi {
   #statsDelay = 0;
   #statsFail = false;
   #holdUnused = false;
+  #removalsFail = false;
   #heldUnused: (() => void) | null = null;
   #readsFail = false;
   #workloadFails = false;
@@ -2263,6 +2264,11 @@ export class FakeCore implements CoreApi {
     return new Promise((resolve) => (this.#heldUnused = () => resolve(counted)));
   }
 
+  /** For tests: removing unused images fails while `on`. */
+  removalsFail(on: boolean): void {
+    this.#removalsFail = on;
+  }
+
   /** For tests: hold the next count of unused images until `releaseUnused`. */
   holdUnused(): void {
     this.#holdUnused = true;
@@ -2276,6 +2282,7 @@ export class FakeCore implements CoreApi {
   }
 
   removeUnused(): Promise<number> {
+    if (this.#removalsFail) return Promise.reject(new Error("the images couldn't be removed"));
     const freed = this.#unused.bytes;
     this.#unused = { count: 0, bytes: 0 };
     return Promise.resolve(freed);
