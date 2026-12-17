@@ -21,6 +21,8 @@ echo "==> the iPhone build"
 if [ "$(uname)" = Darwin ]; then
   rustup target list --installed | grep -qx aarch64-apple-ios-sim \
     || { echo "Missing the iPhone simulator target. Install it with: rustup target add aarch64-apple-ios-sim" >&2; exit 1; }
+  xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1 \
+    || { echo "The iPhone build needs Xcode (not only its command line tools): install it from the App Store." >&2; exit 1; }
   cargo clippy -p kata-app --target aarch64-apple-ios-sim -- -D warnings
 fi
 echo "==> cargo test"
