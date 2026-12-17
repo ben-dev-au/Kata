@@ -192,6 +192,38 @@ test.describe(() => {
     expect(await cardsIn(page)).toBe(3);
   });
 
+  test("a_rewind_brings_back_a_draft_deleted_with_its_deck", async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-14T09:10:00Z") });
+    await start(page, "empty");
+    const deck = await fake<string>(page, "createDeck", "Words", null);
+    await fake(page, "addDraftCard", deck, "basic", "one", "un", { by: "Test Assistant", source: null, passage: null });
+    await page.clock.fastForward("01:00:00");
+    await fake(page, "deleteDeck", deck);
+    expect((await fake<{ drafts: number }>(page, "draftCounts")).drafts).toBe(0);
+    await page.clock.fastForward("01:00:00");
+    // The oldest point: before the edit.
+    const point = (await fake<{ key: string }[]>(page, "rewindPoints")).at(-1);
+    await fake(page, "rewind", point?.key);
+    expect((await fake<{ drafts: number }>(page, "draftCounts")).drafts).toBe(1);
+  });
+
+  test("an_edit_read_before_a_rewind_that_changed_the_card_asks_first", async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-14T09:10:00Z") });
+    await start(page, "empty");
+    const deck = await fake<string>(page, "createDeck", "Words", null);
+    const id = await fake<string>(page, "addCard", deck, "basic", "France", "Paris");
+    await page.clock.fastForward("01:00:00");
+    const read = await fake<{ seen: string }>(page, "cardForEdit", id);
+    await fake(page, "editCard", id, read.seen, { back: "Paris, later" });
+    await page.clock.fastForward("01:00:00");
+    // The oldest point: before the edit.
+    const point = (await fake<{ key: string }[]>(page, "rewindPoints")).at(-1);
+    await fake(page, "rewind", point?.key);
+    expect(await fake<{ back: string }>(page, "cardForEdit", id)).toMatchObject({ back: "Paris" });
+    // Read when the card said "Paris", as it says again: the rewind still changed it since.
+    expect(await fake<{ kind: string }>(page, "editCard", id, read.seen, { back: "Paris (mine)" })).toMatchObject({ kind: "changedElsewhere" });
+  });
+
   test("a_rewind_shows_its_progress", async ({ page }) => {
     await page.clock.install({ time: new Date("2026-12-14T09:10:00Z") });
     await start(page, "empty");

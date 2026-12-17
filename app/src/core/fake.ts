@@ -490,6 +490,14 @@ function sortedDates(list: readonly string[]): string[] {
   return [...new Set(list)].sort();
 }
 
+/** The stamped fields `next` sets to something other than `card` has. */
+function differing(next: Pick<FakeCard, "deck" | "kind" | "front" | "back" | "extra" | "choices" | "nice">, card: FakeCard): string[] {
+  return STAMPED.filter((field) => {
+    if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
+    return field === "nice" ? Boolean(next.nice) !== Boolean(card.nice) : next[field] !== card[field];
+  });
+}
+
 /** `changed` with each of `fields` set to change number `n`. */
 function changedNow(changed: Changes, fields: readonly string[], n: number): Changes {
   return STAMPED.map((field, at) => (fields.includes(field) ? n : (changed[at] ?? 0)));
@@ -557,6 +565,7 @@ interface FakeState {
   settings: Map<string, string>;
   lastFronts: Map<string, string>;
   lastDecks: Map<string, string>;
+  drafts: Map<string, FakeCard>;
 }
 
 /** Empties `into` and fills it from `from`. */
@@ -2160,10 +2169,12 @@ export class FakeCore implements CoreApi {
       settings: this.#settings,
       lastFronts: this.#lastFronts,
       lastDecks: this.#lastDecks,
+      drafts: this.#drafts,
     });
   }
 
   #restore(state: FakeState): void {
+    const before = new Map([...this.#cardsById, ...this.#drafts]);
     this.#decks.splice(0, this.#decks.length, ...state.decks);
     this.#collections.splice(0, this.#collections.length, ...state.collections);
     refill(this.#archivedCollections, state.archivedCollections);
@@ -2178,8 +2189,14 @@ export class FakeCore implements CoreApi {
     refill(this.#settings, state.settings);
     refill(this.#lastFronts, state.lastFronts);
     refill(this.#lastDecks, state.lastDecks);
-    // Seen stamps only move on: an editor open before the rewind sees a change.
+    refill(this.#drafts, state.drafts);
+    // Seen stamps only move on: each field the rewind set back is stamped
+    // anew, so an editor open before the rewind sees a change.
     this.#changes += 1;
+    for (const card of [...this.#cardsById.values(), ...this.#drafts.values()]) {
+      const was = before.get(card.id);
+      card.changed = was ? changedNow(was.changed, differing(card, was), this.#changes) : STAMPED.map(() => this.#changes);
+    }
   }
 
   /** Hours with writes, newest first. */
@@ -2199,6 +2216,7 @@ export class FakeCore implements CoreApi {
     for (const c of state.collections) things.set(c.id, JSON.stringify(c));
     for (const d of state.decks) things.set(d.id, JSON.stringify(d));
     for (const card of [...state.cards.values()].flat()) things.set(card.id, JSON.stringify(card));
+    for (const draft of state.drafts.values()) things.set(draft.id, JSON.stringify(draft));
     return { things, answers: new Set(state.reviews.keys()), settings: state.settings };
   }
 
@@ -2492,11 +2510,7 @@ export class FakeCore implements CoreApi {
       prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
-    const differ = STAMPED.filter((field) => {
-      if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
-      return field === "nice" ? next.nice !== Boolean(card.nice) : next[field] !== card[field];
-    });
-    Object.assign(card, next, { choices: [...next.choices], prompts, edited: Date.now(), changed: changedNow(card.changed, differ, this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    Object.assign(card, next, { choices: [...next.choices], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
     card.progress = progressNow(card);
   }
 
