@@ -405,21 +405,24 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
             told.send(done.is_ok()).unwrap();
         })
     };
-    // The switch can't be told when it starts waiting, so this only shows
-    // it doesn't finish while the command is at work; the wait itself,
-    // and what it says, are tested where it can be.
-    assert!(
-        switched.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
-        "Kata waits for the command"
-    );
+    // Held once the switch is under way; it can't finish while the
+    // command is at work, so from then this holds however slow the run.
+    let started = std::time::Instant::now();
+    while !kata_api::lock::kata_is_open(&folder) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the switch never began");
+        std::thread::yield_now();
+    }
+    assert_eq!(switched.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "Kata waits for the command");
     assert!(half.exists(), "opening the library waits too: it clears what a write left half done");
     assert!(kata_api::lock::kata_is_open(&folder), "held while it waits, so no new command begins on it");
     assert!(kata_api::lock::kata_is_open(dir.path()), "the open library stays held until the switch");
     drop(turn);
     assert_eq!(switched.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
     switching.join().unwrap();
+    // Said only if the switch reached its wait before the command ended,
+    // which can't be told from here; what the wait says is tested where it can be.
     let told = shared.opening_notices().unwrap();
-    assert_eq!(told, vec![Notice::WaitedForCommand { finished: true }]);
+    assert!(told.is_empty() || told == [Notice::WaitedForCommand { finished: true }], "{told:?}");
     assert!(!kata_api::lock::kata_is_open(dir.path()), "the library switched from is let go");
     sync.stop();
 }
@@ -482,6 +485,7 @@ fn a_failed_switch_resumes_the_library_open_not_the_one_listed() {
         kata_app::libraries::switch(&shared, &sync, &libraries, &first.id, local.path(), None, None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
+    assert_eq!(libraries.open_id(), MAIN, "the switch really went unrecorded");
     let first_folder = libraries.folder_of(&first.id).unwrap();
     assert_eq!(sync.data_dir(), Some(first_folder.clone()));
     // Another Kata has the second open.
@@ -519,6 +523,7 @@ fn a_switch_the_list_missed_still_goes_by_the_library_open() {
         kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
+    assert_eq!(libraries.open_id(), MAIN, "the switch really went unrecorded");
     let open_now = |listed: Vec<kata_app::libraries::LibraryInfo>| {
         listed.into_iter().filter(|l| l.open).map(|l| l.id).collect::<Vec<_>>()
     };
@@ -598,5 +603,67 @@ fn connections_answer_only_while_the_main_library_is_open() {
     let (port, _) = kata_api::listening::read(dir.path()).expect("listening again on the main library");
     assert_eq!(connections.view().state, kata_api::server::State::Listening(port));
     connections.stop();
+    sync.stop();
+}
+
+/// While one library opens in the other's place, nothing else changes
+/// which is open, and no answer is taken: it would be written into
+/// whichever library is open by the time it is written.
+#[test]
+fn while_a_library_opens_a_second_switch_and_new_answers_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let (main, card) = main_with_card(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restore = || {
+        libraries
+            .restore(
+                &LocalFolder::new(dir.path().to_path_buf()),
+                &backup_id(dir.path()),
+                &main,
+                Box::new(clock.clone()),
+            )
+            .unwrap()
+    };
+    let (first, second) = (restore(), restore());
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    let folder = libraries.folder_of(&first.id).unwrap();
+    // A `kata` command at work on the first keeps its switch waiting.
+    let turn = kata_api::lock::direct_turn(&folder).unwrap().unwrap();
+    let switching = {
+        let (shared, sync, root, local) =
+            (Arc::clone(&shared), Arc::clone(&sync), dir.path().to_owned(), local.path().to_owned());
+        let id = first.id.clone();
+        std::thread::spawn(move || {
+            kata_app::libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, None, None)
+        })
+    };
+    // Held once the switch is under way, which can't finish meanwhile.
+    let started = std::time::Instant::now();
+    while !kata_api::lock::kata_is_open(&folder) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the switch never began");
+        std::thread::yield_now();
+    }
+    let second_switch =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &second.id, local.path(), None, None);
+    assert!(matches!(second_switch, Err(CommandError::Failed { .. })), "{second_switch:?}");
+    let prompt = commands::PromptInput { card: card.to_string(), key: "front".into() };
+    let answer =
+        shared.review_later(&prompt, kata_core::model::Grade::Good, kata_core::model::StudyMode::Flip, 1_000);
+    assert!(matches!(answer, Err(CommandError::Failed { .. })), "{answer:?}");
+    drop(turn);
+    switching.join().unwrap().unwrap();
+    assert_eq!(shared.open_folder(), Some(folder.clone()), "the first switch finishes");
+    assert_eq!(libraries.open_id(), first.id);
+    assert!(shared.unsaved().is_empty(), "nothing queued for it");
+    let later =
+        shared.review_later(&prompt, kata_core::model::Grade::Good, kata_core::model::StudyMode::Flip, 1_000);
+    assert!(later.is_ok(), "answers are taken again once it is open: {later:?}");
     sync.stop();
 }

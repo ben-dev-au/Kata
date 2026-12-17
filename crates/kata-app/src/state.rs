@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -106,6 +107,8 @@ pub struct Shared {
     asked: Condvar,
     pub(crate) writes: Writes,
     pub(crate) quitting: Quitting,
+    /// A library is being opened in the open one's place, or restored.
+    changing_libraries: AtomicBool,
     /// When a queued answer was given.
     pub(crate) clock: Box<dyn WallClock + Sync>,
 }
@@ -113,6 +116,15 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self::with_clock(Box::new(SystemClock))
+    }
+}
+
+/// A change to the libraries under way: see [`Shared::changing_libraries`].
+pub struct LibrariesChanging(Arc<Shared>);
+
+impl Drop for LibrariesChanging {
+    fn drop(&mut self) {
+        self.0.changing_libraries.store(false, Ordering::SeqCst);
     }
 }
 
@@ -127,8 +139,25 @@ impl Shared {
             asked: Condvar::new(),
             writes: Writes::default(),
             quitting: Quitting::begun_at(clock.now_ms()),
+            changing_libraries: AtomicBool::new(false),
             clock,
         }
+    }
+
+    /// The one change to the libraries under way (opening one in the open
+    /// one's place, or restoring one) until the returned guard is dropped:
+    /// a second, which would read or replace the library mid-change, is
+    /// refused rather than waiting.
+    ///
+    /// # Errors
+    /// `Failed` while another is under way.
+    pub fn changing_libraries(self: &Arc<Self>) -> Result<LibrariesChanging, CommandError> {
+        if self.changing_libraries.swap(true, Ordering::SeqCst) {
+            return Err(CommandError::Failed {
+                message: "Kata is opening or restoring a library; try again once it has".into(),
+            });
+        }
+        Ok(LibrariesChanging(Arc::clone(self)))
     }
 
     /// The one way to settle the library: whoever opens it holds this, and

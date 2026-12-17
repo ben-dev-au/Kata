@@ -323,14 +323,14 @@ pub fn switch(
     if shared.open_folder().map_or_else(|| libraries.open_id() == id, |open| open == folder) {
         return Ok(());
     }
-    let waiting = shared.unsaved();
-    if !waiting.is_empty() {
-        return Err(CommandError::AnswersWaiting {
-            answers: waiting.answers + waiting.undos,
-            elsewhere: false,
-            unlocked: 0,
-        });
-    }
+    let _one = shared.changing_libraries()?;
+    // Nothing is taken from here until it is open, as it would be written
+    // to whichever library is open by then.
+    let _no_writes = shared.taking_no_writes().map_err(|waiting| CommandError::AnswersWaiting {
+        answers: waiting.answers + waiting.undos,
+        elsewhere: false,
+        unlocked: 0,
+    })?;
     // Held first, beside the library open now (which stays held, open and
     // syncing if this fails), so no `kata` command begins on it directly.
     let held = Shared::hold(&folder, local).map_err(CommandError::OpenFailed)?;

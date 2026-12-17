@@ -91,7 +91,7 @@ fn device(root: &Path, clock: &ManualClock, timing: Timing) -> Device {
 /// A device whose study writes by `writes`, a clock that may be set wrong,
 /// while its service keeps time by `clock`.
 fn device_writing_at(root: &Path, clock: &ManualClock, writes: &ManualClock, timing: Timing) -> Device {
-    start_in(tempfile::tempdir().unwrap(), root, clock, writes, timing)
+    start_in(tempfile::tempdir().unwrap(), root, clock, writes, timing, Knobs::default())
 }
 
 /// Quit, then open again on the same data folder: new writers, the same
@@ -101,7 +101,7 @@ fn relaunch(root: &Path, clock: &ManualClock, old: Device) -> Device {
     sync.stop();
     drop(sync);
     drop(study);
-    start_in(dir, root, clock, clock, WATCHING)
+    start_in(dir, root, clock, clock, WATCHING, Knobs::default())
 }
 
 fn start_in(
@@ -110,10 +110,10 @@ fn start_in(
     clock: &ManualClock,
     writes: &ManualClock,
     timing: Timing,
+    knobs: Knobs,
 ) -> Device {
     let file = dir.path().join("library.kata");
     let study = Library::open(&file, Box::new(writes.clone())).unwrap();
-    let knobs = Knobs::default();
     let folder = Testing { inner: LocalFolder::new(root.to_path_buf()), knobs: knobs.clone() };
     let told = Arc::new(AtomicU64::new(0));
     let telling = Arc::clone(&told);
@@ -737,13 +737,16 @@ fn joining_a_folder_fills_the_library_with_progress() {
     add(&mut a.study, 40);
     a.sync.now();
     after(&clock, 0, &[&a]);
-    let b = device(&root, &clock, WATCHING);
+    // Slow from the first round, which starts at once: set after, a quick
+    // round could finish before there was progress to see.
+    let knobs = Knobs::default();
+    knobs.slow_ms.store(30, Ordering::SeqCst);
+    let b = start_in(tempfile::tempdir().unwrap(), &root, &clock, &clock, WATCHING, knobs);
     let fresh = Library::open_in_memory(Box::new(clock.clone())).unwrap();
     assert!(
         first_launch(&SyncSettings::load(b.dir.path()).unwrap(), &fresh).unwrap(),
         "a new device asks where cards live"
     );
-    b.knobs.slow_ms.store(30, Ordering::SeqCst);
     let seen = Arc::new(Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -834,7 +837,7 @@ fn settings_that_cant_be_read_arent_written_over_by_a_round() {
     let file = dir.path().join("sync.json");
     let before = std::fs::read(&file).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let d = start_in(dir, &root, &clock, &clock, WATCHING);
+    let d = start_in(dir, &root, &clock, &clock, WATCHING, Knobs::default());
     d.sync.settle();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(root.join("format.json").is_file(), "the round ran");

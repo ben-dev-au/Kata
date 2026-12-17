@@ -216,8 +216,12 @@ pub async fn restore_backup<R: Runtime>(
     id: String,
 ) -> Result<RestoredLibrary, CommandError> {
     let root = data_root(&app)?;
+    // Not while a library opens, so the backups and the images it links
+    // are read from the library open throughout.
+    let one = shared.changing_libraries()?;
     let folder = backup_folder(&sync)?;
     after_own_writes(shared, timing, move |lib| {
+        let _one = one;
         Libraries::new(&root).restore(&folder, &id, lib, Box::new(SystemClock))
     })
     .await
