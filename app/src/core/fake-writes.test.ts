@@ -792,3 +792,15 @@ test("keeping or discarding drafts while writes fail changes nothing, and works 
   core.failWrites(false);
   expect(await core.keepCards([draft], {})).toEqual({ drafts: 1, suggestions: 0, gone: 0 });
 });
+
+test("a rewind waits for answers still being written, and undoes them too, as the core does", async () => {
+  const { core, cards } = await withCards(1);
+  const [point] = await core.rewindPoints();
+  vi.setSystemTime(Date.now() + 2 * 3_600_000);
+  core.slowWrites(1_000);
+  void core.review({ card: cards[0] ?? "", key: "front" }, "good", "flip", 1_000);
+  const rewound = core.rewind(point?.key ?? "");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect((await rewound).undone).toBe(1);
+  expect(core.answers()).toEqual([]);
+});

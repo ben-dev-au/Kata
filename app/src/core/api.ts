@@ -793,7 +793,10 @@ export interface RewindPoint {
 
 /** What rewinding to a point would undo. */
 export interface RewindPreview {
+  /** Answers given since, which the rewind undoes. */
   answers: number;
+  /** Answers given before the point and undone since, which it gives back. */
+  restoredAnswers: number;
   /** Changes to collections, decks and cards there at the point. */
   edits: number;
   /** Collections, decks and cards made since. */

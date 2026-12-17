@@ -70,7 +70,8 @@ export class FakeRewinds<S> {
 export interface Counted {
   /** Each collection, deck and card, by id, as text to compare. */
   readonly things: ReadonlyMap<string, string>;
-  readonly answers: ReadonlySet<string>;
+  /** Each answer not undone, by id, with its card's id. */
+  readonly answers: ReadonlyMap<string, string>;
   readonly settings: ReadonlyMap<string, string>;
 }
 
@@ -84,8 +85,11 @@ export function previewOf(then: Counted, now: Counted): RewindPreview {
     else if (was !== text) edits += 1;
   }
   const deleted = [...then.things.keys()].filter((id) => !now.things.has(id)).length;
-  const answers = [...now.answers].filter((id) => !then.answers.has(id)).length;
+  // Answers on cards made since go with their cards; one undone since on
+  // a card there at the point comes back.
+  const answers = [...now.answers].filter(([id, card]) => !then.answers.has(id) && then.things.has(card)).length;
+  const restoredAnswers = [...then.answers.keys()].filter((id) => !now.answers.has(id)).length;
   const names = new Set([...now.settings.keys(), ...then.settings.keys()]);
   const settings = [...names].filter((name) => now.settings.get(name) !== then.settings.get(name)).length;
-  return { answers, edits, added, deleted, settings, missingImages: 0 };
+  return { answers, restoredAnswers, edits, added, deleted, settings, missingImages: 0 };
 }

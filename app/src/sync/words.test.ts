@@ -23,8 +23,10 @@ test("sizes_are_said_in_the_units_finder_uses", () => {
 });
 
 test("a_preview_says_only_what_it_changes", () => {
-  const none = { answers: 0, edits: 0, added: 0, deleted: 0, settings: 0, missingImages: 0 };
+  const none = { answers: 0, restoredAnswers: 0, edits: 0, added: 0, deleted: 0, settings: 0, missingImages: 0 };
   expect(previewLines(none)).toEqual(["Nothing has changed since then."]);
+  // Only an answer undone since, before the point: the rewind gives it back.
+  expect(previewLines({ ...none, restoredAnswers: 2 })).toEqual(["Gives back 2 answers undone since."]);
   expect(previewLines({ ...none, answers: 1, added: 3, missingImages: 2 })).toEqual([
     "Undoes 1 answer.",
     "Removes 3 cards, decks or collections made since.",

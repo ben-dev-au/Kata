@@ -213,6 +213,16 @@ impl Story {
                 let point = &self.marks[arg.as_str().unwrap()];
                 self.lib.rewind(point, &|_, _| {}).unwrap();
             }
+            "preview" => {
+                let p = self.lib.rewind_preview(&self.marks[arg["at"].as_str().unwrap()]).unwrap();
+                let got = json!({
+                    "answers": p.answers, "restoredAnswers": p.restored_answers, "added": p.added,
+                    "deleted": p.deleted, "edits": p.edits, "settings": p.settings,
+                });
+                for (field, expected) in arg.as_object().unwrap().iter().filter(|(f, _)| *f != "at") {
+                    assert_eq!(got[field], *expected, "{at}: preview {field}");
+                }
+            }
             "deckOrder" => {
                 let names: Vec<String> =
                     self.lib.decks(&self.day()).unwrap().into_iter().map(|d| d.name).collect();

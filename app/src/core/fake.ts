@@ -2222,9 +2222,20 @@ export class FakeCore implements CoreApi {
     const things = new Map<string, string>();
     for (const c of state.collections) things.set(c.id, JSON.stringify(c));
     for (const d of state.decks) things.set(d.id, JSON.stringify(d));
-    for (const card of [...state.cards.values()].flat()) things.set(card.id, JSON.stringify(card));
-    for (const draft of state.drafts.values()) things.set(draft.id, JSON.stringify(draft));
-    return { things, answers: new Set(state.reviews.keys()), settings: state.settings };
+    // A card's own fields, as the core sets them back: not what its answers
+    // made of its schedule, nor its stamps.
+    const fields = (card: FakeCard) => {
+      const own: Partial<FakeCard> = { ...card };
+      delete own.changed;
+      delete own.progress;
+      delete own.prompts;
+      delete own.folded;
+      return JSON.stringify(own);
+    };
+    for (const card of [...state.cards.values()].flat()) things.set(card.id, fields(card));
+    for (const draft of state.drafts.values()) things.set(draft.id, fields(draft));
+    const answers = new Map([...state.reviews].filter(([, r]) => r.live).map(([id, r]) => [id, r.card]));
+    return { things, answers, settings: state.settings };
   }
 
   rewindPreview(key: string): Promise<RewindPreview> {
@@ -2238,7 +2249,12 @@ export class FakeCore implements CoreApi {
   }
 
   /** The library as it was when `key`'s hour ended; what it was just before is kept, to undo it. */
-  async rewind(key: string): Promise<RewindReport> {
+  rewind(key: string): Promise<RewindReport> {
+    // After the answers still being written, as the app's rewind waits for them.
+    return this.#writeAfterWrites(() => this.#rewindNow(key));
+  }
+
+  async #rewindNow(key: string): Promise<RewindReport> {
     const preview = await this.rewindPreview(key);
     if (this.#rewindDelay > 0) {
       this.#rewinding = { done: 0, total: preview.edits + preview.added + preview.answers };
@@ -2250,7 +2266,7 @@ export class FakeCore implements CoreApi {
     const undo = this.#rewinds.keepBeforeRewind(this.#captured());
     if (state !== "now") this.#restore(structuredClone(state));
     this.#rewindsDone.unshift({ point: key, undo, atMs: Date.now() });
-    return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: 0 };
+    return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: preview.restoredAnswers };
   }
 
   rewindProgress(): Promise<RewindProgress | null> {

@@ -704,6 +704,34 @@ fn the_preview_counts_only_changes_after_the_point() {
 }
 
 #[test]
+fn the_preview_says_what_the_rewind_will_do() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let ids =
+        lib.lib.add_cards(deck, (0..3).map(|i| card(CardKind::Basic, &format!("Q{i}"))).collect()).unwrap();
+    let given = lib.answer(ids[0], Grade::Good);
+    let point = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    // Made and deleted since: the rewind neither removes nor brings it back.
+    let passing = lib.lib.add_card(deck, card(CardKind::Basic, "Passing")).unwrap();
+    lib.lib.delete(EntityRef::Card(passing)).unwrap();
+    // Answered and undone since: nothing to undo.
+    let undone = lib.answer(ids[1], Grade::Good);
+    lib.lib.retract(undone).unwrap();
+    // Answered before the point, undone since: the rewind gives it back.
+    lib.lib.retract(given).unwrap();
+    let preview = lib.lib.rewind_preview(&point).unwrap();
+    assert_eq!(
+        (preview.answers, preview.restored_answers, preview.added, preview.deleted, preview.edits),
+        (0, 1, 0, 0, 0),
+        "{preview:?}"
+    );
+    lib.at(T0 + 2 * HOUR_MS);
+    let report = lib.rewind(&point);
+    assert_eq!((report.undone, report.restored_answers, report.deleted), (0, 1, 0), "{report:?}");
+}
+
+#[test]
 fn points_are_hours_with_changes_newest_first() {
     let mut lib = open();
     let deck = lib.lib.create_deck("D", None).unwrap();

@@ -34,6 +34,7 @@ export function sizeWords(bytes: number): string {
 export function previewLines(p: RewindPreview): string[] {
   const lines = [
     p.answers > 0 && `Undoes ${counted(p.answers, "answer")}.`,
+    p.restoredAnswers > 0 && `Gives back ${counted(p.restoredAnswers, "answer")} undone since.`,
     p.edits > 0 && `Sets back ${counted(p.edits, "change")} to cards, decks or collections.`,
     p.added > 0 && `Removes ${counted(p.added, "card, deck or collection", "cards, decks or collections")} made since.`,
     p.deleted > 0 && `Brings back ${counted(p.deleted, "card, deck or collection", "cards, decks or collections")} deleted since.`,
