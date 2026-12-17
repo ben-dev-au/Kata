@@ -148,3 +148,47 @@ fn a_folder_that_comes_back_is_watched_from_the_next_focus() {
     assert!(sync.watching());
     sync.stop();
 }
+
+/// The folder sync was asked to use, kept in sync.json, couldn't be read
+/// at launch: sync starts on the device alone, and the next return to
+/// Kata reads it again and syncs, even if reading it fails once more first.
+#[test]
+fn a_choice_that_couldnt_be_read_is_read_again_on_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    // A folder where the file belongs: reading it fails, as a bad disk does.
+    std::fs::create_dir(dir.path().join("sync.json")).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert_eq!(sync.status().folder, None);
+    sync.focus(true);
+    sync.settle();
+    assert_eq!(sync.status().folder, None, "still unreadable");
+    std::fs::remove_dir(dir.path().join("sync.json")).unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(shared.path().to_path_buf()));
+    settings.save(dir.path()).unwrap();
+    sync.focus(true);
+    sync.settle();
+    assert!(sync.status().folder.is_some(), "read again, and syncing");
+    sync.stop();
+}
+
+/// Backups are listed from the folder sync uses, whatever reading the
+/// choice again finds.
+#[test]
+fn backups_are_listed_from_the_folder_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), study.device());
+    sync.choose(shared.path()).unwrap();
+    sync.settle();
+    std::fs::remove_file(dir.path().join("sync.json")).unwrap();
+    std::fs::create_dir(dir.path().join("sync.json")).unwrap();
+    assert_eq!(sync.backup_root(), Some(shared.path().join("Kata")));
+    sync.stop();
+}

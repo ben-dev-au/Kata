@@ -61,6 +61,9 @@ pub struct SyncHandle {
     /// The kept bookmark couldn't be resolved: tried again whenever Kata
     /// comes to the front.
     unreachable: Mutex<bool>,
+    /// The choice kept in `sync.json` couldn't be read: sync runs on the
+    /// device alone, and it is read again whenever Kata comes to the front.
+    unread: Mutex<bool>,
     /// Pauses held through the handle. A service started while any is
     /// held starts held too. Taken before `running` wherever both are.
     pauses: Mutex<u32>,
@@ -112,6 +115,12 @@ impl SyncHandle {
     /// study uses, and start syncing if a folder was chosen before.
     pub fn opened(&self, data_dir: &Path, study_writer: DeviceId) {
         let _turn = lock(&self.lifecycle);
+        self.opened_in_turn(data_dir, study_writer);
+    }
+
+    /// As [`SyncHandle::opened`], `lifecycle` held.
+    fn opened_in_turn(&self, data_dir: &Path, study_writer: DeviceId) {
+        *lock(&self.unread) = false;
         *lock(&self.data_dir) = Some(data_dir.to_path_buf());
         *lock(&self.study_writer) = Some(study_writer);
         match SyncSettings::load(data_dir) {
@@ -127,17 +136,26 @@ impl SyncHandle {
             Err(e) => {
                 eprintln!("kata: sync settings couldn't be read: {e}");
                 self.start(None);
+                *lock(&self.unread) = true;
             }
         }
     }
 
-    /// Try the kept bookmark again: it syncs if its folder can now be
-    /// reached, and stays missing (tried again later) if not.
-    fn resume_bookmark(&self) {
+    /// Read the kept choice again and start as it says: a bookmark syncs if
+    /// its folder can now be reached, and stays missing (tried again later)
+    /// if not; a choice that still can't be read is read again later. In
+    /// the turn a library switch takes, so it starts sync on the library
+    /// open by then, never on one switched away from.
+    fn resume(&self) {
+        let _turn = lock(&self.lifecycle);
         let (Some(data_dir), Some(writer)) = (self.data_dir(), self.study_writer()) else { return };
-        if matches!(SyncSettings::load(&data_dir).map(|s| s.choice), Ok(Some(FolderChoice::Bookmark(_)))) {
-            self.opened(&data_dir, writer);
-        }
+        self.opened_in_turn(&data_dir, writer);
+    }
+
+    /// Whether the kept choice is to be tried again, which it then is.
+    fn take_retry(&self) -> bool {
+        let unreachable = std::mem::take(&mut *lock(&self.unreachable));
+        std::mem::take(&mut *lock(&self.unread)) || unreachable
     }
 
     /// The folder a kept bookmark leads to, keeping a fresh bookmark when
@@ -173,13 +191,9 @@ impl SyncHandle {
     #[must_use]
     pub fn backup_root(&self) -> Option<PathBuf> {
         let data_dir = self.data_dir()?;
-        match SyncSettings::load(&data_dir).ok().and_then(|s| s.choice) {
-            Some(FolderChoice::Path(folder)) => Some(folder.join(ROOT)),
-            Some(FolderChoice::Bookmark(_)) => {
-                Some(lock(&self.folder).clone().map_or(data_dir, |f| f.join(ROOT)))
-            }
-            _ => Some(data_dir),
-        }
+        // The folder sync uses now: with none (on this device only, or one
+        // that can't be reached or read), the library's own.
+        Some(lock(&self.folder).clone().map_or(data_dir, |f| f.join(ROOT)))
     }
 
     /// Until a round has run. For tests, which must not guess at timing.
@@ -209,8 +223,8 @@ impl SyncHandle {
 
     /// The window came to the front, or went to the back.
     pub fn focus(&self, front: bool) {
-        if front && std::mem::take(&mut *lock(&self.unreachable)) {
-            self.resume_bookmark();
+        if front && self.take_retry() {
+            self.resume();
         }
         if front {
             self.watch_if_back();
@@ -290,8 +304,8 @@ impl SyncHandle {
     pub fn use_folder(&self) {
         // A kept bookmark that can't be reached isn't a folder that looks
         // new: try it again, keeping the guard for when it comes back.
-        if std::mem::take(&mut *lock(&self.unreachable)) {
-            self.resume_bookmark();
+        if self.take_retry() {
+            self.resume();
             return;
         }
         if let Some(s) = self.service() {
