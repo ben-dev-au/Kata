@@ -48,6 +48,28 @@ fn an_export_that_cant_be_written_leaves_nothing() {
     assert!(!dir.path().join("gone").exists());
 }
 
+/// The export's own half-written file has a name of its own, so a file the
+/// person keeps beside the export under a similar name is never touched.
+#[test]
+fn an_export_leaves_a_neighbour_named_like_its_temporary_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let out = dir.path().join("Kata export.jsonl");
+    let neighbour = dir.path().join("Kata export.jsonl.part");
+    std::fs::write(&neighbour, "keep").unwrap();
+    commands::export_to(&lib, &out).unwrap();
+    assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "keep", "after an export");
+    // One that fails: a folder stands where the export would go.
+    let blocked = dir.path().join("Blocked.jsonl");
+    std::fs::create_dir(&blocked).unwrap();
+    let beside = dir.path().join("Blocked.jsonl.part");
+    std::fs::write(&beside, "keep").unwrap();
+    assert!(commands::export_to(&lib, &blocked).is_err());
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), "keep", "after a failed export");
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.iter().filter(|n| n.to_string_lossy().ends_with(".part")).count(), 2, "{left:?}");
+}
+
 #[test]
 fn unused_images_show_their_size_and_remove() {
     let dir = tempfile::tempdir().unwrap();

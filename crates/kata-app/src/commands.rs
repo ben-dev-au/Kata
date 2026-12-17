@@ -746,17 +746,20 @@ pub fn remove_unused(lib: &mut Library) -> Result<u64, CommandError> {
     Ok(lib.remove_media(&names)?)
 }
 
-/// Exports the library to `path`: written beside it and put there once
-/// whole, so a failure part way never leaves a cut-short file under the
-/// chosen name.
+/// Exports the library to `path`: written beside it, under a hidden name
+/// of its own, and put there once whole, so a failure part way never
+/// leaves a cut-short file under the chosen name, and no other file is
+/// touched.
 ///
 /// # Errors
 /// The library's own errors, or the file can't be written.
 pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandError> {
     use std::io::Write as _;
-    let part = path.with_extension("jsonl.part");
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let part = path.with_file_name(format!(".{name}.{}.part", uuid::Uuid::new_v4()));
     let written = (|| -> Result<(), CommandError> {
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&part).map_err(export_failed)?);
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+        let mut out = std::io::BufWriter::new(file.map_err(export_failed)?);
         lib.export(&mut out)?;
         out.flush().map_err(export_failed)?;
         out.into_inner().map_err(|e| export_failed(e.into_error()))?.sync_all().map_err(export_failed)?;
