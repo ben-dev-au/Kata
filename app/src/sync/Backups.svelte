@@ -70,9 +70,17 @@
     } catch (error) {
       problem = answersWaiting(error)
         ? "Some answers are still being saved to this library. Try again once they are."
-        : `Kata couldn't open ${other.label}. The library open now stays open.`;
+        : `${notYet(error) ?? `Kata couldn't open ${other.label}`}. The library open now stays open.`;
       busy = false;
     }
+  }
+
+  /** Why opening was refused for now (another opening, an import or a
+   *  `kata` command at work), as the core says it, or `null`. */
+  function notYet(error: unknown): string | null {
+    if (!(error instanceof CoreError) || error.detail.kind !== "failed") return null;
+    const why = error.detail.message;
+    return why.charAt(0).toUpperCase() + why.slice(1);
   }
 
   function imagesWords(missing: number): string {

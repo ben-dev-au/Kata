@@ -601,6 +601,7 @@ export class FakeCore implements CoreApi {
   readonly #elsewhere = new Set<() => void>();
   #syncListsFail = false;
   #restoresFail: "unreadable" | "failed" | null = null;
+  #opensFail: string | null = null;
   readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   /** Ports another app listens on, as Anki with AnkiConnect does on 8765. */
   readonly #takenPorts = new Set<number>();
@@ -1633,6 +1634,11 @@ export class FakeCore implements CoreApi {
     this.#restoresFail = kind;
   }
 
+  /** Tests: opening a library is refused with `message`, or not (`null`). */
+  opensFail(message: string | null): void {
+    this.#opensFail = message;
+  }
+
   /** As if another app changed the library through Connections. */
   changedElsewhere(): void {
     for (const listener of this.#elsewhere) {
@@ -2314,6 +2320,7 @@ export class FakeCore implements CoreApi {
   }
 
   openLibrary(id: string): Promise<void> {
+    if (this.#opensFail !== null) return Promise.reject(new CoreError({ kind: "failed", message: this.#opensFail }));
     try {
       this.#libraries.open(id);
       return Promise.resolve();
