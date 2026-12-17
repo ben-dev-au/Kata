@@ -245,8 +245,10 @@ pub async fn open_library<R: Runtime>(
     let local = app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir());
     let logs = app.path().app_log_dir().ok();
     let (shared, sync) = (Arc::clone(&shared), Arc::clone(&sync));
+    let connections = app.try_state::<Arc<crate::connections::Connections>>().map(|c| Arc::clone(&c));
     tauri::async_runtime::spawn_blocking(move || {
-        libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, logs.as_deref())
+        let connections = connections.as_deref();
+        libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, logs.as_deref(), connections)
     })
     .await
     .map_err(|e| CommandError::Failed { message: format!("opening the library stopped part way: {e}") })?

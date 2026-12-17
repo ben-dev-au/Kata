@@ -101,7 +101,8 @@ fn an_unknown_library_id_is_refused() {
     let shared = Arc::new(Shared::default());
     let sync = Arc::new(SyncHandle::default());
     let local = tempfile::tempdir().unwrap();
-    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, "../elsewhere", local.path(), None);
+    let refused =
+        kata_app::libraries::switch(&shared, &sync, &libraries, "../elsewhere", local.path(), None, None);
     assert!(matches!(refused, Err(CommandError::BadId { .. })), "{refused:?}");
 }
 
@@ -342,7 +343,8 @@ fn switching_library_restarts_sync_under_the_new_writer() {
     let sync = Arc::new(SyncHandle::default());
     sync.opened(dir.path(), main_writer);
     assert_eq!(sync.study_writer(), Some(main_writer));
-    let switch = |id: &str| kata_app::libraries::switch(&shared, &sync, &libraries, id, local.path(), None);
+    let switch =
+        |id: &str| kata_app::libraries::switch(&shared, &sync, &libraries, id, local.path(), None, None);
     switch(&restored.id).unwrap();
     let folder = libraries.folder_of(&restored.id).unwrap();
     let writer = shared.with(|lib| Ok(lib.device())).unwrap();
@@ -398,7 +400,8 @@ fn a_switch_waits_for_a_command_working_on_that_library_directly() {
             (Arc::clone(&shared), Arc::clone(&sync), dir.path().to_owned(), local.path().to_owned());
         let id = restored.id.clone();
         std::thread::spawn(move || {
-            let done = kata_app::libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, None);
+            let done =
+                kata_app::libraries::switch(&shared, &sync, &Libraries::new(&root), &id, &local, None, None);
             told.send(done.is_ok()).unwrap();
         })
     };
@@ -445,7 +448,8 @@ fn a_switch_that_cant_hold_the_folder_keeps_syncing_the_open_library() {
     // Another Kata has the restored library open.
     let other = Shared::default();
     other.hold_folder(&libraries.folder_of(&restored.id).unwrap(), local.path()).unwrap();
-    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+    let refused =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, None);
     assert!(refused.is_err());
     assert!(sync.running(), "the open library still syncs");
     assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()));
@@ -474,7 +478,8 @@ fn a_failed_switch_resumes_the_library_open_not_the_one_listed() {
     sync.opened(dir.path(), main_writer);
     // The list can't be written for now: the switch happens, unrecorded.
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-    let unrecorded = kata_app::libraries::switch(&shared, &sync, &libraries, &first.id, local.path(), None);
+    let unrecorded =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &first.id, local.path(), None, None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
     let first_folder = libraries.folder_of(&first.id).unwrap();
@@ -482,7 +487,8 @@ fn a_failed_switch_resumes_the_library_open_not_the_one_listed() {
     // Another Kata has the second open.
     let other = Shared::default();
     other.hold_folder(&libraries.folder_of(&second.id).unwrap(), local.path()).unwrap();
-    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &second.id, local.path(), None);
+    let refused =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &second.id, local.path(), None, None);
     assert!(refused.is_err());
     assert_eq!(sync.data_dir(), Some(first_folder), "the library open still syncs");
     sync.stop();
@@ -510,14 +516,14 @@ fn a_switch_the_list_missed_still_goes_by_the_library_open() {
     sync.opened(dir.path(), main_writer);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     let unrecorded =
-        kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+        kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(unrecorded.is_ok(), "it is open, so the page reloads into it: {unrecorded:?}");
     let open_now = |listed: Vec<kata_app::libraries::LibraryInfo>| {
         listed.into_iter().filter(|l| l.open).map(|l| l.id).collect::<Vec<_>>()
     };
     assert_eq!(open_now(libraries.list(shared.open_folder().as_deref())), vec![restored.id.clone()]);
-    kata_app::libraries::switch(&shared, &sync, &libraries, MAIN, local.path(), None).unwrap();
+    kata_app::libraries::switch(&shared, &sync, &libraries, MAIN, local.path(), None, None).unwrap();
     assert_eq!(sync.data_dir(), Some(dir.path().to_path_buf()), "back on the main library");
     assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()));
     assert_eq!(open_now(libraries.list(shared.open_folder().as_deref())), vec![MAIN.to_string()]);
@@ -547,7 +553,50 @@ fn a_switch_waits_for_no_answer() {
         .review_later(&prompt, kata_core::model::Grade::Good, kata_core::model::StudyMode::Flip, 1_000)
         .unwrap();
     let sync = Arc::new(SyncHandle::default());
-    let refused = kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None);
+    let refused =
+        kata_app::libraries::switch(&shared, &sync, &libraries, &restored.id, local.path(), None, None);
     assert!(matches!(refused, Err(CommandError::AnswersWaiting { answers: 1, .. })), "{refused:?}");
     assert_eq!(libraries.open_id(), MAIN, "the open library stays open");
+}
+
+/// Other apps reach the main library: Kata answers them only while it has
+/// that one open, and says where it listens again once it does.
+#[test]
+fn connections_answer_only_while_the_main_library_is_open() {
+    use kata_api::config::Config;
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    Config { on: true, port: 0, ..Config::fresh().unwrap() }.save(dir.path()).unwrap();
+    let backend = Arc::new(kata_app::api_backend::ApiBackend::new(
+        Arc::clone(&shared),
+        Arc::new(kata_app::api_backend::Window::default()),
+    ));
+    let connections = kata_app::connections::Connections::start(dir.path(), backend, None, true).unwrap();
+    assert!(kata_api::listening::read(dir.path()).is_some());
+    let switch = |id: &str| {
+        kata_app::libraries::switch(&shared, &sync, &libraries, id, local.path(), None, Some(&connections))
+    };
+    switch(&restored.id).unwrap();
+    assert_eq!(kata_api::listening::read(dir.path()), None, "a restored library open: nothing listens");
+    assert!(!matches!(connections.view().state, kata_api::server::State::Listening(_)));
+    switch(MAIN).unwrap();
+    let (port, _) = kata_api::listening::read(dir.path()).expect("listening again on the main library");
+    assert_eq!(connections.view().state, kata_api::server::State::Listening(port));
+    connections.stop();
+    sync.stop();
 }

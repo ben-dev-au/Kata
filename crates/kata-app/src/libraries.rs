@@ -301,6 +301,8 @@ fn date_words(day: &str) -> String {
 /// again on it, under its own writer. Refused while writes wait, as they
 /// were made in the library open now. `local` is a folder on this
 /// machine's own disk the new library's folder is locked in as well.
+/// `connections`, kept with the main library, answer other apps only while
+/// it is the one open.
 ///
 /// # Errors
 /// `BadId` for a library that isn't in the list; `AnswersWaiting` while
@@ -313,6 +315,7 @@ pub fn switch(
     id: &str,
     local: &Path,
     logs: Option<&Path>,
+    connections: Option<&crate::connections::Connections>,
 ) -> Result<(), CommandError> {
     let folder = libraries.folder_of(id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
     // Already open: by the folder held, as the list may not name it if it
@@ -336,10 +339,19 @@ pub fn switch(
     shared.wait_for_commands(&folder);
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
     sync.stop();
+    // Connections answer for the main library only, so they stop before
+    // it is let go, and start again once it is open.
+    let main = connections.filter(|c| c.folder() == folder);
+    if let Some(connections) = connections.filter(|c| shared.open_folder().as_deref() == Some(c.folder())) {
+        connections.holding(false);
+    }
     // The library open now is let go only as this one takes its place.
     shared.use_folder(held);
     shared.replay_kept(&mut library);
     shared.replace(library);
+    if let Some(connections) = main {
+        connections.holding(true);
+    }
     // It is open now, so it syncs, and the page goes to it, even if the
     // list can't record it (the next launch then opens the one listed).
     if let Err(e) = libraries.set_open(id) {

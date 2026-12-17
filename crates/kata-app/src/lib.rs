@@ -558,9 +558,10 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     let testing = test_folder.is_some();
     // The library open last: the main one, or a backup restored into a
     // library of its own.
-    let folder = test_folder
-        .or_else(|| app.path().app_data_dir().ok())
-        .map(|root| if testing { root } else { libraries::Libraries::new(&root).open_folder() });
+    let root = test_folder.or_else(|| app.path().app_data_dir().ok());
+    let folder = root
+        .as_deref()
+        .map(|root| if testing { root.to_path_buf() } else { libraries::Libraries::new(root).open_folder() });
     let logs = app.path().app_log_dir().ok();
     // Taken before the thread starts, so even a thread that never runs
     // settles the library when it is dropped.
@@ -577,8 +578,8 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     if holds && let Some(imports) = app.try_state::<Arc<import_session::Imports>>() {
         imports.clear_left();
     }
-    // Only the Kata holding the library listens for other apps.
-    connections::manage(app, shared, folder.as_deref(), holds);
+    // Only the Kata holding the main library listens for other apps.
+    connections::manage(app, shared, root.as_deref(), holds && folder == root);
     let replaying = Arc::clone(shared);
     let sync = (!testing).then(|| Arc::clone(app.state::<Arc<sync::app::SyncHandle>>().inner()));
     if let Some(sync) = &sync {
