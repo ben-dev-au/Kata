@@ -1624,7 +1624,7 @@ export class FakeCore implements CoreApi {
     return () => this.#elsewhere.delete(listener);
   }
 
-  /** Tests: listing backups and libraries, and counting unused images, fail for now. */
+  /** Tests: listing backups, libraries and rewind points, and counting unused images, fail for now. */
   syncListsFail(on: boolean): void {
     this.#syncListsFail = on;
   }
@@ -2208,6 +2208,7 @@ export class FakeCore implements CoreApi {
 
   /** Hours with writes, newest first. */
   rewindPoints(): Promise<FakePoint[]> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the points couldn't be read"));
     return Promise.resolve(this.#rewinds.points());
   }
 

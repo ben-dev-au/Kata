@@ -317,11 +317,13 @@ test("a_list_that_reads_again_clears_its_problem", async ({ page }) => {
   await expect(page.getByText("Kata couldn't list the backups.")).toBeVisible();
   await expect(page.getByText("Kata couldn't list the libraries on this device.")).toBeVisible();
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toBeVisible();
+  await expect(page.getByText("Kata couldn't read the points to rewind to. Try again soon.")).toBeVisible();
   await fake(page, "syncListsFail", false);
   await fake(page, "changedElsewhere");
   await expect(page.getByText("Kata couldn't list the backups.")).toHaveCount(0);
   await expect(page.getByText("Kata couldn't list the libraries on this device.")).toHaveCount(0);
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toHaveCount(0);
+  await expect(page.getByText("Kata couldn't read the points to rewind to. Try again soon.")).toHaveCount(0);
 });
 
 test("removing_images_says_only_what_failed", async ({ page }) => {
