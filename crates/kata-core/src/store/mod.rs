@@ -19,16 +19,19 @@ pub mod media;
 mod organise;
 mod queries;
 mod render;
+mod rewind;
 mod schema;
 mod search;
 mod settings;
 mod snapshot;
 mod state;
+mod stats;
 mod study;
 mod sync_counts;
 mod times;
 mod today;
 mod tree;
+mod unused_media;
 
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -62,14 +65,17 @@ pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
+pub use self::rewind::{REWINDS, RewindPoint, RewindPreview, RewindRecord, RewindReport};
 pub use self::schema::SCHEMA_VERSION;
 pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_CHARS};
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
+pub use self::stats::{NextDay, STUDIED_DAYS, StatsView};
 pub use self::study::{Ask, NEW_PER_DAY, StudyPage, StudyPrompt, StudyQuery};
 pub use self::times::AnswerTimes;
 pub use self::today::{DeckPlan, ORDER, Order, Today};
+pub use self::unused_media::UnusedMedia;
 
 /// A review just recorded: its event, to undo it by, and its prompt's new
 /// schedule.
@@ -100,6 +106,8 @@ pub struct Library {
     renderer: kata_render::Renderer,
     /// Where the app logs fields that fell back or were slow.
     render_log: Option<Box<dyn RenderLog>>,
+    /// Told after each write commits, so sync can follow.
+    on_write: Option<Box<dyn Fn() + Send>>,
     /// Where the next idle render batch starts: just after the last card the
     /// previous batch took. In memory only, so a new session starts again
     /// from the first card.
@@ -160,6 +168,12 @@ impl Library {
         Ok(lib)
     }
 
+    /// The library's own file, if it has one on disk.
+    #[must_use]
+    pub fn file(&self) -> Option<&Path> {
+        self.conn.path().filter(|p| !p.is_empty()).map(Path::new)
+    }
+
     /// A library that lives only in memory, for tests and the web demo.
     ///
     /// # Errors
@@ -190,6 +204,7 @@ impl Library {
             scheduler: Scheduler::new(DEFAULT_RETENTION)?,
             renderer: kata_render::Renderer::new(),
             render_log: None,
+            on_write: None,
             render_from: None,
             render_skipped: HashSet::new(),
             render_later: HashSet::new(),
@@ -204,6 +219,12 @@ impl Library {
     /// again at the next launch.
     pub fn time_renders(&mut self, clock: Box<dyn kata_render::RenderClock>) {
         self.renderer = kata_render::Renderer::with_clock(clock);
+    }
+
+    /// Call `told` after each write commits (never after a read, or a
+    /// write that fails), so the app can sync once writes go quiet.
+    pub fn on_write(&mut self, told: Box<dyn Fn() + Send>) {
+        self.on_write = Some(told);
     }
 
     /// Tell `log` of every field rendered and stored from now on that fell
@@ -720,6 +741,7 @@ impl Library {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.execute("DELETE FROM rendered", [])?;
+        tx.execute("DELETE FROM strong_spans", [])?;
         {
             let mut pending = Pending::default();
             let mut stmt = tx.prepare("SELECT body FROM events ORDER BY device, seq")?;
@@ -870,8 +892,16 @@ impl Library {
             self.render_after_write.extend(changed);
         } else {
             self.render_soon(&changed);
+            self.told_of_write();
         }
         Ok((events, read))
+    }
+
+    /// A write committed: tell whoever asked (sync).
+    fn told_of_write(&self) {
+        if let Some(told) = &self.on_write {
+            told();
+        }
     }
 
     /// Run `f` holding the write lock, so what it reads stays true until
@@ -898,6 +928,7 @@ impl Library {
         let changed = std::mem::take(&mut self.render_after_write);
         if done.is_ok() {
             self.render_soon(&changed);
+            self.told_of_write();
         }
         done
     }

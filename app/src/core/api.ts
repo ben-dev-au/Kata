@@ -742,6 +742,122 @@ export type ImportRun =
   | { state: "done"; summary: ImportSummary }
   | { state: "failed"; message: string };
 
+/** Where sync stands. */
+export type SyncState =
+  | { kind: "off" }
+  | { kind: "starting" }
+  | { kind: "waitingForIcloud" }
+  | { kind: "syncing"; applied: number; claimed: number }
+  | { kind: "synced" }
+  | { kind: "waiting" }
+  | { kind: "newerKata" }
+  | { kind: "damaged"; file: string }
+  | { kind: "notDownloaded"; file: string }
+  | { kind: "folderGone" }
+  | { kind: "diskFull" }
+  | { kind: "failed" };
+
+/** Decision 97: another device's newest change dated over a day ahead of this device's clock. */
+export interface ClockAhead {
+  /** The name that device gives itself, or "another device". */
+  device: string;
+  aheadMs: number;
+}
+
+/** How sync is going: never a path, only the folder's name. */
+export interface SyncStatus {
+  folder: string | null;
+  state: SyncState;
+  /** The state in words, as of when it was asked for. */
+  line: string;
+  lastOkMs: number | null;
+  /** Changes taken in by the last round. */
+  changed: number;
+  waiting: number;
+  asking: number;
+  /** A backup's date that says some device's clock looks wrong. */
+  clockDoubt: string | null;
+  offlineNote: boolean;
+  clockAhead: ClockAhead | null;
+}
+
+/** A point to rewind to (decision 71): the end of an hour with changes. */
+export interface RewindPoint {
+  /** Handed back to preview or rewind to it. */
+  key: string;
+  /** The hour's start. */
+  hourMs: number;
+}
+
+/** What rewinding to a point would undo. */
+export interface RewindPreview {
+  answers: number;
+  /** Changes to collections, decks and cards there at the point. */
+  edits: number;
+  /** Collections, decks and cards made since. */
+  added: number;
+  deleted: number;
+  settings: number;
+  /** Images cards used at the point that are no longer here. */
+  missingImages: number;
+}
+
+/** What a rewind wrote. */
+export interface RewindReport {
+  /** Collections, decks, cards and settings set back. */
+  set: number;
+  deleted: number;
+  /** Answers given after the point, undone. */
+  undone: number;
+  /** Answers from before the point undone since, given again. */
+  restoredAnswers: number;
+}
+
+/** A rewind done, on any device, newest first. */
+export interface RewindDone {
+  /** The point it rewound to. */
+  point: string;
+  /** The point that undoes it. */
+  undo: string;
+  atMs: number;
+}
+
+/** How far the rewind under way has got. */
+export interface RewindProgress {
+  done: number;
+  total: number;
+}
+
+/** Images no card uses, on this device. */
+export interface UnusedImages {
+  count: number;
+  bytes: number;
+}
+
+/** One of the next 7 days' load. */
+export interface NextDay {
+  /** Days since 1970, in the zone asked in. */
+  localDay: number;
+  /** Prompts due that day; today's with every one overdue. */
+  prompts: number;
+  /** The minutes they are expected to take, at your recent pace. */
+  minutes: number;
+  /** The daily time, if one is set. */
+  dailyMinutes: number | null;
+}
+
+/** What the Stats screen shows (decision 69): progress, never streaks or rankings. */
+export interface Stats {
+  /** Cards mastered over time: each day (days since 1970) the count changed on, with the count at its end, oldest first. */
+  mastered: readonly (readonly [number, number])[];
+  /** Cards answered on each of the last 30 days, today last. */
+  studied: readonly number[];
+  /** Of each card's first answer on each of those days, the share Good or Easy; null with no answers. */
+  rightFirstTime: number | null;
+  /** Today and the 6 days after. */
+  nextWeek: readonly NextDay[];
+}
+
 export interface CoreApi {
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
@@ -794,6 +910,8 @@ export interface CoreApi {
   catchingUp(day: Day): Promise<number | null>;
   /** The workload settings, once queued writes have landed. */
   workload(): Promise<Workload>;
+  /** What the Stats screen shows on `day`, once queued writes have landed. */
+  stats(day: Day): Promise<Stats>;
   /** Set a setting that syncs to `value`, JSON text; `badInput` for a value it can't hold or a name no setting has. */
   setSetting(name: string, value: string): Promise<void>;
   /** Set a deck's assessment dates (`YYYY-MM-DD`), its nice-to-learn mark, or both; one left out is left as it is. */
@@ -898,4 +1016,30 @@ export interface CoreApi {
   keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
   /** Discards drafts (to Recently deleted, together) and suggested changes (the card stays as it is). */
   discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
+  /** How sync is going. */
+  syncStatus(): Promise<SyncStatus>;
+  /** Choose a folder to sync through, in the system's own picker; the status after. */
+  syncChoose(): Promise<SyncStatus>;
+  /** Keep this library on this device only. */
+  syncDeviceOnly(): Promise<SyncStatus>;
+  /** A round now. */
+  syncNow(): Promise<void>;
+  /** Use the folder as it is, though it looks new. */
+  syncUseFolder(): Promise<void>;
+  /** The points to rewind to, newest first. */
+  rewindPoints(): Promise<RewindPoint[]>;
+  /** What rewinding to `point` would undo. */
+  rewindPreview(point: string): Promise<RewindPreview>;
+  /** Rewind to `point`: a change like any other, so it syncs, and can be undone. */
+  rewind(point: string): Promise<RewindReport>;
+  /** The rewind under way's progress, or null with none running. */
+  rewindProgress(): Promise<RewindProgress | null>;
+  /** The rewinds done, newest first, each with the point that undoes it. */
+  rewinds(): Promise<RewindDone[]>;
+  /** Images no card uses, on this device. */
+  unusedMedia(): Promise<UnusedImages>;
+  /** Remove them from this device; returns the bytes freed. */
+  removeUnused(): Promise<number>;
+  /** Export the library to a file picked in the save panel: its name, or null if cancelled. */
+  exportLibrary(): Promise<string | null>;
 }

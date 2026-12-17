@@ -1,0 +1,24 @@
+{
+  "about": "Stats count each card once a day, and right first time by each card's first answer that day: Good or Easy, not Hard (decision 69). Undoing a first answer makes the next one first. Answers from the last 30 days stay counted after a gap, and every answered prompt is due today once its interval has passed.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 3 } },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "answer": { "card": 1, "key": "front", "grade": "hard" } },
+    { "stats": { "studiedToday": 2, "studiedYesterday": 0, "rightFirstTime": 0 } },
+    { "wait": 86400000 },
+    { "answer": { "card": 2, "key": "front", "grade": "good" } },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "stats": { "studiedToday": 2, "studiedYesterday": 2, "rightFirstTime": 0.5 } },
+    { "undo": 0 },
+    { "stats": { "studiedYesterday": 2, "rightFirstTime": 0.75 } },
+    { "wait": 1728000000 },
+    { "stats": { "studiedToday": 0, "studiedYesterday": 0, "rightFirstTime": 0.75, "nextWeekPrompts": [3, 0, 0, 0, 0, 0, 0] } },
+    { "wait": 86400000 },
+    { "answer": { "card": 0, "key": "front", "grade": "again" } },
+    { "answer": { "card": 1, "key": "front", "grade": "again" } },
+    { "answer": { "card": 2, "key": "front", "grade": "again" } },
+    { "stats": { "studiedToday": 3, "rightFirstTime": 0.42857142857142855 } }
+  ]
+}

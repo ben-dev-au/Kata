@@ -9,4 +9,4 @@ pub mod format;
 mod icloud;
 pub mod transport;
 
-pub use transport::{FolderTransport, SyncError, SyncReport, Transport};
+pub use transport::{FolderTransport, RoundProgress, SyncError, SyncReport, Transport};

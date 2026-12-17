@@ -253,6 +253,30 @@ fn busy_round(d: &mut Device) -> bool {
     }
 }
 
+/// Adds image `which` (or, past the images, a text file) on a new card, as
+/// only a file some card uses travels; in its extra field, which no step
+/// rewrites. Returns the file's name.
+fn add_image(d: &mut Device, which: usize) -> String {
+    let stored = if which < IMAGES {
+        d.lib.add_media(&image(which)).unwrap()
+    } else {
+        d.lib.add_text(&format!("made-up long field {which}\n").repeat(1_000)).unwrap()
+    };
+    let deck = match d.decks().first() {
+        Some(&deck) => deck,
+        None => d.lib.create_deck("Pictures", None).unwrap(),
+    };
+    let card = NewCard {
+        kind: CardKind::Basic,
+        front: "Picture".into(),
+        back: "A".into(),
+        extra: format!("![]({stored})"),
+        tags: vec![],
+    };
+    d.lib.add_card(deck, card).unwrap();
+    stored.trim_start_matches("media/").to_owned()
+}
+
 /// Whether `path` is one of the sync format's files, or a provider's
 /// conflict copy of one.
 fn in_layout(path: &str) -> bool {
@@ -265,6 +289,9 @@ fn in_layout(path: &str) -> bool {
             format::parse_writer(requester).is_some() && format::parse_wanted_name(file).is_some()
         }
         ["media", file] => kata_core::store::media::is_media_name(file),
+        ["media-use" | "media-remove", file] => {
+            std::path::Path::new(file).extension().is_some_and(|e| e == "json")
+        }
         ["backups", file] => {
             let day = file.strip_suffix(".jsonl.gz").map(|f| f.strip_suffix(" partial").unwrap_or(f));
             let day = day.map(|f| f.strip_suffix(" fresh").unwrap_or(f));
@@ -350,13 +377,7 @@ fn run(seed: u64, offsets: &[i64], steps: &[Step]) -> BTreeSet<String> {
                 }
             }
             Step::Image { device, which } => {
-                let lib = &mut devices[device % n].lib;
-                let stored = if which < IMAGES {
-                    lib.add_media(&image(which)).unwrap()
-                } else {
-                    lib.add_text(&format!("made-up long field {which}\n").repeat(1_000)).unwrap()
-                };
-                images.insert(stored.trim_start_matches("media/").to_owned());
+                images.insert(add_image(&mut devices[device % n], which));
             }
             Step::Sync { device } => {
                 busy_round(&mut devices[device % n]);

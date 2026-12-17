@@ -276,6 +276,11 @@ impl Workload {
 ///
 /// # Errors
 /// `InvalidInput` for a value the setting can't hold.
+/// `setting`'s value before it is set, as stored.
+pub(crate) fn default_stored(setting: Setting) -> Result<String> {
+    Workload::default().stored(setting)
+}
+
 pub(crate) fn normalised(setting: Setting, value: &str) -> Result<String> {
     let mut workload = Workload::default();
     workload.set(setting, value)?;

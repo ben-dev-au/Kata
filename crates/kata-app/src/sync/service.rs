@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The sync service: one thread with its own handle on the library, so a
+//! round never holds study up. It runs a round when the schedule says (a
+//! write gone quiet, the folder changing, focus, a safety round), keeps
+//! the status the page reads, and never writes to a folder once used that
+//! now looks new.
+
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use kata_core::CoreError;
+use kata_core::clock::WallClock;
+use kata_core::ids::DeviceId;
+use kata_core::store::Library;
+use kata_sync::folder::{Folder, Listed};
+use kata_sync::{FolderTransport, RoundProgress, SyncError, Transport};
+
+use super::folder_choice::SyncSettings;
+use super::schedule::{Nudge, Schedule, Timing};
+use super::status::{ClockAhead, SyncState, SyncStatus, line};
+
+/// Any folder, so one service serves the Mac's and the iPhone's.
+pub struct AnyFolder(pub Box<dyn Folder>);
+
+impl Folder for AnyFolder {
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.0.list(dir)
+    }
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.0.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.0.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.0.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.0.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.0.place()
+    }
+}
+
+/// One clock shared by the schedule and the transport.
+#[derive(Clone)]
+pub struct SharedClock(pub Arc<dyn WallClock + Sync>);
+
+impl WallClock for SharedClock {
+    fn now_ms(&self) -> i64 {
+        self.0.now_ms()
+    }
+}
+
+/// A folder to sync through, and the name the page shows for it.
+pub struct Picked {
+    pub folder: Box<dyn Folder>,
+    pub name: String,
+}
+
+/// What the service is made from.
+pub struct Parts {
+    /// The service's own handle on the library file.
+    pub library: Library,
+    /// `None` when sync is off.
+    pub folder: Option<Picked>,
+    /// Where `sync.json` is kept.
+    pub data_dir: PathBuf,
+    /// The handle study writes through, answered for as this device.
+    pub study_writer: Option<DeviceId>,
+    pub timing: Timing,
+    pub clock: SharedClock,
+}
+
+/// What the page reads, kept between rounds.
+#[derive(Clone)]
+struct Seen {
+    folder: Option<String>,
+    state: SyncState,
+    last_ok_ms: Option<i64>,
+    changed: u64,
+    waiting: u32,
+    asking: u32,
+    clock_doubt: Option<String>,
+    clock_ahead: Option<ClockAhead>,
+    /// Decision 92: the latest rewind, by its first change, once changes
+    /// from before it came in on top of it.
+    late_rewind: Option<String>,
+}
+
+/// What other threads ask of the service.
+#[derive(Default)]
+struct Inbox {
+    nudges: Vec<Nudge>,
+    in_front: Option<bool>,
+    use_folder: bool,
+    stop: bool,
+    /// Pauses held: no round starts while any is.
+    paused: u32,
+    /// A round is under way on the thread.
+    in_round: bool,
+    /// Asks to settle, and the last the thread has taken in.
+    asked: u64,
+    settled: u64,
+    rounds: u64,
+}
+
+struct Shared {
+    inbox: Mutex<Inbox>,
+    wake: Condvar,
+    idle: Condvar,
+    seen: Mutex<Seen>,
+    clock: SharedClock,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The longest the thread sleeps before looking at the clock again.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// The background sync service.
+pub struct SyncService {
+    shared: Arc<Shared>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SyncService {
+    /// Starts the service; it owes a round at once.
+    ///
+    /// # Panics
+    /// If the system can't start a thread.
+    #[must_use]
+    pub fn start(parts: Parts) -> SyncService {
+        let seen = Seen {
+            folder: parts.folder.as_ref().map(|p| p.name.clone()),
+            state: if parts.folder.is_some() { SyncState::Starting } else { SyncState::Off },
+            last_ok_ms: None,
+            changed: 0,
+            waiting: 0,
+            asking: 0,
+            clock_doubt: None,
+            clock_ahead: None,
+            late_rewind: None,
+        };
+        let shared = Arc::new(Shared {
+            inbox: Mutex::new(Inbox::default()),
+            wake: Condvar::new(),
+            idle: Condvar::new(),
+            seen: Mutex::new(seen),
+            clock: parts.clock.clone(),
+        });
+        let worker = Worker::new(parts, Arc::clone(&shared));
+        let thread = std::thread::Builder::new()
+            .name("kata-sync".into())
+            .spawn(move || worker.run())
+            .expect("the sync thread starts");
+        SyncService { shared, thread: Mutex::new(Some(thread)) }
+    }
+
+    fn tell(&self, f: impl FnOnce(&mut Inbox)) {
+        f(&mut lock(&self.shared.inbox));
+        self.shared.wake.notify_all();
+    }
+
+    /// A write happened: a round once writes go quiet.
+    pub fn poke(&self) {
+        self.tell(|i| i.nudges.push(Nudge::Wrote));
+    }
+
+    /// The folder changed.
+    pub fn folder_changed(&self) {
+        self.tell(|i| i.nudges.push(Nudge::FolderChanged));
+    }
+
+    /// The app came to the front.
+    pub fn focus(&self) {
+        self.tell(|i| {
+            i.nudges.push(Nudge::Focus);
+            i.in_front = Some(true);
+        });
+    }
+
+    /// The app went to the back.
+    pub fn blur(&self) {
+        self.tell(|i| i.in_front = Some(false));
+    }
+
+    /// A round now ("Sync now").
+    pub fn now(&self) {
+        self.tell(|i| i.nudges.push(Nudge::Now));
+    }
+
+    /// The person says to use the folder as it is, though it looks new.
+    pub fn use_this_folder(&self) {
+        self.tell(|i| i.use_folder = true);
+    }
+
+    /// Waits until the service has taken in everything asked of it so far
+    /// and run every round then due, for tests and before quitting.
+    pub fn settle(&self) {
+        let mut inbox = lock(&self.shared.inbox);
+        inbox.asked += 1;
+        let want = inbox.asked;
+        self.shared.wake.notify_all();
+        while inbox.settled < want && !inbox.stop {
+            inbox = self.shared.idle.wait(inbox).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Once the round in hand (if any) finishes, no round starts until the
+    /// pause is dropped: for a rewind, whose writes no round may wait on.
+    /// What is asked meanwhile runs once it is.
+    pub fn pause(&self) -> Paused<'_> {
+        let mut inbox = lock(&self.shared.inbox);
+        inbox.paused += 1;
+        while inbox.in_round {
+            inbox = self.shared.idle.wait(inbox).unwrap_or_else(PoisonError::into_inner);
+        }
+        Paused { service: self }
+    }
+
+    /// Rounds run so far.
+    #[must_use]
+    pub fn rounds(&self) -> u64 {
+        lock(&self.shared.inbox).rounds
+    }
+
+    /// How sync stands, in words as of now.
+    #[must_use]
+    pub fn status(&self) -> SyncStatus {
+        let seen = lock(&self.shared.seen).clone();
+        let now = self.shared.clock.now_ms();
+        SyncStatus {
+            line: line(&seen.state, seen.last_ok_ms, now),
+            folder: seen.folder,
+            state: seen.state,
+            last_ok_ms: seen.last_ok_ms,
+            changed: seen.changed,
+            waiting: seen.waiting,
+            asking: seen.asking,
+            clock_doubt: seen.clock_doubt,
+            offline_note: seen.late_rewind.is_some(),
+            clock_ahead: seen.clock_ahead,
+        }
+    }
+
+    /// Finishes the round in hand, then stops the thread.
+    pub fn stop(&self) {
+        self.tell(|i| i.stop = true);
+        if let Some(thread) = lock(&self.thread).take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Sync paused until this is dropped.
+#[must_use = "sync resumes as soon as this is dropped"]
+pub struct Paused<'a> {
+    service: &'a SyncService,
+}
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        self.service.tell(|i| i.paused -= 1);
+    }
+}
+
+impl Drop for SyncService {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The thread's side: the library handle, the transport and the schedule.
+struct Worker {
+    library: Library,
+    /// This device's own writers: the study handle's and this one's.
+    mine: Vec<DeviceId>,
+    transport: Option<FolderTransport<AnyFolder>>,
+    settings: SyncSettings,
+    data_dir: PathBuf,
+    schedule: Schedule,
+    shared: Arc<Shared>,
+}
+
+impl Worker {
+    fn new(parts: Parts, shared: Arc<Shared>) -> Worker {
+        let now = parts.clock.now_ms();
+        let settings = SyncSettings::load(&parts.data_dir).unwrap_or_else(|e| {
+            eprintln!("kata: sync settings couldn't be read: {e}");
+            SyncSettings { install: uuid::Uuid::now_v7(), choice: None, seen_format: false }
+        });
+        let transport = parts.folder.map(|picked| {
+            let progress = Arc::clone(&shared);
+            let mut t = FolderTransport::new(AnyFolder(picked.folder), Box::new(parts.clock.clone()))
+                .with_progress(move |p: RoundProgress| {
+                    lock(&progress.seen).state =
+                        SyncState::Syncing { applied: p.applied, claimed: p.claimed };
+                });
+            if let Some(writer) = parts.study_writer {
+                t = t.answering_for(writer);
+            }
+            t
+        });
+        let mine = std::iter::once(parts.library.device()).chain(parts.study_writer).collect();
+        Worker {
+            mine,
+            library: parts.library,
+            transport,
+            settings,
+            data_dir: parts.data_dir,
+            schedule: Schedule::new(parts.timing, now),
+            shared,
+        }
+    }
+
+    fn run(mut self) {
+        loop {
+            // The time is read holding the inbox, so whoever asks to settle
+            // after moving a clock is answered from the time as moved.
+            let mut inbox = lock(&self.shared.inbox);
+            let now = self.shared.clock.now_ms();
+            for nudge in inbox.nudges.drain(..) {
+                self.schedule.nudge(nudge, now);
+            }
+            if let Some(front) = inbox.in_front.take() {
+                self.schedule.set_in_front(front);
+            }
+            if std::mem::take(&mut inbox.use_folder) {
+                self.settings.seen_format = false;
+                self.save_settings();
+                self.schedule.nudge(Nudge::Now, now);
+            }
+            if inbox.stop {
+                inbox.settled = inbox.asked;
+                self.shared.idle.notify_all();
+                return;
+            }
+            if self.transport.is_none() || inbox.paused > 0 || !self.schedule.due(now) {
+                inbox.settled = inbox.asked;
+                self.shared.idle.notify_all();
+                let wait = u64::try_from(self.schedule.next_ms().saturating_sub(now)).unwrap_or(0).max(1);
+                let wait = Duration::from_millis(wait).min(LOOK_AGAIN);
+                let (inbox, _) =
+                    self.shared.wake.wait_timeout(inbox, wait).unwrap_or_else(PoisonError::into_inner);
+                drop(inbox);
+                continue;
+            }
+            inbox.in_round = true;
+            drop(inbox);
+            self.round(now);
+            self.schedule.ran(now);
+            let mut inbox = lock(&self.shared.inbox);
+            inbox.rounds += 1;
+            inbox.in_round = false;
+            self.shared.idle.notify_all();
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.settings.save(&self.data_dir) {
+            eprintln!("kata: sync settings couldn't be saved: {e}");
+        }
+    }
+
+    fn set(&self, f: impl FnOnce(&mut Seen)) {
+        f(&mut lock(&self.shared.seen));
+    }
+
+    fn round(&mut self, now: i64) {
+        let Some(transport) = self.transport.as_mut() else { return };
+        // A folder that has held a format and no longer does was emptied
+        // or swapped: write nothing until the person says to use it.
+        if self.settings.seen_format && !holds_format(transport.folder()) {
+            self.set(|s| s.state = SyncState::FolderGone);
+            return;
+        }
+        let mark = self.library.change_mark();
+        let result = transport.sync(&mut self.library);
+        match result {
+            Ok(report) => {
+                if !self.settings.seen_format && holds_format(transport.folder()) {
+                    self.settings.seen_format = true;
+                    self.save_settings();
+                }
+                let late = self.late_rewind(mark.ok());
+                self.set(|s| s.late_rewind = late);
+                self.set(|s| {
+                    s.state = if report.waiting > 0 || report.asking > 0 {
+                        SyncState::Waiting
+                    } else {
+                        SyncState::Synced
+                    };
+                    s.last_ok_ms = Some(now);
+                    s.changed = report.applied;
+                    s.waiting = report.waiting;
+                    s.asking = report.asking;
+                    if let Some(day) = report.clock_doubt {
+                        s.clock_doubt = Some(day.to_string());
+                    }
+                });
+                let ahead = self.clock_ahead(now);
+                self.set(|s| s.clock_ahead = ahead);
+            }
+            Err(e) => {
+                let state = classify(&e);
+                if state == SyncState::Failed || state == SyncState::DiskFull {
+                    eprintln!("kata: a sync round stopped: {e}");
+                }
+                self.set(|s| s.state = state);
+            }
+        }
+    }
+}
+
+impl Worker {
+    /// Decision 92: the rewind that changes from before it came in on top
+    /// of, in this round (stored after `mark`) or an earlier one, while it
+    /// is still the latest rewind.
+    fn late_rewind(&self, mark: Option<i64>) -> Option<String> {
+        if let Some(late) = mark.and_then(|m| self.library.late_for_rewind(m).ok().flatten()) {
+            return Some(late);
+        }
+        let latest = self.library.rewinds().ok()?.pop()?.first_change;
+        lock(&self.shared.seen).late_rewind.clone().filter(|said| *said == latest)
+    }
+
+    /// Decision 97: the newest change from another device, when it is dated
+    /// more than a day after this device's clock. It changes nothing; it is
+    /// only said.
+    fn clock_ahead(&self, now: i64) -> Option<ClockAhead> {
+        let newest = self
+            .library
+            .newest_change_by_others(&self.mine)
+            .map_err(|e| eprintln!("kata: the newest change couldn't be read: {e}"))
+            .ok()??;
+        let ahead_ms = newest.wall_ms.saturating_sub(now);
+        (ahead_ms > AHEAD_MS).then(|| ClockAhead { device: ANOTHER_DEVICE.into(), ahead_ms })
+    }
+}
+
+/// How far ahead another device's change may be dated before it is said.
+pub const AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// How another device is named while devices don't name themselves.
+pub const ANOTHER_DEVICE: &str = "another device";
+
+/// Whether the folder's top level lists a `format.json`.
+fn holds_format(folder: &AnyFolder) -> bool {
+    folder.list("").is_ok_and(|listed| listed.iter().any(|l| l.name == "format.json"))
+}
+
+fn full(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+}
+
+/// The state a failed round leaves, from its error. Only folder-relative
+/// file names are kept; anything else is a fixed category.
+fn classify(e: &SyncError) -> SyncState {
+    match e {
+        SyncError::NewerFormat(_) => SyncState::NewerKata,
+        SyncError::Damaged { file, .. } => SyncState::Damaged { file: file.clone() },
+        SyncError::NotDownloaded { file, .. } => SyncState::NotDownloaded { file: file.clone() },
+        SyncError::Folder(io) if full(io.kind()) => SyncState::DiskFull,
+        SyncError::Folder(io) if io.kind() == ErrorKind::NotFound => SyncState::FolderGone,
+        SyncError::Core(CoreError::Io(io)) if full(io.kind()) => SyncState::DiskFull,
+        SyncError::Core(core) if core.to_string().contains("database or disk is full") => SyncState::DiskFull,
+        _ => SyncState::Failed,
+    }
+}

@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Rewind (decision 71): put the library back as it was at an earlier point
+//! by writing new changes, so every device ends the same and the rewind
+//! itself can be rewound.
+//!
+//! The changes after the point name what they touched. Each touched entity's
+//! own changes are read through `events_by_target` and folded twice, up to
+//! the point and in all, each field last write wins by clock as the core
+//! does; the difference is written in one transaction. Answers given after
+//! the point are undone, and answers from before it undone since are given
+//! again (an undo can't itself be undone). Settings are compared by name.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::Library;
+use super::apply::{Table, target};
+use super::codec::{HLC_KEY_LEN, hlc_from_key, hlc_key};
+use super::media::named_media;
+use crate::clock::Hlc;
+use crate::error::{CoreError, Result};
+use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op};
+use crate::ids::{CardId, CollectionId, DeckId, DeviceId, EventId};
+use crate::settings::{Setting, default_stored};
+
+/// What a stored change is about, read from its body: an entity's id (a
+/// change, a delete or an answer), or `setting:<name>`. The same text as
+/// the index `events_by_target` is built on, so lookups use it.
+pub(super) const TARGET: &str = "coalesce(json_extract(body, '$.op.id'), json_extract(body, '$.op.target.id'), \
+     json_extract(body, '$.op.prompt.card'), 'setting:' || json_extract(body, '$.op.name'))";
+
+/// The setting rewinds are recorded in. It syncs, and is never set back.
+pub const REWINDS: &str = "rewinds";
+
+/// The most rewinds kept in `rewinds`.
+const KEPT_REWINDS: usize = 20;
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// A point to rewind to: the end of an hour with changes.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RewindPoint {
+    /// The clock key of the hour's last change, in hex.
+    pub key: String,
+    /// The hour's start, for showing.
+    pub hour_ms: i64,
+}
+
+/// What rewinding to a point would undo, counted from the changes after it.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct RewindPreview {
+    pub answers: u32,
+    /// Changes to collections, decks and cards there at the point.
+    pub edits: u32,
+    /// Collections, decks and cards made since.
+    pub added: u32,
+    pub deleted: u32,
+    pub settings: u32,
+    /// Stored files cards named at the point that are no longer here.
+    pub missing_images: Vec<String>,
+}
+
+/// What a rewind wrote.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct RewindReport {
+    /// Collections, decks, cards and settings set back.
+    pub set: u32,
+    pub deleted: u32,
+    /// Answers given after the point, undone.
+    pub undone: u32,
+    /// Answers from before the point undone since, given again.
+    pub restored_answers: u32,
+}
+
+/// A rewind done, kept so it can be undone, on any device.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RewindRecord {
+    /// The point rewound to, in hex.
+    pub point: String,
+    /// The clock key of the rewind's first change, in hex: undoing it
+    /// rewinds to just before this.
+    pub first_change: String,
+    pub at_ms: i64,
+}
+
+/// A field of any entity.
+#[derive(Clone, PartialEq, Debug)]
+enum Field {
+    Collection(CollectionField),
+    Deck(DeckField),
+    Card(CardField),
+}
+
+impl Field {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Collection(f) => f.name(),
+            Self::Deck(f) => f.name(),
+            Self::Card(f) => f.name(),
+        }
+    }
+}
+
+/// An entity's state from its changes: each field's latest value, its
+/// latest touch and its latest delete, by clock key.
+#[derive(Default, Clone, Debug)]
+struct State {
+    fields: HashMap<&'static str, (Vec<u8>, Field)>,
+    touch: Option<Vec<u8>>,
+    deleted: Option<Vec<u8>>,
+}
+
+impl State {
+    fn fold(&mut self, key: &[u8], op: &Op) {
+        let fields: Vec<Field> = match op {
+            Op::SetCollection { fields, .. } => fields.iter().cloned().map(Field::Collection).collect(),
+            Op::SetDeck { fields, .. } => fields.iter().cloned().map(Field::Deck).collect(),
+            Op::SetCard { fields, .. } => fields.iter().cloned().map(Field::Card).collect(),
+            Op::Review(_) => Vec::new(),
+            Op::Delete { .. } => {
+                if self.deleted.as_deref().is_none_or(|d| key > d) {
+                    self.deleted = Some(key.to_vec());
+                }
+                return;
+            }
+            Op::Retract { .. } | Op::Setting { .. } => return,
+        };
+        if self.touch.as_deref().is_none_or(|t| key > t) {
+            self.touch = Some(key.to_vec());
+        }
+        for field in fields {
+            let name = field.name();
+            if self.fields.get(name).is_none_or(|(at, _)| key > at.as_slice()) {
+                self.fields.insert(name, (key.to_vec(), field));
+            }
+        }
+    }
+
+    /// Live as the core decides it (`refresh_live`).
+    fn live(&self, table: Table) -> bool {
+        let own = match (&self.touch, &self.deleted) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(touch), Some(deleted)) => touch > deleted,
+        };
+        own && match table {
+            Table::Cards => self.fields.contains_key("kind") && self.fields.contains_key("deck"),
+            Table::Collections | Table::Decks => true,
+        }
+    }
+
+    fn value(&self, name: &str) -> Option<&Field> {
+        self.fields.get(name).map(|(_, field)| field)
+    }
+}
+
+/// A field's value before anything sets it. Fields with none (a card's
+/// kind and deck, which every card has, and import marks, which only grow)
+/// are left as they are.
+fn default_of(table: Table, name: &str) -> Option<Field> {
+    Some(match (table, name) {
+        (Table::Collections, "name") => Field::Collection(CollectionField::Name(String::new())),
+        (Table::Collections, "archived") => Field::Collection(CollectionField::Archived(false)),
+        (Table::Decks, "name") => Field::Deck(DeckField::Name(String::new())),
+        (Table::Decks, "collection") => Field::Deck(DeckField::Collection(None)),
+        (Table::Decks, "code_language") => Field::Deck(DeckField::CodeLanguage(String::new())),
+        (Table::Decks, "assessments") => Field::Deck(DeckField::Assessments(Vec::new())),
+        (Table::Decks, "nice") => Field::Deck(DeckField::Nice(false)),
+        (Table::Decks, "parent") => Field::Deck(DeckField::Parent(None)),
+        (Table::Decks, "archived") => Field::Deck(DeckField::Archived(false)),
+        (Table::Cards, "front") => Field::Card(CardField::Front(String::new())),
+        (Table::Cards, "back") => Field::Card(CardField::Back(String::new())),
+        (Table::Cards, "extra") => Field::Card(CardField::Extra(String::new())),
+        (Table::Cards, "tags") => Field::Card(CardField::Tags(Vec::new())),
+        (Table::Cards, "suspended") => Field::Card(CardField::Suspended(false)),
+        (Table::Cards, "choices") => Field::Card(CardField::Choices(Vec::new())),
+        (Table::Cards, "nice") => Field::Card(CardField::Nice(false)),
+        _ => return None,
+    })
+}
+
+/// Import marks only grow (`source_answers`) or can't be cleared
+/// (`source`): a rewind leaves them, as importing again reads them.
+fn set_back(name: &str) -> bool {
+    !matches!(name, "source" | "source_answers")
+}
+
+fn set_op(table: Table, id: Uuid, fields: Vec<Field>) -> Op {
+    match table {
+        Table::Collections => Op::SetCollection {
+            id: CollectionId::from_uuid(id),
+            fields: fields
+                .into_iter()
+                .filter_map(|f| if let Field::Collection(f) = f { Some(f) } else { None })
+                .collect(),
+        },
+        Table::Decks => Op::SetDeck {
+            id: DeckId::from_uuid(id),
+            fields: fields
+                .into_iter()
+                .filter_map(|f| if let Field::Deck(f) = f { Some(f) } else { None })
+                .collect(),
+        },
+        Table::Cards => Op::SetCard {
+            id: CardId::from_uuid(id),
+            fields: fields
+                .into_iter()
+                .filter_map(|f| if let Field::Card(f) = f { Some(f) } else { None })
+                .collect(),
+        },
+    }
+}
+
+fn entity(table: Table, id: Uuid) -> EntityRef {
+    match table {
+        Table::Collections => EntityRef::Collection(CollectionId::from_uuid(id)),
+        Table::Decks => EntityRef::Deck(DeckId::from_uuid(id)),
+        Table::Cards => EntityRef::Card(CardId::from_uuid(id)),
+    }
+}
+
+/// Collections first, then decks, then cards: what holds before what is held.
+fn rank(table: Table) -> u8 {
+    match table {
+        Table::Collections => 0,
+        Table::Decks => 1,
+        Table::Cards => 2,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn unhex(text: &str) -> Result<Vec<u8>> {
+    let bad = || CoreError::InvalidInput(format!("not a rewind point: {text:?}"));
+    if text.len() != HLC_KEY_LEN * 2 {
+        return Err(bad());
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| text.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()).ok_or_else(bad))
+        .collect()
+}
+
+/// The point's key, checked to be a clock key.
+fn point_key(point: &str) -> Result<Vec<u8>> {
+    let key = unhex(point)?;
+    hlc_from_key(&key)?;
+    Ok(key)
+}
+
+/// The smallest key in the hour starting `hour_ms`.
+fn hour_start_key(hour_ms: i64) -> Vec<u8> {
+    hlc_key(&Hlc { wall_ms: hour_ms, counter: 0, device: DeviceId::from_uuid(Uuid::nil()) })
+}
+
+/// What the changes after a point touched.
+#[derive(Default)]
+struct After {
+    touched: BTreeMap<(u8, Uuid), Table>,
+    answers: Vec<(EventId, Uuid)>,
+    undone: Vec<EventId>,
+    settings: HashSet<String>,
+    deletes: u32,
+}
+
+/// The two states of a touched entity: at the point, and now.
+struct Folded {
+    past: State,
+    now: State,
+}
+
+impl Library {
+    /// Hours with changes, newest first, each as the point just after its
+    /// last change: rewinding to one keeps its own hour whole.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn rewind_points(&self) -> Result<Vec<RewindPoint>> {
+        let mut before = self.conn.prepare_cached("SELECT max(hlc) FROM events WHERE hlc < ?1")?;
+        let mut latest: Option<Vec<u8>> =
+            self.conn.query_row("SELECT max(hlc) FROM events", [], |r| r.get(0))?;
+        let mut points = Vec::new();
+        while let Some(key) = latest {
+            let hour_ms = hlc_from_key(&key)?.wall_ms.div_euclid(HOUR_MS) * HOUR_MS;
+            points.push(RewindPoint { key: hex(&key), hour_ms });
+            latest = before.query_row(params![hour_start_key(hour_ms)], |r| r.get(0))?;
+        }
+        Ok(points)
+    }
+
+    /// What rewinding to `point` would undo, from the changes after it and
+    /// the touched entities' own changes only.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a point that isn't one; database or decoding errors.
+    pub fn rewind_preview(&self, point: &str) -> Result<RewindPreview> {
+        let key = point_key(point)?;
+        let after = self.after(&key)?;
+        let mut preview = RewindPreview {
+            answers: u32::try_from(after.answers.len()).unwrap_or(u32::MAX),
+            deleted: after.deletes,
+            settings: u32::try_from(after.settings.len()).unwrap_or(u32::MAX),
+            ..RewindPreview::default()
+        };
+        let mut missing = HashSet::new();
+        let mut edited = HashSet::new();
+        for (&(_, id), &table) in &after.touched {
+            let folded = self.fold(table, id, &key)?;
+            if !folded.past.live(table) {
+                if folded.now.live(table) {
+                    preview.added += 1;
+                }
+                continue;
+            }
+            if folded.now.fields.values().any(|(at, _)| at.as_slice() > key.as_slice()) {
+                edited.insert(id);
+            }
+            if matches!(table, Table::Cards) {
+                for name in ["front", "back", "extra", "choices"] {
+                    let text = match folded.past.value(name) {
+                        Some(Field::Card(CardField::Front(t) | CardField::Back(t) | CardField::Extra(t))) => {
+                            t.clone()
+                        }
+                        Some(Field::Card(CardField::Choices(items))) => items.join("\n"),
+                        _ => continue,
+                    };
+                    for media in named_media(&text) {
+                        if self.media_path(media).is_none() {
+                            missing.insert(media.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        preview.edits = u32::try_from(edited.len()).unwrap_or(u32::MAX);
+        let mut missing: Vec<String> = missing.into_iter().collect();
+        missing.sort_unstable();
+        preview.missing_images = missing;
+        Ok(preview)
+    }
+
+    /// Put the library back as it was at `point`, in one transaction:
+    /// `progress(done, of)` as touched entities are worked out. The rewind
+    /// is then recorded in `rewinds`, which is never set back.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a point that isn't one; database or decoding errors.
+    pub fn rewind(&mut self, point: &str, progress: &dyn Fn(u32, u32)) -> Result<RewindReport> {
+        let key = point_key(point)?;
+        self.in_write(|lib| lib.rewind_within(point, &key, progress))
+    }
+
+    fn rewind_within(
+        &mut self,
+        point: &str,
+        key: &[u8],
+        progress: &dyn Fn(u32, u32),
+    ) -> Result<RewindReport> {
+        let after = self.after(key)?;
+        let mut report = RewindReport::default();
+        let mut sets = Vec::new();
+        let mut deletes = Vec::new();
+        let mut dying: HashSet<Uuid> = HashSet::new();
+        let of = u32::try_from(after.touched.len()).unwrap_or(u32::MAX);
+        for (done, (&(_, id), &table)) in after.touched.iter().enumerate() {
+            if done % 256 == 0 {
+                progress(u32::try_from(done).unwrap_or(u32::MAX), of);
+            }
+            let Folded { past, now } = self.fold(table, id, key)?;
+            let (was, is) = (past.live(table), now.live(table));
+            if was {
+                let mut names: Vec<&'static str> =
+                    past.fields.keys().chain(now.fields.keys()).copied().collect();
+                names.sort_unstable();
+                names.dedup();
+                let fields: Vec<Field> = names
+                    .into_iter()
+                    .filter(|name| set_back(name))
+                    .filter_map(|name| {
+                        let want = past.value(name).cloned().or_else(|| default_of(table, name))?;
+                        // Something deleted since comes back with every field written.
+                        (!is || now.value(name) != Some(&want)).then_some(want)
+                    })
+                    .collect();
+                if !fields.is_empty() {
+                    sets.push(set_op(table, id, fields));
+                }
+            } else if is {
+                deletes.push(Op::Delete { target: entity(table, id), batch: None });
+                if matches!(table, Table::Cards) {
+                    dying.insert(id);
+                }
+            }
+        }
+        progress(of, of);
+        let mut settings = Vec::new();
+        let mut names: Vec<&String> = after.settings.iter().collect();
+        names.sort_unstable();
+        for name in names {
+            if let Some(op) = self.setting_back(name, key)? {
+                settings.push(op);
+            }
+        }
+        let mut answers = Vec::new();
+        for (id, card) in &after.answers {
+            if !dying.contains(card) && !self.is_retracted(*id)? {
+                answers.push(Op::Retract { review: *id });
+            }
+        }
+        report.undone = u32::try_from(answers.len()).unwrap_or(u32::MAX);
+        for review in &after.undone {
+            if let Some(op) = self.answer_from_before(*review, key)? {
+                answers.push(op);
+                report.restored_answers += 1;
+            }
+        }
+        report.set = u32::try_from(sets.len() + settings.len()).unwrap_or(u32::MAX);
+        report.deleted = u32::try_from(deletes.len()).unwrap_or(u32::MAX);
+        let ops: Vec<Op> = sets.into_iter().chain(deletes).chain(settings).chain(answers).collect();
+        let Some(first) = self.commit_whole(ops)?.first().map(|e| hlc_key(&e.hlc)) else {
+            return Ok(report);
+        };
+        let mut kept = self.rewinds()?;
+        kept.push(RewindRecord {
+            point: point.to_owned(),
+            first_change: hex(&first),
+            at_ms: self.wall.now_ms(),
+        });
+        if kept.len() > KEPT_REWINDS {
+            kept.drain(..kept.len() - KEPT_REWINDS);
+        }
+        let value = serde_json::to_string(&kept)?;
+        self.commit_whole(vec![Op::Setting { name: REWINDS.into(), value }])?;
+        Ok(report)
+    }
+
+    /// Rewinds done, oldest first, as recorded on any device.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn rewinds(&self) -> Result<Vec<RewindRecord>> {
+        let stored: Option<String> = self
+            .conn
+            .prepare_cached("SELECT value FROM settings WHERE name = ?1")?
+            .query_row(params![REWINDS], |r| r.get(0))
+            .optional()?;
+        // A list that doesn't read (a newer Kata's) is taken as none.
+        Ok(stored.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+    }
+
+    /// A mark in the stored changes, for [`Library::late_for_rewind`]:
+    /// changes stored after it came after it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn change_mark(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT coalesce(max(rowid), 0) FROM events", [], |r| r.get(0))?)
+    }
+
+    /// Decision 92: when changes stored since `mark` include one another
+    /// device made before the latest rewind (an offline device's work, which
+    /// comes in on top of it), that rewind's first change, in hex; else
+    /// `None`. The rewinding device's own earlier changes were there when
+    /// it rewound, so they don't count.
+    ///
+    /// # Errors
+    /// Database errors, or a rewind record that isn't one.
+    pub fn late_for_rewind(&self, mark: i64) -> Result<Option<String>> {
+        let Some(latest) = self.rewinds()?.pop() else { return Ok(None) };
+        let first = point_key(&latest.first_change)?;
+        let rewinder = hlc_from_key(&first)?.device;
+        let late: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE rowid > ?1 AND hlc < ?2 AND device != ?3)",
+            params![mark, first, rewinder.as_uuid()],
+            |r| r.get(0),
+        )?;
+        Ok(late.then_some(latest.first_change))
+    }
+
+    /// The point that undoes `record`: just before its first change.
+    ///
+    /// # Errors
+    /// `InvalidInput` for a record that isn't one; `NotFound` when nothing
+    /// came before it; database errors.
+    pub fn undo_point(&self, record: &RewindRecord) -> Result<String> {
+        let first = point_key(&record.first_change)?;
+        let before: Option<Vec<u8>> =
+            self.conn
+                .query_row("SELECT max(hlc) FROM events WHERE hlc < ?1", params![first], |r| r.get(0))?;
+        before.map(|key| hex(&key)).ok_or_else(|| CoreError::NotFound("a point before the rewind".into()))
+    }
+
+    /// The changes after `key`: what they touched, and their answers,
+    /// undos and settings.
+    fn after(&self, key: &[u8]) -> Result<After> {
+        let mut after = After::default();
+        let mut stmt = self.conn.prepare_cached("SELECT body FROM events WHERE hlc > ?1")?;
+        let mut rows = stmt.query(params![key])?;
+        while let Some(row) = rows.next()? {
+            let event: Event = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if let Some((table, id)) = target(&event.op) {
+                after.touched.insert((rank(table), id), table);
+            }
+            match event.op {
+                Op::Review(review) => after.answers.push((event.id, review.prompt.card.as_uuid())),
+                Op::Retract { review } => after.undone.push(review),
+                Op::Setting { name, .. } if name != REWINDS => {
+                    after.settings.insert(name);
+                }
+                Op::Delete { .. } => after.deletes += 1,
+                Op::SetCollection { .. } | Op::SetDeck { .. } | Op::SetCard { .. } | Op::Setting { .. } => {}
+            }
+        }
+        Ok(after)
+    }
+
+    /// The entity's own changes, folded up to `key` and in all.
+    fn fold(&self, table: Table, id: Uuid, key: &[u8]) -> Result<Folded> {
+        let sql = format!("SELECT hlc, body FROM events WHERE {TARGET} = ?1 ORDER BY hlc");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params![id.to_string()])?;
+        let mut folded = Folded { past: State::default(), now: State::default() };
+        while let Some(row) = rows.next()? {
+            let at: Vec<u8> = row.get(0)?;
+            let event: Event = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            // A uuid is one entity's; a change naming it as another kind
+            // (never written by Kata) is passed over.
+            if target(&event.op).is_none_or(|(t, _)| rank(t) != rank(table)) {
+                continue;
+            }
+            folded.now.fold(&at, &event.op);
+            if at.as_slice() <= key {
+                folded.past.fold(&at, &event.op);
+            }
+        }
+        Ok(folded)
+    }
+
+    /// The change that sets `name` back to its value at `key` (its default
+    /// when it wasn't set then), if it differs now. A setting this Kata
+    /// doesn't know, never set then, is left as it is.
+    fn setting_back(&self, name: &str, key: &[u8]) -> Result<Option<Op>> {
+        let sql =
+            format!("SELECT body FROM events WHERE {TARGET} = ?1 AND hlc <= ?2 ORDER BY hlc DESC LIMIT 1");
+        let then: Option<String> = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![format!("setting:{name}"), key], |r| r.get(0))
+            .optional()?;
+        let then = match then {
+            Some(body) => match serde_json::from_str::<Event>(&body)?.op {
+                Op::Setting { value, .. } => value,
+                _ => return Ok(None),
+            },
+            None => match name.parse::<Setting>() {
+                Ok(setting) => default_stored(setting)?,
+                Err(_) => return Ok(None),
+            },
+        };
+        let now: Option<String> = self
+            .conn
+            .prepare_cached("SELECT value FROM settings WHERE name = ?1")?
+            .query_row(params![name], |r| r.get(0))
+            .optional()?;
+        Ok((now.as_deref() != Some(then.as_str()))
+            .then(|| Op::Setting { name: name.to_owned(), value: then }))
+    }
+
+    fn is_retracted(&self, id: EventId) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM retracted WHERE device = ?1 AND seq = ?2")?
+            .query_row(params![id.device.as_uuid(), i64::try_from(id.seq).unwrap_or(i64::MAX)], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    /// An answer from before `key` that was undone after it, given again:
+    /// the same prompt, grade, mode, time and duration, so it lands where
+    /// the original was.
+    fn answer_from_before(&self, review: EventId, key: &[u8]) -> Result<Option<Op>> {
+        let found: Option<(Vec<u8>, String)> = self
+            .conn
+            .prepare_cached("SELECT hlc, body FROM events WHERE device = ?1 AND seq = ?2")?
+            .query_row(params![review.device.as_uuid(), i64::try_from(review.seq).unwrap_or(i64::MAX)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((at, body)) = found else { return Ok(None) };
+        if at.as_slice() > key {
+            return Ok(None);
+        }
+        Ok(match serde_json::from_str::<Event>(&body)?.op {
+            op @ Op::Review(_) => Some(op),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::clock::ManualClock;
+
+    /// The rewind reads one thing's changes, and one setting's, through
+    /// the index, never the whole log.
+    #[test]
+    fn a_things_own_changes_are_read_through_the_index() {
+        let lib = Library::open_in_memory(Box::new(ManualClock::new(0))).unwrap();
+        let plan: Vec<String> = lib
+            .conn
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT hlc, body FROM events WHERE {TARGET} = 'x' ORDER BY hlc"
+            ))
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.contains("events_by_target")), "{plan:?}");
+        assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "already in clock order: {plan:?}");
+    }
+
+    #[test]
+    fn points_read_back_as_written() {
+        let key = hour_start_key(1_800_000_000_000);
+        assert_eq!(point_key(&hex(&key)).unwrap(), key);
+        assert!(point_key("not hex").is_err());
+        assert!(point_key(&"zz".repeat(HLC_KEY_LEN)).is_err());
+    }
+}

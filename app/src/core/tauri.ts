@@ -2,6 +2,14 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   CoreError,
+  type SyncStatus,
+  type RewindDone,
+  type RewindPoint,
+  type RewindPreview,
+  type RewindProgress,
+  type RewindReport,
+  type UnusedImages,
+  type Stats,
   type Accents,
   type AppInfo,
   type Archived,
@@ -167,6 +175,10 @@ export class TauriCore implements CoreApi {
     return call("workload", {});
   }
 
+  stats(day: Day): Promise<Stats> {
+    return call("stats", { day });
+  }
+
   setSetting(name: string, value: string): Promise<void> {
     return call("set_setting", { name, value });
   }
@@ -320,6 +332,58 @@ export class TauriCore implements CoreApi {
 
   mediaText(name: string): Promise<string> {
     return call("media_text", { name });
+  }
+
+  syncStatus(): Promise<SyncStatus> {
+    return call("sync_status");
+  }
+
+  syncChoose(): Promise<SyncStatus> {
+    return call("sync_choose");
+  }
+
+  syncDeviceOnly(): Promise<SyncStatus> {
+    return call("sync_device_only");
+  }
+
+  syncNow(): Promise<void> {
+    return call("sync_now");
+  }
+
+  syncUseFolder(): Promise<void> {
+    return call("sync_use_folder");
+  }
+
+  rewindPoints(): Promise<RewindPoint[]> {
+    return call("rewind_points");
+  }
+
+  rewindPreview(point: string): Promise<RewindPreview> {
+    return call("rewind_preview", { point });
+  }
+
+  rewind(point: string): Promise<RewindReport> {
+    return call("rewind", { point });
+  }
+
+  rewindProgress(): Promise<RewindProgress | null> {
+    return call("rewind_progress");
+  }
+
+  rewinds(): Promise<RewindDone[]> {
+    return call("rewinds");
+  }
+
+  unusedMedia(): Promise<UnusedImages> {
+    return call("unused_media");
+  }
+
+  removeUnused(): Promise<number> {
+    return call("remove_unused");
+  }
+
+  exportLibrary(): Promise<string | null> {
+    return call("export_library");
   }
 
   rustfmt(code: string, width: 60 | 80 | 100): Promise<RustfmtOutcome> {

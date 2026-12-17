@@ -1,0 +1,95 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Images no card uses, on this device: how many and their size, and
+     Remove. Removing frees room here; the shared folder lets them go once
+     no device has used them for 30 days. -->
+<script lang="ts">
+  import type { UnusedImages } from "../core/api";
+  import { useApp } from "../nav/context";
+  import { sizeWords } from "./words";
+
+  const { library } = useApp();
+  let unused = $state.raw<UnusedImages | null>(null);
+  let freed = $state<number | null>(null);
+  let busy = $state(false);
+  let problem = $state<string | null>(null);
+
+  $effect(() => {
+    void library.changes;
+    library.core.unusedMedia().then(
+      (found) => (unused = found),
+      () => (problem = "Kata couldn't count the images no card uses."),
+    );
+  });
+
+  async function remove() {
+    if (busy) return;
+    busy = true;
+    problem = null;
+    try {
+      freed = await library.core.removeUnused();
+      unused = await library.core.unusedMedia();
+    } catch {
+      problem = "Kata couldn't remove them. Try again.";
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<section aria-labelledby="images-heading">
+  <h2 id="images-heading" class="section">Images</h2>
+  {#if unused}
+    <div class="row">
+      <p data-unused>
+        {#if unused.count > 0}
+          {unused.count === 1 ? "1 image" : `${String(unused.count)} images`} no card uses, {sizeWords(unused.bytes)}.
+        {:else if freed !== null}
+          Removed {sizeWords(freed)}. Every image left is used by a card.
+        {:else}
+          Every image is used by a card.
+        {/if}
+      </p>
+      {#if unused.count > 0}
+        <button class="pill" disabled={busy} onclick={remove}>Remove</button>
+      {/if}
+    </div>
+    {#if unused.count > 0}<p class="note">Removes them from this device. A rewind to before they went unused can't bring them back.</p>{/if}
+  {/if}
+  {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
+</section>
+
+<style>
+  .section {
+    margin: 0 0 0.5rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    min-height: 3.5rem;
+    padding: 0.5rem 0.75rem 0.5rem 1rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .note {
+    margin-top: 0.375rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
+  }
+
+  .problem {
+    color: var(--danger);
+  }
+</style>

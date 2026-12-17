@@ -199,7 +199,8 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `queue_test.rs` | Debug builds only: `--queue-test <folder>` for `scripts/quit-test.sh`. |
 | `commands.rs` | The commands as plain functions over a `Library`, so they are tested without Tauri. Ids arrive as text and are parsed with the core's own parsers. The editor's are in `commands/editing.rs`, and their Tauri wrappers in `editor_commands.rs`. |
 | `names.rs` | Checks a deck or collection name: trimmed, not empty, at most 120 characters, and no control or direction-changing characters. |
-| `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. |
+| `commands_list.rs` | Every command the webview may call, shared with `build.rs`, so the generated permissions always match. `handlers.rs` registers the same commands. |
+| `sync/` | Sync in the app (see "Sync in the app"): `service.rs` runs rounds on its own thread, `schedule.rs` says when, `status.rs` puts where it stands into words, `folder_choice.rs` keeps the folder chosen in `sync.json`, and `app.rs` ties them to the window. `sync_commands.rs` holds the page's sync commands. |
 | `navigation.rs` | Keeps the window on Kata's own pages. |
 | `logging.rs`, `launch.rs` | The render log and launch timing. |
 
@@ -274,6 +275,20 @@ A review id is written `device:seq` (the event's writer and number), read back o
 - **The clang-format download** (2.6 MB) comes from one address on `cdn.jsdelivr.net`, pinned by version and SHA-256 (`download.ts`, and the same pin in `formatter_store.rs`; a test checks they match). The webview checks the hash before handing it over and the app checks it again before keeping it. A file that doesn't match is never kept or run.
 - **Phones** get the tool row (`ToolRow.svelte`) above the keyboard in place of the toolbar. It follows the cursor: in code it holds the language, indent, Format and the symbols a phone keyboard hides. Inside code blocks a field turns off autocorrect, capitals and suggestions (`phone-input.ts`).
 - **Settings on this device** (`settings.svelte.ts`): Source mode, the Markdown markers the buttons write, and the width Format fits code to (60, 80 or 100).
+
+**Sync in the app.** Sync runs on its own thread (`sync/service.rs`) with its own `Library` on the same file, opened once the study handle is open, so study never waits on a round; the study handle's writer id is passed to the transport (`answering_for`). A round runs:
+
+- once on opening, and on "Sync now";
+- 2 s after writes go quiet: the core tells the app of each write that commits (`Library::on_write`), so nothing is missed whichever command wrote;
+- a quarter of a second after the folder changes (a `notify` watch on the Mac; on the iPhone a check every 5 s while Kata is in front, until the folder-watch spike is done);
+- when the window comes to the front;
+- and every 60 s as a safety net (decision 93). Nothing runs while nothing changes.
+
+The folder is picked in Rust, in the system's own picker (AppKit's `NSOpenPanel` on the Mac), never by the page, and kept in the data folder as `sync.json` with this install's id; it is never synced. Sync files go in a `Kata` folder inside the one chosen. A folder that has held a `format.json` and no longer does was emptied or swapped: the service writes nothing to it, says `FolderGone`, and waits for the person to choose Use this folder or another. Quitting stops the service after the write queue is settled, and the round in hand finishes first.
+
+The page reads `sync_status`: a state, its line in words ("Synced 2 minutes ago", "Waiting for iCloud", "Kata on another device is newer. Update Kata to keep syncing."), the folder's name (never its path) and the last round's counts. Errors become fixed categories; only folder-relative file names reach the page, and anything else, which can hold a path, goes to the local log. While a round takes changes in, the state counts them (`Syncing { applied, claimed }`, from `FolderTransport::with_progress`): `claimed` is what the folder's files hold beyond the library, the furthest any file reaches for each writer. When another device's newest change is dated more than a day after this device's clock, the status says so and by how much (decision 97, `Library::newest_change_by_others`). It changes nothing, as the core's merge rules already keep a wrong clock from mattering. When a round takes in changes another device made before the latest rewind (an offline device's work, which comes in on top of it, decision 92), the status says so until a newer rewind (`Library::change_mark` before the round, `Library::late_for_rewind` after; the rewinding device's own earlier changes don't count).
+
+The Sync and backups page (opened from You) shows that status, and holds Rewind, export and images no card uses, each through its own commands (`library_commands.rs`): `rewind_points`, `rewind_preview(point)`, `rewind(point)` with `rewind_progress` polled meanwhile, `rewinds` (each done rewind with the point that undoes it, from `Library::undo_point`), `export_library` (the Mac's save panel opens from Rust, the page gets back only the file's name; the export is written beside it and put in place once whole), `unused_media` and `remove_unused`.
 
 **Security model.** The webview is treated as untrusted, since cards come from other people:
 

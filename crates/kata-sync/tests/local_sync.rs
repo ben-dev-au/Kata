@@ -516,3 +516,35 @@ fn a_refused_request_for_a_segment_is_waited_on() {
     assert_eq!(skipped, 0);
     assert!(waiting > 0);
 }
+
+/// A round tells how far it has got: once as it starts taking files in,
+/// then after each file, up to every event the folder's files hold beyond
+/// what the library had. Each file is one step; the first writer has two.
+#[test]
+fn round_progress_counts_each_file_up_to_the_claim() {
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    let clock = ManualClock::new(T0);
+    for n in [3, 4, 5] {
+        let (mut lib, mut sync) = device(&root, &clock);
+        add(&mut lib, n);
+        sync.sync(&mut lib).unwrap();
+        if n == 3 {
+            add(&mut lib, 1);
+            sync.sync(&mut lib).unwrap();
+        }
+    }
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&told);
+    let (mut lib, sync) = device(&root, &clock);
+    let mut sync = sync.with_progress(move |p| seen.lock().unwrap().push((p.applied, p.claimed)));
+    sync.sync(&mut lib).unwrap();
+    let told = told.lock().unwrap().clone();
+    // Each deck and its cards: 1 + n events.
+    let claimed = 4 + 2 + 5 + 6;
+    assert_eq!(told.first(), Some(&(0, claimed)), "{told:?}");
+    assert_eq!(told.last(), Some(&(claimed, claimed)), "{told:?}");
+    assert_eq!(told.len(), 5, "{told:?}");
+    assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{told:?}");
+}

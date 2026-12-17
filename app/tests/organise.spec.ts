@@ -290,9 +290,9 @@ test("archiving_a_deck_put_back_with_its_place_goes_back_from_it", async ({ page
   // To You and back: Home's pages are put back all at once.
   await page.locator("[data-place=you]").first().click();
   await expect(top(page)).toHaveAttribute("data-page", "you");
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("None due");
   await top(page).locator("[data-archive-deck]").click();
   await page.getByRole("dialog", { name: "Archive None due?" }).getByRole("button", { name: "Archive" }).click();
@@ -495,7 +495,7 @@ test("archived_and_recently_deleted_sit_at_the_sidebar_s_foot_and_under_you_on_a
     await expect(page.locator("[data-sidebar] .foot [data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
   } else {
     await page.locator("[data-place=you]").first().click();
-    await expect(top(page).locator("[data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
+    await expect(top(page).getByRole("region", { name: "Library" }).locator("[data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
   }
 });
 

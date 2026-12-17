@@ -35,22 +35,29 @@ impl Day {
     /// `InvalidInput` for an instant outside years 1 to 9999.
     pub fn in_zone(zone: &str, at_ms: i64) -> Result<Self> {
         let tz = zone_named(zone)?;
-        let refused = || CoreError::InvalidInput(format!("no day holds the instant {at_ms}"));
-        let instant = Timestamp::from_millisecond(at_ms).map_err(|_| refused())?;
-        let local = instant.to_zoned_datetime(tz.clone()).date();
-        let date = u16::try_from(local.year())
-            .ok()
-            .zip(u8::try_from(local.month()).ok().zip(u8::try_from(local.day()).ok()))
-            .and_then(|(year, (month, day))| LocalDate::new(year, month, day))
-            .ok_or_else(refused)?;
-        let mut day = Self { zone: tz, date, start_ms: 0, end_ms: 0 };
-        while let Some(next) = day.date.add_days(1)
-            && day.start_of(next) <= at_ms
-        {
-            day.date = next;
-        }
+        let mut day = Self { zone: tz, date: LocalDate::FIRST, start_ms: 0, end_ms: 0 };
+        day.date = day
+            .date_of(at_ms)
+            .ok_or_else(|| CoreError::InvalidInput(format!("no day holds the instant {at_ms}")))?;
         (day.start_ms, day.end_ms) = (day.start_of(day.date), day.end_of(day.date));
         Ok(day)
+    }
+
+    /// The date that holds the instant `at_ms` in this day's zone, if any.
+    #[must_use]
+    pub fn date_of(&self, at_ms: i64) -> Option<LocalDate> {
+        let instant = Timestamp::from_millisecond(at_ms).ok()?;
+        let local = instant.to_zoned_datetime(self.zone.clone()).date();
+        let mut date = u16::try_from(local.year())
+            .ok()
+            .zip(u8::try_from(local.month()).ok().zip(u8::try_from(local.day()).ok()))
+            .and_then(|(year, (month, day))| LocalDate::new(year, month, day))?;
+        while let Some(next) = date.add_days(1)
+            && self.start_of(next) <= at_ms
+        {
+            date = next;
+        }
+        Some(date)
     }
 
     /// The UTC day holding `at_ms`, for reads that need a day but not the

@@ -10,10 +10,12 @@ pub mod data_folder;
 pub mod drafts;
 mod editor_commands;
 pub mod formatter_store;
+mod handlers;
 mod import_commands;
 pub mod import_session;
 pub mod import_view;
 pub mod launch;
+mod library_commands;
 pub mod logging;
 pub mod media_scheme;
 pub use kata_api::names;
@@ -23,6 +25,8 @@ mod queue_test;
 pub mod quitting;
 pub mod rustfmt;
 pub mod state;
+pub mod sync;
+mod sync_commands;
 pub mod unsaved;
 pub mod writes;
 
@@ -376,6 +380,17 @@ async fn catching_up(
     after_writes(shared, timing, move |lib| commands::catching_up(lib, &day)).await
 }
 
+/// What the Stats screen shows on the user's day, once this session's
+/// queued writes have landed.
+#[tauri::command]
+async fn stats(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    day: commands::DayInput,
+) -> Result<kata_core::store::StatsView, CommandError> {
+    after_own_writes(shared, timing, move |lib| commands::stats(lib, &day)).await
+}
+
 /// The workload settings, once this session's queued writes have landed.
 #[tauri::command]
 async fn workload(
@@ -560,6 +575,8 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     // Only the Kata holding the library listens for other apps.
     connections::manage(app, shared, folder.as_deref(), holds);
     let replaying = Arc::clone(shared);
+    let sync = (!testing).then(|| Arc::clone(app.state::<Arc<sync::app::SyncHandle>>().inner()));
+    let data_dir = folder.clone();
     std::thread::spawn(move || {
         // A `kata` command begun with Kata closed finishes first.
         if holds && let Some(folder) = folder.as_deref() {
@@ -573,6 +590,9 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
         });
         opener.finish(library);
         timing.mark(Mark::LibraryOpen);
+        if let (Some(sync), Some(data_dir)) = (sync, data_dir) {
+            start_sync(&replaying, &sync, &data_dir);
+        }
     });
     #[cfg(debug_assertions)]
     if testing {
@@ -582,80 +602,21 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     let _ = testing;
 }
 
-/// Every command the window may call: each also needs its permission, in
-/// `commands_list.rs`.
-fn commands_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![
-        app_info,
-        decks,
-        collections,
-        browse,
-        browse_at,
-        card,
-        create_deck,
-        create_collection,
-        rename_deck,
-        move_deck,
-        set_archived,
-        delete_counts,
-        hidden_decks,
-        delete_tree,
-        archived,
-        recently_deleted,
-        restore_deleted,
-        study,
-        today,
-        catching_up,
-        workload,
-        set_setting,
-        set_deck_course,
-        review,
-        retract,
-        settle_writes,
-        retry_writes,
-        quit_held,
-        retry_quit,
-        opening_notices,
-        kept_written,
-        quit_anyway,
-        check_typed,
-        next_due,
-        launched,
-        editor_commands::add_cards,
-        editor_commands::card_for_edit,
-        editor_commands::edit_card,
-        editor_commands::edit_card_later,
-        editor_commands::settle_edit,
-        editor_commands::flush_edit,
-        editor_commands::discard_edit,
-        editor_commands::add_media,
-        editor_commands::set_deck_language,
-        editor_commands::study_card,
-        editor_commands::preview_card,
-        editor_commands::rustfmt,
-        editor_commands::clang_format,
-        editor_commands::keep_clang_format,
-        import_commands::import_begin,
-        import_commands::import_chunk,
-        import_commands::import_dropped,
-        import_commands::import_text,
-        import_commands::import_plan,
-        import_commands::import_start,
-        import_commands::import_progress,
-        import_commands::import_stop,
-        import_commands::import_forget,
-        import_commands::media_text,
-        connections::connections_get,
-        connections::connections_set,
-        connections::connections_new_key,
-        connections::watch_library,
-        connections::install_cli,
-        draft_counts,
-        draft_ids,
-        draft_cards,
-        keep_cards,
-        discard_cards
-    ]
+/// Once the library is open: tell sync of each write, and start it on the
+/// folder chosen before, on its own handle.
+fn start_sync(shared: &Arc<Shared>, sync: &Arc<sync::app::SyncHandle>, data_dir: &std::path::Path) {
+    let told = Arc::downgrade(sync);
+    let writer = shared.with(|lib| {
+        lib.on_write(Box::new(move || {
+            if let Some(sync) = told.upgrade() {
+                sync.poke();
+            }
+        }));
+        Ok(lib.device())
+    });
+    if let Ok(writer) = writer {
+        sync.opened(data_dir, writer);
+    }
 }
 
 /// Start the app and run until its window closes.
@@ -670,14 +631,19 @@ pub fn run() {
     let shared_at_exit = Arc::clone(&shared);
     let shared_at_close = Arc::clone(&shared);
     let shared_at_menu = Arc::clone(&shared);
+    let sync = Arc::new(sync::app::SyncHandle::default());
+    let sync_at_exit = Arc::clone(&sync);
     let builder = media_scheme::register(tauri::Builder::default(), &shared);
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_quit::menu);
     builder
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
+        .manage(sync)
+        .manage(Arc::new(library_commands::RewindProgress::default()))
         .on_window_event(move |window, event| {
             import_commands::on_window_event(window, event);
+            sync_commands::on_window_event(window, event);
             app_quit::on_window_event(&shared_at_close, window, event);
         })
         .on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event))
@@ -694,12 +660,14 @@ pub fn run() {
             open_in_background(app, &shared, timing);
             Ok(())
         })
-        .invoke_handler(commands_handler())
+        .invoke_handler(handlers::handlers())
         .build(context())
         .expect("the app builds")
         .run(move |app, event| {
             if let tauri::RunEvent::Exit = event {
                 leave(app, &shared_at_exit);
+                // After the writes are settled, so the last round carries them.
+                sync_at_exit.stop();
             }
         });
 }

@@ -10,7 +10,7 @@ use super::BUSY_TIMEOUT;
 use crate::error::{CoreError, Result};
 
 /// The schema this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 14;
 
 const V1: &str = "
 CREATE TABLE meta (
@@ -258,6 +258,38 @@ DROP INDEX cards_by_progress;
 CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1 AND draft IS NULL;
 ";
 
+/// Version 12, for Rewind: changes indexed by clock (the stored keys sort
+/// in clock order), so the points, a preview and the changes after a point
+/// never read the whole log; and by what each is about, read from its body
+/// (`rewind::TARGET`), so one entity's or setting's changes are read alone.
+fn v12() -> String {
+    format!(
+        "CREATE INDEX events_by_clock ON events (hlc);
+         CREATE INDEX events_by_target ON events ({}, hlc);",
+        super::rewind::TARGET
+    )
+}
+
+/// Version 13: when each stored file no card names was first seen unused
+/// here, and which were removed here and wait for sync to mark them in the
+/// folder. This device's own, like `sync_counts`: never synced or exported.
+const V13: &str = "CREATE TABLE media_unused_since (
+    name TEXT PRIMARY KEY,
+    day INTEGER NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;";
+
+/// Version 14: each prompt's strong spans, for mastered over time (see
+/// `stats.rs`), kept by every refold. Local like `rendered`: projection,
+/// never synced.
+const V14: &str = "CREATE TABLE strong_spans (
+    card BLOB NOT NULL,
+    key TEXT NOT NULL,
+    from_ms INTEGER NOT NULL,
+    to_ms INTEGER NOT NULL
+);
+CREATE INDEX strong_spans_by_prompt ON strong_spans (card, key);";
+
 /// Version 4: each card's progress (`new`, `learning` or `mastered`), kept
 /// on the card with counts of its prompts (asked, reviewed, strong) that
 /// triggers step up or down for each prompt row that changes, so a card
@@ -427,6 +459,19 @@ fn upgrade(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(V11)?;
         if found >= 1 {
             super::apply::fill_api_ids(&tx)?;
+        }
+    }
+    if found < 12 {
+        tx.execute_batch(&v12())?;
+    }
+    if found < 13 {
+        tx.execute_batch(V13)?;
+    }
+    if found < 14 {
+        tx.execute_batch(V14)?;
+        if found >= 1 {
+            let scheduler = crate::scheduler::Scheduler::new(crate::scheduler::DEFAULT_RETENTION)?;
+            super::stats::fill_spans(&tx, &scheduler)?;
         }
     }
     // Last, on the whole schema: refreshing prompts writes every column a

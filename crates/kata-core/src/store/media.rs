@@ -59,6 +59,16 @@ impl ImageKind {
     }
 }
 
+/// The stored-file names `text` links to (`media/<name>`).
+pub(crate) fn named_media(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("media/").filter_map(|(at, found)| {
+        let rest = &text[at + found.len()..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).unwrap_or(rest.len());
+        let name = rest[..end].trim_end_matches('.');
+        is_media_name(name).then_some(name)
+    })
+}
+
 /// The extension of a stored text file.
 const TEXT: &str = "txt";
 
@@ -222,6 +232,12 @@ impl Library {
         path.is_file().then_some(path)
     }
 
+    /// Where the stored file `name` lives, whether or not it is there, so
+    /// the caller can tell a missing file from one that can't be read.
+    pub(crate) fn media_file(&self, name: &str) -> Option<PathBuf> {
+        is_media_name(name).then(|| self.media_dir.as_ref().map(|dir| dir.join(name))).flatten()
+    }
+
     /// Every stored file's name, images and text, sorted.
     ///
     /// # Errors
@@ -242,5 +258,17 @@ impl Library {
             .collect();
         names.sort_unstable();
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_links_are_found_in_text() {
+        let name = format!("{}.png", "a".repeat(64));
+        let text = format!("See ![](media/{name}). And media/notone.png and media/{name}");
+        assert_eq!(named_media(&text).collect::<Vec<_>>(), [name.as_str(), name.as_str()]);
     }
 }

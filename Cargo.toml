@@ -14,6 +14,7 @@ kata-api = { path = "crates/kata-api" }
 kata-core = { path = "crates/kata-core" }
 kata-import = { path = "crates/kata-import" }
 kata-render = { path = "crates/kata-render" }
+kata-sync = { path = "crates/kata-sync" }
 ammonia = "4.2"
 comrak = { version = "1.3", default-features = false }
 html5ever = "0.40"

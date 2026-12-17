@@ -1,0 +1,21 @@
+{
+  "about": "Answers either side of midnight, then a rewind to the hour before them: today's count and new cards come back as they were.",
+  "zone": "UTC",
+  "start": "2026-06-10T21:00:00.000Z",
+  "steps": [
+    {"deck": "Words"},
+    {"add": {"deck": "Words", "kind": "basic", "count": 30}},
+    {"answer": {"card": 0, "key": "front", "grade": "good"}},
+    {"mark": "before"},
+    {"wait": 7200000},
+    {"answer": {"card": 1, "key": "front", "grade": "good"}},
+    {"answer": {"card": 2, "key": "front", "grade": "again"}},
+    {"decks": {"Words": {"reviewedToday": 3, "newLeft": 17}}},
+    {"wait": 5400000},
+    {"answer": {"card": 3, "key": "front", "grade": "good"}},
+    {"answer": {"card": 4, "key": "front", "grade": "hard"}},
+    {"decks": {"Words": {"reviewedToday": 2, "newLeft": 18}}},
+    {"rewindTo": "before"},
+    {"decks": {"Words": {"reviewedToday": 0, "newLeft": 20}}}
+  ]
+}

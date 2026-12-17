@@ -15,10 +15,10 @@ use kata_core::event::{CardField, DeckField, DraftNote, EntityRef, SourceMark, S
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::{
-    Ask, EditOutcome, EditStamp, ImportBatch, ImportCard, ImportCollection, ImportReview, Library, Scope,
-    StudyQuery,
+    Ask, EditOutcome, EditStamp, ImportBatch, ImportCard, ImportCollection, ImportReview, Library,
+    STUDIED_DAYS, Scope, StudyQuery,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The fields a step sets, as an edit: any of `kind`, `front` and `back`.
 fn fields_of(arg: &Value) -> Vec<CardField> {
@@ -71,6 +71,8 @@ struct Story {
     zone: String,
     /// The editor's reads kept by name, each a stamp to save from.
     reads: HashMap<String, EditStamp>,
+    /// Rewind points kept by name: the latest change when marked.
+    marks: HashMap<String, String>,
 }
 
 impl Story {
@@ -203,6 +205,14 @@ impl Story {
             "move" | "archive" | "deleteTree" | "deleted" | "restore" => self.organise(verb, arg, at),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
             "zone" => arg.as_str().unwrap().clone_into(&mut self.zone),
+            "mark" => {
+                let point = self.lib.rewind_points().unwrap().remove(0).key;
+                self.marks.insert(arg.as_str().unwrap().to_owned(), point);
+            }
+            "rewindTo" => {
+                let point = &self.marks[arg.as_str().unwrap()];
+                self.lib.rewind(point, &|_, _| {}).unwrap();
+            }
             "deckOrder" => {
                 let names: Vec<String> =
                     self.lib.decks(&self.day()).unwrap().into_iter().map(|d| d.name).collect();
@@ -211,6 +221,7 @@ impl Story {
             }
             "decks" => self.decks(arg, at, false),
             "hiddenDecks" => self.decks(arg, at, true),
+            "stats" => self.stats(arg, at),
             "study" => self.study(arg, at),
             other => panic!("{at}: no step {other}"),
         }
@@ -333,6 +344,33 @@ impl Story {
             fields.push(DeckField::Archived(archived.as_bool().unwrap()));
         }
         self.lib.set_deck(deck, fields).unwrap();
+    }
+
+    /// The stats asked now: cards studied today and yesterday, right first
+    /// time, and the prompts due on each of the next 7 days.
+    fn stats(&self, arg: &Value, at: &str) {
+        let stats = self.lib.stats(&self.day()).unwrap();
+        for (field, expected) in arg.as_object().unwrap() {
+            match field.as_str() {
+                "studiedToday" => {
+                    assert_eq!(json!(stats.studied[STUDIED_DAYS - 1]), *expected, "{at}: {field}");
+                }
+                "studiedYesterday" => {
+                    assert_eq!(json!(stats.studied[STUDIED_DAYS - 2]), *expected, "{at}: {field}");
+                }
+                "rightFirstTime" => {
+                    // The core keeps the share as an f32: compare at that precision.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let expected = expected.as_f64().map(|share| share as f32);
+                    assert_eq!(stats.right_first_time, expected, "{at}: {field}");
+                }
+                "nextWeekPrompts" => {
+                    let prompts: Vec<u32> = stats.next_week.iter().map(|d| d.prompts).collect();
+                    assert_eq!(json!(prompts), *expected, "{at}: {field}");
+                }
+                other => panic!("{at}: no stats field {other}"),
+            }
+        }
     }
 
     /// The deck list (or with `hidden` the archived decks' list) says what
@@ -501,6 +539,7 @@ fn the_core_keeps_every_contract_scenario() {
             elsewhere: None,
             zone: scenario["zone"].as_str().unwrap_or("UTC").to_owned(),
             reads: HashMap::new(),
+            marks: HashMap::new(),
         };
         for (i, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
             story.step(step, &format!("{name} step {i}"));

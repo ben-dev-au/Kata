@@ -438,3 +438,27 @@ fn a_new_writer_leaves_the_old_ones_count_where_it_was() {
     let held = lib.version_vector().unwrap();
     assert_eq!((held.get(old), held.get(new)), (1, 2));
 }
+
+/// Sync is told of each write that commits, and of nothing that fails or
+/// only reads.
+#[test]
+fn each_committed_write_is_told() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (mut lib, _clock) = library();
+    let told = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&told);
+    lib.on_write(Box::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    let deck = lib.create_deck("Made-up deck", None).unwrap();
+    let id = lib.add_card(deck, basic("Front", "Back")).unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+    // A write checked and made in one transaction is told once, on commit.
+    let seen = lib.card_for_edit(id).unwrap().unwrap().seen;
+    lib.edit_card_if(id, &seen, vec![CardField::Back("Changed".into())]).unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 3);
+    lib.decks(&Day::utc(T0)).unwrap();
+    assert!(lib.add_card(DeckId::new(), basic("Q", "A")).is_err());
+    assert_eq!(told.load(Ordering::SeqCst), 3, "reads and failures tell nothing");
+}

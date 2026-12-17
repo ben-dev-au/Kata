@@ -32,6 +32,8 @@ day's real edges.
 | `{"undo": 0}` | Undo the story's first answer (answers count from 0, in the order given). |
 | `{"wait": 3600000}` | Move the clock on, in milliseconds. |
 | `{"zone": "America/New_York"}` | From now on, ask for days in this zone, as a device flown there would. |
+| `{"mark": "before"}` | Keep the newest rewind point under this name. |
+| `{"rewindTo": "before"}` | Rewind to the point kept under this name. |
 | `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |

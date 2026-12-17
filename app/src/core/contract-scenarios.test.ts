@@ -54,6 +54,8 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   const answers: string[] = [];
   /** The editor's reads kept by name, each a stamp to save from. */
   const reads = new Map<string, string>();
+  /** Rewind points kept by name: the newest when marked. */
+  const marks = new Map<string, string>();
   let zone = scenario.zone ?? "UTC";
   const day = (): Day => ({ zone, now: Date.now() });
   const deckId = (deck: unknown) => {
@@ -240,9 +242,36 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         zone = String(arg);
         break;
       }
+      case "mark": {
+        const [newest] = await core.rewindPoints();
+        if (newest === undefined) throw new Error(`${at}: nothing to mark`);
+        marks.set(String(arg), newest.key);
+        break;
+      }
+      case "rewindTo": {
+        const point = marks.get(String(arg));
+        if (point === undefined) throw new Error(`${at}: no mark ${String(arg)}`);
+        await core.rewind(point);
+        break;
+      }
       case "deckOrder": {
         const names = (await core.decks(day())).decks.map((d) => d.name);
         expect(names, `${at}: the deck list's order`).toEqual(arg);
+        break;
+      }
+      case "stats": {
+        // Cards studied today and yesterday, right first time, and the prompts due on each of the next 7 days.
+        const stats = await core.stats(day());
+        const got: Record<string, unknown> = {
+          studiedToday: stats.studied.at(-1),
+          studiedYesterday: stats.studied.at(-2),
+          rightFirstTime: stats.rightFirstTime,
+          nextWeekPrompts: stats.nextWeek.map((d) => d.prompts),
+        };
+        for (const [field, expected] of Object.entries(arg)) {
+          expect(Object.keys(got), `${at}: no stats field ${field}`).toContain(field);
+          expect(got[field], `${at}: ${field}`).toEqual(expected);
+        }
         break;
       }
       case "decks":

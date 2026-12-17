@@ -55,6 +55,15 @@
     ["cram", "Cram"],
   ];
   let scheme = $state<Scheme>(savedScheme());
+  /** How sync stands, under its link. */
+  let syncLine = $state("");
+  $effect(() => {
+    void library.changes;
+    library.core.syncStatus().then(
+      (status) => (syncLine = status.line),
+      () => (syncLine = ""),
+    );
+  });
 
   function choose(next: Scheme) {
     scheme = next;
@@ -226,6 +235,14 @@
   <button class="toggle" aria-pressed={motion.own} data-reduce-motion onclick={() => (motion.own = !motion.own)}>Reduce motion</button>
   <p class="note">Also on whenever this device asks for less motion.</p>
 </section>
+<section aria-labelledby="sync-and-backups">
+  <h2 id="sync-and-backups" class="section">Sync and backups</h2>
+  <div class="links">
+    <button class="link" data-page-link="sync" onclick={(e) => router.open("you", "sync", {}, e.currentTarget)}>
+      <span class="sync"><b>Sync and backups</b><small data-sync-summary>{syncLine}</small></span><Icon name="chevron" />
+    </button>
+  </div>
+</section>
 
 <style>
   .section {
@@ -290,6 +307,17 @@
 
   .link b {
     font-weight: 500;
+  }
+
+  .link .sync {
+    display: grid;
+    gap: 0.125rem;
+    padding: 0.5rem 0;
+  }
+
+  .link small {
+    color: var(--muted);
+    font-size: 0.8125rem;
   }
 
   .mode {

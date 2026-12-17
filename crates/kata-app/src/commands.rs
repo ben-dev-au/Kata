@@ -21,7 +21,7 @@ use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
     Archived, Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, DeleteCounts, Deleted,
-    Library, Scope, StudyPage, StudyQuery, Today,
+    Library, Scope, StudyPage, StudyQuery, Today, UnusedMedia,
 };
 use serde::{Deserialize, Serialize};
 
@@ -225,6 +225,15 @@ pub fn app_info() -> AppInfo {
 pub fn decks(lib: &Library, day: &DayInput) -> Result<DeckList, CommandError> {
     let day = checked_day(lib, day)?;
     Ok(DeckList { decks: lib.decks(&day)?, day })
+}
+
+/// What the Stats screen shows, on the user's day.
+///
+/// # Errors
+/// As [`checked_day`]; the library's own errors.
+pub fn stats(lib: &Library, day: &DayInput) -> Result<kata_core::store::StatsView, CommandError> {
+    let day = checked_day(lib, day)?;
+    Ok(lib.stats(&day)?)
 }
 
 /// Every deck with its counts, and the day they were counted for.
@@ -706,4 +715,192 @@ pub fn card_id(text: &str) -> Result<CardId, CommandError> {
 /// `BadId` for anything but an id as Kata writes one.
 pub fn collection_id(text: &str) -> Result<CollectionId, CommandError> {
     parse_id(text)
+}
+
+/// Images no card uses: how many, and the room they take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Unused {
+    pub count: u32,
+    pub bytes: u64,
+}
+
+/// The images no card uses on this device.
+///
+/// # Errors
+/// The library's own errors.
+pub fn unused(lib: &Library) -> Result<Unused, CommandError> {
+    let unused: Vec<_> = lib.unused_media()?.into_iter().filter(UnusedMedia::is_image).collect();
+    Ok(Unused {
+        count: u32::try_from(unused.len()).unwrap_or(u32::MAX),
+        bytes: unused.iter().map(|m| m.bytes).sum(),
+    })
+}
+
+/// Removes the images no card uses from this device; the folder lets them
+/// go once no device has used them for 30 days. Returns the bytes freed.
+///
+/// # Errors
+/// The library's own errors, or a file that can't be removed.
+pub fn remove_unused(lib: &mut Library) -> Result<u64, CommandError> {
+    // Images only, as the page says: a long field kept beside a card is small, and left.
+    let names: Vec<String> =
+        lib.unused_media()?.into_iter().filter(UnusedMedia::is_image).map(|m| m.name).collect();
+    Ok(lib.remove_media(&names)?)
+}
+
+/// Exports the library to `path`: written beside it, under a hidden name
+/// of its own, and put there once whole, so a failure part way never
+/// leaves a cut-short file under the chosen name, and no other file is
+/// touched.
+///
+/// # Errors
+/// The library's own errors, or the file can't be written.
+pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandError> {
+    use std::io::Write as _;
+    if lib.file().is_some_and(|file| is_library_file(file, path)) {
+        return Err(CommandError::Failed {
+            message: "the export can't replace the library itself: choose another name".into(),
+        });
+    }
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    // Cut short so the whole stays within the 255 bytes a name may have:
+    // a dot, the name, a dot, 32 for the id, and ".part".
+    let mut keep = name.len().min(255 - 39);
+    while !name.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    let part = path.with_file_name(format!(".{}.{}.part", &name[..keep], uuid::Uuid::new_v4().simple()));
+    let written = (|| -> Result<(), CommandError> {
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&part);
+        let mut out = std::io::BufWriter::new(file.map_err(export_failed)?);
+        lib.export(&mut out)?;
+        out.flush().map_err(export_failed)?;
+        out.into_inner().map_err(|e| export_failed(e.into_error()))?.sync_all().map_err(export_failed)?;
+        std::fs::rename(&part, path).map_err(export_failed)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+/// Whether `path` is the library's file `file`, or one SQLite keeps
+/// beside it, however the path is written (another case, a link).
+fn is_library_file(file: &std::path::Path, path: &std::path::Path) -> bool {
+    // A file that isn't there yet can't be the library's.
+    let Ok(there) = std::fs::metadata(path) else { return false };
+    let base = file.as_os_str();
+    ["", "-wal", "-shm", "-journal"].iter().any(|end| {
+        let mut name = base.to_os_string();
+        name.push(end);
+        std::fs::metadata(&name).is_ok_and(|own| same_file(&own, &there))
+    })
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.len() == b.len() && a.modified().ok() == b.modified().ok() && a.created().ok() == b.created().ok()
+}
+
+fn export_failed(error: impl std::fmt::Display) -> CommandError {
+    CommandError::Failed { message: format!("the export couldn't be written: {error}") }
+}
+
+/// A point to rewind to, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPointView {
+    /// The point's key, handed back to preview or rewind to it.
+    pub key: String,
+    /// The hour's start, for showing.
+    pub hour_ms: i64,
+}
+
+/// What rewinding to a point would undo, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPreviewView {
+    pub answers: u32,
+    pub edits: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub settings: u32,
+    /// Images it can't bring back.
+    pub missing_images: u32,
+}
+
+/// What a rewind wrote, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindReportView {
+    pub set: u32,
+    pub deleted: u32,
+    pub undone: u32,
+    pub restored_answers: u32,
+}
+
+/// A rewind done, as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindView {
+    /// The point it rewound to.
+    pub point: String,
+    /// The point that undoes it: just before its first change.
+    pub undo: String,
+    pub at_ms: i64,
+}
+
+impl From<kata_core::store::RewindPoint> for RewindPointView {
+    fn from(p: kata_core::store::RewindPoint) -> Self {
+        RewindPointView { key: p.key, hour_ms: p.hour_ms }
+    }
+}
+
+impl From<kata_core::store::RewindPreview> for RewindPreviewView {
+    fn from(p: kata_core::store::RewindPreview) -> Self {
+        RewindPreviewView {
+            answers: p.answers,
+            edits: p.edits,
+            added: p.added,
+            deleted: p.deleted,
+            settings: p.settings,
+            missing_images: u32::try_from(p.missing_images.len()).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl From<kata_core::store::RewindReport> for RewindReportView {
+    fn from(r: kata_core::store::RewindReport) -> Self {
+        RewindReportView {
+            set: r.set,
+            deleted: r.deleted,
+            undone: r.undone,
+            restored_answers: r.restored_answers,
+        }
+    }
+}
+
+/// The rewinds done, newest first, each with the point that undoes it.
+///
+/// # Errors
+/// The library's own errors.
+pub fn rewinds(lib: &Library) -> Result<Vec<RewindView>, CommandError> {
+    let mut views = Vec::new();
+    for record in lib.rewinds()?.into_iter().rev() {
+        let undo = match lib.undo_point(&record) {
+            Ok(undo) => undo,
+            // A rewind with nothing before it can't be undone, nor can one
+            // whose record doesn't read (a newer Kata's), so neither is offered.
+            Err(CoreError::NotFound(_) | CoreError::InvalidInput(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        views.push(RewindView { point: record.point, undo, at_ms: record.at_ms });
+    }
+    Ok(views)
 }

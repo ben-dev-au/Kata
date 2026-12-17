@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kata_core::clock::ManualClock;
+use kata_core::clock::{ManualClock, WallClock as _};
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
 use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
@@ -27,6 +27,7 @@ const RUNS: usize = 200;
 const T0: i64 = 1_764_800_000_000;
 /// The time zone days are read in: one with clock changes.
 const ZONE: &str = "Australia/Sydney";
+const HOUR: i64 = 3_600_000;
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
 
 struct Gate {
@@ -49,8 +50,13 @@ impl Gate {
 }
 
 /// The median of `RUNS` timed calls.
-fn median(mut f: impl FnMut()) -> Duration {
-    let mut times: Vec<Duration> = (0..RUNS)
+fn median(f: impl FnMut()) -> Duration {
+    median_of(RUNS, f)
+}
+
+/// The median of `runs` timed calls.
+fn median_of(runs: usize, mut f: impl FnMut()) -> Duration {
+    let mut times: Vec<Duration> = (0..runs)
         .map(|_| {
             let start = Instant::now();
             f();
@@ -58,7 +64,7 @@ fn median(mut f: impl FnMut()) -> Duration {
         })
         .collect();
     times.sort();
-    times[RUNS / 2]
+    times[runs / 2]
 }
 
 /// Made-up content: numbered questions, every fifth card reversed, every
@@ -333,7 +339,9 @@ fn file_batches(answers: usize) -> Vec<Vec<ImportCard>> {
             let reviews = (0..per_card)
                 .map(|r| ImportReview {
                     key,
-                    grade: GRADES[(n + r) % 4],
+                    // A third of the cards settle on Good from an answer that
+                    // varies by card, so cards are mastered over many days.
+                    grade: if n.is_multiple_of(3) && r >= n % 25 { Grade::Good } else { GRADES[(n + r) % 4] },
                     // A day apart, the last of every hundredth card tomorrow.
                     at_ms: if r + 1 == per_card && n.is_multiple_of(100) {
                         started + DAY_MS
@@ -372,6 +380,83 @@ fn import_file(path: &Path, clock: &ManualClock, batches: &[Vec<ImportCard>]) ->
         collection = ImportCollection::Existing(report.collection);
     }
     start.elapsed()
+}
+
+/// Rebuilding every prompt's schedule and strong spans from the answers.
+fn rebuild(lib: &mut Library) {
+    let start = Instant::now();
+    lib.rebuild_projection().unwrap();
+    println!(
+        "{:<34} {:>10.0} ms   (not budgeted)",
+        "rebuild_projection",
+        start.elapsed().as_secs_f64() * 1e3
+    );
+}
+
+/// The answers in the library Rewind is timed on.
+const REWIND_ANSWERS: usize = 1_050_000;
+
+/// Rewind on a library with over a million answers: a day's work set back,
+/// then everything back to before the import.
+fn rewinds(dir: &Path, clock: &ManualClock, gate: &mut Gate) {
+    let path = dir.join("rewind.kata");
+    let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    clock.set(T0 + 399 * DAY_MS);
+    lib.create_deck("Before the import", None).unwrap();
+    let before_import = lib.rewind_points().unwrap()[0].key.clone();
+    drop(lib);
+    import_file(&path, clock, &file_batches(REWIND_ANSWERS));
+    let mut lib = Library::open(&path, Box::new(clock.clone())).unwrap();
+    clock.set(T0 + 402 * DAY_MS);
+    let today = Day::utc(clock.now_ms());
+    gate.check(
+        "stats (35k cards, 1M answers)",
+        median(|| assert!(lib.stats(&today).unwrap().mastered.len() > 1)),
+        50.0,
+    );
+    lib.review(lib.next_prompt(Scope::All).unwrap().unwrap().prompt, Grade::Good, StudyMode::Flip, 3_000)
+        .unwrap();
+    let before_work = lib.rewind_points().unwrap()[0].key.clone();
+
+    // A day's work: 300 answers, 200 edits, 20 deletes, 50 cards added and a
+    // setting, over eight hours.
+    let mut decks =
+        lib.decks(&Day::utc(T0 + 402 * DAY_MS)).unwrap().into_iter().filter(|d| d.total >= 300).map(|d| d.id);
+    let (first, second) = (decks.next().unwrap(), decks.next().unwrap());
+    let edited: Vec<CardId> = lib.cards_page(first, None, 220).unwrap().into_iter().map(|c| c.id).collect();
+    for (n, id) in edited.iter().enumerate() {
+        clock.set(T0 + 402 * DAY_MS + HOUR + i64::try_from(n).unwrap() * 60_000);
+        if n < 200 {
+            lib.edit_card(*id, vec![CardField::Back(format!("Edited {n}"))]).unwrap();
+        } else {
+            lib.delete(EntityRef::Card(*id)).unwrap();
+        }
+    }
+    for n in 0..300 {
+        clock.set(T0 + 402 * DAY_MS + 5 * HOUR + n * 30_000);
+        let next = lib.next_prompt(Scope::Deck(second)).unwrap().unwrap();
+        lib.review(next.prompt, GRADES[usize::try_from(n).unwrap() % 4], StudyMode::Flip, 3_000).unwrap();
+    }
+    lib.add_cards(second, (0..50).map(|n| made_up(CARDS + n)).collect()).unwrap();
+    lib.set_setting(Setting::NewPerDay, "30").unwrap();
+    clock.set(T0 + 403 * DAY_MS);
+
+    gate.check(
+        "rewind points and a preview",
+        median_of(5, || {
+            assert!(lib.rewind_points().unwrap().len() > 2);
+            assert_eq!(lib.rewind_preview(&before_work).unwrap().edits, 200);
+        }),
+        200.0,
+    );
+    let start = Instant::now();
+    let report = lib.rewind(&before_work, &|_, _| {}).unwrap();
+    gate.check("rewinding a day's work", start.elapsed(), 4_000.0);
+    assert_eq!(report.deleted, 50);
+    let start = Instant::now();
+    let report = lib.rewind(&before_import, &|_, _| {}).unwrap();
+    gate.check("rewinding past 35,000 cards", start.elapsed(), 10_000.0);
+    assert!(report.deleted >= u32::try_from(CARDS).unwrap());
 }
 
 /// Importing a large file: its cards alone, then with a long history.
@@ -488,10 +573,12 @@ fn main() -> ExitCode {
     );
     drop(fresh);
 
+    rebuild(&mut lib);
     many_clozes(&clock, &mut gate);
     today_view(&mut lib, &clock, &decks, day_start, &mut gate);
     drop(lib);
     imports(dir.path(), &clock, &mut gate);
+    rewinds(dir.path(), &clock, &mut gate);
 
     if gate.missed {
         println!("A budget was missed.");

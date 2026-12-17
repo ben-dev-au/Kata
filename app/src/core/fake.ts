@@ -8,6 +8,13 @@ import {
   MAX_EDITOR_LABEL,
   MAX_PAGE,
   MAX_TYPED,
+  type SyncStatus,
+  type SyncState,
+  type RewindDone,
+  type RewindPreview,
+  type RewindProgress,
+  type RewindReport,
+  type UnusedImages,
   type Accents,
   type AppInfo,
   type Archived,
@@ -58,6 +65,7 @@ import {
   type StudyQuery,
   type Today,
   type TypedVerdict,
+  type Stats,
   type Workload,
 } from "./api";
 import { clozeNumbers } from "../editor/cloze";
@@ -68,9 +76,12 @@ import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
 import { FakeImports } from "./fake-import";
+import { FakeRewinds, previewOf, type Counted, type FakePoint } from "./fake-rewind";
+import { syncLine } from "./fake-sync";
 import { cardPrompts, studyPage, type Schedule, type StudySource } from "./fake-study";
 import { INTERVAL_MS } from "./fake-catching-up";
-import { holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
+import { statsOf, type StatsPrompt } from "./fake-stats";
+import { answerTimes, holidayEnd, offer, todayPage, type TodaySource } from "./fake-today";
 import { normalisedSetting, workloadOf } from "./fake-workload";
 import { counted, dayIn, isZone, type ZonedDay } from "./zoned";
 import { nameProblem, trimmedName } from "./names";
@@ -524,6 +535,35 @@ function checkedCardAndEditor(cardId: string, editor: string): string {
   return id;
 }
 
+/** What Rewind keeps of the made-up library at each point. */
+interface FakeState {
+  decks: FakeDeck[];
+  collections: CollectionSummary[];
+  archivedCollections: Set<string>;
+  treeKeys: Map<string, string>;
+  bin: Binned<FakeDeck, FakeCard>[];
+  moves: number;
+  cards: Map<string, FakeCard[]>;
+  reviews: Map<string, FakeReview>;
+  history: Map<string, string[]>;
+  settings: Map<string, string>;
+  lastFronts: Map<string, string>;
+  lastDecks: Map<string, string>;
+}
+
+/** Empties `into` and fills it from `from`. */
+function refill<K, V>(into: Map<K, V> | Set<K>, from: Map<K, V> | Set<K>): void {
+  into.clear();
+  if (into instanceof Map && from instanceof Map) {
+    for (const [k, v] of from) into.set(k, v);
+  } else if (into instanceof Set && from instanceof Set) {
+    for (const k of from) into.add(k);
+  }
+}
+
+/** The line sync gives while off, as the app says it. */
+const SYNC_OFF = syncLine({ kind: "off" }, null, 0);
+
 export class FakeCore implements CoreApi {
   readonly #decks: FakeDeck[] = [];
   readonly #collections: CollectionSummary[];
@@ -565,6 +605,8 @@ export class FakeCore implements CoreApi {
   #deleteCountsFail = false;
   #checkDelay = 0;
   #studyDelay = 0;
+  #statsDelay = 0;
+  #statsFail = false;
   #readsFail = false;
   #workloadFails = false;
   /** Every answer recorded, by review id. */
@@ -606,6 +648,8 @@ export class FakeCore implements CoreApi {
   #notices: OpeningNotice[] = [];
   /** For tests: what quitting anyway kept, to hand the next made-up library as `unsaved`. */
   kept: KeptWrite[] | null = null;
+  /** The library as each hour with writes ended, for Rewind. */
+  readonly #rewinds = new FakeRewinds<FakeState>(() => this.#captured());
 
   constructor(options: FakeOptions = SCREENSHOT) {
     const decks = options.decks ?? 0;
@@ -858,6 +902,7 @@ export class FakeCore implements CoreApi {
   }
 
   createDeck(name: string, collection: string | null): Promise<string> {
+    this.#beforeWrite();
     return this.#answer(() => {
       const checked = checkedName(name);
       const into = collection === null ? null : this.#liveCollection(collection, true);
@@ -871,6 +916,7 @@ export class FakeCore implements CoreApi {
   }
 
   createCollection(name: string): Promise<string> {
+    this.#beforeWrite();
     return this.#answer(() => {
       const checked = checkedName(name);
       this.#made += 1;
@@ -882,6 +928,7 @@ export class FakeCore implements CoreApi {
   }
 
   renameDeck(deckId: string, name: string): Promise<void> {
+    this.#beforeWrite();
     return this.#answer(() => {
       // As in the core: the id, then the name, then whether the deck is there.
       parsedId(deckId);
@@ -894,6 +941,7 @@ export class FakeCore implements CoreApi {
   }
 
   moveDeck(deckId: string, parent: string | null, collection: string | null): Promise<void> {
+    this.#beforeWrite();
     if (this.#writeDelay > 0) {
       const ms = this.#writeDelay;
       return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#moveDeck(deckId, parent, collection));
@@ -931,6 +979,7 @@ export class FakeCore implements CoreApi {
   }
 
   setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
+    this.#beforeWrite();
     if (this.#writeDelay > 0) {
       const ms = this.#writeDelay;
       return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setArchived(kind, targetId, archived));
@@ -966,6 +1015,7 @@ export class FakeCore implements CoreApi {
   }
 
   deleteTree(deckId: string): Promise<DeleteCounts> {
+    this.#beforeWrite();
     return this.#answer(() => {
       parsedId(deckId);
       const deck = this.#liveDeck(deckId, true);
@@ -996,6 +1046,7 @@ export class FakeCore implements CoreApi {
   }
 
   restoreDeleted(what: EntityRef): Promise<void> {
+    this.#beforeWrite();
     return this.#answer(() => {
       parsedId(what.id);
       const at = this.#bin.findIndex((b) => sameThing(b.what, what));
@@ -1132,6 +1183,7 @@ export class FakeCore implements CoreApi {
 
   /** Write an answer given at `at`; the review's id. */
   #reviewNow(prompt: PromptRef, grade: Grade, mode: StudyMode, durationMs: number, at: number): string {
+    this.#beforeWrite();
     this.#usable();
     this.#writable();
     const { card, key, schedule } = this.#asked(prompt);
@@ -1156,6 +1208,7 @@ export class FakeCore implements CoreApi {
   }
 
   #retractNow(review: string): void {
+    this.#beforeWrite();
     this.#usable();
     this.#writable();
     const record = this.#reviews.get(review);
@@ -1316,6 +1369,7 @@ export class FakeCore implements CoreApi {
   }
 
   addCards(deckId: string, cards: CardInput[]): Promise<string[]> {
+    this.#beforeWrite();
     return this.#writeAfterWrites(() => this.#addCardsRead(deckId, cards));
   }
 
@@ -1405,6 +1459,7 @@ export class FakeCore implements CoreApi {
 
   /** Write a checked edit if none of the fields it sets changed since `seen`, field by field, as the core's: its stamp then moves on only for those. */
   #editNow(cardId: string, seen: string, edit: CardEdit): EditOutcome {
+    this.#beforeWrite();
     this.#usable();
     const read = parsedSeen(seen);
     const deck = edit.deck === undefined ? undefined : parsedId(edit.deck);
@@ -1434,6 +1489,7 @@ export class FakeCore implements CoreApi {
   }
 
   setDeckLanguage(deckId: string, language: string): Promise<void> {
+    this.#beforeWrite();
     if (this.#writeDelay > 0) {
       const ms = this.#writeDelay;
       return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setDeckLanguage(deckId, language));
@@ -1686,6 +1742,56 @@ export class FakeCore implements CoreApi {
     }
   }
 
+  /** Sync as the stand-in has it: off until a folder is chosen, then synced at once. */
+  #sync: SyncStatus = {
+    folder: null,
+    state: { kind: "off" },
+    line: SYNC_OFF,
+    lastOkMs: null,
+    changed: 0,
+    waiting: 0,
+    asking: 0,
+    clockDoubt: null,
+    offlineNote: false,
+    clockAhead: null,
+  };
+
+  #synced(): void {
+    this.#sync = { ...this.#sync, state: { kind: "synced" }, line: syncLine({ kind: "synced" }, Date.now(), Date.now()), lastOkMs: Date.now() };
+  }
+
+  #rewindDelay = 0;
+  #rewinding: RewindProgress | null = null;
+  readonly #rewindsDone: RewindDone[] = [];
+  #unused: UnusedImages = { count: 0, bytes: 0 };
+  #exportCancelled = false;
+  #exports = 0;
+
+  syncStatus(): Promise<SyncStatus> {
+    // The line is as of when it is asked for, as the app's is.
+    return Promise.resolve({ ...this.#sync, line: syncLine(this.#sync.state, this.#sync.lastOkMs, Date.now()) });
+  }
+
+  syncChoose(): Promise<SyncStatus> {
+    this.#sync = { ...this.#sync, folder: "Kata sync" };
+    this.#synced();
+    return this.syncStatus();
+  }
+
+  syncDeviceOnly(): Promise<SyncStatus> {
+    this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null };
+    return this.syncStatus();
+  }
+
+  syncNow(): Promise<void> {
+    if (this.#sync.folder !== null) this.#synced();
+    return Promise.resolve();
+  }
+
+  syncUseFolder(): Promise<void> {
+    return this.syncNow();
+  }
+
   /** Tests: a file dropped on the window, named `name`; text files carry `text`. */
   dropFile(name: string, text: string | null = null): ImportId {
     return this.#imports.drop(name, text);
@@ -1714,6 +1820,7 @@ export class FakeCore implements CoreApi {
 
   /** For tests: add a new card to a deck, as another device would; its id. */
   addCard(deckId: string, kind: CardKind, front: string, back: string): string {
+    this.#beforeWrite();
     const list = this.#cards.get(deckId);
     if (!list) {
       throw new Error("no such deck");
@@ -1854,6 +1961,7 @@ export class FakeCore implements CoreApi {
 
   /** For tests, until a screen sets them: a deck's assessment dates (kept sorted and once; a bad one is refused) or its nice-to-learn mark. */
   setDeckCourse(deckId: string, change: { assessments?: string[]; nice?: boolean }): Promise<void> {
+    this.#beforeWrite();
     return this.#write(() =>
       this.#answer(() => {
         parsedId(deckId);
@@ -1866,6 +1974,46 @@ export class FakeCore implements CoreApi {
     );
   }
 
+  stats(asked: Day): Promise<Stats> {
+    const ms = this.#statsDelay;
+    const waited = ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+    return waited.then(() =>
+      this.#afterOwnWrites(() =>
+        this.#answer(() => {
+          if (this.#statsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
+          const day = checkDay(asked);
+        const source = this.#todaySource(day);
+        const due = source.prompts.flatMap((p) => (p.due === null ? [] : [p.due]));
+        return statsOf(
+          { answers: [...this.#reviews.values()], prompts: this.#statsPrompts(), due, seenMs: answerTimes(source.answers).seenMs, dailyMinutes: this.#workload().dailyMinutes },
+          day,
+        );
+      }),
+      ),
+    );
+  }
+
+  /** Every prompt every live card asks, with its live answers in time order and whether each left it strong. */
+  #statsPrompts(): StatsPrompt[] {
+    const answered = new Map<string, FakeReview[]>();
+    for (const r of this.#reviews.values()) {
+      if (!r.live) continue;
+      const key = `${r.card}/${r.key}`;
+      answered.set(key, [...(answered.get(key) ?? []), r]);
+    }
+    const prompts: StatsPrompt[] = [];
+    for (const card of this.#cardsById.values()) {
+      for (const [key, schedule] of card.prompts) {
+        const reviews = (answered.get(`${card.id}/${key}`) ?? []).sort((a, b) => a.at - b.at);
+        // An answer left its prompt as the next answer found it; the last, as it is now.
+        const answers = reviews.map((r, i) => ({ at: r.at, strong: (reviews[i + 1]?.before ?? schedule).strong }));
+        const before = reviews[0]?.before ?? schedule;
+        prompts.push({ card: card.id, answers, drawnStrong: before.strong ? { since: before.last ?? card.added } : null });
+      }
+    }
+    return prompts;
+  }
+
   workload(): Promise<Workload> {
     return this.#afterOwnWrites(() =>
       this.#answer(() => {
@@ -1876,6 +2024,7 @@ export class FakeCore implements CoreApi {
   }
 
   setSetting(name: string, value: string): Promise<void> {
+    this.#beforeWrite();
     return this.#write(() =>
       this.#answer(() => {
         this.#settings.set(name, normalisedSetting(name, value));
@@ -1894,6 +2043,7 @@ export class FakeCore implements CoreApi {
 
   /** For tests: an answer from another device, given at `at`, that took `durationMs`. */
   answerElsewhere(prompt: PromptRef, grade: Grade, durationMs: number, at: number): void {
+    this.#beforeWrite();
     this.#reviewNow(prompt, grade, "flip", durationMs, at);
   }
 
@@ -1904,6 +2054,7 @@ export class FakeCore implements CoreApi {
    * to it, a millisecond apart, in their own order. Returns the new cards.
    */
   importCards(deckId: string, cards: { answers: { key: string; grade: Grade; at: number }[] }[], startedMs: number): string[] {
+    this.#beforeWrite();
     const made: string[] = [];
     const answers: { card: string; key: string; grade: Grade; at: number }[] = [];
     for (const c of cards) {
@@ -1926,8 +2077,146 @@ export class FakeCore implements CoreApi {
     return made;
   }
 
+  /** Before a write: Rewind keeps the hour the last write was in, if this one is in a later one. */
+  #beforeWrite(): void {
+    this.#rewinds.writing(Date.now());
+  }
+
+  #captured(): FakeState {
+    return structuredClone({
+      decks: this.#decks,
+      collections: this.#collections,
+      archivedCollections: this.#archivedCollections,
+      treeKeys: this.#treeKeys,
+      bin: this.#bin,
+      moves: this.#moves,
+      cards: this.#cards,
+      reviews: this.#reviews,
+      history: this.#history,
+      settings: this.#settings,
+      lastFronts: this.#lastFronts,
+      lastDecks: this.#lastDecks,
+    });
+  }
+
+  #restore(state: FakeState): void {
+    this.#decks.splice(0, this.#decks.length, ...state.decks);
+    this.#collections.splice(0, this.#collections.length, ...state.collections);
+    refill(this.#archivedCollections, state.archivedCollections);
+    this.#treeKeys = state.treeKeys;
+    this.#bin.splice(0, this.#bin.length, ...state.bin);
+    this.#moves = state.moves;
+    refill(this.#cards, state.cards);
+    this.#cardsById.clear();
+    for (const card of [...state.cards.values()].flat()) this.#cardsById.set(card.id, card);
+    refill(this.#reviews, state.reviews);
+    refill(this.#history, state.history);
+    refill(this.#settings, state.settings);
+    refill(this.#lastFronts, state.lastFronts);
+    refill(this.#lastDecks, state.lastDecks);
+    // Seen stamps only move on: an editor open before the rewind sees a change.
+    this.#changes += 1;
+  }
+
+  /** Hours with writes, newest first. */
+  rewindPoints(): Promise<FakePoint[]> {
+    return Promise.resolve(this.#rewinds.points());
+  }
+
+  #pointState(key: string): FakeState | "now" {
+    const state = this.#rewinds.at(key);
+    if (state === undefined) throw new CoreError({ kind: "badInput", message: `not a rewind point: ${key}` });
+    return state;
+  }
+
+  /** The library's state reduced to what a preview counts. */
+  #counted(state: FakeState): Counted {
+    const things = new Map<string, string>();
+    for (const c of state.collections) things.set(c.id, JSON.stringify(c));
+    for (const d of state.decks) things.set(d.id, JSON.stringify(d));
+    for (const card of [...state.cards.values()].flat()) things.set(card.id, JSON.stringify(card));
+    return { things, answers: new Set(state.reviews.keys()), settings: state.settings };
+  }
+
+  rewindPreview(key: string): Promise<RewindPreview> {
+    try {
+      const then = this.#pointState(key);
+      const now = this.#captured();
+      return Promise.resolve(previewOf(this.#counted(then === "now" ? now : then), this.#counted(now)));
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** The library as it was when `key`'s hour ended; what it was just before is kept, to undo it. */
+  async rewind(key: string): Promise<RewindReport> {
+    const preview = await this.rewindPreview(key);
+    if (this.#rewindDelay > 0) {
+      this.#rewinding = { done: 0, total: preview.edits + preview.added + preview.answers };
+      await new Promise((resolve) => setTimeout(resolve, this.#rewindDelay));
+    }
+    this.#rewinding = null;
+    this.#beforeWrite();
+    const state = this.#pointState(key);
+    const undo = this.#rewinds.keepBeforeRewind(this.#captured());
+    if (state !== "now") this.#restore(structuredClone(state));
+    this.#rewindsDone.unshift({ point: key, undo, atMs: Date.now() });
+    return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: 0 };
+  }
+
+  rewindProgress(): Promise<RewindProgress | null> {
+    return Promise.resolve(this.#rewinding);
+  }
+
+  rewinds(): Promise<RewindDone[]> {
+    return Promise.resolve([...this.#rewindsDone]);
+  }
+
+  unusedMedia(): Promise<UnusedImages> {
+    return Promise.resolve({ ...this.#unused });
+  }
+
+  removeUnused(): Promise<number> {
+    const freed = this.#unused.bytes;
+    this.#unused = { count: 0, bytes: 0 };
+    return Promise.resolve(freed);
+  }
+
+  exportLibrary(): Promise<string | null> {
+    if (this.#exportCancelled) return Promise.resolve(null);
+    this.#exports += 1;
+    return Promise.resolve("Kata export.jsonl");
+  }
+
+  /** Tests: each rewind takes `ms`, showing its progress meanwhile. */
+  slowRewind(ms: number): void {
+    this.#rewindDelay = ms;
+  }
+
+  /** Tests: images no card uses on this device. */
+  setUnusedImages(count: number, bytes: number): void {
+    this.#unused = { count, bytes };
+  }
+
+  /** Tests: the save panel is cancelled, or not. */
+  cancelExport(cancel: boolean): void {
+    this.#exportCancelled = cancel;
+  }
+
+  /** Tests: how many exports were saved. */
+  exports(): number {
+    return this.#exports;
+  }
+
+  /** Tests: sync in `state`, with any more of its status, in words as the app gives them. */
+  setSync(state: SyncState, more: Partial<SyncStatus> = {}): void {
+    const next = { ...this.#sync, folder: this.#sync.folder ?? "Kata sync", ...more, state };
+    this.#sync = { ...next, line: syncLine(state, next.lastOkMs, Date.now()) };
+  }
+
   /** For tests, until a screen sets it: mark a card nice to learn, or not, as an edit elsewhere would. */
   markNice(cardId: string, value: boolean): void {
+    this.#beforeWrite();
     const card = this.#cardsById.get(cardId);
     if (!card) throw new Error(`no card ${cardId}`);
     // The mark is one of the fields an edit's stamp covers.
@@ -1971,12 +2260,23 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: make each study page take `ms` to read. */
+  /** For tests: make Stats take `ms` to answer. */
+  slowStats(ms: number): void {
+    this.#statsDelay = ms;
+  }
+
+  /** For tests: make Stats fail to read, or read again. */
+  failStats(fail: boolean): void {
+    this.#statsFail = fail;
+  }
+
   slowStudies(ms: number): void {
     this.#studyDelay = ms;
   }
 
   /** For tests: suspend a card, as another device would. */
   suspendCard(cardId: string): void {
+    this.#beforeWrite();
     const card = this.#cardsById.get(cardId);
     if (card) {
       card.suspended = true;
@@ -1996,6 +2296,7 @@ export class FakeCore implements CoreApi {
 
   /** For tests: delete a card, as another device would. */
   deleteCard(cardId: string): void {
+    this.#beforeWrite();
     const card = this.#cardsById.get(cardId);
     if (!card) {
       return;
@@ -2015,6 +2316,7 @@ export class FakeCore implements CoreApi {
 
   /** For tests: delete a deck and its cards, as another device would. */
   deleteDeck(deckId: string): void {
+    this.#beforeWrite();
     const deck = this.#decks.find((d) => d.id === deckId);
     if (deck) {
       this.#take([deckId], { kind: "deck", id: deckId }, deck.name);
@@ -2023,6 +2325,7 @@ export class FakeCore implements CoreApi {
 
   /** For tests: delete a collection, as another device would; its decks are left in none. */
   deleteCollection(collectionId: string): void {
+    this.#beforeWrite();
     const at = this.#collections.findIndex((c) => c.id === collectionId);
     const name = this.#collections[at]?.name ?? "";
     if (at >= 0) {

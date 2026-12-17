@@ -60,7 +60,7 @@ test("back_returns_and_keeps_scroll", async ({ page }) => {
     await expect(top(page)).toHaveAttribute("data-page", "deck");
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
     if (how === "button") {
-      await top(page).getByRole("button", { name: "Back" }).click();
+      await top(page).getByRole("button", { name: "Back", exact: true }).click();
     } else {
       await page.keyboard.press(how);
     }
@@ -156,7 +156,7 @@ test("resizing_across_the_breakpoint_keeps_the_page", async ({ page }) => {
   await expect(placeControl(page, "browse")).toHaveAttribute("aria-current", "page");
 
   await page.setViewportSize(start);
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page)).toHaveAttribute("data-page", "browse");
 });
 
@@ -252,7 +252,7 @@ test("settings_goes_back_to_the_screen_it_was_chosen_from", async ({ page }) => 
     const deck = (await top(page).getByRole("heading", { level: 1 }).textContent()) ?? "";
     await placeControl(page, "you").click();
     await expect(top(page)).toHaveAttribute("data-page", "you");
-    if (how === "button") await top(page).getByRole("button", { name: "Back" }).click();
+    if (how === "button") await top(page).getByRole("button", { name: "Back", exact: true }).click();
     else await page.keyboard.press(how);
     await expect(top(page)).toHaveAttribute("data-page", "deck");
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(deck);
@@ -261,6 +261,6 @@ test("settings_goes_back_to_the_screen_it_was_chosen_from", async ({ page }) => 
   // Chosen straight after starting, it still goes back to Home.
   await page.goto("/");
   await placeControl(page, "you").click();
-  await top(page).getByRole("button", { name: "Back" }).click();
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
   await expect(top(page)).toHaveAttribute("data-page", "home");
 });

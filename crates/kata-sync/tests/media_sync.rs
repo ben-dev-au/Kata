@@ -6,6 +6,7 @@ mod sim;
 
 use std::path::Path;
 
+use kata_core::model::{CardKind, NewCard};
 use kata_core::store::Library;
 use kata_sync::{FolderTransport, SyncReport, Transport};
 use sim::{Faults, Sim, SimFolder, conflict_name};
@@ -42,6 +43,20 @@ impl Device {
         self.sync.sync(&mut self.lib).unwrap()
     }
 
+    /// A card showing `stored` (`media/<name>`): only a file some card
+    /// uses travels.
+    fn show(&mut self, stored: &str) {
+        let deck = self.lib.create_deck("Pictures", None).unwrap();
+        let card = NewCard {
+            kind: CardKind::Basic,
+            front: format!("![]({stored})"),
+            back: "A".into(),
+            extra: String::new(),
+            tags: vec![],
+        };
+        self.lib.add_card(deck, card).unwrap();
+    }
+
     fn holds(&self, name: &str, bytes: &[u8]) -> bool {
         self.lib.media_path(name).is_some_and(|p| std::fs::read(p).unwrap() == bytes)
     }
@@ -70,7 +85,9 @@ fn an_image_on_one_device_reaches_the_other() {
     let sim = Sim::new(1, Faults::NONE);
     let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
     let one = a.lib.add_media(PNG).unwrap();
+    a.show(&one);
     let two = b.lib.add_media(&other_png()).unwrap();
+    b.show(&two);
     until(&sim, &mut a, &mut b, 20, |a, b| a.holds(file(&two), &other_png()) && b.holds(file(&one), PNG));
     assert!(sim.paths().contains(&one) && sim.paths().contains(&two), "{:?}", sim.paths());
     // Nothing more to send or take: the next rounds write nothing.
@@ -89,7 +106,9 @@ fn text_files_sync_like_images() {
     let (mut a, mut b) = (Device::new(&sim), Device::new(&sim));
     let text = "a long made-up field, é 字\n".repeat(20_000);
     let kept = a.lib.add_text(&text).unwrap();
+    a.show(&kept);
     let image = b.lib.add_media(PNG).unwrap();
+    b.show(&image);
     until(&sim, &mut a, &mut b, 20, |a, b| {
         b.holds(file(&kept), text.as_bytes()) && a.holds(file(&image), PNG)
     });
@@ -101,6 +120,7 @@ fn a_text_file_that_doesnt_match_its_name_is_not_taken() {
     let sim = Sim::new(2, Faults::NONE);
     let mut a = Device::new(&sim);
     let kept = a.lib.add_text("the right words").unwrap();
+    a.show(&kept);
     a.round();
     sim.damage(&kept, b"other words");
     let mut b = Device::new(&sim);
@@ -116,6 +136,7 @@ fn a_damaged_copy_is_skipped_and_kept() {
     let sim = Sim::new(2, Faults::NONE);
     let mut a = Device::new(&sim);
     let stored = a.lib.add_media(PNG).unwrap();
+    a.show(&stored);
     a.round();
     // The folder's copy loses its end; the device that wrote it keeps its own.
     sim.damage(&stored, &PNG[..20]);
@@ -143,6 +164,7 @@ fn a_half_written_file_is_not_taken() {
     sim.step();
     b.round();
     let stored = a.lib.add_media(PNG).unwrap();
+    a.show(&stored);
     a.round();
     sim.step();
     // Seen half-written for this step: waited on, not taken.
@@ -160,6 +182,7 @@ fn media_follows_the_providers_rules() {
     let sim = Sim::new(4, faults);
     let mut a = Device::new(&sim);
     let stored = a.lib.add_media(PNG).unwrap();
+    a.show(&stored);
     // A provider's conflict copy and a stranger's file sit beside it.
     sim.put(&conflict_name(&stored), PNG);
     sim.put("media/notes.txt", b"not an image");
@@ -182,6 +205,7 @@ fn a_folder_whose_format_is_unread_gets_no_images() {
     sim.put("format.json", b"not yet whole");
     let mut a = Device::new(&sim);
     let stored = a.lib.add_media(PNG).unwrap();
+    a.show(&stored);
     // Still reading: an image waiting in the folder could be taken, but
     // nothing is written until the format is known.
     let _ = a.sync.sync(&mut a.lib);

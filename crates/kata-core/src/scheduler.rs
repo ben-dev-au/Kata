@@ -130,6 +130,19 @@ impl Scheduler {
     /// # Errors
     /// `Scheduler` if FSRS rejects a step.
     pub fn fold(&self, reviews: &[ReviewEntry]) -> Result<PromptSchedule> {
+        self.fold_with(reviews, |_, _| {})
+    }
+
+    /// As [`Scheduler::fold`], calling `each` with every review's time and
+    /// the memory it left, in the fold's order.
+    ///
+    /// # Errors
+    /// `Scheduler` if FSRS rejects a step.
+    pub fn fold_with(
+        &self,
+        reviews: &[ReviewEntry],
+        mut each: impl FnMut(i64, Memory),
+    ) -> Result<PromptSchedule> {
         folds::count();
         let mut sorted = reviews.to_vec();
         sorted.sort_by_key(|r| (r.reviewed_at_ms, r.id));
@@ -152,7 +165,9 @@ impl Scheduler {
             if review.grade == Grade::Again && schedule.reps > 1 {
                 schedule.lapses += 1;
             }
-            schedule.memory = Some(chosen.memory.into());
+            let memory: Memory = chosen.memory.into();
+            each(review.reviewed_at_ms, memory);
+            schedule.memory = Some(memory);
             schedule.due_ms = Some(review.reviewed_at_ms.saturating_add(interval_ms(chosen.interval)));
             schedule.last_review_ms = Some(review.reviewed_at_ms);
             last_at = Some(review.reviewed_at_ms);
