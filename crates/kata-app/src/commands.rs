@@ -21,7 +21,7 @@ use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
     Archived, Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, DeleteCounts, Deleted,
-    Library, Scope, StudyPage, StudyQuery, Today,
+    Library, Scope, StudyPage, StudyQuery, Today, UnusedMedia,
 };
 use serde::{Deserialize, Serialize};
 
@@ -729,7 +729,7 @@ pub struct Unused {
 /// # Errors
 /// The library's own errors.
 pub fn unused(lib: &Library) -> Result<Unused, CommandError> {
-    let unused = lib.unused_media()?;
+    let unused: Vec<_> = lib.unused_media()?.into_iter().filter(UnusedMedia::is_image).collect();
     Ok(Unused {
         count: u32::try_from(unused.len()).unwrap_or(u32::MAX),
         bytes: unused.iter().map(|m| m.bytes).sum(),
@@ -742,7 +742,9 @@ pub fn unused(lib: &Library) -> Result<Unused, CommandError> {
 /// # Errors
 /// The library's own errors, or a file that can't be removed.
 pub fn remove_unused(lib: &mut Library) -> Result<u64, CommandError> {
-    let names: Vec<String> = lib.unused_media()?.into_iter().map(|m| m.name).collect();
+    // Images only, as the page says: a long field kept beside a card is small, and left.
+    let names: Vec<String> =
+        lib.unused_media()?.into_iter().filter(UnusedMedia::is_image).map(|m| m.name).collect();
     Ok(lib.remove_media(&names)?)
 }
 

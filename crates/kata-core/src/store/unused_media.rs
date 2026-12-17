@@ -26,6 +26,14 @@ pub struct UnusedMedia {
     pub bytes: u64,
 }
 
+impl UnusedMedia {
+    /// Whether it is an image, not a long field kept beside a card.
+    #[must_use]
+    pub fn is_image(&self) -> bool {
+        super::media::is_image_name(&self.name)
+    }
+}
+
 /// The first 8 bytes of a clock key at `wall_ms`: a stored key sorts at or
 /// after it exactly when its reading is at or after `wall_ms`.
 fn key_from(wall_ms: i64) -> [u8; 8] {

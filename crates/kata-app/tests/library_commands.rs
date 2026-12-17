@@ -122,6 +122,20 @@ fn unused_images_show_their_size_and_remove() {
 }
 
 #[test]
+fn only_images_are_counted_and_removed_as_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = library(dir.path());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[7; 1_000]);
+    lib.add_media(&png).unwrap();
+    // A long field kept beside a card, which no card names now.
+    let text = lib.add_text(&"long ".repeat(2_000)).unwrap();
+    assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 1, bytes: png.len() as u64 });
+    assert_eq!(commands::remove_unused(&mut lib).unwrap(), png.len() as u64);
+    assert!(dir.path().join(&text).exists(), "the text is left alone");
+}
+
+#[test]
 fn a_rewind_is_listed_with_the_point_that_undoes_it() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
