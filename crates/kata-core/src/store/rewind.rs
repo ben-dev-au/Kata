@@ -347,6 +347,8 @@ struct Plan {
     edited: u32,
     /// There at the point, deleted since.
     brought_back: u32,
+    /// Not there at the point and there now: the rewind deletes it.
+    removed: u32,
     /// Stored files cards named at the point that are no longer here.
     missing: HashSet<String>,
 }
@@ -391,7 +393,7 @@ impl Library {
             answers: plan.undone,
             restored_answers: plan.restored,
             edits: plan.edited,
-            added: count(plan.deletes.len()),
+            added: plan.removed,
             deleted: plan.brought_back,
             settings: count(plan.settings.len()),
             missing_images: missing,
@@ -492,6 +494,9 @@ impl Library {
                 }
                 if is || set {
                     plan.deletes.push(Op::Delete { target: entity(table, id), batch: None });
+                }
+                if is {
+                    plan.removed += 1;
                 }
                 if is && matches!(table, Table::Cards) {
                     dying.insert(id);

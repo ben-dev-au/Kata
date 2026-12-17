@@ -2252,7 +2252,7 @@ export class FakeCore implements CoreApi {
   /** The library as it was when `key`'s hour ended; what it was just before is kept, to undo it. */
   rewind(key: string): Promise<RewindReport> {
     // After the answers still being written, as the app's rewind waits for them.
-    return this.#writeAfterWrites(() => this.#rewindNow(key));
+    return this.#afterWrites(() => this.#rewindNow(key));
   }
 
   async #rewindNow(key: string): Promise<RewindReport> {

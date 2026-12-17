@@ -651,6 +651,7 @@ fn a_deck_shown_through_a_card_and_deleted_again_gets_its_name_back() {
     a.at(T0 + HOUR_MS + 60_000);
     a.lib.delete(EntityRef::Deck(deck)).unwrap();
     a.at(T0 + 2 * HOUR_MS);
+    assert_eq!(a.lib.rewind_preview(&point).unwrap().added, 0, "nothing made since is removed");
     a.rewind(&point);
     let names: Vec<String> =
         a.lib.decks(&Day::utc(T0)).unwrap().into_iter().filter(|d| d.id == deck).map(|d| d.name).collect();
