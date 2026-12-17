@@ -132,7 +132,9 @@ async fn run_on_library<T: Send + 'static>(
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
-    // The library open as it is asked for, and only that one.
+    // The library open as it is asked for, and only that one. Noted as the
+    // command starts here, a moment after the page sends it: a switch takes
+    // far longer than that gap.
     let era = shared.era();
     let checking = Arc::clone(&shared);
     let f = move |lib: &mut kata_core::store::Library| {

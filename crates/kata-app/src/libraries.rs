@@ -350,7 +350,7 @@ pub fn switch(
     })?;
     // Commands from the page asked for before now, or from now until it is
     // open, are refused rather than reaching the other library.
-    let _era = shared.switching_era();
+    let mut era = shared.switching_era();
     // Held first, beside the library open now (which stays held, open and
     // syncing if this fails), so no `kata` command begins on it directly.
     let held = Shared::hold(&folder, local).map_err(CommandError::OpenFailed)?;
@@ -372,6 +372,7 @@ pub fn switch(
         shared.replay_kept(&mut library);
         library
     });
+    era.placed = true;
     if let Some(connections) = main {
         connections.holding(true);
     }

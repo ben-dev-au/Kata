@@ -867,3 +867,41 @@ fn commands_asked_for_before_or_during_a_switch_never_reach_the_other_library() 
     assert_eq!(shared.with(|_| shared.same_era(after)), Ok(()), "asked for after: the new library");
     sync.stop();
 }
+
+/// A switch that can't open the library changes nothing, so a command
+/// asked for before it still reaches the library open.
+#[test]
+fn a_switch_that_fails_leaves_commands_on_the_library_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    // Another Kata has it open.
+    let other = Shared::default();
+    other.hold_folder(&libraries.folder_of(&restored.id).unwrap(), local.path()).unwrap();
+    let before = shared.era();
+    let refused = kata_app::libraries::switch(
+        &shared,
+        &sync,
+        &libraries,
+        &restored.id,
+        local.path(),
+        None,
+        &OpenWith::default(),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(shared.with(|_| shared.same_era(before)), Ok(()), "nothing changed");
+}

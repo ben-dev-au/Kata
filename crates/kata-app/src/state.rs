@@ -123,11 +123,21 @@ impl Default for Shared {
 }
 
 /// A switch under way: see [`Shared::switching_era`].
-pub(crate) struct Era<'a>(&'a Shared);
+pub(crate) struct Era<'a> {
+    shared: &'a Shared,
+    /// The library opened is in place: a new era. Else the switch changed
+    /// nothing, and the era goes back to what it was, so commands asked for
+    /// before it still reach the library open.
+    pub(crate) placed: bool,
+}
 
 impl Drop for Era<'_> {
     fn drop(&mut self) {
-        self.0.era.fetch_add(1, Ordering::SeqCst);
+        if self.placed {
+            self.shared.era.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.shared.era.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -231,11 +241,11 @@ impl Shared {
         Ok(())
     }
 
-    /// A switch begins: a new era, odd until the returned guard is dropped
-    /// once the library opened is in place.
+    /// A switch begins: odd until the returned guard is dropped, then a
+    /// new era if it put the library opened in place, else the one before.
     pub(crate) fn switching_era(&self) -> Era<'_> {
         self.era.fetch_add(1, Ordering::SeqCst);
-        Era(self)
+        Era { shared: self, placed: false }
     }
 
     /// Wait for any command at work on the library open now, then put
@@ -245,13 +255,6 @@ impl Shared {
         let mut opening = self.lock();
         *opening = Opening::Open(Box::new(ready()));
         drop(opening);
-        self.opened.notify_all();
-    }
-
-    /// Put `lib` in place of the library open now (or of a failure to
-    /// open one), waking any command waiting for it.
-    pub fn replace(&self, lib: Library) {
-        *self.lock() = Opening::Open(Box::new(lib));
         self.opened.notify_all();
     }
 
