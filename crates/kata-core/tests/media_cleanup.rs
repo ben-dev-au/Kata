@@ -88,6 +88,39 @@ fn remove_frees_only_unused_images() {
     assert_eq!(lib.unused_media().unwrap(), []);
 }
 
+/// Removing waits for another program's write: a card it adds naming the
+/// image can't land between the check and the delete.
+#[test]
+fn remove_waits_for_another_programs_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(lib.remove_media(&[bare(&image).to_owned()]).is_err(), "busy while the other writes");
+    assert!(lib.media_path(bare(&image)).is_some(), "nothing removed");
+    other.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A removal is recorded before the file goes, so one whose record can't
+/// be written leaves the file, and sync never misses a removal.
+#[test]
+fn a_removal_that_cant_be_recorded_leaves_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON media_unused_since BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    assert!(lib.remove_media(&[bare(&image).to_owned()]).is_err());
+    assert!(lib.media_path(bare(&image)).is_some(), "still here, to remove again");
+}
+
 #[test]
 fn remove_never_touches_a_name_that_isnt_a_stored_files() {
     let dir = tempfile::tempdir().unwrap();

@@ -13,6 +13,7 @@ use super::Library;
 use super::media::named_media;
 use super::organise::KEPT_DAYS;
 use crate::Result;
+use crate::error::CoreError;
 use crate::scheduler::DAY_MS;
 
 /// A stored file no card names.
@@ -111,28 +112,48 @@ impl Library {
 
     /// Removes each of `names` from this device's files if it is a stored
     /// file no card names at this moment; anything else is left alone.
-    /// Returns the bytes freed.
+    /// Returns the bytes freed. Done holding the write lock, so no card
+    /// naming a file can arrive between the check and the delete; each
+    /// removal is recorded before its file goes, and kept if a later one
+    /// fails, so sync always learns of what was removed.
     ///
     /// # Errors
     /// Database errors, or `Io` if a file can't be removed.
     pub fn remove_media(&mut self, names: &[String]) -> Result<u64> {
-        let unused = self.unused_names()?;
-        let today = self.wall.now_ms().div_euclid(DAY_MS);
-        let mut freed = 0;
-        for name in names.iter().filter(|name| unused.contains(name.as_str())) {
-            let Some(path) = self.media_path(name) else { continue };
-            let bytes = fs::metadata(&path)?.len();
-            fs::remove_file(&path)?;
-            // Kept, marked removed, with the day it was first seen unused.
-            self.conn
-                .prepare_cached(
-                    "INSERT INTO media_unused_since (name, day, removed) VALUES (?1, ?2, 1)
-                     ON CONFLICT (name) DO UPDATE SET removed = 1",
-                )?
-                .execute(params![name, today])?;
-            freed += bytes;
-        }
-        Ok(freed)
+        let (freed, failed) = self.in_write(|lib| {
+            let unused = lib.unused_names()?;
+            let today = lib.wall.now_ms().div_euclid(DAY_MS);
+            let mut freed = 0;
+            for name in names.iter().filter(|name| unused.contains(name.as_str())) {
+                let Some(path) = lib.media_path(name) else { continue };
+                let bytes = fs::metadata(&path)?.len();
+                lib.conn.execute_batch("SAVEPOINT remove_one")?;
+                // Kept, marked removed, with the day it was first seen unused.
+                let marked = lib
+                    .conn
+                    .prepare_cached(
+                        "INSERT INTO media_unused_since (name, day, removed) VALUES (?1, ?2, 1)
+                         ON CONFLICT (name) DO UPDATE SET removed = 1",
+                    )
+                    .and_then(|mut insert| insert.execute(params![name, today]));
+                let removed = marked.map_err(CoreError::from).and_then(|_| Ok(fs::remove_file(&path)?));
+                if let Err(e) = removed {
+                    // Those removed so far stay recorded; this one only if
+                    // its file went after all.
+                    let undo = if path.exists() {
+                        "ROLLBACK TO remove_one; RELEASE remove_one"
+                    } else {
+                        "RELEASE remove_one"
+                    };
+                    lib.conn.execute_batch(undo)?;
+                    return Ok((freed, Some(e)));
+                }
+                lib.conn.execute_batch("RELEASE remove_one")?;
+                freed += bytes;
+            }
+            Ok((freed, None))
+        })?;
+        failed.map_or(Ok(freed), Err)
     }
 
     /// The stored files' names cards name now: live ones, and those
