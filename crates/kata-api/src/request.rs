@@ -190,8 +190,9 @@ pub enum Response {
     Flags(Vec<bool>),
     ApiIds(Vec<i64>),
     Cards(Vec<CardView>),
-    /// An edit: `waits` when it went to Drafts (as a suggested change, or
-    /// into a card that is itself a draft) rather than straight in.
+    /// An edit: `waits` when the person has assistants' changes wait in
+    /// Drafts, so it went there; false when it went straight in. A card
+    /// that is itself a draft takes the change and stays one either way.
     Edited {
         waits: bool,
     },
