@@ -265,3 +265,25 @@ fn a_choice_made_while_an_old_bookmark_is_retried_wins() {
     assert_eq!(status.folder.as_deref(), Some("Shared"));
     sync.stop();
 }
+
+/// A bookmark still out of reach on a return to Kata is tried again, and
+/// sync goes on as it was: no service stopped and started for nothing.
+#[test]
+fn a_bookmark_still_out_of_reach_keeps_sync_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    let fake = Arc::new(Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() });
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::clone(&fake) as Arc<dyn Bookmarks>);
+    sync.opened(dir.path(), writer);
+    sync.settle();
+    let started = sync.services_started();
+    sync.focus(true);
+    sync.focus(true);
+    sync.settle();
+    assert_eq!(fake.asked.lock().unwrap().len(), 3, "tried again on each return");
+    assert_eq!(sync.services_started(), started, "the same service goes on");
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    sync.stop();
+}

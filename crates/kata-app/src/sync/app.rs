@@ -28,6 +28,8 @@ struct Running {
     root: Option<PathBuf>,
     /// Dropped with the service, which ends the watch.
     watch: Option<Watch>,
+    /// The library it runs for with the kept folder out of reach, if so.
+    out_of_reach: Option<PathBuf>,
 }
 
 /// A kept bookmark made a folder again.
@@ -64,6 +66,8 @@ pub struct SyncHandle {
     /// The choice kept in `sync.json` couldn't be read: sync runs on the
     /// device alone, and it is read again whenever Kata comes to the front.
     unread: Mutex<bool>,
+    /// Services started, for tests.
+    started: std::sync::atomic::AtomicU64,
     /// Pauses held through the handle. A service started while any is
     /// held starts held too. Taken before `running` wherever both are.
     pauses: Mutex<u32>,
@@ -281,6 +285,9 @@ impl SyncHandle {
     /// `parts` started, held still if a pause is out; kept as the running
     /// service with `root` and its watch.
     fn run(&self, parts: Parts, root: Option<PathBuf>) {
+        self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let out_of_reach =
+            parts.folder.as_ref().filter(|picked| picked.unreachable).map(|_| parts.data_dir.clone());
         let pauses = lock(&self.pauses);
         let (service, held) = if *pauses > 0 {
             let (service, held) = SyncService::start_held(parts);
@@ -289,8 +296,14 @@ impl SyncHandle {
             (Arc::new(SyncService::start(parts)), None)
         };
         let watch = root.as_ref().and_then(|root| watch(root, &service));
-        *lock(&self.running) = Some(Running { service, held, root, watch });
+        *lock(&self.running) = Some(Running { service, held, root, watch, out_of_reach });
         drop(pauses);
+    }
+
+    /// How many services have started. For tests.
+    #[doc(hidden)]
+    pub fn services_started(&self) -> u64 {
+        self.started.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// "Sync now".
@@ -376,10 +389,16 @@ impl SyncHandle {
     /// The kept folder can't be reached: say it's missing, and keep the
     /// choice so it can come back.
     fn start_unreachable(&self) {
-        self.stop();
         *lock(&self.folder) = None;
         *lock(&self.unreachable) = true;
         *lock(&self.unread) = false;
+        // Already running so for this library (tried again on a return to
+        // Kata): it goes on, rather than stopping and starting for nothing.
+        let data_dir = lock(&self.data_dir).clone();
+        if data_dir.is_some() && lock(&self.running).as_ref().is_some_and(|r| r.out_of_reach == data_dir) {
+            return;
+        }
+        self.stop();
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };
