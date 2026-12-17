@@ -140,14 +140,13 @@ impl Library {
                     lib.mark_removed(name, today)?;
                     Ok(fs::remove_file(&path)?)
                 })();
-                // A file that went keeps its record, whatever failed.
-                let gone_now = matches!(path.try_exists(), Ok(false));
-                let end = if removed.is_ok() || gone_now {
-                    "RELEASE remove_one"
-                } else {
-                    "ROLLBACK TO remove_one; RELEASE remove_one"
-                };
-                if gone_now {
+                // A file that went keeps its record, whatever failed: a
+                // removal that succeeded counts even if the check after it
+                // can't read the folder.
+                let went = removed.is_ok() || matches!(path.try_exists(), Ok(false));
+                let end =
+                    if went { "RELEASE remove_one" } else { "ROLLBACK TO remove_one; RELEASE remove_one" };
+                if went {
                     gone.push(name);
                 }
                 lib.conn.execute_batch(end)?;
