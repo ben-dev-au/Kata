@@ -297,12 +297,21 @@ fn date_words(day: &str) -> String {
     }
 }
 
+/// What else works on the open library, for a switch to stand aside.
+#[derive(Default, Clone, Copy)]
+pub struct OpenWith<'a> {
+    /// Kept with the main library: they answer other apps only while it
+    /// is the one open.
+    pub connections: Option<&'a crate::connections::Connections>,
+    /// The screen's imports: none may write across a switch.
+    pub imports: Option<&'a crate::import_session::Imports>,
+}
+
 /// Close the open library and open `id` in its place, with sync started
 /// again on it, under its own writer. Refused while writes wait, as they
 /// were made in the library open now. `local` is a folder on this
 /// machine's own disk the new library's folder is locked in as well.
-/// `connections`, kept with the main library, answer other apps only while
-/// it is the one open.
+/// `with` says what else works on it.
 ///
 /// # Errors
 /// `BadId` for a library that isn't in the list; `AnswersWaiting` while
@@ -315,15 +324,23 @@ pub fn switch(
     id: &str,
     local: &Path,
     logs: Option<&Path>,
-    connections: Option<&crate::connections::Connections>,
+    with: &OpenWith<'_>,
 ) -> Result<(), CommandError> {
+    let connections = with.connections;
     let folder = libraries.folder_of(id).ok_or_else(|| CommandError::BadId { id: id.into() })?;
+    let _one = shared.changing_libraries()?;
     // Already open: by the folder held, as the list may not name it if it
     // couldn't record an earlier switch.
     if shared.open_folder().map_or_else(|| libraries.open_id() == id, |open| open == folder) {
         return Ok(());
     }
-    let _one = shared.changing_libraries()?;
+    // A screen import writes to the library open now: not across a switch,
+    // and one planned before it must be planned again.
+    let _no_imports = with.imports.map(crate::import_session::Imports::claim).transpose().map_err(|_| {
+        CommandError::Failed {
+            message: "an import is still running; open the library once it has finished".into(),
+        }
+    })?;
     // Nothing is taken from here until it is open, as it would be written
     // to whichever library is open by then.
     let _no_writes = shared.taking_no_writes().map_err(|waiting| CommandError::AnswersWaiting {

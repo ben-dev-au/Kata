@@ -590,7 +590,11 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     if let (Some(sync), Some(data_dir)) = (&sync, &data_dir) {
         sync.will_open(data_dir);
     }
+    // Opening at launch is a change to the libraries like a switch: none
+    // begins until it is open and syncing. A fresh Shared has none under way.
+    let opening = shared.changing_libraries().ok();
     std::thread::spawn(move || {
+        let _opening = opening;
         // A `kata` command begun with Kata closed finishes first.
         if holds && let Some(folder) = folder.as_deref() {
             replaying.wait_for_commands(folder);

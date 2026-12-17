@@ -349,6 +349,8 @@ pub(crate) struct TakingNoWrites<'a>(&'a Writes);
 impl Drop for TakingNoWrites<'_> {
     fn drop(&mut self) {
         self.0.lock().switching = false;
+        // The writer may have kept writes of the library now open to write.
+        self.0.changed.notify_all();
     }
 }
 
@@ -1183,11 +1185,14 @@ impl Shared {
             if queue.closed {
                 return;
             }
+            // Not while a library opens in the open one's place: the kept
+            // writes are the new library's, and would go to the old one.
             if queue.kept.is_some()
                 && queue.failed.is_none()
                 && !queue.in_flight
                 && !queue.writing_kept
                 && !queue.held
+                && !queue.switching
             {
                 queue = self.write_kept_left(queue);
                 continue;
