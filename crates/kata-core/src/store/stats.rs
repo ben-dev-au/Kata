@@ -158,6 +158,9 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn stats(&self, day: &Day) -> Result<StatsView> {
+        // Every count from one revision of the library: sync writes through
+        // a connection of its own, and could land between two reads.
+        let _snapshot = self.read_snapshot()?;
         let (studied, right_first_time) = self.studied(day)?;
         Ok(StatsView {
             mastered: self.mastered(day)?,
