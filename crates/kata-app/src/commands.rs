@@ -891,8 +891,12 @@ impl From<kata_core::store::RewindReport> for RewindReportView {
 pub fn rewinds(lib: &Library) -> Result<Vec<RewindView>, CommandError> {
     let mut views = Vec::new();
     for record in lib.rewinds()?.into_iter().rev() {
-        // A rewind with nothing before it can't be undone, so isn't offered.
-        let Ok(undo) = lib.undo_point(&record) else { continue };
+        let undo = match lib.undo_point(&record) {
+            Ok(undo) => undo,
+            // A rewind with nothing before it can't be undone, so isn't offered.
+            Err(CoreError::NotFound(_)) => continue,
+            Err(e) => return Err(e.into()),
+        };
         views.push(RewindView { point: record.point, undo, at_ms: record.at_ms });
     }
     Ok(views)

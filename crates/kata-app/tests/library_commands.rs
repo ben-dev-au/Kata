@@ -142,3 +142,21 @@ fn a_rewind_is_listed_with_the_point_that_undoes_it() {
     lib.rewind(&rewinds[0].undo, &|_, _| {}).unwrap();
     assert_eq!(names(&lib), ["Later", "Words"], "undoing the rewind brings the later deck back");
 }
+
+#[test]
+fn rewinds_that_cant_be_read_say_so_rather_than_leave_one_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
+    let before = lib.rewind_points().unwrap().remove(0).key;
+    clock.advance(2 * 3_600_000);
+    lib.create_deck("Later", None).unwrap();
+    clock.advance(2 * 3_600_000);
+    lib.rewind(&before, &|_, _| {}).unwrap();
+    // The changes can't be read now (another program holds them away).
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    other.execute_batch("ALTER TABLE events RENAME TO events_away").unwrap();
+    let listed = commands::rewinds(&lib);
+    other.execute_batch("ALTER TABLE events_away RENAME TO events").unwrap();
+    assert!(listed.is_err(), "not a list missing the rewind: {listed:?}");
+}
