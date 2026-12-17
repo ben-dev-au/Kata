@@ -192,3 +192,28 @@ fn backups_are_listed_from_the_folder_in_use() {
     assert_eq!(sync.backup_root(), Some(shared.path().join("Kata")));
     sync.stop();
 }
+
+/// A folder picked for one library while another opened in its place (the
+/// picker was up during a switch) is kept for neither: nothing changes.
+#[test]
+fn a_choice_made_for_a_library_switched_away_from_changes_nothing() {
+    let main = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    let picked = tempfile::tempdir().unwrap();
+    let study = Library::open(&main.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let other = Library::open(&restored.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let mut settings = SyncSettings::load(restored.path()).unwrap();
+    settings.choose(FolderChoice::DeviceOnly);
+    settings.save(restored.path()).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(main.path(), study.device());
+    let asked = sync.data_dir();
+    sync.opened(restored.path(), other.device());
+    let refused = sync.choose_for(asked.as_deref(), picked.path());
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(SyncSettings::load(restored.path()).unwrap().choice, Some(FolderChoice::DeviceOnly));
+    assert_eq!(sync.status().folder, None, "the library open still syncs as it did");
+    let mine = sync.choose_for(sync.data_dir().as_deref(), picked.path());
+    assert!(mine.is_ok(), "asked about the library open: kept {mine:?}");
+    sync.stop();
+}

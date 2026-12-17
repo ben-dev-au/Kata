@@ -422,12 +422,44 @@ impl SyncHandle {
         }
     }
 
+    /// As [`SyncHandle::choose`], for a page that asked about the library
+    /// in `asked` (refused if another has opened since).
+    ///
+    /// # Errors
+    /// The choice couldn't be kept.
+    pub fn choose_for(&self, asked: Option<&Path>, folder: &Path) -> std::io::Result<()> {
+        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), asked)
+    }
+
+    /// As [`SyncHandle::choose_bookmark`], for a page that asked about the
+    /// library in `asked`.
+    ///
+    /// # Errors
+    /// The choice couldn't be kept.
+    pub fn choose_bookmark_for(
+        &self,
+        asked: Option<&Path>,
+        bookmark: Vec<u8>,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        self.keep(FolderChoice::Bookmark(bookmark), Some(path), asked)
+    }
+
+    /// As [`SyncHandle::device_only`], for a page that asked about the
+    /// library in `asked`.
+    ///
+    /// # Errors
+    /// The choice couldn't be kept.
+    pub fn device_only_for(&self, asked: Option<&Path>) -> std::io::Result<()> {
+        self.keep(FolderChoice::DeviceOnly, None, asked)
+    }
+
     /// Sync through `folder` from now on.
     ///
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose(&self, folder: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder))
+        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), None)
     }
 
     /// Sync through the folder the iPhone's picker gave, kept as its
@@ -436,7 +468,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose_bookmark(&self, bookmark: Vec<u8>, path: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Bookmark(bookmark), Some(path))
+        self.keep(FolderChoice::Bookmark(bookmark), Some(path), None)
     }
 
     /// Keep the library on this device only.
@@ -444,14 +476,19 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn device_only(&self) -> std::io::Result<()> {
-        self.keep(FolderChoice::DeviceOnly, None)
+        self.keep(FolderChoice::DeviceOnly, None, None)
     }
 
     /// Keep `choice`, then sync through `folder`. A choice that can't be
-    /// kept changes nothing: sync goes on as it was.
-    fn keep(&self, choice: FolderChoice, folder: Option<&Path>) -> std::io::Result<()> {
+    /// kept changes nothing: sync goes on as it was. One made for the
+    /// library in `asked` is refused once another has opened in its place
+    /// (a switch while the picker was up), in the turn a switch takes.
+    fn keep(&self, choice: FolderChoice, folder: Option<&Path>, asked: Option<&Path>) -> std::io::Result<()> {
         let _turn = lock(&self.lifecycle);
         let Some(data_dir) = lock(&self.data_dir).clone() else { return Ok(()) };
+        if asked.is_some_and(|asked| asked != data_dir) {
+            return Err(std::io::Error::other("another library opened meanwhile, so nothing changed"));
+        }
         let before = lock(&self.folder).clone();
         let unreachable = *lock(&self.unreachable);
         // Stopped first: its thread saves `sync.json` too, and must not

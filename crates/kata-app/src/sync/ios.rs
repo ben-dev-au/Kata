@@ -20,8 +20,11 @@ impl<R: Runtime> Bookmarks for IosBookmarks<R> {
     }
 }
 
-/// Files' folder picker; `None` when the person closes it, or it couldn't
-/// show.
-pub fn pick<R: Runtime>(app: &AppHandle<R>) -> Option<Picked> {
-    app.state::<SyncFolder<R>>().pick().map_err(|e| eprintln!("kata: {e}")).ok().flatten()
+/// Files' folder picker; `None` when the person closes it.
+///
+/// # Errors
+/// When it couldn't show, or the folder picked couldn't be kept as a
+/// bookmark: said, not taken for the person closing it.
+pub fn pick<R: Runtime>(app: &AppHandle<R>) -> io::Result<Option<Picked>> {
+    app.state::<SyncFolder<R>>().pick().map_err(io::Error::other)
 }

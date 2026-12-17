@@ -34,7 +34,12 @@ pub async fn sync_choose<R: Runtime>(
     sync: tauri::State<'_, Arc<SyncHandle>>,
 ) -> Result<SyncStatus, CommandError> {
     let sync = Arc::clone(&sync);
-    blocking(move || choose_picked(&app, &sync).map(|()| sync.status())).await?.map_err(|e| not_kept(&e))
+    // The library asked about: a folder picked once another has opened
+    // in its place is kept for neither.
+    let asked = sync.data_dir();
+    blocking(move || choose_picked(&app, &sync, asked.as_deref()).map(|()| sync.status()))
+        .await?
+        .map_err(|e| not_kept(&e))
 }
 
 /// A choice that couldn't be kept: sync goes on as it was.
@@ -44,18 +49,26 @@ fn not_kept(e: &std::io::Error) -> CommandError {
 
 /// The folder the person picks, kept: on the Mac by its path.
 #[cfg(not(target_os = "ios"))]
-fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) -> std::io::Result<()> {
+fn choose_picked<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    sync: &SyncHandle,
+    asked: Option<&std::path::Path>,
+) -> std::io::Result<()> {
     match pick_folder(app) {
-        Some(folder) => sync.choose(&folder),
+        Some(folder) => sync.choose_for(asked, &folder),
         None => Ok(()),
     }
 }
 
 /// The folder the person picks in Files, kept as its bookmark.
 #[cfg(target_os = "ios")]
-fn choose_picked<R: Runtime>(app: &tauri::AppHandle<R>, sync: &SyncHandle) -> std::io::Result<()> {
-    match crate::sync::ios::pick(app) {
-        Some(picked) => sync.choose_bookmark(picked.bookmark, &picked.path),
+fn choose_picked<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    sync: &SyncHandle,
+    asked: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    match crate::sync::ios::pick(app)? {
+        Some(picked) => sync.choose_bookmark_for(asked, picked.bookmark, &picked.path),
         None => Ok(()),
     }
 }
@@ -97,9 +110,10 @@ pub async fn sync_icloud<R: Runtime>(
 ) -> Result<Option<SyncStatus>, CommandError> {
     let home = app.path().home_dir().ok();
     let sync = Arc::clone(&sync);
+    let asked = sync.data_dir();
     blocking(move || {
         let Some(drive) = home.as_deref().and_then(icloud_drive) else { return Ok(None) };
-        sync.choose(&drive)?;
+        sync.choose_for(asked.as_deref(), &drive)?;
         Ok(Some(sync.status()))
     })
     .await?
@@ -109,7 +123,10 @@ pub async fn sync_icloud<R: Runtime>(
 #[tauri::command]
 pub async fn sync_device_only(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<SyncStatus, CommandError> {
     let sync = Arc::clone(&sync);
-    blocking(move || sync.device_only().map(|()| sync.status())).await?.map_err(|e| not_kept(&e))
+    let asked = sync.data_dir();
+    blocking(move || sync.device_only_for(asked.as_deref()).map(|()| sync.status()))
+        .await?
+        .map_err(|e| not_kept(&e))
 }
 
 #[tauri::command]
