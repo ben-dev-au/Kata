@@ -1059,6 +1059,8 @@ fn rewind_past_an_edit_made_back_still_leaves_the_card_unedited() {
     lib.at(T0 + 3 * HOUR_MS);
     lib.lib.edit_card(id, vec![CardField::Front("One".into())]).unwrap();
     lib.at(T0 + 4 * HOUR_MS);
+    // The preview counts the change the rewind makes: the card unedited again.
+    assert_eq!(lib.lib.rewind_preview(&point).unwrap().edits, 1);
     lib.rewind(&point);
     assert_eq!(front_of(&lib, id), "One");
     lib.at(T0 + 5 * HOUR_MS);

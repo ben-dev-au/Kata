@@ -459,9 +459,7 @@ impl Library {
             let (was, is) = (past.live(table), now.live(table));
             if was {
                 let mut fields = fields_back(table, &past, &now, is);
-                if is && !fields.is_empty() {
-                    plan.edited += 1;
-                } else if !is {
+                if !is {
                     plan.brought_back += 1;
                 }
                 if matches!(table, Table::Cards) {
@@ -477,6 +475,11 @@ impl Library {
                         || (is && now.unedited_source().is_none()))
                 {
                     fields.push(source.clone());
+                }
+                // Counted with the mark: a card edited and edited back is
+                // still a change the preview says it makes.
+                if is && !fields.is_empty() {
+                    plan.edited += 1;
                 }
                 if !fields.is_empty() {
                     plan.sets.push(set_op(table, id, fields));
