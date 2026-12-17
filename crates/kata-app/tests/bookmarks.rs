@@ -196,3 +196,70 @@ fn use_this_folder_on_an_unreachable_bookmark_keeps_the_guard() {
     assert_eq!(asked(), 3, "still unreachable, so tried again at the next focus");
     sync.stop();
 }
+
+/// Files' answer for an old bookmark, held until the test lets it go.
+struct Held {
+    armed: std::sync::atomic::AtomicBool,
+    asked: std::sync::mpsc::Sender<()>,
+    answer: Mutex<std::sync::mpsc::Receiver<()>>,
+    folder: PathBuf,
+}
+
+impl Bookmarks for Held {
+    fn resolve(&self, bookmark: &[u8]) -> io::Result<Resolved> {
+        if bookmark == b"gone" {
+            if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                self.asked.send(()).unwrap();
+                self.answer.lock().unwrap().recv().unwrap();
+            }
+            return Err(io::Error::new(io::ErrorKind::NotFound, "the folder was deleted"));
+        }
+        Ok(Resolved { path: self.folder.clone(), fresh: None })
+    }
+}
+
+/// A folder chosen while the old, unreachable bookmark is being tried
+/// again (Kata coming to the front as the picker closes) wins: the old
+/// one's answer can't say the new folder is missing.
+#[test]
+fn a_choice_made_while_an_old_bookmark_is_retried_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let folder = shared.path().join("Shared");
+    std::fs::create_dir(&folder).unwrap();
+    let writer = data_folder(dir.path());
+    keep(dir.path(), FolderChoice::Bookmark(b"gone".to_vec()), false);
+    let (asked, asking) = std::sync::mpsc::channel();
+    let (answer, answering) = std::sync::mpsc::channel();
+    let files =
+        Arc::new(Held { armed: false.into(), asked, answer: Mutex::new(answering), folder: folder.clone() });
+    let sync = Arc::new(SyncHandle::default());
+    sync.bookmarks(Arc::clone(&files) as Arc<dyn Bookmarks>);
+    sync.opened(dir.path(), writer);
+    sync.settle();
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    files.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let front = std::thread::spawn({
+        let sync = Arc::clone(&sync);
+        move || sync.focus(true)
+    });
+    asking.recv().unwrap();
+    let (chosen, choosing) = std::sync::mpsc::channel();
+    let choose = std::thread::spawn({
+        let (sync, folder) = (Arc::clone(&sync), folder.clone());
+        move || {
+            sync.choose_bookmark(b"new".to_vec(), &folder).unwrap();
+            chosen.send(()).unwrap();
+        }
+    });
+    // A choice that doesn't wait for the retry is made by now.
+    let _ = choosing.recv_timeout(std::time::Duration::from_millis(500));
+    answer.send(()).unwrap();
+    front.join().unwrap();
+    choose.join().unwrap();
+    sync.settle();
+    let status = sync.status();
+    assert_eq!(status.state, SyncState::Synced, "{}", status.line);
+    assert_eq!(status.folder.as_deref(), Some("Shared"));
+    sync.stop();
+}

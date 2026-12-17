@@ -64,6 +64,10 @@ pub struct SyncHandle {
     /// Pauses held through the handle. A service started while any is
     /// held starts held too. Taken before `running` wherever both are.
     pauses: Mutex<u32>,
+    /// Held while sync is started from the kept choice or a new choice is
+    /// kept, so one never lands half way through the other (an old
+    /// bookmark tried again as a new folder is picked). Taken first.
+    lifecycle: Mutex<()>,
 }
 
 /// Sync held still through the handle, across any restart, until dropped.
@@ -107,6 +111,7 @@ impl SyncHandle {
     /// Once the library is open: remember where it lives and which writer
     /// study uses, and start syncing if a folder was chosen before.
     pub fn opened(&self, data_dir: &Path, study_writer: DeviceId) {
+        let _turn = lock(&self.lifecycle);
         *lock(&self.data_dir) = Some(data_dir.to_path_buf());
         *lock(&self.study_writer) = Some(study_writer);
         match SyncSettings::load(data_dir) {
@@ -429,6 +434,7 @@ impl SyncHandle {
     /// Keep `choice`, then sync through `folder`. A choice that can't be
     /// kept changes nothing: sync goes on as it was.
     fn keep(&self, choice: FolderChoice, folder: Option<&Path>) -> std::io::Result<()> {
+        let _turn = lock(&self.lifecycle);
         let Some(data_dir) = lock(&self.data_dir).clone() else { return Ok(()) };
         let before = lock(&self.folder).clone();
         let unreachable = *lock(&self.unreachable);
