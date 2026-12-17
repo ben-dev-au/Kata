@@ -286,3 +286,28 @@ fn a_choice_not_kept_leaves_an_unread_one_to_be_read_again() {
     assert!(sync.status().folder.is_some(), "read again, and syncing");
     sync.stop();
 }
+
+/// A choice asked for in the moment a switch has let one library go and
+/// the next isn't open yet names no library: once the next opens, it is
+/// refused, not kept for it.
+#[test]
+fn a_choice_asked_for_mid_switch_isnt_kept_for_the_library_opened() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let picked = tempfile::tempdir().unwrap();
+    let a = Library::open(&first.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let b = Library::open(&second.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let mut settings = SyncSettings::load(second.path()).unwrap();
+    settings.choose(FolderChoice::DeviceOnly);
+    settings.save(second.path()).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(first.path(), a.device());
+    sync.closing();
+    let asked = sync.data_dir();
+    sync.opened(second.path(), b.device());
+    assert!(sync.choose_for(asked.as_deref(), picked.path()).is_err());
+    assert!(sync.device_only_for(asked.as_deref()).is_err());
+    assert_eq!(SyncSettings::load(second.path()).unwrap().choice, Some(FolderChoice::DeviceOnly));
+    assert_eq!(sync.status().folder, None);
+    sync.stop();
+}

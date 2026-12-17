@@ -315,3 +315,29 @@ fn use_this_folder_for_a_library_switched_away_from_does_nothing() {
     assert_eq!(asked(), 3, "pressed for the library open: tried again");
     sync.stop();
 }
+
+/// "Use this folder" pressed mid-switch, with no library open, does
+/// nothing for the library that opens next.
+#[test]
+fn use_this_folder_pressed_mid_switch_does_nothing_for_the_next_library() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let writer = data_folder(first.path());
+    let other = data_folder(second.path());
+    keep(first.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    keep(second.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    let fake = Arc::new(Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() });
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::clone(&fake) as Arc<dyn Bookmarks>);
+    sync.opened(first.path(), writer);
+    sync.closing();
+    let page = sync.data_dir();
+    sync.opened(second.path(), other);
+    sync.settle();
+    let asked = || fake.asked.lock().unwrap().len();
+    assert_eq!(asked(), 2);
+    sync.use_folder_for(page.as_deref());
+    sync.settle();
+    assert_eq!(asked(), 2, "not tried for the library opened since");
+    sync.stop();
+}

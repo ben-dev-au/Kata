@@ -307,6 +307,7 @@ impl SyncHandle {
 
     /// How many services have started. For tests.
     #[doc(hidden)]
+    #[must_use]
     pub fn services_started(&self) -> u64 {
         self.started.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -319,11 +320,21 @@ impl SyncHandle {
     }
 
     /// As [`SyncHandle::use_folder`], pressed on a page that showed the
-    /// library in `asked`: nothing once another has opened in its place,
-    /// checked in the turn a switch takes.
+    /// library in `asked` (`None`: pressed while none was open, mid-switch):
+    /// nothing unless that is the one open, checked in the turn a switch
+    /// takes.
     pub fn use_folder_for(&self, asked: Option<&Path>) {
+        self.use_folder_as(Asked::Page(asked));
+    }
+
+    /// "Use this folder", though it looks new.
+    pub fn use_folder(&self) {
+        self.use_folder_as(Asked::Any);
+    }
+
+    fn use_folder_as(&self, asked: Asked<'_>) {
         let _turn = lock(&self.lifecycle);
-        if asked.is_some_and(|asked| lock(&self.data_dir).as_deref() != Some(asked)) {
+        if !self.still_open(asked) {
             return;
         }
         // A kept bookmark that can't be reached isn't a folder that looks
@@ -335,11 +346,6 @@ impl SyncHandle {
         if let Some(s) = self.service() {
             s.use_this_folder();
         }
-    }
-
-    /// "Use this folder", though it looks new.
-    pub fn use_folder(&self) {
-        self.use_folder_for(None);
     }
 
     /// Whether the sync folder is watched for changes.
@@ -442,8 +448,14 @@ impl SyncHandle {
         self.run(parts, None);
     }
 
-    /// Stops the service: the round in hand finishes first. Never holds the
-    /// lock while waiting, so a write telling sync never waits on a round.
+    /// Whether the library a change was asked for is the one open now.
+    fn still_open(&self, asked: Asked<'_>) -> bool {
+        match asked {
+            Asked::Any => true,
+            Asked::Page(page) => lock(&self.data_dir).as_deref() == page,
+        }
+    }
+
     /// The library is let go (another opens in its place): sync stops and
     /// forgets it, in the turn the rest take, so nothing (a return to Kata
     /// trying the choice again, a choice made) starts sync on it again
@@ -458,6 +470,8 @@ impl SyncHandle {
         *lock(&self.unread) = false;
     }
 
+    /// Stops the service: the round in hand finishes first. Never holds the
+    /// lock while waiting, so a write telling sync never waits on a round.
     pub fn stop(&self) {
         let running = lock(&self.running).take();
         if let Some(running) = running {
@@ -480,7 +494,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose_for(&self, asked: Option<&Path>, folder: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), asked)
+        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), Asked::Page(asked))
     }
 
     /// As [`SyncHandle::choose_bookmark`], for a page that asked about the
@@ -494,7 +508,7 @@ impl SyncHandle {
         bookmark: Vec<u8>,
         path: &Path,
     ) -> std::io::Result<()> {
-        self.keep(FolderChoice::Bookmark(bookmark), Some(path), asked)
+        self.keep(FolderChoice::Bookmark(bookmark), Some(path), Asked::Page(asked))
     }
 
     /// As [`SyncHandle::device_only`], for a page that asked about the
@@ -503,7 +517,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn device_only_for(&self, asked: Option<&Path>) -> std::io::Result<()> {
-        self.keep(FolderChoice::DeviceOnly, None, asked)
+        self.keep(FolderChoice::DeviceOnly, None, Asked::Page(asked))
     }
 
     /// Sync through `folder` from now on.
@@ -511,7 +525,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose(&self, folder: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), None)
+        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), Asked::Any)
     }
 
     /// Sync through the folder the iPhone's picker gave, kept as its
@@ -520,7 +534,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose_bookmark(&self, bookmark: Vec<u8>, path: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Bookmark(bookmark), Some(path), None)
+        self.keep(FolderChoice::Bookmark(bookmark), Some(path), Asked::Any)
     }
 
     /// Keep the library on this device only.
@@ -528,22 +542,19 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn device_only(&self) -> std::io::Result<()> {
-        self.keep(FolderChoice::DeviceOnly, None, None)
+        self.keep(FolderChoice::DeviceOnly, None, Asked::Any)
     }
 
     /// Keep `choice`, then sync through `folder`. A choice that can't be
-    /// kept changes nothing: sync goes on as it was. One made for the
-    /// library in `asked` is refused once another has opened in its place
-    /// (a switch while the picker was up), in the turn a switch takes.
-    fn keep(&self, choice: FolderChoice, folder: Option<&Path>, asked: Option<&Path>) -> std::io::Result<()> {
+    /// kept changes nothing: sync goes on as it was. One a page asked for
+    /// is refused unless the library it named is the one open (a switch
+    /// while the picker was up), in the turn a switch takes.
+    fn keep(&self, choice: FolderChoice, folder: Option<&Path>, asked: Asked<'_>) -> std::io::Result<()> {
         let _turn = lock(&self.lifecycle);
-        let Some(data_dir) = lock(&self.data_dir).clone() else {
-            // Asked about a library let go since, with none open yet.
-            return if asked.is_some() { Err(another_opened()) } else { Ok(()) };
-        };
-        if asked.is_some_and(|asked| asked != data_dir) {
+        if !self.still_open(asked) {
             return Err(another_opened());
         }
+        let Some(data_dir) = lock(&self.data_dir).clone() else { return Ok(()) };
         let before = lock(&self.folder).clone();
         let unreachable = *lock(&self.unreachable);
         let unread = *lock(&self.unread);
@@ -697,6 +708,15 @@ impl kata_sync::folder::Folder for Unreachable {
     fn place(&self) -> String {
         "the sync folder".to_string()
     }
+}
+
+/// Which library a change was asked for.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    /// Whichever is open: the app's own calls, and tests.
+    Any,
+    /// The one a page showed; `None` when none was open (mid-switch).
+    Page(Option<&'a Path>),
 }
 
 /// A choice for a library that isn't open any more.
