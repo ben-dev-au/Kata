@@ -189,6 +189,8 @@ fn default_of(table: Table, name: &str) -> Option<Field> {
         (Table::Cards, "suspended") => Field::Card(CardField::Suspended(false)),
         (Table::Cards, "choices") => Field::Card(CardField::Choices(Vec::new())),
         (Table::Cards, "nice") => Field::Card(CardField::Nice(false)),
+        (Table::Cards, "draft") => Field::Card(CardField::Draft(None)),
+        (Table::Cards, "suggestion") => Field::Card(CardField::Suggestion(None)),
         _ => return None,
     })
 }
@@ -437,11 +439,9 @@ impl Library {
             }
         }
         report.undone = u32::try_from(answers.len()).unwrap_or(u32::MAX);
-        for review in &after.undone {
-            if let Some(op) = self.answer_from_before(*review, key)? {
-                answers.push(op);
-                report.restored_answers += 1;
-            }
+        for op in self.answers_from_before(&after.undone, key)? {
+            answers.push(op);
+            report.restored_answers += 1;
         }
         report.set = u32::try_from(sets.len() + settings.len()).unwrap_or(u32::MAX);
         report.deleted = u32::try_from(deletes.len()).unwrap_or(u32::MAX);
@@ -669,10 +669,31 @@ impl Library {
             .is_some())
     }
 
-    /// An answer from before `key` that was undone after it, given again:
+    /// The answers from before `key` undone after it, each given again once:
     /// the same prompt, grade, mode, time and duration, so it lands where
-    /// the original was.
-    fn answer_from_before(&self, review: EventId, key: &[u8]) -> Result<Option<Op>> {
+    /// the original was. One some device had already undone by `key` wasn't
+    /// counted then, so stays undone.
+    fn answers_from_before(&self, undone: &[EventId], key: &[u8]) -> Result<Vec<Op>> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        for &review in undone {
+            if seen.insert(review)
+                && let Some((at, op)) = self.answer_before(review, key)?
+            {
+                found.push((review, at, op));
+            }
+        }
+        let Some(earliest) = found.iter().map(|(_, at, _)| at.clone()).min() else { return Ok(Vec::new()) };
+        let undone_by_then = self.undone_between(&earliest, key)?;
+        Ok(found
+            .into_iter()
+            .filter(|(review, _, _)| !undone_by_then.contains(review))
+            .map(|(_, _, op)| op)
+            .collect())
+    }
+
+    /// The answer `review`, with its clock, if it was given at or before `key`.
+    fn answer_before(&self, review: EventId, key: &[u8]) -> Result<Option<(Vec<u8>, Op)>> {
         let found: Option<(Vec<u8>, String)> = self
             .conn
             .prepare_cached("SELECT hlc, body FROM events WHERE device = ?1 AND seq = ?2")?
@@ -685,9 +706,24 @@ impl Library {
             return Ok(None);
         }
         Ok(match serde_json::from_str::<Event>(&body)?.op {
-            op @ Op::Review(_) => Some(op),
+            op @ Op::Review(_) => Some((at, op)),
             _ => None,
         })
+    }
+
+    /// The answers undone by changes after `from`, up to and with `key`.
+    fn undone_between(&self, from: &[u8], key: &[u8]) -> Result<HashSet<EventId>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT body FROM events WHERE hlc > ?1 AND hlc <= ?2 AND json_extract(body, '$.op.type') = 'retract'",
+        )?;
+        let mut rows = stmt.query(params![from, key])?;
+        let mut undone = HashSet::new();
+        while let Some(row) = rows.next()? {
+            if let Op::Retract { review } = serde_json::from_str::<Event>(&row.get::<_, String>(0)?)?.op {
+                undone.insert(review);
+            }
+        }
+        Ok(undone)
     }
 }
 

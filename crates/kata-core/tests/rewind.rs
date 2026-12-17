@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use common::{HOUR_MS, T0, UNDO_V12, UNDO_V13, UNDO_V14, card, exchange};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField, EntityRef};
+use kata_core::event::{CardField, DeckField, DraftNote, EntityRef, Suggestion};
 use kata_core::ids::{CardId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::Setting;
@@ -81,7 +81,7 @@ fn differences(library: &Path, copy: &Path) -> Vec<(&'static str, i64)> {
         (
             "cards",
             "SELECT id, deck, kind, front, back, extra, tags, suspended, choices, nice, added, asked, reviewed, \
-             strong, progress FROM {s}cards WHERE live = 1",
+             strong, progress, draft, suggestion FROM {s}cards WHERE live = 1",
         ),
         (
             "prompts",
@@ -91,9 +91,11 @@ fn differences(library: &Path, copy: &Path) -> Vec<(&'static str, i64)> {
         ),
         (
             "answers counted",
-            "SELECT r.card, r.key, r.grade, r.mode, r.at, r.duration FROM {s}reviews r \
+            // Counted, so an answer given back twice shows.
+            "SELECT r.card, r.key, r.grade, r.mode, r.at, r.duration, count(*) FROM {s}reviews r \
              JOIN {s}cards c ON c.id = r.card WHERE c.live = 1 \
-             AND NOT EXISTS (SELECT 1 FROM {s}retracted x WHERE x.device = r.device AND x.seq = r.seq)",
+             AND NOT EXISTS (SELECT 1 FROM {s}retracted x WHERE x.device = r.device AND x.seq = r.seq) \
+             GROUP BY 1, 2, 3, 4, 5, 6",
         ),
         // Known settings are compared by meaning in `same_as`: a default
         // written back reads as no row.
@@ -489,6 +491,72 @@ fn rewind_restores_an_answer_undone_after_the_point() {
     lib.lib.retract(given).unwrap();
     let report = lib.rewind(&point);
     assert_eq!(report.restored_answers, 1);
+    same_as(&lib, &copy);
+}
+
+/// Two devices, each offline, undo the same answer after the point: the
+/// rewind gives it back once.
+#[test]
+fn an_answer_undone_on_two_devices_comes_back_once() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.retract(given).unwrap();
+    b.at(T0 + HOUR_MS + 5 * 60_000);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    let report = a.rewind(&point);
+    assert_eq!(report.restored_answers, 1);
+    assert_eq!(answers_counted(&a, id), 1);
+}
+
+/// An answer already undone at the point stays undone, though another
+/// device, offline, undid it again after the point.
+#[test]
+fn an_answer_undone_before_the_point_stays_undone() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    let id = a.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let given = a.answer(id, Grade::Good);
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 60_000);
+    a.lib.retract(given).unwrap();
+    let point = a.now_point();
+    b.at(T0 + HOUR_MS);
+    b.lib.retract(given).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    a.at(T0 + 2 * HOUR_MS);
+    let report = a.rewind(&point);
+    assert_eq!(report.restored_answers, 0);
+    assert_eq!(answers_counted(&a, id), 0);
+}
+
+/// A change suggested after the point is gone after the rewind, as it
+/// wasn't waiting then.
+#[test]
+fn a_suggestion_made_after_the_point_is_rewound_away() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let id = lib.lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    let point = lib.now_point();
+    let copy = lib.copy("point.kata");
+    lib.at(T0 + HOUR_MS);
+    let note = DraftNote { by: "Test Assistant".into(), source: None, passage: None };
+    lib.lib
+        .suggest(
+            id,
+            Suggestion { front: Some("Q, reworded".into()), back: None, extra: None, tags: None, note },
+        )
+        .unwrap();
+    lib.rewind(&point);
+    assert_eq!(lib.lib.card(id).unwrap().unwrap().suggestion, None);
     same_as(&lib, &copy);
 }
 
