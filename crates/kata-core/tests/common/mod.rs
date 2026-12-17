@@ -9,6 +9,20 @@ use kata_core::store::{ApplyReport, Library};
 pub const T0: i64 = 1_764_800_000_000;
 pub const HOUR_MS: i64 = 3_600_000;
 
+/// SQL that takes away what schema version 11 added, so a test can make the
+/// file an older build left. Run it before `UNDO_V10`.
+pub const UNDO_V11: &str = "DROP INDEX cards_waiting;
+    DROP INDEX cards_by_api_id;
+    DROP INDEX decks_by_api_id;
+    DROP INDEX collections_by_api_id;
+    DROP INDEX cards_by_progress;
+    CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
+    ALTER TABLE cards DROP COLUMN draft;
+    ALTER TABLE cards DROP COLUMN suggestion;
+    ALTER TABLE cards DROP COLUMN api_id;
+    ALTER TABLE decks DROP COLUMN api_id;
+    ALTER TABLE collections DROP COLUMN api_id;";
+
 /// SQL that takes away what schema version 10 added, so a test can make the
 /// file an older build left. Run it before `UNDO_V9`.
 pub const UNDO_V10: &str = "DROP INDEX cards_by_source;

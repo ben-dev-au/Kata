@@ -26,11 +26,27 @@ fn library() -> (Library, String) {
 }
 
 fn input(kind: CardKind, front: &str, back: &str) -> CardInput {
-    CardInput { kind, front: front.into(), back: back.into(), extra: String::new(), choices: vec![] }
+    CardInput {
+        kind,
+        front: front.into(),
+        back: back.into(),
+        extra: String::new(),
+        choices: vec![],
+        tags: vec![],
+    }
 }
 
 fn edit() -> CardEdit {
-    CardEdit { deck: None, kind: None, front: None, back: None, extra: None, choices: None, nice: None }
+    CardEdit {
+        deck: None,
+        kind: None,
+        front: None,
+        back: None,
+        extra: None,
+        choices: None,
+        nice: None,
+        tags: None,
+    }
 }
 
 #[test]

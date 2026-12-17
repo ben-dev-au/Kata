@@ -68,6 +68,28 @@ mod seeded {
 #[cfg(feature = "testing")]
 pub use seeded::seed_ids;
 
+/// The number AnkiConnect tools store for a card or deck (they read ids as
+/// JSON numbers): the first 8 bytes of the SHA-256 of its 16 id bytes, kept
+/// to 53 bits so JavaScript reads it exactly, and never 0. Worked out the
+/// same on every device.
+#[must_use]
+pub fn api_id(id: &Uuid) -> i64 {
+    use sha2::Digest as _;
+    let hash = sha2::Sha256::digest(id.as_bytes());
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash[..8]);
+    // 53 bits always fit an i64.
+    i64::try_from(u64::from_be_bytes(first) >> 11).unwrap_or(0) + 1
+}
+
+/// The tables whose rows have an [`api_id`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ApiTable {
+    Collections,
+    Decks,
+    Cards,
+}
+
 macro_rules! uuid_id {
     ($(#[$doc:meta])* $name:ident, $make:ident, $ctor:ident) => {
         $(#[$doc])*

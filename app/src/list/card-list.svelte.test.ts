@@ -7,7 +7,7 @@ import type { BrowsePage } from "../core/api";
 import CardList from "./CardList.svelte";
 import type { PageSource } from "./pages";
 
-const ONE_ROW: BrowsePage = { total: 1, next: null, rows: [{ id: "c1", deck: "d", kind: "basic", front: "Q", state: "new" }] };
+const ONE_ROW: BrowsePage = { total: 1, next: null, rows: [{ id: "c1", deck: "d", kind: "basic", front: "Q", state: "new", draft: null }] };
 
 const NO_ROWS: BrowsePage = { total: 0, next: null, rows: [] };
 

@@ -97,6 +97,16 @@ pub(crate) fn list_from_json(text: &str) -> Result<Vec<String>> {
     Ok(serde_json::from_str(text)?)
 }
 
+/// A value as JSON text, or `NULL` for none.
+pub(crate) fn optional_json<T: serde::Serialize>(value: Option<&T>) -> Result<Value> {
+    Ok(value.map(serde_json::to_string).transpose()?.map_or(Value::Null, Value::Text))
+}
+
+/// A value read back from [`optional_json`].
+pub(crate) fn from_optional_json<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<Option<T>> {
+    Ok(text.map(serde_json::from_str).transpose()?)
+}
+
 /// The value a field writes to its column. Columns are named after fields.
 pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
     Ok(match field {
@@ -107,6 +117,8 @@ pub(crate) fn card_field_value(field: &CardField) -> Result<Value> {
         CardField::Suspended(on) | CardField::Nice(on) => Value::Integer(i64::from(*on)),
         CardField::Source(mark) => Value::Text(mark.id.clone()),
         CardField::SourceAnswers(at) | CardField::Added(at) => Value::Integer(*at),
+        CardField::Draft(note) => optional_json(note.as_ref())?,
+        CardField::Suggestion(change) => optional_json(change.as_ref())?,
     })
 }
 

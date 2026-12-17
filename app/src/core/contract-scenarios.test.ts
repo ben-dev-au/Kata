@@ -158,6 +158,27 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         if (outcome.kind === "saved" && "as" in arg) reads.set(String(arg["as"]), outcome.seen);
         break;
       }
+      case "addDraft": {
+        for (let n = 0; n < Number(arg["count"]); n += 1) {
+          const number = cards.length;
+          const note = { by: "an assistant", source: null, passage: null };
+          cards.push(core.addDraftCard(deckId(arg["deck"]), arg["kind"] as CardKind, `Q${String(number)}`, `a${String(number)}`, note));
+        }
+        break;
+      }
+      case "suggest": {
+        const text = (key: string): string | null => (typeof arg[key] === "string" ? arg[key] : null);
+        const note = { by: "an assistant", source: null, passage: null };
+        core.suggestChange(cardId(arg["card"]), { front: text("front"), back: text("back"), extra: null, tags: null, note });
+        break;
+      }
+      case "keep":
+      case "discard": {
+        const ids = (arg as unknown as number[]).map((n) => cardId(n));
+        if (verb === "keep") core.keepDrafts(ids);
+        else core.discardDrafts(ids);
+        break;
+      }
       case "suspend": {
         core.suspendCard(cardId(arg));
         break;

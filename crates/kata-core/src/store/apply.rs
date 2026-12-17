@@ -18,7 +18,7 @@ use super::tree;
 use crate::clock::Hlc;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Event, Op, Review, SourceMark};
-use crate::ids::{CardId, DeviceId, EventId, PromptKey};
+use crate::ids::{CardId, DeviceId, EventId, PromptKey, api_id};
 use crate::prompts::prompt_keys;
 use crate::scheduler::{PromptSchedule, ReviewEntry, Scheduler};
 
@@ -258,12 +258,12 @@ fn set_deck(conn: &Connection, id: Uuid, fields: &[DeckField], hlc: &[u8], wall_
 /// Makes sure the row exists and raises its latest-activity clock.
 fn touch(conn: &Connection, table: Table, id: Uuid, hlc: &[u8]) -> Result<()> {
     let sql = format!(
-        "INSERT INTO {t} (id, touch) VALUES (?1, ?2)
+        "INSERT INTO {t} (id, touch, api_id) VALUES (?1, ?2, ?3)
          ON CONFLICT (id) DO UPDATE SET touch = excluded.touch
          WHERE {t}.touch IS NULL OR excluded.touch > {t}.touch",
         t = table.name()
     );
-    conn.prepare_cached(&sql)?.execute(params![id, hlc])?;
+    conn.prepare_cached(&sql)?.execute(params![id, hlc, api_id(&id)])?;
     Ok(())
 }
 
@@ -302,6 +302,21 @@ fn deck_arrived(conn: &Connection, deck: Uuid) -> Result<()> {
     Ok(())
 }
 
+/// Gives every row made before schema 11 its number for AnkiConnect tools.
+pub(crate) fn fill_api_ids(conn: &Connection) -> Result<()> {
+    for table in ["collections", "decks", "cards"] {
+        let ids: Vec<Uuid> = conn
+            .prepare(&format!("SELECT id FROM {table} WHERE api_id IS NULL"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut set = conn.prepare(&format!("UPDATE {table} SET api_id = ?2 WHERE id = ?1"))?;
+        for id in ids {
+            set.execute(params![id, api_id(&id)])?;
+        }
+    }
+    Ok(())
+}
+
 /// Makes sure the row exists and raises its latest-delete clock.
 /// Marks a row deleted at `hlc`, keeping the delete it was part of with the
 /// latest delete.
@@ -313,12 +328,12 @@ fn mark_deleted(
     batch: Option<&EventId>,
 ) -> Result<()> {
     let sql = format!(
-        "INSERT INTO {t} (id, deleted, delete_batch) VALUES (?1, ?2, ?3)
+        "INSERT INTO {t} (id, deleted, delete_batch, api_id) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (id) DO UPDATE SET deleted = excluded.deleted, delete_batch = excluded.delete_batch
          WHERE {t}.deleted IS NULL OR excluded.deleted > {t}.deleted",
         t = table.name()
     );
-    conn.prepare_cached(&sql)?.execute(params![id, hlc, batch.map(ToString::to_string)])?;
+    conn.prepare_cached(&sql)?.execute(params![id, hlc, batch.map(ToString::to_string), api_id(&id)])?;
     Ok(())
 }
 
@@ -435,7 +450,7 @@ fn refresh_prompts(conn: &Connection, card: Uuid) -> Result<()> {
 fn copy_card_to_prompts(conn: &Connection, card: Uuid) -> Result<()> {
     let (deck, studyable, nice, added): (Option<Uuid>, bool, bool, i64) = conn
         .prepare_cached(
-            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck AND d.hidden = 0),
+            "SELECT k.deck, k.live = 1 AND k.suspended = 0 AND k.draft IS NULL AND EXISTS (SELECT 1 FROM decks d WHERE d.id = k.deck AND d.hidden = 0),
                     k.nice OR COALESCE((SELECT d.nice FROM decks d WHERE d.id = k.deck), 0), k.added
              FROM cards k WHERE k.id = ?1",
         )?

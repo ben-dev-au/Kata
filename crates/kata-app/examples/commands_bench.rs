@@ -95,7 +95,7 @@ fn main() -> ExitCode {
     let sydney = DayInput { zone: "Australia/Sydney".into(), now: day };
     gate.check("decks", median(|| serialised(commands::decks(&lib, &sydney).unwrap())), 6.0);
 
-    let all = BrowseInput { text: String::new(), state: None, deck: None, own: false };
+    let all = BrowseInput { text: String::new(), state: None, deck: None, own: false, drafts: false };
     let due = BrowseInput { state: Some(CardState::Due), ..all.clone() };
     let search = BrowseInput { text: "question 12".into(), ..all.clone() };
     let first = commands::browse(&lib, all.clone(), None, 100).unwrap();
@@ -205,6 +205,7 @@ fn queueing(gate: &mut Gate, lib: Library, clock: &ManualClock, flip: &StudyInpu
                 extra: None,
                 choices: None,
                 nice: None,
+                tags: None,
             };
             serialised(shared.edit_card_later(&card, "bench", &seen, edit).unwrap());
         }),

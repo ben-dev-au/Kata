@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, card, device_at, exchange};
+use common::{
+    HOUR_MS, T0, UNDO_V5, UNDO_V6, UNDO_V7, UNDO_V8, UNDO_V9, UNDO_V10, UNDO_V11, card, device_at, exchange,
+};
 use kata_core::CoreError;
 use kata_core::day::Day;
 use kata_core::event::{CardField, DeckField};
@@ -406,7 +408,9 @@ fn a_version_6_file_gains_course_data() {
     };
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} PRAGMA user_version = 6;"))
+        .execute_batch(&format!(
+            "{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} PRAGMA user_version = 6;"
+        ))
         .unwrap();
     let mut lib =
         Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0 + 2 * HOUR_MS))).unwrap();
@@ -433,7 +437,7 @@ fn upgrading_passes_over_a_change_of_only_ignored_fields() {
     }
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch(&format!("{UNDO_V10} {UNDO_V9} {UNDO_V8} PRAGMA user_version = 7;"))
+        .execute_batch(&format!("{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} PRAGMA user_version = 7;"))
         .unwrap();
     let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
     let upgraded = lib.snapshot().unwrap();
@@ -455,7 +459,7 @@ fn upgrading_a_version_8_file_works_its_times_out_again() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "UPDATE decks SET edited = {}; {UNDO_V10} {UNDO_V9} PRAGMA user_version = 8;",
+            "UPDATE decks SET edited = {}; {UNDO_V11} {UNDO_V10} {UNDO_V9} PRAGMA user_version = 8;",
             T0 + 3 * HOUR_MS
         ))
         .unwrap();
@@ -474,7 +478,7 @@ fn the_undo_steps_chain() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(&format!(
-            "{UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"
+            "{UNDO_V11} {UNDO_V10} {UNDO_V9} {UNDO_V8} {UNDO_V7} {UNDO_V6} {UNDO_V5} PRAGMA user_version = 4;"
         ))
         .unwrap();
     drop(Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap());

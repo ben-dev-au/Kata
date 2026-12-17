@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Drafts (cards an assistant wrote, waiting to be kept) and suggested
+//! changes (an assistant's edit to a card, waiting beside it), and the
+//! numeric ids AnkiConnect tools store.
+
+mod common;
+
+use common::{HOUR_MS, T0, card, device_at, exchange};
+use kata_core::CoreError;
+use kata_core::day::Day;
+use kata_core::event::{CardField, DraftNote, EntityRef, Suggestion};
+use kata_core::ids::{ApiTable, CardId, DeckId, api_id};
+use kata_core::model::{CardKind, NewCard, StudyMode};
+use kata_core::store::{Ask, BrowseQuery, DeckSummary, KeepCounts, Library, Scope, StudyQuery};
+use proptest::prelude::*;
+use uuid::Uuid;
+
+fn note() -> DraftNote {
+    DraftNote {
+        by: "Claude Desktop".into(),
+        source: Some("Week 3 notes".into()),
+        passage: Some("Cells divide.".into()),
+    }
+}
+
+fn cards(fronts: &[&str]) -> Vec<(NewCard, Vec<String>)> {
+    fronts.iter().map(|f| (card(CardKind::Basic, f), vec![])).collect()
+}
+
+fn summary(lib: &Library, deck: DeckId) -> DeckSummary {
+    lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id == deck).unwrap()
+}
+
+fn study_fronts(lib: &Library, mode: StudyMode) -> Vec<String> {
+    let query = StudyQuery { scope: Scope::All, mode, day: Day::utc(T0), cards: None, ask: Ask::AllDue };
+    lib.study(&query, None, 100).unwrap().prompts.into_iter().map(|p| p.view.front).collect()
+}
+
+fn browse(lib: &Library, drafts: bool) -> Vec<CardId> {
+    let query = BrowseQuery { drafts, ..BrowseQuery::default() };
+    lib.browse(&query, None, 100).unwrap().rows.into_iter().map(|r| r.id).collect()
+}
+
+/// A deck with one ordinary card and three drafts.
+fn with_drafts() -> (Library, DeckId, CardId, Vec<CardId>) {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Biology", None).unwrap();
+    let kept = lib.add_card(deck, card(CardKind::Basic, "Kept")).unwrap();
+    let drafts = lib.add_cards_as(deck, cards(&["D1", "D2", "D3"]), Some(&note())).unwrap();
+    (lib, deck, kept, drafts)
+}
+
+#[test]
+fn a_draft_is_never_studied() {
+    let (lib, deck, kept, drafts) = with_drafts();
+    // Multiple choice needs four answers to offer options; it reads the same
+    // studyable prompts.
+    for mode in [StudyMode::Flip, StudyMode::Typed, StudyMode::Cram] {
+        assert_eq!(study_fronts(&lib, mode), ["Kept"], "{mode:?}");
+    }
+    assert_eq!(lib.study_card(drafts[0], StudyMode::Flip).unwrap(), []);
+    assert_eq!(lib.next_prompt(Scope::Deck(deck)).unwrap().unwrap().prompt.card, kept);
+}
+
+#[test]
+fn a_draft_is_left_out_of_every_count() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Biology", None).unwrap();
+    lib.add_card(deck, card(CardKind::Basic, "Kept")).unwrap();
+    let before = summary(&lib, deck);
+    lib.add_cards_as(deck, cards(&["D1", "D2", "D3"]), Some(&note())).unwrap();
+    let after = summary(&lib, deck);
+    assert_eq!(
+        (
+            after.due,
+            after.new,
+            after.new_cards,
+            after.total,
+            after.mastered,
+            after.learning,
+            after.unreviewed
+        ),
+        (
+            before.due,
+            before.new,
+            before.new_cards,
+            before.total,
+            before.mastered,
+            before.learning,
+            before.unreviewed
+        )
+    );
+    assert_eq!(after.total, 1);
+}
+
+#[test]
+fn browse_leaves_drafts_out_unless_asked() {
+    let (lib, _, kept, drafts) = with_drafts();
+    assert_eq!(browse(&lib, false), [kept]);
+    let mut asked = browse(&lib, true);
+    asked.sort();
+    let mut want = drafts.clone();
+    want.sort();
+    assert_eq!(asked, want);
+    let row = lib.browse(&BrowseQuery { drafts: true, ..BrowseQuery::default() }, None, 1).unwrap().rows;
+    assert_eq!(row[0].draft, Some(note()));
+    assert_eq!(lib.card(drafts[0]).unwrap().unwrap().draft, Some(note()));
+    assert_eq!(lib.drafts().unwrap().drafts, 3);
+}
+
+#[test]
+fn keeping_a_draft_makes_it_an_ordinary_card() {
+    let (mut lib, deck, _, drafts) = with_drafts();
+    let counts = lib.keep_drafts(&drafts[..1]).unwrap();
+    assert_eq!(counts, KeepCounts { drafts: 1, suggestions: 0, gone: 0 });
+    assert_eq!(lib.card(drafts[0]).unwrap().unwrap().draft, None);
+    assert_eq!(summary(&lib, deck).total, 2);
+    assert_eq!(study_fronts(&lib, StudyMode::Flip), ["Kept", "D1"]);
+    assert_eq!(lib.drafts().unwrap().drafts, 2);
+}
+
+#[test]
+fn discarding_drafts_is_one_delete_that_restores_together() {
+    let (mut lib, _, _, drafts) = with_drafts();
+    let counts = lib.discard_drafts(&drafts).unwrap();
+    assert_eq!(counts.drafts, 3);
+    assert_eq!(browse(&lib, true), []);
+    let deleted = lib.recently_deleted(T0 + HOUR_MS).unwrap();
+    assert_eq!(deleted.len(), 1, "one entry in Recently deleted");
+    assert_eq!(deleted[0].cards, 3);
+    lib.restore_deleted(deleted[0].what).unwrap();
+    assert_eq!(browse(&lib, true).len(), 3, "back as drafts");
+}
+
+#[test]
+fn keeping_500_drafts_is_one_commit() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("Many", None).unwrap();
+    let fronts: Vec<String> = (0..500).map(|i| format!("Card {i}")).collect();
+    let list: Vec<&str> = fronts.iter().map(String::as_str).collect();
+    let drafts = lib.add_cards_as(deck, cards(&list), Some(&note())).unwrap();
+    let events = lib.events_since(&lib.version_vector().unwrap()).unwrap().len();
+    let started = std::time::Instant::now();
+    assert_eq!(lib.keep_drafts(&drafts).unwrap().drafts, 500);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    let other = device_at(T0).0;
+    let written = lib.events_since(&other.version_vector().unwrap()).unwrap().len();
+    assert!(written > events, "the keep was written");
+    assert_eq!(summary(&lib, deck).total, 500);
+}
+
+#[test]
+fn a_draft_edited_before_keeping_stays_a_draft() {
+    let (mut lib, _, _, drafts) = with_drafts();
+    lib.edit_card(drafts[0], vec![CardField::Front("D1, reworded".into())]).unwrap();
+    let detail = lib.card(drafts[0]).unwrap().unwrap();
+    assert_eq!((detail.front.as_str(), detail.draft), ("D1, reworded", Some(note())));
+    assert_eq!(study_fronts(&lib, StudyMode::Flip), ["Kept"]);
+}
+
+fn suggestion(front: &str) -> Suggestion {
+    Suggestion {
+        front: Some(front.into()),
+        back: None,
+        extra: None,
+        tags: Some(vec!["new".into()]),
+        note: note(),
+    }
+}
+
+#[test]
+fn a_suggestion_leaves_the_card_studied_as_it_was() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("Kept, better")).unwrap();
+    assert_eq!(study_fronts(&lib, StudyMode::Flip), ["Kept"]);
+    let detail = lib.card(kept).unwrap().unwrap();
+    assert_eq!(detail.front, "Kept");
+    assert_eq!(detail.suggestion, Some(suggestion("Kept, better")));
+    assert!(browse(&lib, true).contains(&kept), "listed with the drafts");
+    assert!(browse(&lib, false).contains(&kept), "and still an ordinary card");
+    assert_eq!(lib.drafts().unwrap().suggestions, 1);
+}
+
+#[test]
+fn keeping_a_suggestion_applies_only_the_fields_it_names() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("Kept, better")).unwrap();
+    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { drafts: 0, suggestions: 1, gone: 0 });
+    let detail = lib.card(kept).unwrap().unwrap();
+    assert_eq!((detail.front.as_str(), detail.back.as_str()), ("Kept, better", "A"));
+    assert_eq!(detail.tags, ["new"]);
+    assert_eq!(detail.suggestion, None);
+    lib.suggest(kept, suggestion("Again")).unwrap();
+    assert_eq!(lib.discard_drafts(&[kept]).unwrap().suggestions, 1);
+    let detail = lib.card(kept).unwrap().unwrap();
+    assert_eq!((detail.front.as_str(), detail.suggestion), ("Kept, better", None));
+    assert!(
+        lib.recently_deleted(T0 + HOUR_MS).unwrap().is_empty(),
+        "discarding a suggestion deletes nothing"
+    );
+}
+
+#[test]
+fn a_suggestion_for_a_card_deleted_meanwhile_is_counted_gone() {
+    let (mut lib, _, kept, _) = with_drafts();
+    lib.suggest(kept, suggestion("Kept, better")).unwrap();
+    lib.delete(EntityRef::Card(kept)).unwrap();
+    assert_eq!(lib.keep_drafts(&[kept]).unwrap(), KeepCounts { drafts: 0, suggestions: 0, gone: 1 });
+    assert!(matches!(lib.suggest(kept, suggestion("x")), Err(CoreError::NotFound(_))));
+}
+
+#[test]
+fn a_long_passage_is_refused() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let long = DraftNote { passage: Some("x".repeat(4_001)), ..note() };
+    assert!(matches!(lib.add_cards_as(deck, cards(&["Q"]), Some(&long)), Err(CoreError::InvalidInput(_))));
+    let by = DraftNote { by: "x".repeat(121), ..note() };
+    assert!(matches!(lib.add_cards_as(deck, cards(&["Q"]), Some(&by)), Err(CoreError::InvalidInput(_))));
+    let source = DraftNote { source: Some("x".repeat(301)), ..note() };
+    assert!(matches!(lib.add_cards_as(deck, cards(&["Q"]), Some(&source)), Err(CoreError::InvalidInput(_))));
+    let fits = DraftNote { passage: Some("é".repeat(4_000)), ..note() };
+    assert!(lib.add_cards_as(deck, cards(&["Q"]), Some(&fits)).is_ok(), "counted in characters");
+}
+
+#[test]
+fn api_ids_are_the_same_on_every_device_and_never_zero() {
+    let ids: Vec<i64> = (0..10u128).map(|n| api_id(&Uuid::from_u128(n * 0x0123_4567_89ab_cdef))).collect();
+    assert_eq!(
+        ids,
+        (0..10u128).map(|n| api_id(&Uuid::from_u128(n * 0x0123_4567_89ab_cdef))).collect::<Vec<_>>()
+    );
+    let id = Uuid::from_u128(0x0123_4567_89ab_cdef);
+    let hash = <sha2::Sha256 as sha2::Digest>::digest(id.as_bytes());
+    let first = u64::from_be_bytes(hash[..8].try_into().unwrap());
+    assert_eq!(
+        api_id(&id),
+        i64::try_from(first >> 11).unwrap() + 1,
+        "SHA-256's first 8 bytes, kept to 53 bits"
+    );
+    for id in &ids {
+        assert!(*id >= 1 && *id <= 1 << 53, "{id}");
+    }
+    let (mut a, _) = device_at(T0);
+    let (mut b, _) = device_at(T0);
+    let deck = a.create_deck("D", None).unwrap();
+    let id = a.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    exchange(&mut a, &mut b);
+    let number = api_id(&id.as_uuid());
+    assert_eq!(b.by_api_id(ApiTable::Cards, number).unwrap(), [id.as_uuid()]);
+    assert_eq!(a.by_api_id(ApiTable::Decks, api_id(&deck.as_uuid())).unwrap(), [deck.as_uuid()]);
+    assert_eq!(a.by_api_id(ApiTable::Cards, 7).unwrap(), Vec::<Uuid>::new());
+}
+
+#[test]
+fn v10_libraries_gain_api_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let (deck, id) = {
+        let mut lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+        let deck = lib.create_deck("D", None).unwrap();
+        (deck, lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap())
+    };
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!("{} PRAGMA user_version = 10;", common::UNDO_V11)).unwrap();
+    drop(conn);
+    let lib = Library::open(&path, Box::new(kata_core::clock::ManualClock::new(T0))).unwrap();
+    assert_eq!(lib.by_api_id(ApiTable::Cards, api_id(&id.as_uuid())).unwrap(), [id.as_uuid()]);
+    assert_eq!(lib.by_api_id(ApiTable::Decks, api_id(&deck.as_uuid())).unwrap(), [deck.as_uuid()]);
+    assert_eq!(lib.card(id).unwrap().unwrap().draft, None);
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Suggest(usize, u8, bool),
+    Keep(usize, bool),
+    Discard(usize, bool),
+    Edit(usize, u8, bool),
+    Exchange,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        (0..4usize, any::<u8>(), any::<bool>()).prop_map(|(c, n, d)| Step::Suggest(c, n, d)),
+        (0..4usize, any::<bool>()).prop_map(|(c, d)| Step::Keep(c, d)),
+        (0..4usize, any::<bool>()).prop_map(|(c, d)| Step::Discard(c, d)),
+        (0..4usize, any::<u8>(), any::<bool>()).prop_map(|(c, n, d)| Step::Edit(c, n, d)),
+        Just(Step::Exchange),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn drafts_and_suggestions_converge(steps in prop::collection::vec(step(), 1..24)) {
+        let (mut a, clock_a) = device_at(T0);
+        let (mut b, clock_b) = device_at(T0);
+        let deck = a.create_deck("D", None).unwrap();
+        let mut ids = a.add_cards_as(deck, cards(&["D1", "D2"]), Some(&note())).unwrap();
+        ids.extend(a.add_cards(deck, vec![card(CardKind::Basic, "K1"), card(CardKind::Basic, "K2")]).unwrap());
+        exchange(&mut a, &mut b);
+        for (n, step) in steps.into_iter().enumerate() {
+            let at = T0 + 1_000 * (i64::try_from(n).unwrap() + 1);
+            clock_a.set(at);
+            clock_b.set(at);
+            match step {
+                Step::Suggest(c, v, on_b) => {
+                    let lib = if on_b { &mut b } else { &mut a };
+                    let _ = lib.suggest(ids[c], suggestion(&format!("S{v}")));
+                }
+                Step::Keep(c, on_b) => {
+                    let lib = if on_b { &mut b } else { &mut a };
+                    lib.keep_drafts(&ids[c..=c]).unwrap();
+                }
+                Step::Discard(c, on_b) => {
+                    let lib = if on_b { &mut b } else { &mut a };
+                    lib.discard_drafts(&ids[c..=c]).unwrap();
+                }
+                Step::Edit(c, v, on_b) => {
+                    let lib = if on_b { &mut b } else { &mut a };
+                    let _ = lib.edit_card(ids[c], vec![CardField::Front(format!("E{v}"))]);
+                }
+                Step::Exchange => exchange(&mut a, &mut b),
+            }
+        }
+        exchange(&mut a, &mut b);
+        prop_assert_eq!(a.snapshot().unwrap(), b.snapshot().unwrap());
+    }
+}

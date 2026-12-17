@@ -40,6 +40,7 @@ fn on_disk(dir: &Path) -> (Arc<Shared>, Vec<String>, rusqlite::Connection, Manua
             back: "City".into(),
             extra: String::new(),
             choices: vec![],
+            tags: vec![],
         })
         .collect();
     let cards = commands::add_cards(&mut lib, &deck, inputs).unwrap();
@@ -75,6 +76,7 @@ fn edit_front(text: &str) -> CardEdit {
         extra: None,
         choices: None,
         nice: None,
+        tags: None,
     }
 }
 

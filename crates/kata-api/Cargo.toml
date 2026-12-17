@@ -1,0 +1,30 @@
+[package]
+name = "kata-api"
+description = "What other apps can ask Kata to do: each operation once, every input checked, behind one trait the app, the command line and the AI assistants' door share."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The key's random bytes. Already in the build through uuid.
+getrandom.workspace = true
+# Reading a request's head; no dependencies of its own.
+httparse.workspace = true
+kata-core.workspace = true
+# Importing a file someone names.
+kata-import.workspace = true
+# Telling a busy library from a broken one.
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# An Anki package unpacks into a folder of its own while it is imported.
+tempfile.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

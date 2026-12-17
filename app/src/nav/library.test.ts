@@ -572,3 +572,20 @@ test("asking_today_retries_once_and_only_for_a_refused_zone", async () => {
   await expect(library.askToday(failing)).rejects.toThrow("unreadable");
   expect(asked).toEqual(["UTC"]);
 });
+
+test("a_change_another_app_made_reads_the_library_again", async () => {
+  const core = new FakeCore(SCREENSHOT);
+  const library = new Library(core);
+  await library.load();
+  const stop = library.watchDay();
+  const before = library.decks.length;
+  await core.createDeck("Made elsewhere", null);
+  expect(library.decks).toHaveLength(before);
+  core.changedElsewhere();
+  await vi.waitFor(() => expect(library.decks).toHaveLength(before + 1));
+  expect(library.changes).toBe(1);
+  stop();
+  core.changedElsewhere();
+  await Promise.resolve();
+  expect(library.changes).toBe(1);
+});

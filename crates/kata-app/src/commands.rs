@@ -96,6 +96,12 @@ impl From<CoreError> for CommandError {
     }
 }
 
+impl From<kata_api::TooLarge> for CommandError {
+    fn from(e: kata_api::TooLarge) -> Self {
+        Self::TooLarge { field: e.field }
+    }
+}
+
 impl From<NameProblem> for CommandError {
     fn from(reason: NameProblem) -> Self {
         Self::BadName { reason }
@@ -112,6 +118,10 @@ pub struct BrowseInput {
     /// Only the deck's own cards; left out, everything inside it too.
     #[serde(default)]
     pub own: bool,
+    /// Only drafts and cards with a suggested change; left out, drafts are
+    /// left out of the list.
+    #[serde(default)]
+    pub drafts: bool,
 }
 
 /// Where to study, as the webview sends it; a deck's id as text.
@@ -244,7 +254,8 @@ pub fn browse(
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
     let deck = query.deck.as_deref().map(deck_id).transpose()?;
-    let query = BrowseQuery { text: query.text, state: query.state, deck, own: query.own };
+    let query =
+        BrowseQuery { text: query.text, state: query.state, deck, own: query.own, drafts: query.drafts };
     Ok(lib.browse(&query, after, limit)?)
 }
 
@@ -261,7 +272,8 @@ pub fn browse_at(
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
     let deck = query.deck.as_deref().map(deck_id).transpose()?;
-    let query = BrowseQuery { text: query.text, state: query.state, deck, own: query.own };
+    let query =
+        BrowseQuery { text: query.text, state: query.state, deck, own: query.own, drafts: query.drafts };
     Ok(lib.browse_at(&query, index, limit)?)
 }
 

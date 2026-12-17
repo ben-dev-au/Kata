@@ -9,10 +9,11 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
-use super::codec::kind_from_text;
+use super::codec::{from_optional_json, kind_from_text};
 use super::fold::fold;
 use super::state::{CardState, DUE_CARDS, STATE_OF_K};
 use crate::error::{CoreError, Result};
+use crate::event::DraftNote;
 use crate::ids::{CardId, DeckId};
 use crate::model::CardKind;
 
@@ -49,6 +50,9 @@ pub struct BrowseQuery {
     pub deck: Option<DeckId>,
     /// Only the deck's own cards, none from the decks inside it.
     pub own: bool,
+    /// Only drafts and cards with a suggested change; otherwise drafts are
+    /// left out.
+    pub drafts: bool,
 }
 
 /// One card in a list.
@@ -61,6 +65,8 @@ pub struct BrowseRow {
     /// all), cut to 200 characters. Shown as text, never as HTML.
     pub front: String,
     pub state: CardState,
+    /// Who wrote it, while it is a draft.
+    pub draft: Option<DraftNote>,
 }
 
 /// A page of a list, and where the next one starts.
@@ -153,6 +159,11 @@ impl Filter {
                 let _ = write!(filter.sql, " AND k.deck IN ({})", super::tree::subtree_sql(&deck));
             }
         }
+        filter.sql.push_str(if query.drafts {
+            " AND (k.draft IS NOT NULL OR k.suggestion IS NOT NULL)"
+        } else {
+            " AND k.draft IS NULL"
+        });
         filter.text(&query.text);
         if let Some(state) = query.state {
             filter.state(state);
@@ -336,7 +347,7 @@ fn rest_of_deck(
     let card = filter.value(Value::Blob(cursor.card.as_bytes().to_vec()));
     let fetch = filter.value(Value::Integer(fetch.into()));
     let sql = format!(
-        "SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, {name}
+        "SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, {name}, k.draft
          FROM cards k INDEXED BY cards_by_deck
          WHERE k.live = 1 AND k.deck = {deck} AND k.id > {card} {filter}
          ORDER BY k.id LIMIT {fetch}",
@@ -380,7 +391,7 @@ fn later_decks(
            WHERE k.live = 1 {filter}
            ORDER BY dk.fname, dk.id, k.id LIMIT {fetch}
          )
-         SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, page.fname
+         SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, page.fname, k.draft
          FROM page CROSS JOIN cards k ON k.id = page.card
          ORDER BY page.fname, page.deck, page.card",
         filter = filter.sql,
@@ -441,6 +452,7 @@ struct StoredRow {
     state: String,
     /// The deck's tree-order key, for the cursor.
     deck_path: Vec<u8>,
+    draft: Option<String>,
 }
 
 impl StoredRow {
@@ -452,6 +464,7 @@ impl StoredRow {
             front: r.get(3)?,
             state: r.get(4)?,
             deck_path: r.get(5)?,
+            draft: r.get(6)?,
         })
     }
 
@@ -465,6 +478,7 @@ impl StoredRow {
             kind: kind_from_text(&self.kind)?,
             front: first_line(&self.front),
             state,
+            draft: from_optional_json(self.draft.as_deref())?,
         };
         Ok((row, self.deck_path))
     }

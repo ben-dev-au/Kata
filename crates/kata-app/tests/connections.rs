@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Connections in the app: other apps reach the library through the local
+//! server, their writes go behind the window's own and tell the window, and
+//! quitting finishes or refuses a request under way, never half of one.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kata_api::config::Config;
+use kata_api::server::State;
+use kata_api::{Backend, Caller, Request, Response};
+use kata_app::api_backend::{ApiBackend, Window};
+use kata_app::commands::CommandError;
+use kata_app::connections::{Connections, ConnectionsView};
+use kata_app::state::{LIBRARY_FILE, Shared, open_library};
+use tauri::ipc::{Channel, InvokeResponseBody};
+
+fn shared_in(dir: &tempfile::TempDir) -> Arc<Shared> {
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(open_library(&dir.path().join(LIBRARY_FILE)));
+    shared
+}
+
+/// A window that keeps what it was told.
+fn window() -> (Arc<Window>, Arc<Mutex<Vec<String>>>) {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let window = Arc::new(Window::default());
+    let kept = Arc::clone(&told);
+    window.watch(Channel::new(move |body| {
+        if let InvokeResponseBody::Json(json) = body {
+            kept.lock().unwrap().push(json);
+        }
+        Ok(())
+    }));
+    (window, told)
+}
+
+fn decks(backend: &dyn Backend) -> usize {
+    match backend.call(&Caller::Cli, Request::Decks).unwrap() {
+        Response::Decks(lines) => lines.len(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_write_through_the_api_tells_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, told) = window();
+    let backend = ApiBackend::new(shared_in(&dir), window);
+    assert_eq!(decks(&backend), 0);
+    assert_eq!(*told.lock().unwrap(), Vec::<String>::new(), "a read tells nothing");
+    backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).unwrap();
+    assert_eq!(*told.lock().unwrap(), [r#"{"kind":"changed"}"#]);
+    assert_eq!(decks(&backend), 1);
+    // A write refused changes nothing, so tells nothing.
+    assert!(backend.call(&Caller::Cli, Request::CreateDeck { path: "Biology".into() }).is_err());
+    assert_eq!(told.lock().unwrap().len(), 1);
+    backend.call(&Caller::Cli, Request::Browse { query: "cell".into() }).unwrap();
+    assert_eq!(told.lock().unwrap()[1], r#"{"kind":"browse","query":"cell"}"#);
+}
+
+fn listening(view: &ConnectionsView) -> u16 {
+    match view.state {
+        State::Listening(port) => port,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn started(dir: &tempfile::TempDir, shared: &Arc<Shared>) -> Connections {
+    Config { on: true, port: 0, ..Config::fresh().unwrap() }.save(dir.path()).unwrap();
+    let backend = Arc::new(ApiBackend::new(Arc::clone(shared), Arc::new(Window::default())));
+    Connections::start(dir.path(), backend, None, true).unwrap()
+}
+
+#[test]
+fn quitting_mid_request_finishes_or_refuses_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = shared_in(&dir);
+    let connections = started(&dir, &shared);
+    let view = connections.view();
+    let port = listening(&view);
+    let head = |length: usize| {
+        format!(
+            "POST /v1/createDeck HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Length: {length}\r\n\r\n",
+            view.key
+        )
+    };
+    let body = r#"{"path": "Biology"}"#;
+    let mut whole = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    whole.write_all(format!("{}{body}", head(body.len())).as_bytes()).unwrap();
+    let mut half = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    half.write_all(format!("{}{{\"path\":", head(body.len())).as_bytes()).unwrap();
+    let started = Instant::now();
+    connections.stop();
+    shared.leave();
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    for stream in [&mut whole, &mut half] {
+        // macOS refuses a timeout on a socket the server has already closed.
+        drop(stream.set_read_timeout(Some(Duration::from_secs(5))));
+    }
+    let mut answer = String::new();
+    let _ = whole.read_to_string(&mut answer);
+    let mut nothing = Vec::new();
+    let _ = half.read_to_end(&mut nothing);
+    assert_eq!(nothing, b"", "half a request is dropped unanswered");
+    let reopened = open_library(&dir.path().join(LIBRARY_FILE)).unwrap();
+    let made = reopened.decks(&kata_core::day::Day::utc(0)).unwrap().len();
+    if answer.starts_with("HTTP/1.1 200") {
+        assert_eq!(made, 1, "answered, so written");
+    } else {
+        assert_eq!((answer.as_str(), made), ("", 0), "refused, so nothing written");
+    }
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens after quitting");
+}
+
+#[test]
+fn connections_keep_only_what_can_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = shared_in(&dir);
+    let connections = started(&dir, &shared);
+    let before = connections.view();
+    for (port, allowed) in [
+        (0, vec![]),
+        (80, vec![]),
+        (8765, vec!["null".to_owned()]),
+        (8765, vec!["https://example.com/path".to_owned()]),
+        (8765, vec!["example.com".to_owned()]),
+        (8765, vec!["https://a.example".to_owned(); 101]),
+    ] {
+        let refused = connections.set(false, port, allowed.clone());
+        assert!(matches!(refused, Err(CommandError::BadInput { .. })), "{port} {allowed:?}");
+    }
+    assert_eq!(connections.view(), before, "nothing changed");
+    let view = connections.set(false, 8766, vec![" app://obsidian.md ".into()]).unwrap();
+    assert_eq!(
+        (view.on, view.port, view.allowed.clone(), view.state),
+        (false, 8766, vec!["app://obsidian.md".to_owned()], State::Off)
+    );
+    assert_eq!(Config::load(dir.path()).unwrap().allowed, ["app://obsidian.md"]);
+    let renewed = connections.new_key().unwrap();
+    assert_ne!(renewed.key, view.key);
+    assert_eq!(Config::load(dir.path()).unwrap().key, renewed.key);
+}
+
+#[test]
+fn a_second_kata_never_listens_or_changes_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    Config { on: true, port: 0, ..Config::fresh().unwrap() }.save(dir.path()).unwrap();
+    let shared = shared_in(&dir);
+    let backend = Arc::new(ApiBackend::new(shared, Arc::new(Window::default())));
+    let second = Connections::start(dir.path(), backend, None, false).unwrap();
+    assert_eq!(second.view().state, State::Off);
+    assert!(second.set(false, 8765, vec![]).is_err());
+    assert!(second.new_key().is_err());
+    assert!(Config::load(dir.path()).unwrap().on, "the file is left as it was");
+}

@@ -6,12 +6,15 @@
 //! through the same path remote events take.
 
 mod apply;
+mod bulk;
 mod catching_up;
 mod codec;
+mod drafts;
 mod edit;
 mod export;
 pub(crate) mod fold;
 mod import;
+mod matching;
 pub mod media;
 mod organise;
 mod queries;
@@ -47,12 +50,14 @@ use crate::model::{Grade, NewCard, StudyMode};
 use crate::scheduler::{DEFAULT_RETENTION, PromptSchedule, Scheduler};
 use crate::version_vector::VersionVector;
 
+pub use self::drafts::{DraftCounts, KeepCounts};
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::import::{
     BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, PutBack,
     SourceState,
 };
+pub use self::matching::{CardMatch, MatchField};
 pub use self::media::{ImageKind, MEDIA_BYTES};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
@@ -325,30 +330,7 @@ impl Library {
         deck: DeckId,
         cards: Vec<(NewCard, Vec<String>)>,
     ) -> Result<Vec<CardId>> {
-        self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
-        let mut ids = Vec::with_capacity(cards.len());
-        let ops = cards
-            .into_iter()
-            .map(|(card, choices)| {
-                let id = CardId::new();
-                ids.push(id);
-                Op::SetCard {
-                    id,
-                    fields: vec![
-                        CardField::Deck(deck),
-                        CardField::Kind(card.kind),
-                        CardField::Front(card.front),
-                        CardField::Back(card.back),
-                        CardField::Extra(card.extra),
-                        CardField::Tags(card.tags),
-                        CardField::Suspended(false),
-                        CardField::Choices(choices),
-                    ],
-                }
-            })
-            .collect();
-        self.commit(ops)?;
-        Ok(ids)
+        self.add_cards_as(deck, cards, None)
     }
 
     /// # Errors

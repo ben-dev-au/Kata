@@ -46,7 +46,7 @@ pub fn checked_name(text: &str) -> Result<String, NameProblem> {
 /// The bidirectional embeddings, overrides and isolates, and the
 /// invisible U+FEFF (which `trim` keeps, as it isn't whitespace).
 /// Right-to-left letters, and the plain direction marks, are fine.
-const fn hides(c: char) -> bool {
+pub(crate) const fn hides(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 

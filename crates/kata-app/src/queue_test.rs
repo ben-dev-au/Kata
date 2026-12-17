@@ -40,6 +40,7 @@ pub fn start(shared: &Arc<Shared>) {
                 back: "Answer".into(),
                 extra: String::new(),
                 choices: vec![],
+                tags: vec![],
             };
             let id = commands::add_cards(lib, &deck, vec![card])?.pop().ok_or(CommandError::Gone)?;
             let seen = commands::card_for_edit(lib, &id)?.ok_or(CommandError::Gone)?.seen;
@@ -67,6 +68,7 @@ pub fn start(shared: &Arc<Shared>) {
             extra: None,
             choices: None,
             nice: None,
+            tags: None,
         };
         if let Err(e) = shared.edit_card_later(&card, "quit-test", &seen, typed(0)) {
             eprintln!("kata: the queue test couldn't queue its edit: {e:?}");

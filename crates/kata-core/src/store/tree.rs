@@ -181,7 +181,7 @@ pub(super) fn looks_like_key(key: &[u8]) -> bool {
 fn refresh_studyable(conn: &Connection, deck: Uuid) -> Result<()> {
     conn.prepare_cached(
         "UPDATE prompts SET studyable = c.ok
-         FROM (SELECT k.id AS card, k.live = 1 AND k.suspended = 0 AND d.hidden = 0 AS ok
+         FROM (SELECT k.id AS card, k.live = 1 AND k.suspended = 0 AND k.draft IS NULL AND d.hidden = 0 AS ok
                FROM cards k JOIN decks d ON d.id = k.deck WHERE k.deck = ?1) AS c
          WHERE prompts.card = c.card AND prompts.studyable IS NOT c.ok",
     )?

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Drafts and suggested changes: cards an assistant wrote, and changes it
+//! proposed to cards already here, each waiting for the user to keep or
+//! discard it. A draft is never studied or counted until kept; a card with a
+//! suggestion is studied as it is.
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::codec::{card_field_value, from_optional_json};
+use super::{Library, Table};
+use crate::error::{CoreError, Result};
+use crate::event::{CardField, DraftNote, EntityRef, Op, Suggestion};
+use crate::ids::{ApiTable, CardId, DeckId};
+use crate::model::NewCard;
+
+/// What keeping or discarding did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepCounts {
+    pub drafts: u32,
+    pub suggestions: u32,
+    /// Cards deleted meanwhile, left alone.
+    pub gone: u32,
+}
+
+/// How many drafts and suggested changes are waiting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftCounts {
+    pub drafts: u32,
+    pub suggestions: u32,
+}
+
+/// A live card's draft and suggestion columns, as stored.
+type Waiting = (Option<String>, Option<String>);
+
+fn check(note: &DraftNote) -> Result<()> {
+    if note.fits() {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(
+            "a draft's tool name is at most 120 characters, its source 300 and its passage 4,000".into(),
+        ))
+    }
+}
+
+impl Library {
+    /// Adds cards, each with its multiple-choice options, in one commit;
+    /// as drafts when `draft` says who wrote them.
+    ///
+    /// # Errors
+    /// `NotFound` if the deck isn't live; `InvalidInput` for a note past its
+    /// lengths; `FieldTooLarge` past 256 KB.
+    pub fn add_cards_as(
+        &mut self,
+        deck: DeckId,
+        cards: Vec<(NewCard, Vec<String>)>,
+        draft: Option<&DraftNote>,
+    ) -> Result<Vec<CardId>> {
+        if let Some(note) = draft {
+            check(note)?;
+        }
+        self.require_live(Table::Decks, deck.as_uuid(), "deck")?;
+        let mut ids = Vec::with_capacity(cards.len());
+        let ops = cards
+            .into_iter()
+            .map(|(card, choices)| {
+                let id = CardId::new();
+                ids.push(id);
+                let mut fields = vec![
+                    CardField::Deck(deck),
+                    CardField::Kind(card.kind),
+                    CardField::Front(card.front),
+                    CardField::Back(card.back),
+                    CardField::Extra(card.extra),
+                    CardField::Tags(card.tags),
+                    CardField::Suspended(false),
+                    CardField::Choices(choices),
+                ];
+                if let Some(note) = draft {
+                    fields.push(CardField::Draft(Some(note.clone())));
+                }
+                Op::SetCard { id, fields }
+            })
+            .collect();
+        self.commit(ops)?;
+        Ok(ids)
+    }
+
+    /// Holds `suggestion` beside the card until it is kept or discarded,
+    /// replacing any suggestion already there.
+    ///
+    /// # Errors
+    /// `NotFound` if the card isn't live; `InvalidInput` for a note past its
+    /// lengths; `FieldTooLarge` for a suggestion past 256 KB in all.
+    pub fn suggest(&mut self, id: CardId, suggestion: Suggestion) -> Result<()> {
+        check(&suggestion.note)?;
+        self.require_live(Table::Cards, id.as_uuid(), "card")?;
+        self.commit(vec![Op::SetCard { id, fields: vec![CardField::Suggestion(Some(suggestion))] }]).map(drop)
+    }
+
+    /// Keeps drafts (they become ordinary cards) and suggested changes (their
+    /// fields replace the card's), in one commit. A card that is neither is
+    /// left alone; one deleted meanwhile is counted `gone`.
+    ///
+    /// # Errors
+    /// Database or decoding errors.
+    pub fn keep_drafts(&mut self, ids: &[CardId]) -> Result<KeepCounts> {
+        self.in_write(|lib| {
+            let mut counts = KeepCounts::default();
+            let mut ops = Vec::new();
+            for &id in ids {
+                let Some((draft, suggestion)) = lib.waiting(id.as_uuid())? else {
+                    counts.gone += 1;
+                    continue;
+                };
+                let mut fields = Vec::new();
+                if draft.is_some() {
+                    counts.drafts += 1;
+                    fields.push(CardField::Draft(None));
+                }
+                if let Some(change) = from_optional_json::<Suggestion>(suggestion.as_deref())? {
+                    counts.suggestions += 1;
+                    let mut content = Vec::new();
+                    content.extend(change.front.map(CardField::Front));
+                    content.extend(change.back.map(CardField::Back));
+                    content.extend(change.extra.map(CardField::Extra));
+                    content.extend(change.tags.map(CardField::Tags));
+                    fields.extend(lib.changed(Table::Cards, id.as_uuid(), content, |f| {
+                        Ok((f.name(), card_field_value(f)?))
+                    })?);
+                    fields.push(CardField::Suggestion(None));
+                }
+                if !fields.is_empty() {
+                    ops.push(Op::SetCard { id, fields });
+                }
+            }
+            if !ops.is_empty() {
+                lib.commit(ops)?;
+            }
+            Ok(counts)
+        })
+    }
+
+    /// Discards drafts (deleted together, so one restore brings them back)
+    /// and suggested changes (the card stays as it is), in one commit.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn discard_drafts(&mut self, ids: &[CardId]) -> Result<KeepCounts> {
+        self.in_write(|lib| {
+            let mut counts = KeepCounts::default();
+            let mut ops = Vec::new();
+            for &id in ids {
+                let Some((draft, suggestion)) = lib.waiting(id.as_uuid())? else {
+                    counts.gone += 1;
+                    continue;
+                };
+                if draft.is_some() {
+                    counts.drafts += 1;
+                    ops.push(Op::Delete { target: EntityRef::Card(id), batch: None });
+                } else if suggestion.is_some() {
+                    counts.suggestions += 1;
+                    ops.push(Op::SetCard { id, fields: vec![CardField::Suggestion(None)] });
+                }
+            }
+            if !ops.is_empty() {
+                lib.commit(ops)?;
+            }
+            Ok(counts)
+        })
+    }
+
+    /// How many drafts and suggested changes are waiting.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn drafts(&self) -> Result<DraftCounts> {
+        let (drafts, suggestions) = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(draft), COUNT(suggestion) FROM cards INDEXED BY cards_waiting
+                 WHERE live = 1 AND (draft IS NOT NULL OR suggestion IS NOT NULL)",
+            )?
+            .query_row([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)))?;
+        Ok(DraftCounts { drafts, suggestions })
+    }
+
+    /// The live rows whose number for AnkiConnect tools is `id`: almost
+    /// always one, none for a number nothing has.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn by_api_id(&self, table: ApiTable, id: i64) -> Result<Vec<Uuid>> {
+        let table = match table {
+            ApiTable::Collections => "collections",
+            ApiTable::Decks => "decks",
+            ApiTable::Cards => "cards",
+        };
+        let sql = format!("SELECT id FROM {table} WHERE api_id = ?1 AND live = 1 ORDER BY id");
+        Ok(self
+            .conn
+            .prepare_cached(&sql)?
+            .query_map(params![id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A live card's draft and suggestion, or `None` if it isn't live.
+    fn waiting(&self, card: Uuid) -> Result<Option<Waiting>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT draft, suggestion FROM cards WHERE id = ?1 AND live = 1")?
+            .query_row(params![card], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+}

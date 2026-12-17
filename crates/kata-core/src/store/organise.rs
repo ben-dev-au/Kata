@@ -348,6 +348,39 @@ impl Library {
     /// written: a deleted loop back to this deck is listed once, under its
     /// smallest id.
     fn taken_with_another(&self, target: EntityRef, batch: &Batch) -> Result<bool> {
+        if self.taken_by_deck(target, batch)? {
+            return Ok(true);
+        }
+        // Loose cards deleted together (drafts discarded at once) are one
+        // entry, listed under the smallest id.
+        Ok(match target {
+            EntityRef::Card(card) => {
+                self.loose_cards_in(batch)?.first().is_some_and(|first| *first < card.as_uuid())
+            }
+            _ => false,
+        })
+    }
+
+    /// The cards `batch` deleted that no deck it deleted took, by id.
+    fn loose_cards_in(&self, batch: &Batch) -> Result<Vec<Uuid>> {
+        let Batch::Shared(shared) = batch else { return Ok(Vec::new()) };
+        let ids: Vec<Uuid> = self
+            .conn
+            .prepare_cached("SELECT id FROM cards WHERE live = 0 AND delete_batch = ?1 ORDER BY id")?
+            .query_map(params![shared], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut loose = Vec::new();
+        for id in ids {
+            let card = EntityRef::Card(CardId::from_uuid(id));
+            if self.deleted_in(Table::Cards, id, batch)? && !self.taken_by_deck(card, batch)? {
+                loose.push(id);
+            }
+        }
+        Ok(loose)
+    }
+
+    /// Whether a deck deleted in the same batch took this one.
+    fn taken_by_deck(&self, target: EntityRef, batch: &Batch) -> Result<bool> {
         let mut holder: Option<Uuid> = match target {
             EntityRef::Deck(deck) => self
                 .conn
@@ -421,7 +454,10 @@ impl Library {
                 cards.extend(self.cards_deleted_in(&through, batch)?);
                 Ok((decks, cards))
             }
-            EntityRef::Card(card) => Ok((decks, vec![card.as_uuid()])),
+            EntityRef::Card(card) => {
+                let together = self.loose_cards_in(batch)?;
+                Ok((decks, if together.is_empty() { vec![card.as_uuid()] } else { together }))
+            }
             EntityRef::Collection(_) => Ok((decks, Vec::new())),
         }
     }

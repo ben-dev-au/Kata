@@ -2,8 +2,10 @@
 //! The Kata app: a Tauri window over the core. It holds no product logic;
 //! each command calls `kata-core`.
 
+pub mod api_backend;
 pub mod app_quit;
 pub mod commands;
+pub mod connections;
 pub mod data_folder;
 mod editor_commands;
 pub mod formatter_store;
@@ -13,7 +15,7 @@ pub mod import_view;
 pub mod launch;
 pub mod logging;
 pub mod media_scheme;
-pub mod names;
+pub use kata_api::names;
 pub mod navigation;
 #[cfg(debug_assertions)]
 mod queue_test;
@@ -505,11 +507,12 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     let held = folder.as_deref().map(|folder| shared.hold_folder(folder, &local)).transpose();
     // Only the Kata holding the library clears what an import cut short
     // left; a second one would clear the first's files mid-import.
-    if matches!(held, Ok(Some(())))
-        && let Some(imports) = app.try_state::<Arc<import_session::Imports>>()
-    {
+    let holds = matches!(held, Ok(Some(())));
+    if holds && let Some(imports) = app.try_state::<Arc<import_session::Imports>>() {
         imports.clear_left();
     }
+    // Only the Kata holding the library listens for other apps.
+    connections::manage(app, shared, folder.as_deref(), holds);
     let replaying = Arc::clone(shared);
     std::thread::spawn(move || {
         let library = held.and_then(|_| state::open_in(folder.as_deref(), logs.as_deref())).map(|mut lib| {
@@ -527,6 +530,76 @@ fn open_in_background(app: &tauri::App, shared: &Arc<Shared>, timing: Timing) {
     }
     #[cfg(not(debug_assertions))]
     let _ = testing;
+}
+
+/// Every command the window may call: each also needs its permission, in
+/// `commands_list.rs`.
+fn commands_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        app_info,
+        decks,
+        collections,
+        browse,
+        browse_at,
+        card,
+        create_deck,
+        create_collection,
+        rename_deck,
+        move_deck,
+        set_archived,
+        delete_counts,
+        hidden_decks,
+        delete_tree,
+        archived,
+        recently_deleted,
+        restore_deleted,
+        study,
+        today,
+        catching_up,
+        workload,
+        set_setting,
+        set_deck_course,
+        review,
+        retract,
+        settle_writes,
+        retry_writes,
+        quit_held,
+        retry_quit,
+        opening_notices,
+        kept_written,
+        quit_anyway,
+        check_typed,
+        next_due,
+        launched,
+        editor_commands::add_cards,
+        editor_commands::card_for_edit,
+        editor_commands::edit_card,
+        editor_commands::edit_card_later,
+        editor_commands::settle_edit,
+        editor_commands::flush_edit,
+        editor_commands::discard_edit,
+        editor_commands::add_media,
+        editor_commands::set_deck_language,
+        editor_commands::study_card,
+        editor_commands::preview_card,
+        editor_commands::rustfmt,
+        editor_commands::clang_format,
+        editor_commands::keep_clang_format,
+        import_commands::import_begin,
+        import_commands::import_chunk,
+        import_commands::import_dropped,
+        import_commands::import_text,
+        import_commands::import_plan,
+        import_commands::import_start,
+        import_commands::import_progress,
+        import_commands::import_stop,
+        import_commands::import_forget,
+        import_commands::media_text,
+        connections::connections_get,
+        connections::connections_set,
+        connections::connections_new_key,
+        connections::watch_library
+    ]
 }
 
 /// Start the app and run until its window closes.
@@ -565,76 +638,24 @@ pub fn run() {
             open_in_background(app, &shared, timing);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            app_info,
-            decks,
-            collections,
-            browse,
-            browse_at,
-            card,
-            create_deck,
-            create_collection,
-            rename_deck,
-            move_deck,
-            set_archived,
-            delete_counts,
-            hidden_decks,
-            delete_tree,
-            archived,
-            recently_deleted,
-            restore_deleted,
-            study,
-            today,
-            catching_up,
-            workload,
-            set_setting,
-            set_deck_course,
-            review,
-            retract,
-            settle_writes,
-            retry_writes,
-            quit_held,
-            retry_quit,
-            opening_notices,
-            kept_written,
-            quit_anyway,
-            check_typed,
-            next_due,
-            launched,
-            editor_commands::add_cards,
-            editor_commands::card_for_edit,
-            editor_commands::edit_card,
-            editor_commands::edit_card_later,
-            editor_commands::settle_edit,
-            editor_commands::flush_edit,
-            editor_commands::discard_edit,
-            editor_commands::add_media,
-            editor_commands::set_deck_language,
-            editor_commands::study_card,
-            editor_commands::preview_card,
-            editor_commands::rustfmt,
-            editor_commands::clang_format,
-            editor_commands::keep_clang_format,
-            import_commands::import_begin,
-            import_commands::import_chunk,
-            import_commands::import_dropped,
-            import_commands::import_text,
-            import_commands::import_plan,
-            import_commands::import_start,
-            import_commands::import_progress,
-            import_commands::import_stop,
-            import_commands::import_forget,
-            import_commands::media_text
-        ])
+        .invoke_handler(commands_handler())
         .build(context())
         .expect("the app builds")
-        .run(move |_, event| {
-            // Going without the close above (the system quitting the app):
-            // what is still queued is written, or kept for the next open.
+        .run(move |app, event| {
             if let tauri::RunEvent::Exit = event {
-                shared_at_exit.leave();
+                leave(app, &shared_at_exit);
             }
         });
+}
+
+/// Going without the close (the system quitting the app): other apps'
+/// requests under way are answered first, and no more are taken; then
+/// what is still queued is written, or kept for the next open.
+fn leave<R: tauri::Runtime>(app: &tauri::AppHandle<R>, shared: &Shared) {
+    if let Some(connections) = app.try_state::<Arc<connections::Connections>>() {
+        connections.stop();
+    }
+    shared.leave();
 }
 
 /// The app's config, icons and capabilities, built in. Made in one place:

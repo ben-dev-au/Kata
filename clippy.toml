@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Names written as one word in doc comments, beside clippy's own list.
+doc-valid-idents = ["AnkiConnect", ".."]

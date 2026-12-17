@@ -39,10 +39,14 @@ pub enum Setting {
     /// What those last days offer besides what's due: `"likely_forget"` or
     /// `"every_card"` (decision 96).
     FinalCards,
+    /// How cards from assistants arrive: `"drafts"` or `"straight"` (decision 67).
+    AssistantCards,
+    /// How cards from other apps arrive: `"straight"` or `"drafts"` (decision 67).
+    ToolCards,
 }
 
 impl Setting {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::DailyMinutes,
         Self::EasyDays,
         Self::Holidays,
@@ -53,6 +57,8 @@ impl Setting {
         Self::NearDays,
         Self::FinalDays,
         Self::FinalCards,
+        Self::AssistantCards,
+        Self::ToolCards,
     ];
 
     /// The name it syncs under.
@@ -69,6 +75,8 @@ impl Setting {
             Self::NearDays => "near_days",
             Self::FinalDays => "final_days",
             Self::FinalCards => "final_cards",
+            Self::AssistantCards => "assistant_cards",
+            Self::ToolCards => "tool_cards",
         }
     }
 }
@@ -110,6 +118,28 @@ impl FinalCards {
     }
 }
 
+/// How cards another app writes arrive (decision 67).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arrival {
+    /// As drafts, studied once kept; an edit is a suggested change.
+    Drafts,
+    /// As ordinary cards; an edit is made at once.
+    Straight,
+}
+
+impl Arrival {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Drafts => "drafts",
+            Self::Straight => "straight",
+        }
+    }
+
+    fn read(json: &Value) -> Option<Self> {
+        [Self::Drafts, Self::Straight].into_iter().find(|a| json.as_str() == Some(a.name()))
+    }
+}
+
 /// What the workload settings say, each its default until set.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Workload {
@@ -126,6 +156,8 @@ pub struct Workload {
     pub near_days: u32,
     pub final_days: u32,
     pub final_cards: FinalCards,
+    pub assistant_cards: Arrival,
+    pub tool_cards: Arrival,
 }
 
 impl Default for Workload {
@@ -141,6 +173,8 @@ impl Default for Workload {
             near_days: 5,
             final_days: 2,
             final_cards: FinalCards::LikelyForget,
+            assistant_cards: Arrival::Drafts,
+            tool_cards: Arrival::Straight,
         }
     }
 }
@@ -206,6 +240,12 @@ impl Workload {
                     .find(|c| json.as_str() == Some(c.name()))
                     .ok_or_else(|| refused(setting, value))?;
             }
+            Setting::AssistantCards => {
+                self.assistant_cards = Arrival::read(&json).ok_or_else(|| refused(setting, value))?;
+            }
+            Setting::ToolCards => {
+                self.tool_cards = Arrival::read(&json).ok_or_else(|| refused(setting, value))?;
+            }
         }
         Ok(())
     }
@@ -224,6 +264,8 @@ impl Workload {
             Setting::NearDays => self.near_days.to_string(),
             Setting::FinalDays => self.final_days.to_string(),
             Setting::FinalCards => serde_json::to_string(self.final_cards.name())?,
+            Setting::AssistantCards => serde_json::to_string(self.assistant_cards.name())?,
+            Setting::ToolCards => serde_json::to_string(self.tool_cards.name())?,
         })
     }
 }

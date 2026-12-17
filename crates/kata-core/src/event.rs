@@ -130,6 +130,72 @@ pub enum CardField {
     /// When the card was first made, as its source says: set by a first
     /// import only, and then the card's added time.
     Added(i64),
+    /// Written by an assistant and waiting to be kept: never studied or
+    /// counted until it is. `None` once kept.
+    Draft(Option<DraftNote>),
+    /// An assistant's change to the card, waiting beside it: the card is
+    /// studied as it is until the change is kept. `None` for none.
+    Suggestion(Option<Suggestion>),
+}
+
+/// Who wrote a draft or a suggested change, and what from.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftNote {
+    /// The tool's name, at most [`DRAFT_BY_CHARS`] characters.
+    pub by: String,
+    /// A document's title or path, at most [`DRAFT_SOURCE_CHARS`].
+    pub source: Option<String>,
+    /// The passage the card came from, at most [`DRAFT_PASSAGE_CHARS`].
+    pub passage: Option<String>,
+}
+
+pub const DRAFT_BY_CHARS: usize = 120;
+pub const DRAFT_SOURCE_CHARS: usize = 300;
+pub const DRAFT_PASSAGE_CHARS: usize = 4_000;
+
+impl DraftNote {
+    /// The bytes of text it holds.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.by.len()
+            + self.source.as_ref().map_or(0, String::len)
+            + self.passage.as_ref().map_or(0, String::len)
+    }
+
+    /// Whether each part is within its length, in characters.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        let within = |text: Option<&String>, most: usize| text.is_none_or(|t| t.chars().count() <= most);
+        within(Some(&self.by), DRAFT_BY_CHARS)
+            && within(self.source.as_ref(), DRAFT_SOURCE_CHARS)
+            && within(self.passage.as_ref(), DRAFT_PASSAGE_CHARS)
+    }
+}
+
+/// A suggested change: the fields it names replace the card's own when kept.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggestion {
+    pub front: Option<String>,
+    pub back: Option<String>,
+    pub extra: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub note: DraftNote,
+}
+
+impl Suggestion {
+    /// The bytes of text it holds, counted whole: a suggestion is one field,
+    /// so all of it together is at most `MAX_FIELD_BYTES`.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        [&self.front, &self.back, &self.extra]
+            .iter()
+            .map(|f| f.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+            + self.tags.as_deref().map_or(0, list_bytes)
+            + self.note.bytes()
+    }
 }
 
 /// A card's source: `anki:<guid>`, `mochi:<id>` or, for a row of text,
@@ -216,6 +282,8 @@ impl CardField {
             Self::Front(s) | Self::Back(s) | Self::Extra(s) => s.len(),
             Self::Tags(items) | Self::Choices(items) => list_bytes(items),
             Self::Source(mark) => mark.id.len(),
+            Self::Draft(note) => note.as_ref().map_or(0, DraftNote::bytes),
+            Self::Suggestion(change) => change.as_ref().map_or(0, Suggestion::bytes),
             Self::Deck(_)
             | Self::Kind(_)
             | Self::Suspended(_)
@@ -241,6 +309,8 @@ impl CardField {
             Self::Source(_) => "source",
             Self::SourceAnswers(_) => "source_answers",
             Self::Added(_) => "added",
+            Self::Draft(_) => "draft",
+            Self::Suggestion(_) => "suggestion",
         }
     }
 }
@@ -440,6 +510,12 @@ mod tests {
             CardField::Tags(vec![]),
             CardField::Suspended(false),
             CardField::Choices(vec![]),
+            CardField::Nice(false),
+            CardField::Source(SourceMark { id: String::new(), version: 0 }),
+            CardField::SourceAnswers(0),
+            CardField::Added(0),
+            CardField::Draft(None),
+            CardField::Suggestion(None),
         ];
         let names: std::collections::BTreeSet<_> = card_fields.iter().map(CardField::name).collect();
         assert_eq!(names.len(), card_fields.len());

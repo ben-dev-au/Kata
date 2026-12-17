@@ -1,0 +1,19 @@
+{
+  "about": "Drafts are never asked or counted until kept; a suggested change leaves its card asked as it is; discarded drafts go.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 2 } },
+    { "addDraft": { "deck": "Words", "kind": "basic", "count": 2 } },
+    { "decks": { "Words": { "total": 2, "unreviewed": 2, "new": 2, "newCards": 2 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 1] } },
+    { "study": { "deck": "Words", "mode": "typed", "cards": null, "asks": 2, "cardsAsked": [0, 1] } },
+    { "study": { "deck": null, "mode": "cram", "cards": 10, "asks": 2 } },
+    { "suggest": { "card": 0, "front": "Q0, reworded" } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 2, "cardsAsked": [0, 1] } },
+    { "keep": [2, 0] },
+    { "decks": { "Words": { "total": 3, "unreviewed": 3, "new": 3, "newCards": 3 } } },
+    { "study": { "deck": "Words", "mode": "flip", "cards": null, "asks": 3, "cardsAsked": [0, 1, 2] } },
+    { "discard": [3] },
+    { "decks": { "Words": { "total": 3, "unreviewed": 3, "new": 3, "newCards": 3 } } }
+  ]
+}

@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Matching cards on a condition, as AnkiConnect tools and `kata find`
+//! search: words, a field's whole text, decks with those inside, tags,
+//! numeric ids and states, each turned round by `Not`.
+
+mod common;
+
+use common::{T0, card, device_at};
+use kata_core::event::CardField;
+use kata_core::ids::{CardId, api_id};
+use kata_core::model::{CardKind, NewCard};
+use kata_core::store::{CardMatch, Library, MatchField};
+
+fn found(lib: &Library, condition: &CardMatch) -> Vec<CardId> {
+    lib.match_cards(condition).unwrap().into_iter().map(|(id, _)| id).collect()
+}
+
+fn note(front: &str, back: &str, tags: &[&str]) -> NewCard {
+    NewCard {
+        back: back.into(),
+        tags: tags.iter().map(|&t| t.to_owned()).collect(),
+        ..card(CardKind::Basic, front)
+    }
+}
+
+#[test]
+fn conditions_match_the_cards_they_name() {
+    let (mut lib, _) = device_at(T0);
+    let biology = lib.create_deck("Biology", None).unwrap();
+    let cells = lib.create_deck("Cells", None).unwrap();
+    lib.move_deck(cells, Some(biology), None).unwrap();
+    let other = lib.create_deck("History", None).unwrap();
+    let [mito, ribo] = lib
+        .add_cards(
+            cells,
+            vec![
+                note("Mitochondria", "The cell's power", &["organelle"]),
+                note("Ribosome", "Makes protein", &["organelle::small"]),
+            ],
+        )
+        .unwrap()[..]
+    else {
+        panic!()
+    };
+    let [rome] = lib.add_cards(other, vec![note("Rome founded", "753 BC", &["dates"])]).unwrap()[..] else {
+        panic!()
+    };
+    lib.edit_card(rome, vec![CardField::Suspended(true)]).unwrap();
+
+    assert_eq!(found(&lib, &CardMatch::All(vec![])), [mito, ribo, rome], "every card, in the order added");
+    assert_eq!(found(&lib, &CardMatch::Text("CELL".into())), [mito], "case ignored, any field");
+    assert_eq!(found(&lib, &CardMatch::Text("cell's power".into())), [mito], "a phrase");
+    assert_eq!(
+        found(&lib, &CardMatch::Field(MatchField::Front, "ribosome".into())),
+        [ribo],
+        "the whole field"
+    );
+    assert_eq!(found(&lib, &CardMatch::Field(MatchField::Front, "ribo".into())), Vec::<CardId>::new());
+    assert_eq!(
+        found(&lib, &CardMatch::Field(MatchField::Back, "*protein".into())),
+        [ribo],
+        "`*` for any run"
+    );
+    assert_eq!(
+        found(&lib, &CardMatch::Field(MatchField::Front, "100%".into())),
+        Vec::<CardId>::new(),
+        "`%` is only text"
+    );
+    assert_eq!(found(&lib, &CardMatch::Decks(vec![biology])), [mito, ribo], "decks inside included");
+    assert_eq!(found(&lib, &CardMatch::Decks(vec![])), Vec::<CardId>::new());
+    assert_eq!(found(&lib, &CardMatch::Tag("organelle".into())), [mito, ribo], "a tag and those under it");
+    assert_eq!(found(&lib, &CardMatch::Tag("organ*".into())), [mito, ribo]);
+    assert_eq!(found(&lib, &CardMatch::Tag("dates".into())), [rome]);
+    assert_eq!(found(&lib, &CardMatch::ApiIds(vec![api_id(&ribo.as_uuid()), 7])), [ribo]);
+    assert_eq!(found(&lib, &CardMatch::Suspended), [rome]);
+    assert_eq!(found(&lib, &CardMatch::New), [mito, ribo, rome]);
+    assert_eq!(found(&lib, &CardMatch::Due), Vec::<CardId>::new(), "new cards aren't due");
+    assert_eq!(found(&lib, &CardMatch::Not(Box::new(CardMatch::Decks(vec![biology])))), [rome]);
+    assert_eq!(
+        found(
+            &lib,
+            &CardMatch::All(vec![
+                CardMatch::Tag("organelle".into()),
+                CardMatch::Not(Box::new(CardMatch::Text("power".into())))
+            ])
+        ),
+        [ribo]
+    );
+    let with_ids = lib.match_cards(&CardMatch::Decks(vec![other])).unwrap();
+    assert_eq!(with_ids, [(rome, api_id(&rome.as_uuid()))]);
+}
+
+#[test]
+fn deleted_cards_never_match() {
+    let (mut lib, _) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    let ids = lib.add_cards(deck, vec![card(CardKind::Basic, "A"), card(CardKind::Basic, "B")]).unwrap();
+    lib.delete_cards(&ids[..1]).unwrap();
+    assert_eq!(found(&lib, &CardMatch::All(vec![])), [ids[1]]);
+}
