@@ -82,9 +82,10 @@ pub async fn first_launch(
 ) -> Result<bool, CommandError> {
     // No data folder: a test library, which never asks.
     let Some(data_dir) = sync.data_dir() else { return Ok(false) };
-    let settings = SyncSettings::load(&data_dir)
+    // Read, never made here: sync starting makes the file.
+    let choice = SyncSettings::kept_choice(&data_dir)
         .map_err(|e| CommandError::Failed { message: format!("the sync settings couldn't be read: {e}") })?;
-    shared.with(|lib| is_first_launch(&settings, lib).map_err(CommandError::from))
+    shared.with(|lib| is_first_launch(choice.as_ref(), lib).map_err(CommandError::from))
 }
 
 /// Sync through iCloud Drive, in a folder called Kata inside it. `None`

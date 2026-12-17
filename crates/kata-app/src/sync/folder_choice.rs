@@ -61,6 +61,20 @@ impl SyncSettings {
         Ok(fresh)
     }
 
+    /// The choice kept in `dir`, writing nothing: a check that reads it
+    /// beside sync starting never makes the file too.
+    ///
+    /// # Errors
+    /// The file couldn't be read.
+    pub fn kept_choice(dir: &Path) -> io::Result<Option<FolderChoice>> {
+        match fs::read(dir.join(FILE)) {
+            // Damaged: no choice, kept aside once sync starts.
+            Ok(bytes) => Ok(serde_json::from_slice::<SyncSettings>(&bytes).ok().and_then(|s| s.choice)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Writes the settings whole: to a temporary name, then renamed over.
     ///
     /// # Errors
@@ -107,13 +121,27 @@ pub fn icloud_drive(home: &Path) -> Option<PathBuf> {
 ///
 /// # Errors
 /// The library couldn't be read.
-pub fn first_launch(settings: &SyncSettings, library: &Library) -> kata_core::Result<bool> {
-    Ok(settings.choice.is_none() && library.change_mark()? == 0)
+pub fn first_launch(choice: Option<&FolderChoice>, library: &Library) -> kata_core::Result<bool> {
+    Ok(choice.is_none() && library.change_mark()? == 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_choice_is_read_without_making_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(SyncSettings::kept_choice(dir.path()).unwrap(), None);
+        assert!(!dir.path().join(FILE).exists(), "made only by sync starting");
+        fs::write(dir.path().join(FILE), b"not settings").unwrap();
+        assert_eq!(SyncSettings::kept_choice(dir.path()).unwrap(), None);
+        assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), b"not settings", "left for sync to keep aside");
+        let mut settings = SyncSettings::load(tempfile::tempdir().unwrap().path()).unwrap();
+        settings.choose(FolderChoice::DeviceOnly);
+        settings.save(dir.path()).unwrap();
+        assert_eq!(SyncSettings::kept_choice(dir.path()).unwrap(), Some(FolderChoice::DeviceOnly));
+    }
 
     #[test]
     fn a_first_load_makes_an_install_id_once() {

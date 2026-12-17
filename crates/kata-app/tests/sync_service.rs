@@ -749,7 +749,7 @@ fn joining_a_folder_fills_the_library_with_progress() {
     let b = start_in(tempfile::tempdir().unwrap(), &root, &clock, &clock, WATCHING, knobs);
     let fresh = Library::open_in_memory(Box::new(clock.clone())).unwrap();
     assert!(
-        first_launch(&SyncSettings::load(b.dir.path()).unwrap(), &fresh).unwrap(),
+        first_launch(SyncSettings::load(b.dir.path()).unwrap().choice.as_ref(), &fresh).unwrap(),
         "a new device asks where cards live"
     );
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -768,7 +768,7 @@ fn joining_a_folder_fills_the_library_with_progress() {
     assert!(seen.lock().unwrap().iter().any(|&(applied, claimed)| claimed > 0 && applied <= claimed));
     assert_eq!(cards(&b.study), 40);
     assert!(
-        !first_launch(&SyncSettings::load(b.dir.path()).unwrap(), &b.study).unwrap(),
+        !first_launch(SyncSettings::load(b.dir.path()).unwrap().choice.as_ref(), &b.study).unwrap(),
         "a filled library never asks again"
     );
 }
@@ -782,11 +782,11 @@ fn a_device_that_was_in_a_folder_before_keeps_its_choice() {
     // Its library is still empty: the folder hadn't reached it yet.
     let empty = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
     let back = SyncSettings::load(dir.path()).unwrap();
-    assert!(!first_launch(&back, &empty).unwrap());
+    assert!(!first_launch(back.choice.as_ref(), &empty).unwrap());
     assert_eq!(back.choice, Some(FolderChoice::Path(PathBuf::from("/made/up/Shared"))));
     let mut only_here = back;
     only_here.choose(FolderChoice::DeviceOnly);
-    assert!(!first_launch(&only_here, &empty).unwrap());
+    assert!(!first_launch(only_here.choice.as_ref(), &empty).unwrap());
 }
 
 #[test]
