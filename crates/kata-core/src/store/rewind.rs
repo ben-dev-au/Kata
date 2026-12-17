@@ -89,6 +89,26 @@ pub struct RewindRecord {
     pub at_ms: i64,
 }
 
+/// Two rewind lists as one: every rewind either holds, by its first
+/// change, then the latest [`KEPT_REWINDS`] by when they began. Merging in
+/// any order gives the same list, so rewinds two devices did before hearing
+/// of each other's can both be undone. `None` if either doesn't read (a
+/// newer Kata's), for the caller to keep the later as it would any setting.
+pub(super) fn merged_rewinds(stored: &str, incoming: &str) -> Option<String> {
+    let stored: Vec<RewindRecord> = serde_json::from_str(stored).ok()?;
+    let incoming: Vec<RewindRecord> = serde_json::from_str(incoming).ok()?;
+    let mut all: BTreeMap<String, RewindRecord> = BTreeMap::new();
+    for record in stored.into_iter().chain(incoming) {
+        all.entry(record.first_change.clone()).or_insert(record);
+    }
+    // Keys in hex sort as the clock does: oldest first.
+    let mut list: Vec<RewindRecord> = all.into_values().collect();
+    if list.len() > KEPT_REWINDS {
+        list.drain(..list.len() - KEPT_REWINDS);
+    }
+    serde_json::to_string(&list).ok()
+}
+
 /// A field of any entity.
 #[derive(Clone, PartialEq, Debug)]
 enum Field {

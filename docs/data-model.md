@@ -237,7 +237,7 @@ Rewind (decision 71) puts the library back as it was at an earlier point by writ
 - A setting changed since is set back by name to its value then, or its default.
 - Import marks (`source`, `source_answers`) are left as they are, so importing a file again finds the cards it made. Importing it again also gives back the file's answers that a card holds only as undone (same prompt and time, every copy undone), so rewinding past an import and importing again brings its answers back. An answer undone by hand comes back the same way if it was one of that file's own.
 
-**Rewinds are kept** in the `rewinds` setting, which syncs and is never set back. Undoing one rewinds to just before its first change, on any device.
+**Rewinds are kept** in the `rewinds` setting, which syncs and is never set back. Unlike other settings it is merged, not last write wins: each list that arrives is joined with the one stored, one record per `first_change`, keeping the latest 20, so rewinds two devices did before hearing of each other's can both be undone. Undoing one rewinds to just before its first change, on any device.
 
 **Changes made elsewhere and synced later** (decision 92) come in on top, as any change does: a field the rewind didn't set keeps the other device's value, and that device's answers count.
 

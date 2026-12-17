@@ -172,6 +172,7 @@ pub(crate) fn apply_event(conn: &Connection, event: &Event, pending: &mut Pendin
             pending.answered(card, review.prompt.key);
             Ok(())
         }
+        Op::Setting { name, value } if name == super::rewind::REWINDS => apply_rewinds(conn, value, &hlc),
         Op::Setting { name, value } => {
             if claim(conn, SETTING_ENTITY, name, &hlc)? {
                 conn.prepare_cached(
@@ -348,6 +349,32 @@ pub(crate) fn setting_clock(conn: &Connection, name: &str) -> Result<Option<Hlc>
         .query_row(params![SETTING_ENTITY, name], |r| r.get(0))
         .optional()?;
     key.map(|key| hlc_from_key(&key)).transpose()
+}
+
+/// The rewinds done are merged, never one list over another: see
+/// [`super::rewind::merged_rewinds`].
+fn apply_rewinds(conn: &Connection, value: &str, hlc: &[u8]) -> Result<()> {
+    let name = super::rewind::REWINDS;
+    let claimed = claim(conn, SETTING_ENTITY, name, hlc)?;
+    let stored: Option<String> = conn
+        .prepare_cached("SELECT value FROM settings WHERE name = ?1")?
+        .query_row(params![name], |r| r.get(0))
+        .optional()?;
+    let value = match stored {
+        None => Some(value.to_owned()),
+        // A list that doesn't read is kept, or not, as any setting is.
+        Some(stored) => {
+            super::rewind::merged_rewinds(&stored, value).or_else(|| claimed.then(|| value.to_owned()))
+        }
+    };
+    if let Some(value) = value {
+        conn.prepare_cached(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        )?
+        .execute(params![name, value])?;
+    }
+    Ok(())
 }
 
 /// Last write wins: raises the field's clock to `hlc` if it beats it, and

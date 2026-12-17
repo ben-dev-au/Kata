@@ -792,6 +792,30 @@ fn undo_this_rewind_works_after_a_restart_and_on_another_device() {
 }
 
 #[test]
+fn rewinds_on_two_devices_offline_can_both_be_undone() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.add_card(deck, card(CardKind::Basic, "From a")).unwrap();
+    b.at(T0 + HOUR_MS + 5);
+    b.lib.add_card(deck, card(CardKind::Basic, "From b")).unwrap();
+    // Each rewinds before hearing of the other's.
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    b.at(T0 + 2 * HOUR_MS + 5);
+    b.rewind(&point);
+    exchange(&mut a.lib, &mut b.lib);
+    for lib in [&a.lib, &b.lib] {
+        let firsts: Vec<String> = lib.rewinds().unwrap().into_iter().map(|r| r.first_change).collect();
+        assert_eq!(firsts.len(), 2, "both rewinds can be undone: {firsts:?}");
+    }
+    assert_eq!(a.lib.rewinds().unwrap(), b.lib.rewinds().unwrap(), "the same list on both");
+}
+
+#[test]
 fn the_preview_lists_images_it_cant_bring_back() {
     let mut lib = open();
     let deck = lib.lib.create_deck("D", None).unwrap();
