@@ -49,8 +49,11 @@ impl Library {
     /// Database errors, or `Io` if the files can't be read.
     pub fn unused_media(&self) -> Result<Vec<UnusedMedia>> {
         let used = self.media_in_use()?;
+        let listed = self.listed_media()?;
+        // Only a folder that was there can show a file gone from it.
+        let folder_there = listed.is_some();
         let unused: HashSet<String> =
-            self.media_names()?.into_iter().filter(|name| !used.contains(name)).collect();
+            listed.unwrap_or_default().into_iter().filter(|name| !used.contains(name)).collect();
         let today = self.wall.now_ms().div_euclid(DAY_MS);
         let tx = self.conn.unchecked_transaction()?;
         {
@@ -60,7 +63,7 @@ impl Library {
                 .collect::<rusqlite::Result<_>>()?;
             let mut forget = tx.prepare_cached("DELETE FROM media_unused_since WHERE name = ?1")?;
             for name in noted.iter().filter(|name| !unused.contains(name.as_str())) {
-                if used.contains(name) {
+                if used.contains(name) || !folder_there {
                     forget.execute(params![name])?;
                 } else {
                     // Unused, and gone from this device without its removal

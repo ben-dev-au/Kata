@@ -243,12 +243,18 @@ impl Library {
     /// # Errors
     /// `Io` if the folder exists but can't be read.
     pub fn media_names(&self) -> Result<Vec<String>> {
+        Ok(self.listed_media()?.unwrap_or_default())
+    }
+
+    /// As [`Library::media_names`], but `None` when there is no folder to
+    /// list, so a caller can tell a missing folder from an empty one.
+    pub(crate) fn listed_media(&self) -> Result<Option<Vec<String>>> {
         let Some(dir) = &self.media_dir else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let mut names: Vec<String> = entries
@@ -257,7 +263,7 @@ impl Library {
             .filter(|name| is_media_name(name))
             .collect();
         names.sort_unstable();
-        Ok(names)
+        Ok(Some(names))
     }
 }
 

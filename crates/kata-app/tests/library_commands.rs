@@ -174,3 +174,31 @@ fn rewinds_that_cant_be_read_say_so_rather_than_leave_one_out() {
     other.execute_batch("ALTER TABLE events_away RENAME TO events").unwrap();
     assert!(listed.is_err(), "not a list missing the rewind: {listed:?}");
 }
+
+#[test]
+fn a_rewind_record_that_doesnt_read_is_left_out_and_the_rest_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
+    let before = lib.rewind_points().unwrap().remove(0).key;
+    clock.advance(2 * 3_600_000);
+    lib.create_deck("Later", None).unwrap();
+    clock.advance(2 * 3_600_000);
+    lib.rewind(&before, &|_, _| {}).unwrap();
+    // A record a newer Kata wrote, with a key this one can't read.
+    let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
+    let list: String =
+        other.query_row("SELECT value FROM settings WHERE name = 'rewinds'", [], |r| r.get(0)).unwrap();
+    let mut records: Vec<serde_json::Value> = serde_json::from_str(&list).unwrap();
+    let mut odd = records[0].clone();
+    odd["first_change"] = "zz".into();
+    records.insert(0, odd);
+    other
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE name = 'rewinds'",
+            [serde_json::to_string(&records).unwrap()],
+        )
+        .unwrap();
+    let listed = commands::rewinds(&lib).unwrap();
+    assert_eq!(listed.len(), 1, "the readable one still offered");
+}

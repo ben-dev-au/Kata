@@ -895,8 +895,9 @@ pub fn rewinds(lib: &Library) -> Result<Vec<RewindView>, CommandError> {
     for record in lib.rewinds()?.into_iter().rev() {
         let undo = match lib.undo_point(&record) {
             Ok(undo) => undo,
-            // A rewind with nothing before it can't be undone, so isn't offered.
-            Err(CoreError::NotFound(_)) => continue,
+            // A rewind with nothing before it can't be undone, nor can one
+            // whose record doesn't read (a newer Kata's), so neither is offered.
+            Err(CoreError::NotFound(_) | CoreError::InvalidInput(_)) => continue,
             Err(e) => return Err(e.into()),
         };
         views.push(RewindView { point: record.point, undo, at_ms: record.at_ms });

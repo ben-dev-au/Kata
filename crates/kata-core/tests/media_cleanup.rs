@@ -84,6 +84,19 @@ fn a_file_removed_before_its_removal_was_recorded_is_recorded_next_time() {
 }
 
 #[test]
+fn a_library_opened_without_its_images_folder_records_nothing_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let name = lib.add_media(&gif(500)).unwrap();
+    assert_eq!(lib.unused_media().unwrap().len(), 1);
+    // The library file without its folder (copied alone, or the folder away).
+    std::fs::rename(dir.path().join("media"), dir.path().join("away")).unwrap();
+    assert_eq!(lib.unused_media().unwrap(), []);
+    assert!(!lib.removed_media().unwrap().contains_key(bare(&name)), "nobody removed it");
+}
+
+#[test]
 fn an_image_named_in_any_field_is_used() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
