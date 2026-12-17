@@ -343,8 +343,13 @@ impl Work<'_> {
 /// SQL for the ids of the deck `deck` (a placeholder or literal) and every
 /// deck under it, for `IN (...)`. Each step reads `decks_by_tree_parent`.
 pub(super) fn subtree_sql(deck: &str) -> String {
+    subtree_of_sql(&format!("({deck})"))
+}
+
+/// The decks of a `VALUES` list (`(?1),(?2)`) and every deck under them.
+pub(super) fn subtree_of_sql(values: &str) -> String {
     format!(
-        "WITH RECURSIVE sub(id) AS (SELECT {deck} UNION SELECT d.id FROM decks d INDEXED BY decks_by_tree_parent JOIN sub ON d.tree_parent = sub.id) SELECT id FROM sub"
+        "WITH RECURSIVE seed(id) AS (VALUES {values}), sub(id) AS (SELECT id FROM seed UNION SELECT d.id FROM decks d INDEXED BY decks_by_tree_parent JOIN sub ON d.tree_parent = sub.id) SELECT id FROM sub"
     )
 }
 

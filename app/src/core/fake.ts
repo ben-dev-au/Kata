@@ -17,7 +17,11 @@ import {
   type BrowsePage,
   type BrowseQuery,
   type BrowseRow,
+  type Connections,
+  type DraftCard,
+  type DraftCounts,
   type DraftNote,
+  type Installed,
   type KeepCounts,
   type Suggestion,
   type CardEdit,
@@ -228,6 +232,8 @@ interface FakeCard {
   draft?: DraftNote;
   /** An assistant's change waiting beside it. */
   suggestion?: Suggestion;
+  /** Its tags, once a suggestion has given it some. */
+  tags?: string[];
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -346,6 +352,17 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     folded: fold(`${front}\n${back}\n${extra}`),
     added: born,
   };
+}
+
+/** Everything Drafts shows of a card, as one mark: the core hashes the same. */
+function version(card: FakeCard): string {
+  return JSON.stringify([card.kind, card.front, card.back, card.extra, card.tags ?? [], card.choices, card.draft ?? null, card.suggestion ?? null]);
+}
+
+/** Whether `shown` names a version of `card` it no longer has. */
+function changedSince(card: FakeCard, shown: Record<string, string>): boolean {
+  const was = shown[card.id];
+  return was !== undefined && was !== version(card);
 }
 
 /** Where the first card with an id after `id` sits in `cards` (in id order). */
@@ -525,6 +542,20 @@ export class FakeCore implements CoreApi {
   readonly #drafts = new Map<string, FakeCard>();
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
+  readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
+  /** Ports another app listens on, as Anki with AnkiConnect does on 8765. */
+  readonly #takenPorts = new Set<number>();
+  #connections: Connections = {
+    on: false,
+    port: 8765,
+    key: "4f1c".repeat(16),
+    allowed: [],
+    state: "off",
+    command: "/Users/someone/.local/bin/kata",
+    installed: false,
+  };
+  /** Keys made so far, so each new one differs. */
+  #keys = 0;
   readonly #failure: OpenFailure | undefined;
   readonly #broken: boolean;
   #writesFail = false;
@@ -535,6 +566,7 @@ export class FakeCore implements CoreApi {
   #checkDelay = 0;
   #studyDelay = 0;
   #readsFail = false;
+  #workloadFails = false;
   /** Every answer recorded, by review id. */
   readonly #reviews = new Map<string, FakeReview>();
   /**
@@ -929,7 +961,7 @@ export class FakeCore implements CoreApi {
       parsedId(deckId);
       const deck = this.#liveDeck(deckId, true);
       const decks = subtree(this.#places(), deck.id);
-      return { decks: decks.length, cards: decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), 0) };
+      return { decks: decks.length, cards: this.#cardsIn(decks) };
     });
   }
 
@@ -945,16 +977,15 @@ export class FakeCore implements CoreApi {
   archived(): Promise<Archived[]> {
     return this.#answer(() => {
       const places = this.#places();
-      const cardsIn = (decks: readonly string[]) => decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), 0);
       const rows: Archived[] = this.#decks
         .filter((d) => d.archived)
         .map((d) => {
           const held = subtree(places, d.id);
-          return { what: { kind: "deck", id: d.id }, name: d.name, decks: held.length, cards: cardsIn(held) };
+          return { what: { kind: "deck", id: d.id }, name: d.name, decks: held.length, cards: this.#cardsIn(held) };
         });
       for (const c of this.#collections.filter((c) => this.#archivedCollections.has(c.id))) {
         const held = this.#decks.filter((d) => places.get(d.id)?.collection === c.id).map((d) => d.id);
-        rows.push({ what: { kind: "collection", id: c.id }, name: c.name, decks: held.length, cards: cardsIn(held) });
+        rows.push({ what: { kind: "collection", id: c.id }, name: c.name, decks: held.length, cards: this.#cardsIn(held) });
       }
       return rows.sort((a, b) => compare(sortKey(a.name), sortKey(b.name)) || compare(`${a.what.kind}${a.what.id}`, `${b.what.kind}${b.what.id}`));
     });
@@ -992,6 +1023,11 @@ export class FakeCore implements CoreApi {
         this.#cards.set(deck.id, []);
       }
       for (const c of binned.cards) {
+        // A discarded draft comes back a draft, as in the core.
+        if (c.draft) {
+          this.#drafts.set(c.id, c);
+          continue;
+        }
         const list = this.#cards.get(c.deck) ?? [];
         list.splice(firstAfter(list, c.id), 0, c);
         this.#cards.set(c.deck, list);
@@ -1003,6 +1039,14 @@ export class FakeCore implements CoreApi {
       if (holder && holder.decks.length === 0 && holder.cards.length === 0) this.#bin.splice(this.#bin.indexOf(holder), 1);
       this.#sortDecks();
     });
+  }
+
+  /** The live cards in `decks`, drafts included, as the core counts them. */
+  #cardsIn(decks: readonly string[]): number {
+    const held = new Set(decks);
+    let drafts = 0;
+    for (const draft of this.#drafts.values()) if (held.has(draft.deck)) drafts += 1;
+    return decks.reduce((sum, d) => sum + (this.#cards.get(d)?.length ?? 0), drafts);
   }
 
   /** Delete these decks (each before what it holds) and their cards, as one delete. */
@@ -1021,6 +1065,11 @@ export class FakeCore implements CoreApi {
         binned.cards.push(card);
       }
       this.#cards.delete(deckId);
+      // Its drafts go with it, and come back drafts.
+      for (const draft of [...this.#drafts.values()].filter((d) => d.deck === deckId)) {
+        this.#drafts.delete(draft.id);
+        binned.cards.push(draft);
+      }
     }
     this.#bin.push(binned);
     this.#sortDecks();
@@ -1502,6 +1551,133 @@ export class FakeCore implements CoreApi {
     }
   }
 
+  onBrowseAsked(listener: (query: string, card: string | null) => void): () => void {
+    this.#browseAsked.add(listener);
+    return () => this.#browseAsked.delete(listener);
+  }
+
+  /** For tests: another app starts listening on `port`. */
+  takePort(port: number): void {
+    this.#takenPorts.add(port);
+  }
+
+  /** For tests: as if another app asked Kata to show `card`, or `query` in Browse. */
+  browseAsked(query: string, card: string | null = null): void {
+    for (const listener of this.#browseAsked) listener(query, card);
+  }
+
+  connections(): Promise<Connections | null> {
+    return this.#answer(() => ({ ...this.#connections, allowed: [...this.#connections.allowed] }));
+  }
+
+  setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections> {
+    if (this.#writeDelay > 0) {
+      const ms = this.#writeDelay;
+      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setConnections(on, port, allowed));
+    }
+    return this.#setConnections(on, port, allowed);
+  }
+
+  #setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections> {
+    return this.#answer(() => {
+      if (!Number.isInteger(port) || port < 1024 || port > 65_535) {
+        throw new CoreError({ kind: "badInput", message: `Port ${String(port)} is kept for the system; choose one from 1024 to 65535.` });
+      }
+      const kept: string[] = [];
+      for (const address of allowed.map((a) => a.trim())) {
+        if (!/^[a-z][a-z0-9+.-]*:\/\/[^/\s:]+(:\d+)?$/i.test(address) || address.length > 200) {
+          throw new CoreError({ kind: "badInput", message: `${address} isn't a web address like https://example.com.` });
+        }
+        if (!kept.includes(address)) kept.push(address);
+      }
+      const state = !on ? "off" : this.#takenPorts.has(port) ? "portInUse" : "listening";
+      this.#connections = { ...this.#connections, on, port, allowed: kept, state };
+      return { ...this.#connections, allowed: [...kept] };
+    });
+  }
+
+  newConnectionsKey(): Promise<Connections> {
+    return this.#answer(() => {
+      this.#keys += 1;
+      const key = Array.from({ length: 64 }, (_, i) => ((i * 7 + this.#keys * 13) % 16).toString(16)).join("");
+      this.#connections = { ...this.#connections, key };
+      return { ...this.#connections };
+    });
+  }
+
+  installCli(): Promise<Installed> {
+    return this.#answer(() => {
+      this.#connections = { ...this.#connections, installed: true };
+      return { kind: "installed", path: this.#connections.command ?? "" } as const;
+    });
+  }
+
+  draftCounts(): Promise<DraftCounts> {
+    return this.#answer(() => ({ drafts: this.#drafts.size, suggestions: [...this.#cardsById.values()].filter((c) => c.suggestion).length }));
+  }
+
+  draftIds(): Promise<string[]> {
+    return this.#answer(() => this.#waiting().map((c) => c.id));
+  }
+
+  draftCards(ids: string[]): Promise<DraftCard[]> {
+    return this.#answer(() => {
+      if (ids.length > 100) throw new CoreError({ kind: "badInput", message: "at most 100 drafts at once" });
+      const shown: DraftCard[] = [];
+      for (const cardId of ids) {
+        parsedId(cardId);
+        const card = this.#drafts.get(cardId) ?? this.#cardsById.get(cardId);
+        if (!card || (!card.draft && !card.suggestion)) continue;
+        const change = card.suggestion;
+        shown.push({
+          id: card.id,
+          deck: card.deck,
+          kind: card.kind,
+          frontHtml: html(card.front),
+          backHtml: html(card.back),
+          extraHtml: html(card.extra),
+          choicesHtml: card.choices.map(html),
+          tags: card.tags ?? [],
+          version: version(card),
+          draft: card.draft ?? null,
+          suggestion: change
+            ? {
+                frontHtml: change.front === null ? null : html(change.front),
+                backHtml: change.back === null ? null : html(change.back),
+                extraHtml: change.extra === null ? null : html(change.extra),
+                tags: change.tags,
+                note: change.note,
+              }
+            : null,
+        });
+      }
+      return shown;
+    });
+  }
+
+  keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
+    return this.#answer(() => {
+      ids.forEach(parsedId);
+      this.#writable();
+      return this.keepDrafts(ids, shown);
+    });
+  }
+
+  discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
+    return this.#answer(() => {
+      ids.forEach(parsedId);
+      this.#writable();
+      return this.discardDrafts(ids, shown);
+    });
+  }
+
+  /** Drafts and cards with a suggested change, by deck as Home lists them, then oldest first. */
+  #waiting(): FakeCard[] {
+    const order = new Map(this.#decks.map((d, i) => [d.id, i]));
+    const waiting = [...this.#drafts.values(), ...[...this.#cardsById.values()].filter((c) => c.suggestion)];
+    return waiting.sort((a, b) => (order.get(a.deck) ?? 0) - (order.get(b.deck) ?? 0) || a.added - b.added || a.id.localeCompare(b.id));
+  }
+
   mediaText(name: string): Promise<string> {
     try {
       return Promise.resolve(this.#imports.mediaText(name));
@@ -1567,44 +1743,60 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: keep drafts (they join their decks) and suggested changes (their fields replace the card's). */
-  keepDrafts(ids: string[]): KeepCounts {
+  keepDrafts(ids: string[], shown: Record<string, string> = {}): KeepCounts {
     const counts: KeepCounts = { drafts: 0, suggestions: 0, gone: 0 };
-    for (const cardId of ids) {
+    for (const cardId of new Set(ids)) {
       const draft = this.#drafts.get(cardId);
       const card = draft ?? this.#cardsById.get(cardId);
       if (!card) {
         counts.gone += 1;
         continue;
       }
+      // Nothing waits on it now (kept or discarded meanwhile): passed over.
+      if (!draft && !card.suggestion) continue;
+      if (changedSince(card, shown)) {
+        counts.changed = (counts.changed ?? 0) + 1;
+        continue;
+      }
       if (draft) {
         counts.drafts += 1;
         this.#drafts.delete(cardId);
         delete draft.draft;
-        this.#cards.get(draft.deck)?.push(draft);
+        // In id order, as every deck's list is kept.
+        const list = this.#cards.get(draft.deck) ?? [];
+        list.splice(firstAfter(list, draft.id), 0, draft);
+        this.#cards.set(draft.deck, list);
         this.#cardsById.set(draft.id, draft);
       }
       const change = card.suggestion;
       if (change) {
         counts.suggestions += 1;
-        if (change.front !== null) card.front = change.front;
-        if (change.back !== null) card.back = change.back;
-        if (change.extra !== null) card.extra = change.extra;
-        card.folded = fold(`${card.front}\n${card.back}`);
-        card.edited = Date.now();
         delete card.suggestion;
+        if (change.tags !== null) card.tags = [...change.tags];
+        // As an edit, so prompts, stamps and search follow the new text.
+        this.#set(card, {
+          ...(change.front === null ? {} : { front: change.front }),
+          ...(change.back === null ? {} : { back: change.back }),
+          ...(change.extra === null ? {} : { extra: change.extra }),
+        });
       }
     }
     return counts;
   }
 
   /** For tests: discard drafts (one entry in Recently deleted) and suggested changes. */
-  discardDrafts(ids: string[]): KeepCounts {
+  discardDrafts(ids: string[], shown: Record<string, string> = {}): KeepCounts {
     const counts: KeepCounts = { drafts: 0, suggestions: 0, gone: 0 };
     const gone: FakeCard[] = [];
-    for (const cardId of ids) {
+    for (const cardId of new Set(ids)) {
       const draft = this.#drafts.get(cardId);
       const card = this.#cardsById.get(cardId);
-      if (draft) {
+      const either = draft ?? card;
+      if (card && !draft && !card.suggestion) {
+        // Nothing waits on it now (kept or discarded meanwhile): passed over.
+      } else if (either && changedSince(either, shown)) {
+        counts.changed = (counts.changed ?? 0) + 1;
+      } else if (draft) {
         counts.drafts += 1;
         this.#drafts.delete(cardId);
         gone.push(draft);
@@ -1675,7 +1867,12 @@ export class FakeCore implements CoreApi {
   }
 
   workload(): Promise<Workload> {
-    return this.#afterOwnWrites(() => this.#answer(() => this.#workload()));
+    return this.#afterOwnWrites(() =>
+      this.#answer(() => {
+        if (this.#workloadFails) throw new CoreError({ kind: "failed", message: "the settings can't be read" });
+        return this.#workload();
+      }),
+    );
   }
 
   setSetting(name: string, value: string): Promise<void> {
@@ -1785,6 +1982,11 @@ export class FakeCore implements CoreApi {
       card.suspended = true;
       card.edited = Date.now();
     }
+  }
+
+  /** For tests: make the workload settings fail to read, or read again. */
+  failWorkloadReads(fail: boolean): void {
+    this.#workloadFails = fail;
   }
 
   /** For tests: make a session's later pages fail to read, or read again. */

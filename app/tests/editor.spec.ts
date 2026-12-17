@@ -11,6 +11,7 @@ interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   editBack(card: string, back: string): void;
+  browseAsked(query: string, card: string | null): void;
   deleteCard(card: string): void;
   slowWrites(ms: number): void;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; extra: string; choices: string[] } | null>;
@@ -731,6 +732,25 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   await held.getByRole("button", { name: "Leave without saving" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   expect(await stored(page, id)).toMatchObject({ front: "France", back: "Paris, said elsewhere" });
+});
+
+test("a_card_another_app_asks_to_show_waits_while_an_edit_is_held", async ({ page }) => {
+  const { ids } = await library(page, [["France", "Paris"], ["Spain", "Madrid"]]);
+  const [id, other] = [ids[0] ?? "", ids[1] ?? ""];
+  await editCard(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.editBack(id, "Paris, said elsewhere"), id);
+  await field(page, "back").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" (mine)");
+  await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
+  await page.evaluate((other) => (window as unknown as { kataFake: Fake }).kataFake.browseAsked("", other), other);
+  // The editor stays on top, its choices usable, until it is let go.
+  const held = top(page).locator("[data-leave-held]");
+  await expect(held).toContainText("isn't saved");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
+  await held.getByRole("button", { name: "Leave without saving" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  await expect(top(page)).toContainText("Spain");
 });
 
 test("a_deck_from_the_sidebar_waits_while_an_edit_is_held", async ({ page }) => {

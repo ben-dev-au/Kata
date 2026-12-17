@@ -55,6 +55,22 @@ struct Scope {
     children: bool,
 }
 
+impl Scope {
+    /// Whether a card in the deck whose `deck_key` is `key` is one this
+    /// scope looks at.
+    fn holds(&self, key: &str) -> bool {
+        let Some(deck) = &self.deck else { return true };
+        let deck = deck_key(deck);
+        key == deck || (self.children && key.strip_prefix(&deck).is_some_and(|rest| rest.starts_with("::")))
+    }
+}
+
+/// A deck's path as the door matches it: its parts, each ignoring case
+/// (each on its own, so a part's last letter lowercases as a last letter).
+pub(super) fn deck_key(path: &str) -> String {
+    parts(path).iter().map(|part| part.to_lowercase()).collect::<Vec<_>>().join("::")
+}
+
 /// A note made ready to add: its deck's path, the card, and the checks.
 pub(super) struct Ready {
     deck: String,
@@ -71,12 +87,18 @@ impl Decks {
         let Response::Decks(lines) = ctx.call(Request::Decks)? else {
             return Err("Kata gave an answer it shouldn't have.".into());
         };
-        Ok(Self(lines.into_iter().map(|d| (d.path.to_lowercase(), (d.path, d.id))).collect()))
+        // Two decks can share a path; the first, in tree order, is the one
+        // cards are added to and moved into, so it is the one named.
+        let mut decks = HashMap::new();
+        for d in lines {
+            decks.entry(deck_key(&d.path)).or_insert((d.path, d.id));
+        }
+        Ok(Self(decks))
     }
 
     /// The deck's path as Kata writes it, and its id.
     pub(super) fn get(&self, path: &str) -> Option<&(String, String)> {
-        self.0.get(&parts(path).join("::").to_lowercase())
+        self.0.get(&deck_key(path))
     }
 }
 
@@ -155,20 +177,48 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     let options = note.get("options").cloned().unwrap_or_else(|| json!({}));
     let scope_options = options.get("duplicateScopeOptions").cloned().unwrap_or_else(|| json!({}));
     let in_deck = options.get("duplicateScope").and_then(Value::as_str) == Some("deck");
+    // Spelt as Kata does, so scopes named differently but meaning one deck
+    // are checked as one. A scope naming no deck holds no duplicate, as in
+    // AnkiConnect.
+    let scope_named = scope_options.get("deckName").and_then(Value::as_str);
     let scope_deck =
-        scope_options.get("deckName").and_then(Value::as_str).map_or_else(|| deck.clone(), str::to_owned);
+        scope_named.map_or(Some(deck.clone()), |given| decks.get(given).map(|(path, _)| path.clone()));
+    let nowhere = in_deck && scope_deck.is_none();
+    let scope_deck = scope_deck.unwrap_or_default();
     let scope = Scope {
         deck: in_deck.then_some(scope_deck),
-        children: scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
+        // Across the whole library, children mean nothing (as in the core).
+        children: in_deck && scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
     };
-    let check = !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
+    let check = !nowhere && !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
     let card = CardInput { kind, front: first, back, extra, choices: Vec::new(), tags };
+    // Checked here, before any note is written, so a batch is all or none.
+    crate::checks::check(&card).map_err(|e| crate::ApiError::from(e).to_string())?;
+    if let Some(tag) = crate::checks::bad_tag(&card.tags) {
+        return Err(format!(
+            "a tag is one word of at most 120 characters: `{}` isn't",
+            crate::ops::shown(tag)
+        ));
+    }
     Ok(Ready { deck: deck.clone(), card, scope, check })
 }
 
+/// Whether notes in one request are checked against each other as well as
+/// the library: adding them is, asking about them (as Yomitan does, often
+/// listing one word several times) isn't, as in AnkiConnect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Among {
+    Library,
+    LibraryAndEachOther,
+}
+
 /// Each note's answer to "may it be added?": `Ok` or why not. Duplicates
-/// are looked for once per scope, and among the notes themselves.
-pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready, String>>, String> {
+/// are looked for once per scope.
+pub(super) fn checked(
+    ctx: &Ctx<'_>,
+    notes: &[Value],
+    among: Among,
+) -> Result<Vec<Result<Ready, String>>, String> {
     let decks = Decks::read(ctx)?;
     let mut out: Vec<Result<Ready, String>> = notes.iter().map(|note| ready(ctx, &decks, note)).collect();
     let mut scopes: HashMap<Scope, Vec<usize>> = HashMap::new();
@@ -187,12 +237,33 @@ pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready
         else {
             return Err("Kata gave an answer it shouldn't have.".into());
         };
-        let mut seen = HashSet::new();
         for (&i, taken) in at.iter().zip(taken) {
-            let front = out[i].as_ref().map_or_else(|_| String::new(), |n| n.card.front.clone());
-            if taken || !seen.insert(front) {
+            if taken {
                 out[i] = Err(DUPLICATE.into());
             }
+        }
+    }
+    if among == Among::LibraryAndEachOther {
+        // Added in turn, so each note sees those before it that its scope
+        // holds, whatever scope they were checked in.
+        // Each front's earlier decks, by `deck_key`.
+        let mut earlier: HashMap<String, HashSet<String>> = HashMap::new();
+        for slot in &mut out {
+            let Ok(note) = slot else { continue };
+            if note.check
+                && let Some(decks) = earlier.get(&note.card.front)
+            {
+                let seen = match &note.scope.deck {
+                    None => !decks.is_empty(),
+                    Some(deck) if !note.scope.children => decks.contains(&deck_key(deck)),
+                    Some(_) => decks.iter().any(|d| note.scope.holds(d)),
+                };
+                if seen {
+                    *slot = Err(DUPLICATE.into());
+                    continue;
+                }
+            }
+            earlier.entry(note.card.front.clone()).or_default().insert(deck_key(&note.deck));
         }
     }
     Ok(out)
@@ -200,7 +271,11 @@ pub(super) fn checked(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<Result<Ready
 
 /// Adds the notes, all or none, giving each one's number.
 pub(super) fn add(ctx: &Ctx<'_>, notes: &[Value]) -> Result<Vec<i64>, String> {
-    let checked = checked(ctx, notes)?;
+    if notes.len() > crate::MAX_CARDS {
+        return Err(format!("at most {} notes in one addNotes; send the rest in another", crate::MAX_CARDS));
+    }
+    let _turn = ctx.door.adding.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let checked = checked(ctx, notes, Among::LibraryAndEachOther)?;
     let refused: Vec<&str> = checked.iter().filter_map(|n| n.as_ref().err()).map(String::as_str).collect();
     if !refused.is_empty() {
         return Err(refused.join("; "));

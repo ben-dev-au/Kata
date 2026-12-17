@@ -28,19 +28,35 @@ fn unreadable(e: &kata_import::ImportError) -> ApiError {
     ApiError::BadInput(e.to_string())
 }
 
-/// Imports the file at `path`.
+/// Imports the file at `path` into the library Kata holds.
+///
+/// # Errors
+/// As `import_with`.
+pub(crate) fn import(lib: &mut Library, path: &Path, how: ImportHow) -> Result<Response, ApiError> {
+    import_with(&Held(RefCell::new(lib)), path, how)
+}
+
+/// Imports the file at `path`, taking the library only for each step that
+/// reads or writes it: reading and unpacking the file happen outside, so
+/// an open Kata's window waits for one batch at a time, never the whole
+/// import.
 ///
 /// # Errors
 /// `BadInput` for a file Kata can't read, in the reader's words; `Failed`
 /// when the library can't be written (batches written before stay).
-pub(crate) fn import(lib: &mut Library, path: &Path, how: ImportHow) -> Result<Response, ApiError> {
+pub fn import_with<L: LibraryAccess>(access: &L, path: &Path, how: ImportHow) -> Result<Response, ApiError> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let format = Format::of(name).ok_or_else(|| ApiError::BadInput(NOT_A_FORMAT.into()))?;
+    // A pipe or a device would hold the request open waiting for bytes.
+    let what = std::fs::metadata(path)
+        .map_err(|e| ApiError::BadInput(format!("Kata can't read that file: {e}.")))?;
+    if !what.is_file() {
+        return Err(ApiError::BadInput("Kata can't import that: it isn't a file.".into()));
+    }
     let scratch =
         tempfile::tempdir().map_err(|e| ApiError::Failed(format!("No folder to unpack into: {e}")))?;
     let limits = Limits::DEFAULT;
     let source = file::read(path, name, format, &limits, scratch.path()).map_err(|e| unreadable(&e))?;
-    let held = Held(RefCell::new(lib));
     let again = match how {
         ImportHow::Update => Again::Update,
         ImportHow::Replace => Again::Replace,
@@ -49,22 +65,28 @@ pub(crate) fn import(lib: &mut Library, path: &Path, how: ImportHow) -> Result<R
     let plan = match &source {
         Source::Package(package) => {
             let prefix = plan::source_prefix(package.source);
-            let (known, now) = held.with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))?;
+            let (known, now) = access.with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))?;
             plan::build(package, &known, again, now)
         }
         Source::Text(source) => {
             let roles = text::guess_roles(&source.rows, source.header);
-            plan::build_text(source, &roles, CardKind::Basic, &file::known_rows(&held, &source.name)?)
+            plan::build_text(source, &roles, CardKind::Basic, &file::known_rows(access, &source.name)?)
         }
-        Source::Notes(source) => plan::build_notes(source, &file::known_rows(&held, &source.name)?),
+        Source::Notes(source) => plan::build_notes(source, &file::known_rows(access, &source.name)?),
     };
     let mut files = match format {
         Format::Anki => Some(PackageFiles::open(path, &limits).map_err(|e| unreadable(&e))?),
         Format::Mochi => Some(PackageFiles::open_attachments(path, &limits).map_err(|e| unreadable(&e))?),
         Format::Text | Format::Excel | Format::Notes => None,
     };
-    let done = apply::apply(&plan, files.as_mut(), &held, &|_| {}, &AtomicBool::new(false))
-        .map_err(|e| ApiError::Failed(e.to_string()))?;
+    let done = apply::apply(&plan, files.as_mut(), access, &|_| {}, &AtomicBool::new(false))
+        .map_err(|e| match e {
+            kata_import::ImportError::Io(io) if io.kind() == std::io::ErrorKind::ResourceBusy => ApiError::Busy(
+                "Kata is busy writing something else; try again in a moment. Cards already imported stay, and importing the file again brings in the rest."
+                    .into(),
+            ),
+            e => ApiError::Failed(e.to_string()),
+        })?;
     Ok(Response::Imported(ImportedView {
         added: done.added,
         updated: done.updated,

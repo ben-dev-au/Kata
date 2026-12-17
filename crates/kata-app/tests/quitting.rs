@@ -3006,3 +3006,56 @@ fn a_file_that_cant_be_removed_is_told_until_the_page_has_heard() {
     // Heard: never told again.
     assert_eq!(session().opening_notices(), Ok(vec![]));
 }
+
+#[test]
+fn holding_the_folder_forgets_a_port_a_crashed_kata_left() {
+    let dir = tempfile::tempdir().unwrap();
+    kata_api::listening::record(dir.path(), Some((8765, "m"))).unwrap();
+    let shared = Shared::default();
+    shared.hold_folder(dir.path(), &locks(dir.path())).unwrap();
+    // Until this Kata listens, the command waits rather than sending the
+    // key to whatever holds that port now.
+    assert_eq!(kata_api::listening::port(dir.path()), None);
+    // A second Kata, refused the folder, leaves the first one's alone.
+    kata_api::listening::record(dir.path(), Some((8766, "m"))).unwrap();
+    assert!(Shared::default().hold_folder(dir.path(), &locks(dir.path())).is_err());
+    assert_eq!(kata_api::listening::port(dir.path()), Some(8766));
+}
+
+/// A `kata` command working on the library directly, begun with Kata
+/// closed, finishes before Kata opens the library, and Kata says it waited.
+#[test]
+fn opening_waits_for_a_command_working_on_the_library_directly_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0))));
+    let turn = kata_api::lock::direct_turn(dir.path()).unwrap().unwrap();
+    let (told, waited) = std::sync::mpsc::channel();
+    let (noted, noticed) = std::sync::mpsc::channel();
+    let long = std::time::Duration::from_secs(60);
+    let waiting = {
+        let (shared, folder) = (Arc::clone(&shared), dir.path().to_owned());
+        std::thread::spawn(move || {
+            shared.wait_for_commands_within(&folder, long, move || noted.send(()).unwrap());
+            told.send(()).unwrap();
+        })
+    };
+    noticed.recv_timeout(long).expect("Kata finds the command at work, and waits");
+    assert!(waited.try_recv().is_err(), "still waiting");
+    drop(turn);
+    waited.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    waiting.join().unwrap();
+    shared.opener().finish(Ok(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap()));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::WaitedForCommand { finished: true }]));
+    // One at work past the wait: Kata opens beside it, and says so.
+    let stuck = kata_api::lock::direct_turn(dir.path()).unwrap().unwrap();
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0))));
+    shared.wait_for_commands_within(dir.path(), std::time::Duration::from_millis(200), || ());
+    shared.opener().finish(Ok(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap()));
+    assert_eq!(shared.opening_notices(), Ok(vec![Notice::WaitedForCommand { finished: false }]));
+    drop(stuck);
+    // With no command at work, nothing to wait for or say.
+    let shared = Arc::new(Shared::with_clock(Box::new(ManualClock::new(T0))));
+    shared.wait_for_commands(dir.path());
+    shared.opener().finish(Ok(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap()));
+    assert_eq!(shared.opening_notices(), Ok(vec![]));
+}

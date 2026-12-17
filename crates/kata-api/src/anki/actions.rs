@@ -37,11 +37,11 @@ pub(super) fn run(ctx: &Ctx<'_>, action: &str, params: &Value) -> Result<Value, 
         }
         "addNotes" => Ok(json!(notes::add(ctx, list(params, "notes")?)?)),
         "canAddNotes" => {
-            let checked = notes::checked(ctx, list(params, "notes")?)?;
+            let checked = notes::checked(ctx, list(params, "notes")?, notes::Among::Library)?;
             Ok(json!(checked.iter().map(Result::is_ok).collect::<Vec<_>>()))
         }
         "canAddNotesWithErrorDetail" => {
-            let checked = notes::checked(ctx, list(params, "notes")?)?;
+            let checked = notes::checked(ctx, list(params, "notes")?, notes::Among::Library)?;
             Ok(Value::Array(
                 checked
                     .iter()
@@ -80,7 +80,22 @@ pub(super) fn run(ctx: &Ctx<'_>, action: &str, params: &Value) -> Result<Value, 
         "guiBrowse" => {
             let query = text(params, "query")?;
             let found = find(ctx, query)?;
-            ctx.call(Request::Browse { query: query.to_owned() })?;
+            // Kata's own search reads plain words, not `nid:` or `deck:`:
+            // the one card found is shown, or else the words are searched.
+            let card = match found.as_slice() {
+                [one] => super::ids::card_ids(ctx, &[*one])?.pop(),
+                _ => None,
+            };
+            let query = if card.is_some() {
+                String::new()
+            } else if found.is_empty() {
+                // As asked: it finds nothing in Browse too, as it found
+                // nothing here, rather than cards a word of it matches.
+                query.to_owned()
+            } else {
+                crate::search::plain_words(query).join(" ")
+            };
+            ctx.call(Request::Browse { query, card })?;
             Ok(json!(found))
         }
         _ => Err("unsupported action".into()),
@@ -107,7 +122,10 @@ fn list<'a>(params: &'a Value, name: &str) -> Result<&'a [Value], String> {
 fn deck_lines(ctx: &Ctx<'_>) -> Result<Vec<(String, i64)>, String> {
     let Response::Decks(lines) = ctx.call(Request::Decks)? else { return Err(odd()) };
     let mut lines: Vec<(String, i64)> = lines.into_iter().map(|d| (d.path, d.api_id)).collect();
-    lines.sort_by_cached_key(|(path, _)| path.to_lowercase());
+    // Stable, so of decks sharing a path, ignoring case as the door finds
+    // them, the first (the one cards go to) stays first and alone.
+    lines.sort_by_cached_key(|(path, _)| notes::deck_key(path));
+    lines.dedup_by(|later, first| notes::deck_key(&later.0) == notes::deck_key(&first.0));
     Ok(lines)
 }
 
@@ -168,6 +186,9 @@ fn notes_info(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
 /// The note's fields sent replace its own; fields its type lacks are left.
 fn update_fields(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let note = params.get("note").ok_or("updateNoteFields needs a `note`.")?;
+    if note.get("picture").is_some_and(|p| !p.is_null() && p.as_array().is_none_or(|list| !list.is_empty())) {
+        return Err("updateNoteFields doesn't keep a `picture`; store the image with storeMediaFile and put <img src=\"its name\"> in the field.".into());
+    }
     let id = note.get("id").and_then(Value::as_i64).ok_or("The note needs its `id`.")?;
     let found = cards(ctx, &[id])?;
     let Some(card) = found.first() else { return Err(format!("Note was not found: {id}")) };

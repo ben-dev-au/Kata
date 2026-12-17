@@ -38,7 +38,7 @@ const INDEXED_WORDS: usize = 4;
 const ROW_CHARS: usize = 200;
 
 /// How much of the front a row reads to find its first line.
-const ROW_READ_CHARS: u32 = 2_000;
+pub(super) const ROW_READ_CHARS: u32 = 2_000;
 
 /// What to list: cards holding every word of `text` (case and accents
 /// ignored), in `state`, in `deck` or a deck inside it (in `deck` alone
@@ -444,7 +444,7 @@ fn page_rows(snapshot: &Transaction<'_>, filter: &Filter, sql: &str) -> Result<V
 }
 
 /// A row as the page query returns it.
-struct StoredRow {
+pub(super) struct StoredRow {
     id: Uuid,
     deck: Uuid,
     kind: String,
@@ -456,7 +456,7 @@ struct StoredRow {
 }
 
 impl StoredRow {
-    fn read(r: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn read(r: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: r.get(0)?,
             deck: r.get(1)?,
@@ -469,7 +469,7 @@ impl StoredRow {
     }
 
     /// The row, and the deck's tree-order key.
-    fn decode(self) -> Result<(BrowseRow, Vec<u8>)> {
+    pub(super) fn decode(self) -> Result<(BrowseRow, Vec<u8>)> {
         let state = CardState::from_text(&self.state)
             .ok_or_else(|| CoreError::InvalidInput(format!("unknown card state {:?}", self.state)))?;
         let row = BrowseRow {

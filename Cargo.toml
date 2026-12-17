@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kata-api", "crates/kata-app", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync"]
+members = ["crates/kata-api", "crates/kata-app", "crates/kata-cli", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync"]
 
 [workspace.package]
 version = "0.1.0"

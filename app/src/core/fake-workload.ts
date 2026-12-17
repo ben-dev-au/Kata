@@ -14,6 +14,8 @@ const DEFAULTS: Workload = {
   nearDays: 5,
   finalDays: 2,
   finalCards: "likely_forget",
+  assistantCards: "drafts",
+  toolCards: "straight",
 };
 
 /** Whole-number settings and the values each takes. */
@@ -77,6 +79,10 @@ function withSetting(workload: Workload, name: string, value: string): Workload 
     case "final_cards":
       if (json !== "likely_forget" && json !== "every_card") throw refused(name, value);
       return { ...workload, finalCards: json };
+    case "assistant_cards":
+    case "tool_cards":
+      if (json !== "drafts" && json !== "straight") throw refused(name, value);
+      return { ...workload, [name === "assistant_cards" ? "assistantCards" : "toolCards"]: json };
     default:
       throw new CoreError({ kind: "badInput", message: `no setting is named ${JSON.stringify(name)}` });
   }
@@ -94,6 +100,10 @@ export function normalisedSetting(name: string, value: string): string {
       return JSON.stringify(read.easyDays);
     case "final_cards":
       return JSON.stringify(read.finalCards);
+    case "assistant_cards":
+      return JSON.stringify(read.assistantCards);
+    case "tool_cards":
+      return JSON.stringify(read.toolCards);
     default:
       return JSON.stringify(read.holidays);
   }

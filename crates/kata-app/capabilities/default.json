@@ -68,6 +68,12 @@
     "allow-connections-get",
     "allow-connections-set",
     "allow-connections-new-key",
-    "allow-watch-library"
+    "allow-watch-library",
+    "allow-install-cli",
+    "allow-draft-counts",
+    "allow-draft-ids",
+    "allow-draft-cards",
+    "allow-keep-cards",
+    "allow-discard-cards"
   ]
 }

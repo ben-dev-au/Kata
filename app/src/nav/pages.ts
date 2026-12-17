@@ -6,6 +6,7 @@ import Archived from "../pages/Archived.svelte";
 import Browse from "../pages/Browse.svelte";
 import Card from "../pages/Card.svelte";
 import Collection from "../pages/Collection.svelte";
+import Connections from "../pages/Connections.svelte";
 import Deck from "../pages/Deck.svelte";
 import Deleted from "../pages/Deleted.svelte";
 import DeckSettings from "../pages/DeckSettings.svelte";
@@ -30,6 +31,7 @@ export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: 
   archived: Archived,
   deleted: Deleted,
   import: Import,
+  connections: Connections,
 };
 
 export function isOpened(page: PageName): page is Opened {

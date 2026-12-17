@@ -318,6 +318,10 @@ pub enum Notice {
     /// the edit is kept in. An edit that can't be kept there stays in the
     /// file of kept writes, and is told once it is.
     EditNotApplied { front: String, why: NotAppliedWhy, kept_in: Option<String> },
+    /// Kata waited, before opening the library, for a `kata` command or an
+    /// assistant working on it directly (begun with Kata closed): until it
+    /// `finished`, or as long as it waits, opening beside it then.
+    WaitedForCommand { finished: bool },
 }
 
 /// Why a kept edit wasn't written.

@@ -7,6 +7,8 @@ export class BrowseFilter {
   text = $state("");
   state = $state<CardState | null>(null);
   deck = $state<string | null>(null);
+  /** Showing the drafts and suggested changes waiting, instead of the cards. */
+  drafts = $state(false);
   /** Bumped to ask Browse to focus its search field. */
   focusAsked = $state(0);
   /** The last request Browse acted on. */
@@ -22,5 +24,14 @@ export class BrowseFilter {
     this.text = "";
     this.state = null;
     this.deck = deck;
+    this.drafts = false;
+  }
+
+  /** Show what `text` finds, as another app asked. */
+  search(text: string): void {
+    this.text = text;
+    this.state = null;
+    this.deck = null;
+    this.drafts = false;
   }
 }

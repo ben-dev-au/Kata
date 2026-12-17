@@ -482,6 +482,16 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_closing_brackets_relinks_quickly() {
+        let mut links = links();
+        links.insert(format!("{}(.png", "a".repeat(700)), "media/zz.png".into());
+        let mut field = "]()))".repeat(200_000);
+        let started = std::time::Instant::now();
+        relink(&mut field, &links, &HashSet::new());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn many_brackets_never_closed_relink_quickly() {
         let mut field = "![](a(b)".repeat(32_000);
         let started = std::time::Instant::now();

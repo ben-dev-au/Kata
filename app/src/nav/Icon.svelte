@@ -35,6 +35,7 @@
     share: { paths: ["M15.5 4.5l-11 11"], circles: [[6, 6, 2], [14, 14, 2]] },
     // Something coming in: an arrow down into a tray.
     import: { paths: ["M10 3.5v8.5M6.5 8.5 10 12l3.5-3.5", "M4 12.5v3.5h12v-3.5"] },
+    plug: { paths: ["M7.5 3.5v3.5M12.5 3.5v3.5", "M5.5 7h9v2.5a4.5 4.5 0 0 1-9 0z", "M10 14v2.5"] },
     date: { paths: ["M4 5.6h12v10.6H4z", "M4 9h12", "M7.4 3.6v3.4M12.6 3.6v3.4"] },
     text: { paths: ["M3 15.5 6.6 4.5l3.6 11M4.2 12h4.8", "M12.4 9.5h4.2l-4.2 6h4.2"] },
   } satisfies Record<string, Shape>;

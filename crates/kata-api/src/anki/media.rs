@@ -23,6 +23,9 @@ pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let bytes = if let Some(data) = params.get("data").and_then(Value::as_str) {
         crate::base64::decode(data).ok_or("`data` isn't base64.")?
     } else if let Some(path) = params.get("path").and_then(Value::as_str) {
+        if !ctx.reads_paths {
+            return Err("Kata reads files by path only for apps holding the key, not for a web page: send the image's bytes as data.".into());
+        }
         match read_image(Path::new(path))? {
             Some(bytes) => bytes,
             None => return Ok(Value::from(name)),
@@ -45,6 +48,11 @@ pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
 fn read_image(path: &Path) -> Result<Option<Vec<u8>>, String> {
     if !path.is_absolute() {
         return Err("Kata needs the file's full path.".into());
+    }
+    // A pipe or a device would hold this request open waiting for bytes.
+    let what = std::fs::metadata(path).map_err(|e| format!("Kata can't read that file: {e}."))?;
+    if !what.is_file() {
+        return Err("Kata can't read that: it isn't a file.".into());
     }
     let mut file = File::open(path).map_err(|e| format!("Kata can't read that file: {e}."))?;
     let mut head = Vec::with_capacity(SNIFF_BYTES);

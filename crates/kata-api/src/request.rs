@@ -103,9 +103,12 @@ pub enum Request {
         #[serde(default)]
         children: bool,
     },
-    /// Opens Browse in Kata's window with `query`.
+    /// Brings Kata's window forward showing `card`, or Browse searching
+    /// `query` (plain words) when there's no one card to show.
     Browse {
         query: String,
+        #[serde(default)]
+        card: Option<String>,
     },
     /// The cards `query` finds (Kata's search, as AnkiConnect tools write
     /// it), as the numbers those tools know them by, in the order added.
@@ -187,11 +190,17 @@ pub enum Response {
     Flags(Vec<bool>),
     ApiIds(Vec<i64>),
     Cards(Vec<CardView>),
+    /// An edit: `waits` when the person has assistants' changes wait in
+    /// Drafts, so it went there; false when it went straight in. A card
+    /// that is itself a draft takes the change and stays one either way.
+    Edited {
+        waits: bool,
+    },
     Done,
 }
 
 /// A deck, by its path: its collection first, then each deck above it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckLine {
     pub id: String,
@@ -205,7 +214,7 @@ pub struct DeckLine {
 }
 
 /// A card in a page of matches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardLine {
     pub id: String,
@@ -218,7 +227,7 @@ pub struct CardLine {
 }
 
 /// A card in full.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardView {
     pub id: String,
@@ -241,7 +250,7 @@ pub struct CardView {
 }
 
 /// What an import did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedView {
     pub added: u32,
@@ -290,7 +299,81 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// A page of matches as sent.
+#[derive(Deserialize)]
+struct PageWire {
+    cards: Vec<CardLine>,
+    after: Option<String>,
+    left: u32,
+}
+
+#[derive(Deserialize)]
+struct EditedWire {
+    waits: bool,
+}
+
+#[derive(Deserialize)]
+struct MediaWire {
+    link: String,
+}
+
+impl Response {
+    /// The answer to `request` as sent over the wire: which shape it takes
+    /// depends on what was asked.
+    ///
+    /// # Errors
+    /// When `value` isn't that shape.
+    pub fn read(request: &Request, value: serde_json::Value) -> Result<Self, serde_json::Error> {
+        use serde_json::from_value as from;
+        Ok(match request {
+            Request::Decks => Self::Decks(from(value)?),
+            Request::CreateDeck { .. } | Request::AddCards { .. } => Self::Ids(from(value)?),
+            Request::Find { .. } => {
+                let PageWire { cards, after, left } = from(value)?;
+                Self::Page { cards, after, left }
+            }
+            Request::Card { .. } => Self::Card(from(value)?),
+            Request::AddMedia { .. } => Self::Media { link: from::<MediaWire>(value)?.link },
+            Request::Import { .. } => Self::Imported(from(value)?),
+            Request::Keep { .. } | Request::Discard { .. } => Self::Counts(from(value)?),
+            Request::Tags => Self::Tags(from(value)?),
+            Request::Duplicates { .. } => Self::Flags(from(value)?),
+            Request::FindIds { .. } => Self::ApiIds(from(value)?),
+            Request::CardsByApiId { .. } => Self::Cards(from(value)?),
+            Request::EditCard { .. } => {
+                let EditedWire { waits } = from(value)?;
+                Self::Edited { waits }
+            }
+            Request::DeleteCards { .. }
+            | Request::SetTags { .. }
+            | Request::MoveCards { .. }
+            | Request::Browse { .. } => Self::Done,
+        })
+    }
+}
+
 impl ApiError {
+    /// A refusal as sent over the wire: `{kind, message, field?}`.
+    #[must_use]
+    pub fn from_wire(wire: &serde_json::Value) -> Self {
+        let message = wire
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Kata refused that.")
+            .to_owned();
+        match wire.get("kind").and_then(serde_json::Value::as_str) {
+            Some("notFound") => Self::NotFound(message),
+            Some("tooLarge") => match wire.get("field").cloned().map(serde_json::from_value) {
+                Some(Ok(field)) => Self::TooLarge { field },
+                _ => Self::BadInput(message),
+            },
+            Some("unsupported") => Self::Unsupported(message),
+            Some("busy") => Self::Busy(message),
+            Some("failed") => Self::Failed(message),
+            _ => Self::BadInput(message),
+        }
+    }
+
     /// What kind of refusal, by name.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -326,6 +409,10 @@ impl From<kata_core::CoreError> for ApiError {
         use kata_core::CoreError;
         match e {
             CoreError::Sqlite(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                Self::Busy("Kata is busy writing something else; try again in a moment.".into())
+            }
+            // The window's write queue, waiting on an earlier change.
+            CoreError::Io(io) if io.kind() == std::io::ErrorKind::ResourceBusy => {
                 Self::Busy("Kata is busy writing something else; try again in a moment.".into())
             }
             CoreError::InvalidInput(m) => Self::BadInput(m),

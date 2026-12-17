@@ -128,7 +128,9 @@ pub enum Arrival {
 }
 
 impl Arrival {
-    const fn name(self) -> &'static str {
+    /// As the setting stores it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Drafts => "drafts",
             Self::Straight => "straight",

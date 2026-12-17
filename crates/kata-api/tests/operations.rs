@@ -444,3 +444,213 @@ fn a_deck_that_isnt_there_says_how_to_make_it() {
     let text = message(&refused.unwrap_err());
     assert!(text.contains("No deck is named `Nowhere`") && text.contains("create_deck"), "{text}");
 }
+
+#[test]
+fn refusals_never_echo_characters_that_reorder_text() {
+    let mut lib = library();
+    let deck =
+        call(&mut lib, &Caller::Cli, "addCards", json!({ "deck": "Gone\u{202e}txt.exe", "cards": [] }))
+            .unwrap_err()
+            .to_string();
+    assert!(deck.contains("Gonetxt.exe") && !deck.contains('\u{202e}'), "{deck}");
+    let search =
+        call(&mut lib, &Caller::Cli, "find", json!({ "query": "odd\u{202e}:x" })).unwrap_err().to_string();
+    assert!(search.contains("oddx") || search.contains("odd:x"), "{search}");
+    assert!(!search.contains('\u{202e}'), "{search}");
+}
+
+#[test]
+fn an_unfinished_quote_or_escape_is_refused_not_read_as_everything() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Cells" }));
+    add(&mut lib, &Caller::Cli, "Cells", &["Ribosome"]);
+    for query in ["\"", "\"Ribo", "Ribo\\"] {
+        let refused = call(&mut lib, &Caller::Cli, "find", json!({ "query": query })).unwrap_err();
+        assert!(matches!(refused, ApiError::BadInput(_)), "{query}: {refused}");
+    }
+    assert!(call(&mut lib, &Caller::Cli, "find", json!({ "query": "\"Ribo some\" a\\:b" })).is_ok());
+}
+
+#[test]
+fn a_path_naming_a_collection_takes_the_live_one_over_an_archived_namesake() {
+    let mut lib = library();
+    let archived = lib.create_collection("Uni").unwrap();
+    lib.set_archived(EntityRef::Collection(archived), true).unwrap();
+    let live = lib.create_collection("Uni").unwrap();
+    // Whichever id sorts first, the live collection takes the deck.
+    for name in ["Biology", "Chemistry"] {
+        ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": format!("Uni::{name}") }));
+    }
+    let day = kata_core::day::Day::utc(lib.now_ms());
+    let live_decks = lib.decks(&day).unwrap();
+    for name in ["Biology", "Chemistry"] {
+        let deck = live_decks.iter().find(|d| d.name == name);
+        assert_eq!(deck.map(|d| d.collection), Some(Some(live)), "{name} is live, in the live Uni");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn importing_a_path_that_isnt_a_file_is_refused_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("cards.csv");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lib = library();
+        let refused = call(&mut lib, &Caller::Cli, "import", json!({ "path": fifo })).unwrap_err();
+        drop(done.send(refused.to_string()));
+    });
+    let refused = answered.recv_timeout(std::time::Duration::from_secs(5)).expect("answered without waiting");
+    assert!(refused.contains("isn't a file"), "{refused}");
+}
+
+/// The library taken a step at a time, counting the steps.
+struct Stepped {
+    lib: std::cell::RefCell<Library>,
+    steps: std::cell::Cell<usize>,
+}
+
+impl kata_import::apply::LibraryAccess for Stepped {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        self.steps.set(self.steps.get() + 1);
+        f(&mut self.lib.borrow_mut())
+    }
+}
+
+#[test]
+fn an_import_takes_the_library_a_batch_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.csv");
+    let rows: String = (0..1_200).flat_map(|n| [format!("word {n},meaning {n}"), "\n".to_owned()]).collect();
+    std::fs::write(&file, rows).unwrap();
+    let stepped = Stepped { lib: std::cell::RefCell::new(library()), steps: std::cell::Cell::new(0) };
+    let done = kata_api::import_with(&stepped, &file, kata_api::ImportHow::Update).unwrap();
+    let Response::Imported(done) = done else { panic!("{done:?}") };
+    assert_eq!(done.added, 1_200);
+    // Kata's window waits only for each step, never the whole import.
+    assert!(stepped.steps.get() >= 3, "{} steps", stepped.steps.get());
+}
+
+/// The library as Kata's window holds it, busy from the `from`th step.
+struct BusyFrom {
+    lib: std::cell::RefCell<Library>,
+    steps: std::cell::Cell<usize>,
+    from: usize,
+}
+
+impl kata_import::apply::LibraryAccess for BusyFrom {
+    fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+        self.steps.set(self.steps.get() + 1);
+        if self.steps.get() >= self.from {
+            let busy = std::io::Error::new(std::io::ErrorKind::ResourceBusy, "an earlier change is waiting");
+            return Err(kata_core::CoreError::Io(busy));
+        }
+        f(&mut self.lib.borrow_mut())
+    }
+}
+
+#[test]
+fn an_import_that_meets_a_busy_library_says_try_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.csv");
+    let rows: String = (0..1_200).flat_map(|n| [format!("word {n},meaning {n}"), "\n".to_owned()]).collect();
+    std::fs::write(&file, rows).unwrap();
+    for busy_from in [1, 4] {
+        let busy = BusyFrom {
+            lib: std::cell::RefCell::new(library()),
+            steps: std::cell::Cell::new(0),
+            from: busy_from,
+        };
+        let refused = kata_api::import_with(&busy, &file, kata_api::ImportHow::Update).unwrap_err();
+        assert!(matches!(refused, ApiError::Busy(_)), "from step {busy_from}: {refused:?}");
+        assert!(refused.to_string().contains("try again"), "{refused}");
+    }
+}
+
+#[test]
+fn an_assistant_cant_import_or_keep_or_discard_what_waits_for_the_person() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Spanish" }));
+    let made = add(&mut lib, &assistant(), "Spanish", &["hablar", "comer"]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words.tsv");
+    std::fs::write(&file, "beber\tto drink\n").unwrap();
+    for (op, params) in [
+        ("import", json!({ "path": file })),
+        ("keep", json!({ "ids": [made[0]] })),
+        ("discard", json!({ "ids": [made[1]] })),
+    ] {
+        let refused = call(&mut lib, &assistant(), op, params).unwrap_err();
+        assert!(matches!(refused, ApiError::BadInput(_)), "{op}: {refused:?}");
+        assert!(message(&refused).contains("the person"), "{op}: {}", message(&refused));
+    }
+    // Both still waiting, and nothing imported.
+    assert_eq!(lib.drafts().unwrap().drafts, 2);
+    let Response::Page { cards, .. } = ok(&mut lib, &Caller::Cli, "find", json!({ "query": "beber" })) else {
+        panic!()
+    };
+    assert_eq!(cards.len(), 0, "{cards:?}");
+}
+
+#[test]
+fn leaving_out_every_card_finds_none() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Words" }));
+    add(&mut lib, &Caller::Cli, "Words", &["hablar"]);
+    match call(&mut lib, &Caller::Cli, "find", json!({ "query": "-*" })) {
+        Ok(Response::Page { cards, .. }) => assert!(cards.is_empty(), "{cards:?}"),
+        Ok(other) => panic!("{other:?}"),
+        Err(refused) => assert!(message(&refused).contains("-*"), "{}", message(&refused)),
+    }
+}
+
+#[test]
+fn a_lone_dash_between_words_is_still_ignored() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Words" }));
+    add(&mut lib, &Caller::Cli, "Words", &["hablar comer"]);
+    for query in ["hablar - comer", "hablar -", "-\"\""] {
+        let found = call(&mut lib, &Caller::Cli, "find", json!({ "query": query }));
+        assert!(found.is_ok(), "{query}: {found:?}");
+    }
+}
+
+/// A library that can't be read says so, rather than that the id start is
+/// wrong: the caller would otherwise go looking for a better id.
+#[test]
+fn an_id_start_the_library_cant_look_up_is_a_failure_not_a_bad_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("DROP TABLE cards").unwrap();
+    let answer = call(&mut lib, &Caller::Cli, "card", json!({ "id": "0123abcd" }));
+    assert!(matches!(answer, Err(ApiError::Failed(_))), "{answer:?}");
+}
+
+/// Two `kata import`s with Kata closed take turns across processes: the
+/// second plans after the first has written, so a row isn't added twice.
+#[test]
+fn a_direct_import_waits_its_turn_behind_another_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("verbs.tsv");
+    std::fs::write(&file, "hablar\tto speak\n").unwrap();
+    let lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
+    let direct = Direct::in_folder(lib, dir.path());
+    // Another process importing: it holds the turn.
+    let held = std::fs::File::create(dir.path().join(kata_api::lock::IMPORT_LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let importing = std::thread::spawn(move || {
+        let answer = direct.call(&Caller::Cli, request("import", json!({ "path": file })));
+        done.send(answer.is_ok()).unwrap();
+    });
+    assert!(
+        finished.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+        "waits while the turn is held"
+    );
+    held.unlock().unwrap();
+    assert!(finished.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), "then imports");
+    importing.join().unwrap();
+}

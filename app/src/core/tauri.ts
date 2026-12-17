@@ -5,6 +5,11 @@ import {
   type Accents,
   type AppInfo,
   type Archived,
+  type Connections,
+  type DraftCard,
+  type DraftCounts,
+  type Installed,
+  type KeepCounts,
   type BrowsePage,
   type BrowseQuery,
   type CardEdit,
@@ -70,11 +75,12 @@ const IMPORT_CHUNK = 8 * 1024 * 1024;
 const IMPORT_HEADER = "kata-import";
 
 /** What the window hears from other apps through Connections. */
-type Elsewhere = { kind: "changed" } | { kind: "browse"; query: string };
+type Elsewhere = { kind: "changed" } | { kind: "browse"; query: string; card: string | null };
 
 export class TauriCore implements CoreApi {
   /** Told when another app changes the library. */
   readonly #elsewhere = new Set<() => void>();
+  readonly #browseAsked = new Set<(query: string, card: string | null) => void>();
   #watching = false;
 
   appInfo(): Promise<AppInfo> {
@@ -326,26 +332,73 @@ export class TauriCore implements CoreApi {
 
   onChangedElsewhere(listener: () => void): () => void {
     this.#elsewhere.add(listener);
-    if (!this.#watching) {
-      this.#watching = true;
-      // A channel opened by a command of Kata's own: the window needs no
-      // permission to listen beyond Kata's commands.
-      const channel = new Channel<Elsewhere>();
-      channel.onmessage = (event) => {
-        if (event.kind === "changed") {
-          for (const told of this.#elsewhere) {
-            told();
-          }
-        }
-      };
-      call("watch_library", { onEvent: channel }).catch(() => {
-        // Without it the window still reads again on focus; the next listener asks again.
-        this.#watching = false;
-      });
-    }
+    this.#watch();
     return () => {
       this.#elsewhere.delete(listener);
     };
   }
 
+  onBrowseAsked(listener: (query: string, card: string | null) => void): () => void {
+    this.#browseAsked.add(listener);
+    this.#watch();
+    return () => {
+      this.#browseAsked.delete(listener);
+    };
+  }
+
+  /** Opens the channel other apps' changes come by, once. */
+  #watch(): void {
+    if (this.#watching) return;
+    this.#watching = true;
+    // A channel opened by a command of Kata's own: the window needs no
+    // permission to listen beyond Kata's commands.
+    const channel = new Channel<Elsewhere>();
+    channel.onmessage = (event) => {
+      if (event.kind === "changed") {
+        for (const told of this.#elsewhere) told();
+      } else {
+        for (const told of this.#browseAsked) told(event.query, event.card);
+      }
+    };
+    call("watch_library", { onEvent: channel }).catch(() => {
+      // Without it the window still reads again on focus; the next listener asks again.
+      this.#watching = false;
+    });
+  }
+
+  connections(): Promise<Connections | null> {
+    return call("connections_get");
+  }
+
+  setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections> {
+    return call("connections_set", { on, port, allowed });
+  }
+
+  newConnectionsKey(): Promise<Connections> {
+    return call("connections_new_key");
+  }
+
+  installCli(): Promise<Installed> {
+    return call("install_cli");
+  }
+
+  draftCounts(): Promise<DraftCounts> {
+    return call("draft_counts");
+  }
+
+  draftIds(): Promise<string[]> {
+    return call("draft_ids");
+  }
+
+  draftCards(ids: string[]): Promise<DraftCard[]> {
+    return call("draft_cards", { ids });
+  }
+
+  keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
+    return call("keep_cards", { ids, shown });
+  }
+
+  discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts> {
+    return call("discard_cards", { ids, shown });
+  }
 }

@@ -52,6 +52,16 @@
   let noticesPx = $state(0);
 
   onMount(() => onBackSwipe(pages, back));
+  // Another app asked to show a card, or a search (AnkiConnect's guiBrowse).
+  onMount(() =>
+    library.core.onBrowseAsked((query, card) => {
+      browse.search(query);
+      // As one move, which an editor holding the page refuses whole until it is let go.
+      // Back from the card comes to Browse, with focus on Browse's own tab.
+      if (card === null) router.go("browse");
+      else router.open("browse", "card", { id: card }, document.querySelector<HTMLElement>("[data-place=browse]"));
+    }),
+  );
 
   const section = (key: number | undefined) => pages.querySelector<HTMLElement>(`[data-key="${String(key)}"]`);
 

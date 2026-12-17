@@ -57,6 +57,9 @@ pub struct Archived {
     pub cards: u32,
 }
 
+/// Each shared batch's loose cards, worked out once while listing.
+type Loose = std::collections::HashMap<String, Vec<Uuid>>;
+
 /// One delete, from a deleted row: the id its events share, or for a delete
 /// written before deletes carried one, its device and wall time.
 #[derive(Clone, PartialEq, Eq)]
@@ -172,6 +175,7 @@ impl Library {
     pub fn recently_deleted(&self, now_ms: i64) -> Result<Vec<Deleted>> {
         let since = now_ms - KEPT_DAYS * DAY_MS;
         let mut found = Vec::new();
+        let mut loose = Loose::default();
         for (table, what) in
             [(Table::Collections, "collection"), (Table::Decks, "deck"), (Table::Cards, "card")]
         {
@@ -196,10 +200,10 @@ impl Library {
                     _ => EntityRef::Card(CardId::from_uuid(id)),
                 };
                 // Part of a bigger delete: listed under that one.
-                if self.taken_with_another(target, &batch)? {
+                if self.taken_with_another(target, &batch, &mut loose)? {
                     continue;
                 }
-                let (decks, cards) = self.taken(target, &batch)?;
+                let (decks, cards) = self.taken(target, &batch, &mut loose)?;
                 // A deck a card kept on Home, with nothing else of its delete left to bring back.
                 if self.live(table, id)? && decks.len() <= 1 && cards.is_empty() {
                     continue;
@@ -279,7 +283,7 @@ impl Library {
         let Some(batch) = self.batch(table, uuid)? else {
             return Err(CoreError::NotFound(format!("deleted {uuid}")));
         };
-        let (decks, cards) = self.taken(id, &batch)?;
+        let (decks, cards) = self.taken(id, &batch, &mut Loose::default())?;
         let mut ops = Vec::new();
         if let EntityRef::Collection(c) = id {
             ops.push(Op::SetCollection { id: c, fields: vec![CollectionField::Name(self.name_of(id)?)] });
@@ -347,7 +351,7 @@ impl Library {
     /// what one delete took stays one entry. Two devices can leave a loop as
     /// written: a deleted loop back to this deck is listed once, under its
     /// smallest id.
-    fn taken_with_another(&self, target: EntityRef, batch: &Batch) -> Result<bool> {
+    fn taken_with_another(&self, target: EntityRef, batch: &Batch, loose: &mut Loose) -> Result<bool> {
         if self.taken_by_deck(target, batch)? {
             return Ok(true);
         }
@@ -355,15 +359,25 @@ impl Library {
         // entry, listed under the smallest id.
         Ok(match target {
             EntityRef::Card(card) => {
-                self.loose_cards_in(batch)?.first().is_some_and(|first| *first < card.as_uuid())
+                self.loose_cards_in(batch, loose)?.first().is_some_and(|first| *first < card.as_uuid())
             }
             _ => false,
         })
     }
 
-    /// The cards `batch` deleted that no deck it deleted took, by id.
-    fn loose_cards_in(&self, batch: &Batch) -> Result<Vec<Uuid>> {
-        let Batch::Shared(shared) = batch else { return Ok(Vec::new()) };
+    /// The cards `batch` deleted that no deck it deleted took, by id:
+    /// worked out once for each batch in `loose`, as every card of a large
+    /// discard asks.
+    fn loose_cards_in<'a>(&self, batch: &Batch, loose: &'a mut Loose) -> Result<&'a [Uuid]> {
+        let Batch::Shared(shared) = batch else { return Ok(&[]) };
+        if !loose.contains_key(shared) {
+            let found = self.loose_cards_worked_out(shared, batch)?;
+            loose.insert(shared.clone(), found);
+        }
+        Ok(loose.get(shared).map_or(&[], Vec::as_slice))
+    }
+
+    fn loose_cards_worked_out(&self, shared: &str, batch: &Batch) -> Result<Vec<Uuid>> {
         let ids: Vec<Uuid> = self
             .conn
             .prepare_cached("SELECT id FROM cards WHERE live = 0 AND delete_batch = ?1 ORDER BY id")?
@@ -422,7 +436,7 @@ impl Library {
     }
 
     /// The decks (each before what it holds) and cards one delete took.
-    fn taken(&self, target: EntityRef, batch: &Batch) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
+    fn taken(&self, target: EntityRef, batch: &Batch, loose: &mut Loose) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
         let mut decks = Vec::new();
         match target {
             EntityRef::Deck(deck) => {
@@ -455,8 +469,8 @@ impl Library {
                 Ok((decks, cards))
             }
             EntityRef::Card(card) => {
-                let together = self.loose_cards_in(batch)?;
-                Ok((decks, if together.is_empty() { vec![card.as_uuid()] } else { together }))
+                let together = self.loose_cards_in(batch, loose)?;
+                Ok((decks, if together.is_empty() { vec![card.as_uuid()] } else { together.to_vec() }))
             }
             EntityRef::Collection(_) => Ok((decks, Vec::new())),
         }

@@ -1941,6 +1941,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "uuid",
 ]
@@ -1962,6 +1963,18 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "kata-cli"
+version = "0.1.0"
+dependencies = [
+ "kata-api",
+ "kata-core",
+ "kata-import",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -148,6 +148,11 @@ pub(crate) fn checked_edit(
 ) -> Result<(CardId, String, Vec<CardField>), CommandError> {
     let id = card_id(id)?;
     EditStamp::from_token(seen)?;
+    // Tags aren't in an edit's stamps, so a save from an old read could
+    // overwrite newer ones unseen. The editor never sends them.
+    if edit.tags.is_some() {
+        return Err(CommandError::BadInput { message: "The editor doesn't change tags.".into() });
+    }
     let fields = kata_api::checks::edit_fields(edit, deck_id)?;
     Ok((id, seen.to_owned(), fields))
 }

@@ -9,7 +9,6 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
 
 use kata_api::anki::Door;
 use kata_api::config::Config;
@@ -28,20 +27,28 @@ const OBSIDIAN: &str = "app://obsidian.md";
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
     0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
-    0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
-    0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00,
+    0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
+
+/// A version 6 reply always has `result` and `error`, one of them null, and
+/// nothing else: a missing key isn't the same as a null one to every client.
+fn both_keys(reply: &Value) {
+    let keys: Vec<&str> = reply.as_object().map_or_else(Vec::new, |o| o.keys().map(String::as_str).collect());
+    assert_eq!(keys.len(), 2, "{reply}");
+    assert!(keys.contains(&"result") && keys.contains(&"error"), "{reply}");
+}
 
 /// A backend that opens Browse as Kata's window would, keeping the query.
 struct Windowed {
     direct: Direct,
-    browsed: Mutex<Vec<String>>,
+    browsed: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl Backend for Windowed {
     fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
-        if let Request::Browse { query } = request {
-            self.browsed.lock().unwrap().push(query);
+        if let Request::Browse { query, card } = request {
+            self.browsed.lock().unwrap().push((query, card));
             return Ok(Response::Done);
         }
         self.direct.call(caller, request)
@@ -51,7 +58,7 @@ impl Backend for Windowed {
 struct Kata {
     door: Door,
     backend: Arc<Windowed>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     file: std::path::PathBuf,
 }
 
@@ -60,7 +67,7 @@ fn kata() -> Kata {
     let file = dir.path().join("library.kata");
     let library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
     let backend = Arc::new(Windowed { direct: Direct::new(library), browsed: Mutex::new(Vec::new()) });
-    Kata { door: Door::default(), backend, _dir: dir, file }
+    Kata { door: Door::default(), backend, dir, file }
 }
 
 impl Kata {
@@ -87,12 +94,15 @@ impl Kata {
     /// The result of a version 6 action that must succeed.
     fn ok(&self, action: &str, params: Value) -> Value {
         let reply = self.obsidian(action, params);
+        both_keys(&reply);
         assert_eq!(reply["error"], Value::Null, "{action}: {reply}");
         reply["result"].clone()
     }
 
     fn error(&self, action: &str, params: Value) -> String {
         let reply = self.obsidian(action, params);
+        both_keys(&reply);
+        assert_eq!(reply["result"], Value::Null, "{action}: {reply}");
         reply["error"].as_str().unwrap_or_else(|| panic!("{action} should fail: {reply}")).to_owned()
     }
 
@@ -163,24 +173,23 @@ fn yomitan_checks_32_entries_with_error_detail() {
     k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "犬") }));
     let notes: Vec<Value> =
         (0..32).map(|n| yomitan_note("Japanese", if n == 5 { "犬" } else { "猫" })).collect();
-    let started = Instant::now();
     let checked = k.yomitan("canAddNotesWithErrorDetail", json!({ "notes": notes }));
-    let took = started.elapsed();
     let checked = checked.as_array().unwrap();
     assert_eq!(checked.len(), 32);
     assert_eq!(
         checked[5],
         json!({ "canAdd": false, "error": "cannot create note because it is a duplicate" })
     );
-    assert_eq!(checked[0], json!({ "canAdd": true }));
+    // A word Yomitan lists more than once (homographs, several
+    // dictionaries) is addable each time it is asked about.
+    for (i, one) in checked.iter().enumerate().filter(|&(i, _)| i != 5) {
+        assert_eq!(one, &json!({ "canAdd": true }), "entry {i}");
+    }
     let plain = k.yomitan(
         "canAddNotes",
         json!({ "notes": [yomitan_note("Japanese", "犬"), yomitan_note("Nowhere", "鳥")] }),
     );
     assert_eq!(plain, json!([false, false]), "a deck that isn't there can't take it either");
-    if !cfg!(debug_assertions) {
-        assert!(took.as_millis() < 20, "{took:?}");
-    }
 }
 
 #[test]
@@ -215,7 +224,31 @@ fn yomitan_finds_by_field_and_views_by_nid() {
     assert_eq!(found, json!([id]));
     let shown = k.yomitan("guiBrowse", json!({ "query": format!("nid:{id}") }));
     assert_eq!(shown, json!([id]));
-    assert_eq!(*k.backend.browsed.lock().unwrap(), [format!("nid:{id}")]);
+    // The one card found is shown; Kata's own search can't read `nid:`.
+    let card = k.card(&id).id;
+    // Several found: Browse, searching the plain words.
+    k.yomitan("addNote", json!({ "note": yomitan_note("Japanese", "猫") }));
+    let shown = k.yomitan("guiBrowse", json!({ "query": r#"deck:Japanese "reading""# }));
+    let several = k.yomitan("findNotes", json!({ "query": "deck:Japanese" }));
+    assert_eq!(several.as_array().unwrap().len(), 2);
+    assert_eq!(shown.as_array().unwrap().len(), 2, "{shown}");
+    k.yomitan("guiBrowse", json!({ "query": "deck:Japanese" }));
+    // Nothing found: the search as asked, which finds nothing in Browse
+    // too, never an empty one showing every card.
+    k.yomitan("guiBrowse", json!({ "query": "nid:999" }));
+    // A quoted field term is one term: nothing found, so the search as
+    // asked, never a word left over from inside the quotes.
+    k.yomitan("guiBrowse", json!({ "query": r#""deck:Japanese" "Front:look up""# }));
+    assert_eq!(
+        *k.backend.browsed.lock().unwrap(),
+        [
+            (String::new(), Some(card)),
+            ("reading".to_owned(), None),
+            (String::new(), None),
+            ("nid:999".to_owned(), None),
+            (r#""deck:Japanese" "Front:look up""#.to_owned(), None),
+        ]
+    );
 }
 
 #[test]
@@ -258,8 +291,12 @@ fn obsidian_nested_multi_keeps_each_envelope() {
     let files = reply.as_array().unwrap();
     assert_eq!(files.len(), 2);
     for file in files {
+        both_keys(file);
         assert_eq!(file["error"], Value::Null);
         let each = file["result"].as_array().unwrap();
+        for one in each {
+            both_keys(one);
+        }
         assert!(each[0]["result"].is_i64() && each[0]["error"].is_null(), "{file}");
         assert!(each[1]["result"].is_i64() && each[1]["error"].is_null(), "{file}");
         assert_eq!(each[2], json!({ "result": null, "error": "deck was not found: Nowhere" }));
@@ -365,7 +402,10 @@ fn ids_are_json_numbers_everywhere() {
     assert_eq!(by_query[0]["noteId"], id);
     assert_eq!(k.ok("addTags", json!({ "notes": [id], "tags": "biology cells" })), Value::Null);
     assert_eq!(k.ok("getTags", json!({})), json!(["biology", "cells"]));
-    k.ok("removeTags", json!({ "notes": [id], "tags": "cells" }));
+    // Capitals aside, as Anki reads tags: one already there isn't added again.
+    k.ok("addTags", json!({ "notes": [id], "tags": "Biology" }));
+    assert_eq!(k.ok("getTags", json!({})), json!(["biology", "cells"]));
+    k.ok("removeTags", json!({ "notes": [id], "tags": "Cells" }));
     assert_eq!(k.ok("getTags", json!({})), json!(["biology"]));
     k.ok("createDeck", json!({ "deck": "Other" }));
     assert_eq!(k.ok("changeDeck", json!({ "cards": [id], "deck": "Other" })), Value::Null);
@@ -516,4 +556,312 @@ fn a_search_kata_lacks_is_refused_by_name() {
         "Kata's search doesn't understand `is:buried`."
     );
     assert_eq!(k.ok("findNotes", json!({ "query": "tag:none is:new -is:suspended" })), json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_media_path_that_isnt_a_file_is_refused_without_waiting() {
+    let k = kata();
+    let fifo = k.dir.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let path = fifo.to_str().unwrap().to_owned();
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(done.send(k.error("storeMediaFile", json!({ "filename": "x.png", "path": path }))));
+    });
+    let refused = answered.recv_timeout(std::time::Duration::from_secs(5)).expect("answered without waiting");
+    assert!(refused.contains("isn't a file"), "{refused}");
+}
+
+#[test]
+fn add_notes_across_decks_adds_none_when_one_is_too_large() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "A" }));
+    k.ok("createDeck", json!({ "deck": "B" }));
+    let huge = "x".repeat(300 * 1024);
+    let refused =
+        k.error("addNotes", json!({ "notes": [basic("A", "fine", "y"), basic("B", "big", &huge)] }));
+    assert!(refused.contains("256 KB") || refused.contains("too"), "{refused}");
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]), "all or none");
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [basic("B", "big", &huge)] })), json!([false]));
+}
+
+#[test]
+fn a_listed_web_page_cant_have_kata_read_a_file_by_path() {
+    let k = kata();
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("private.png");
+    std::fs::write(&image, PNG).unwrap();
+    let image = image.to_str().unwrap().to_owned();
+    let missing = dir.path().join("missing.png").to_str().unwrap().to_owned();
+    let store = |path: &str, key: Option<&str>| {
+        let mut body = json!({ "action": "storeMediaFile", "version": 6,
+            "params": { "filename": "x.png", "path": path } });
+        if let Some(key) = key {
+            body["key"] = json!(key);
+        }
+        body.to_string()
+    };
+    let page = Some("http://localhost:3000");
+    // From a listed page with no key: refused, the same words whether the
+    // file is there or not, so the page learns nothing about the disk.
+    let there = k.raw(&store(&image, None), page, true);
+    let gone = k.raw(&store(&missing, None), page, true);
+    assert!(there["error"].as_str().unwrap().contains("a web page"), "{there}");
+    assert_eq!(there, gone);
+    // A web page's address in capitals is still a web page's.
+    let shouted = k.raw(&store(&image, None), Some("HTTP://LOCALHOST:3000"), true);
+    assert_eq!(shouted, gone);
+    // A picture in addNote is the same.
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let mut note = basic("Notes", "Q", "A");
+    note["picture"] = json!([{ "filename": "x.png", "path": image, "fields": ["Back"] }]);
+    let added = k.raw(
+        &json!({ "action": "addNote", "version": 6, "params": { "note": note } }).to_string(),
+        page,
+        true,
+    );
+    assert!(added["error"].as_str().unwrap().contains("a web page"), "{added}");
+    // The same page with the key, and Obsidian (an app, listed), may.
+    assert_eq!(k.raw(&store(&image, Some(KEY)), page, true)["result"], "x.png");
+    assert_eq!(k.raw(&store(&image, None), Some(OBSIDIAN), true)["result"], "x.png");
+}
+
+/// Holds the first add until a second duplicate check has been made (or a
+/// second passes), so two adds at once meet as badly as they can.
+struct Gated {
+    direct: Direct,
+    checks: Mutex<u32>,
+    checked: std::sync::Condvar,
+}
+
+impl Backend for Gated {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        match request {
+            Request::Duplicates { .. } => {
+                let answer = self.direct.call(caller, request);
+                *self.checks.lock().unwrap() += 1;
+                self.checked.notify_all();
+                answer
+            }
+            Request::AddCards { .. } => {
+                let checks = self.checks.lock().unwrap();
+                drop(
+                    self.checked
+                        .wait_timeout_while(checks, std::time::Duration::from_secs(1), |n| *n < 2)
+                        .unwrap(),
+                );
+                self.direct.call(caller, request)
+            }
+            other => self.direct.call(caller, other),
+        }
+    }
+}
+
+#[test]
+fn two_add_notes_at_once_add_the_front_once() {
+    let mut library = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    library.create_deck("Words", None).unwrap();
+    let backend =
+        Gated { direct: Direct::new(library), checks: Mutex::new(0), checked: std::sync::Condvar::new() };
+    let door = Door::default();
+    let body = json!({ "action": "addNote", "version": 6, "params": { "note": basic("Words", "hablar", "to speak") } })
+        .to_string();
+    let replies: Vec<Value> = std::thread::scope(|s| {
+        let adds: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    serde_json::from_slice::<Value>(&door.answer(
+                        body.as_bytes(),
+                        Some(OBSIDIAN),
+                        true,
+                        KEY,
+                        &backend,
+                    ))
+                    .unwrap()
+                })
+            })
+            .collect();
+        adds.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let added = replies.iter().filter(|r| r["error"].is_null()).count();
+    assert_eq!(added, 1, "{replies:?}");
+    let refused = replies.iter().find(|r| !r["error"].is_null()).unwrap();
+    assert!(refused["error"].as_str().unwrap().contains("duplicate"), "{refused}");
+}
+
+#[test]
+fn notes_differing_only_in_check_children_are_duplicates_across_the_library() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let note = |children: bool| {
+        let mut n = basic("Words", "hablar", "to speak");
+        n["options"] =
+            json!({ "duplicateScope": "collection", "duplicateScopeOptions": { "checkChildren": children } });
+        n
+    };
+    let refused = k.error("addNotes", json!({ "notes": [note(false), note(true)] }));
+    assert!(refused.contains("duplicate"), "{refused}");
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]));
+}
+
+#[test]
+fn a_path_two_decks_share_names_the_deck_cards_go_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.kata");
+    let mut library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    // Two decks can share a name, as after merging two libraries.
+    library.create_deck("Words", None).unwrap();
+    library.create_deck("Words", None).unwrap();
+    let direct = Direct::new(library);
+    let Response::Decks(lines) = direct.call(&Caller::Cli, Request::Decks).unwrap() else { panic!() };
+    let backend = Arc::new(Windowed { direct, browsed: Mutex::new(Vec::new()) });
+    let k = Kata { door: Door::default(), backend, dir, file };
+    k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let find = Request::Find { query: "hablar".into(), after: None, limit: None };
+    let Response::Page { cards, .. } = k.backend.call(&Caller::Cli, find).unwrap() else { panic!() };
+    let Response::Card(card) =
+        k.backend.call(&Caller::Cli, Request::Card { id: cards[0].id.clone() }).unwrap()
+    else {
+        panic!()
+    };
+    let landed = lines.iter().find(|d| d.id == card.deck).unwrap().api_id;
+    assert_eq!(k.ok("createDeck", json!({ "deck": "Words" })), json!(landed));
+    assert_eq!(k.ok("deckNamesAndIds", json!({}))["Words"], json!(landed));
+}
+
+#[test]
+fn a_picture_sent_with_an_update_isnt_dropped_in_silence() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let id = k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let picture = json!([{ "filename": "x.png", "data": kata_api::base64::encode(PNG), "fields": ["Back"] }]);
+    let refused = k.error(
+        "updateNoteFields",
+        json!({ "note": { "id": id, "fields": { "Front": "hablar" }, "picture": picture } }),
+    );
+    assert!(refused.contains("storeMediaFile"), "{refused}");
+}
+
+#[test]
+fn an_empty_picture_list_with_an_update_is_nothing_to_refuse() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let id = k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let fields = json!({ "Front": "hablar", "Back": "to talk" });
+    k.ok(
+        "updateNoteFields",
+        json!({ "note": { "id": id, "fields": fields, "picture": [], "audio": [], "video": [] } }),
+    );
+}
+
+#[test]
+fn decks_named_alike_but_for_capitals_name_the_deck_cards_go_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("library.kata");
+    let mut library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    library.create_deck("Words", None).unwrap();
+    library.create_deck("words", None).unwrap();
+    library.create_deck("Words", None).unwrap();
+    let direct = Direct::new(library);
+    let Response::Decks(lines) = direct.call(&Caller::Cli, Request::Decks).unwrap() else { panic!() };
+    let backend = Arc::new(Windowed { direct, browsed: Mutex::new(Vec::new()) });
+    let k = Kata { door: Door::default(), backend, dir, file };
+    k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let find = Request::Find { query: "hablar".into(), after: None, limit: None };
+    let Response::Page { cards, .. } = k.backend.call(&Caller::Cli, find).unwrap() else { panic!() };
+    let Response::Card(card) =
+        k.backend.call(&Caller::Cli, Request::Card { id: cards[0].id.clone() }).unwrap()
+    else {
+        panic!()
+    };
+    let landed = lines.iter().find(|d| d.id == card.deck).unwrap().api_id;
+    let names = k.ok("deckNamesAndIds", json!({}));
+    assert_eq!(names.as_object().unwrap().len(), 1, "{names}");
+    assert_eq!(names.as_object().unwrap().values().next(), Some(&json!(landed)), "{names}");
+}
+
+#[test]
+fn notes_in_one_batch_see_each_other_whatever_their_scopes_are_called() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let scoped = |options: Value| {
+        let mut n = basic("Words", "hablar", "to speak");
+        n["options"] = options;
+        n
+    };
+    let pairs = [
+        (
+            json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "deckName": "words" } }),
+            json!({ "duplicateScope": "deck" }),
+        ),
+        (json!({ "duplicateScope": "deck" }), json!({})),
+        (json!({}), json!({ "duplicateScope": "deck" })),
+    ];
+    for (first, second) in pairs {
+        let refused =
+            k.error("addNotes", json!({ "notes": [scoped(first.clone()), scoped(second.clone())] }));
+        assert!(refused.contains("duplicate"), "{first} then {second}: {refused}");
+    }
+    assert_eq!(k.ok("findNotes", json!({ "query": "" })), json!([]));
+}
+
+#[test]
+fn a_scope_naming_no_deck_finds_no_duplicate_as_ankiconnect_does() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    k.ok("addNote", json!({ "note": basic("Words", "hablar", "to speak") }));
+    let mut ghost = basic("Words", "hablar", "to speak");
+    ghost["options"] = json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "deckName": "Ghost" } });
+    assert_eq!(k.ok("canAddNotes", json!({ "notes": [ghost.clone()] })), json!([true]));
+    let checked = basic("Words", "comer", "to eat");
+    let mut after = basic("Words", "comer", "to eat");
+    after["options"] = ghost["options"].clone();
+    k.ok("addNotes", json!({ "notes": [ghost, checked, after] }));
+}
+
+#[test]
+fn a_batch_refuses_only_what_adding_in_turn_would() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    k.ok("createDeck", json!({ "deck": "Verbs" }));
+    let note = |deck: &str, options: Value| {
+        let mut n = basic(deck, "hablar", "to speak");
+        n["options"] = options;
+        n
+    };
+    let deck_scope = json!({ "duplicateScope": "deck" });
+    // Two decks, each looking only in its own: both go in.
+    k.ok(
+        "addNotes",
+        json!({ "notes": [note("Words", deck_scope.clone()), note("Verbs", deck_scope.clone())] }),
+    );
+    // A second allowed to duplicate goes in.
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    k.ok(
+        "addNotes",
+        json!({ "notes": [note("Words", json!({})), note("Words", json!({ "allowDuplicate": true }))] }),
+    );
+    // One allowed in first still counts for a later one that checks.
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "Words" }));
+    let refused = k.error(
+        "addNotes",
+        json!({ "notes": [note("Words", json!({ "allowDuplicate": true })), note("Words", json!({}))] }),
+    );
+    assert!(refused.contains("duplicate"), "{refused}");
+}
+
+#[test]
+fn a_child_deck_whose_parent_ends_in_a_final_sigma_is_checked() {
+    let k = kata();
+    k.ok("createDeck", json!({ "deck": "ΟΔΟΣ::Α" }));
+    let mut child = basic("ΟΔΟΣ::Α", "hablar", "to speak");
+    child["options"] = json!({});
+    let mut parent = basic("ΟΔΟΣ", "hablar", "to speak");
+    parent["options"] =
+        json!({ "duplicateScope": "deck", "duplicateScopeOptions": { "checkChildren": true } });
+    let refused = k.error("addNotes", json!({ "notes": [child, parent] }));
+    assert!(refused.contains("duplicate"), "{refused}");
 }

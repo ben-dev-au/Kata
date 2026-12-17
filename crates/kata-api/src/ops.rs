@@ -7,9 +7,7 @@ use std::collections::HashSet;
 use kata_core::ids::{ApiTable, CardId, CollectionId, DeckId, api_id};
 use kata_core::model::NewCard;
 use kata_core::settings::Arrival;
-use kata_core::store::{
-    BrowseQuery, CardDetail, ImageKind, Library, MAX_PAGE, MAX_SEARCH_CHARS, MEDIA_BYTES,
-};
+use kata_core::store::{CardDetail, ImageKind, Library, MAX_PAGE, MEDIA_BYTES};
 
 use crate::backend::{Caller, Hint};
 use crate::checks::{self, CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS};
@@ -24,6 +22,26 @@ const PAGE: u32 = 50;
 /// The longest piece of what was sent that a refusal repeats, in characters.
 const SHOWN_CHARS: usize = 40;
 
+/// What only the person decides: whether an assistant's cards are kept,
+/// and importing a whole file (which would put cards in straight, past
+/// "Cards from assistants"). An assistant is refused both.
+///
+/// # Errors
+/// The refusal, for an assistant.
+pub fn for_the_person(caller: &Caller, request: &Request) -> Result<(), ApiError> {
+    let what = match request {
+        Request::Import { .. } => "Importing a file",
+        Request::Keep { .. } | Request::Discard { .. } => "Keeping or discarding drafts",
+        _ => return Ok(()),
+    };
+    if matches!(caller, Caller::Assistant { .. }) {
+        return Err(ApiError::BadInput(format!(
+            "{what} is for the person, in Kata's window or with the kata command. An assistant adds cards, and the person keeps them."
+        )));
+    }
+    Ok(())
+}
+
 /// Answers `request` from `caller` on `library`: the one place each
 /// operation is written.
 ///
@@ -31,17 +49,22 @@ const SHOWN_CHARS: usize = 40;
 /// The request refused, in words for the caller: what was wrong, and what
 /// to do.
 pub fn run(library: &mut Library, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+    for_the_person(caller, &request)?;
     match request {
         Request::Decks => decks(library),
         Request::CreateDeck { path } => create_deck(library, &path),
-        Request::Find { query, after, limit } => find(library, query, after.as_deref(), limit),
+        Request::Find { query, after, limit } => find(library, &query, after.as_deref(), limit),
         Request::Card { id } => card(library, caller, &id),
         Request::AddCards { deck, cards, draft } => add_cards(library, caller, &deck, cards, draft),
         Request::EditCard { id, edit, suggest } => edit_card(library, caller, &id, edit, suggest),
         Request::AddMedia { name, bytes } => add_media(library, &name, &bytes),
         Request::Import { path, how } => crate::import::import(library, &path, how.unwrap_or_default()),
-        Request::Keep { ids } => Ok(Response::Counts(library.keep_drafts(&card_ids(caller, &ids)?)?)),
-        Request::Discard { ids } => Ok(Response::Counts(library.discard_drafts(&card_ids(caller, &ids)?)?)),
+        Request::Keep { ids } => {
+            Ok(Response::Counts(library.keep_drafts(&card_ids(library, caller, &ids)?)?))
+        }
+        Request::Discard { ids } => {
+            Ok(Response::Counts(library.discard_drafts(&card_ids(library, caller, &ids)?)?))
+        }
         Request::DeleteCards { ids } => {
             library.delete_cards(&live_cards(library, caller, &ids)?)?;
             Ok(Response::Done)
@@ -59,8 +82,8 @@ pub fn run(library: &mut Library, caller: &Caller, request: Request) -> Result<R
                 return Err(too_many());
             }
             let deck = deck.map(|d| deck_named(library, caller, &d)).transpose()?;
-            let known = library.fronts(deck, children)?;
-            Ok(Response::Flags(fronts.iter().map(|f| known.contains(f)).collect()))
+            let taken = library.fronts_taken(deck, children, &fronts)?;
+            Ok(Response::Flags(fronts.iter().map(|f| taken.contains(f)).collect()))
         }
         Request::Browse { .. } => {
             Err(ApiError::Unsupported("Browse opens in Kata's window, and Kata isn't open.".into()))
@@ -95,8 +118,9 @@ fn cards_by_api_id(lib: &Library, ids: &[i64]) -> Result<Response, ApiError> {
 }
 
 /// `text` as a refusal repeats it: control characters dropped, cut short.
-fn shown(text: &str) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+pub(crate) fn shown(text: &str) -> String {
+    // No control characters, and none that reorder the message around it.
+    let clean: String = text.chars().filter(|&c| !c.is_control() && !crate::names::hides(c)).collect();
     if clean.chars().count() > SHOWN_CHARS {
         let cut: String = clean.chars().take(SHOWN_CHARS).collect();
         format!("{cut}…")
@@ -130,24 +154,51 @@ fn gone(caller: &Caller, id: &str) -> ApiError {
     ))
 }
 
-/// A card id as sent.
-fn card_id(caller: &Caller, id: &str) -> Result<CardId, ApiError> {
-    id.trim().parse().map_err(|_| {
-        ApiError::BadInput(format!("`{}` isn't a card id. {}", shown(id), caller.hint(Hint::FindIds)))
-    })
+/// The shortest start of an id taken for the whole: a card's full id, or
+/// its first 8 characters or more when only one card starts that way.
+const SHORTEST_ID: usize = 8;
+
+/// A card id as sent: whole, or the start of one only one card has.
+fn card_id(lib: &Library, caller: &Caller, id: &str) -> Result<CardId, ApiError> {
+    let id = id.trim();
+    let bad =
+        || ApiError::BadInput(format!("`{}` isn't a card id. {}", shown(id), caller.hint(Hint::FindIds)));
+    if let Ok(whole) = id.parse() {
+        return Ok(whole);
+    }
+    if id.chars().filter(|&c| c != '-').count() < SHORTEST_ID {
+        return Err(bad());
+    }
+    // Only a start that isn't hex is the caller's; anything else is Kata's.
+    let found = lib.cards_starting(id, 2).map_err(|e| match e {
+        kata_core::CoreError::InvalidInput(_) => bad(),
+        e => e.into(),
+    })?;
+    match found[..] {
+        [one] => Ok(one),
+        [] => Err(gone(caller, id)),
+        _ => {
+            let many = lib.cards_starting(id, u32::try_from(MAX_IDS).unwrap_or(u32::MAX))?.len();
+            Err(ApiError::BadInput(format!(
+                "`{}` matches {} cards; give more of its id.",
+                shown(id),
+                group(many)
+            )))
+        }
+    }
 }
 
 /// The ids sent, each one an id; at most [`MAX_IDS`].
-fn card_ids(caller: &Caller, ids: &[String]) -> Result<Vec<CardId>, ApiError> {
+fn card_ids(lib: &Library, caller: &Caller, ids: &[String]) -> Result<Vec<CardId>, ApiError> {
     if ids.len() > MAX_IDS {
         return Err(too_many());
     }
-    ids.iter().map(|id| card_id(caller, id)).collect()
+    ids.iter().map(|id| card_id(lib, caller, id)).collect()
 }
 
 /// The ids sent, each a live card.
 fn live_cards(lib: &Library, caller: &Caller, ids: &[String]) -> Result<Vec<CardId>, ApiError> {
-    let parsed = card_ids(caller, ids)?;
+    let parsed = card_ids(lib, caller, ids)?;
     for (id, sent) in parsed.iter().zip(ids) {
         if !lib.is_live(EntityRef::Card(*id))? {
             return Err(gone(caller, sent));
@@ -240,27 +291,25 @@ fn create_deck(lib: &mut Library, path: &str) -> Result<Response, ApiError> {
     }
 }
 
-fn find(lib: &Library, query: String, after: Option<&str>, limit: Option<u32>) -> Result<Response, ApiError> {
-    if query.chars().count() > MAX_SEARCH_CHARS {
-        return Err(ApiError::BadInput(format!("A search is at most {MAX_SEARCH_CHARS} characters.")));
-    }
+fn find(lib: &Library, query: &str, after: Option<&str>, limit: Option<u32>) -> Result<Response, ApiError> {
     let limit = limit.unwrap_or(PAGE);
     if !(1..=MAX_PAGE).contains(&limit) {
         return Err(ApiError::BadInput(format!("A page holds 1 to {MAX_PAGE} cards.")));
     }
-    let index: u32 = match after {
+    let index: usize = match after {
         None => 0,
         Some(after) => after.parse().map_err(|_| {
             ApiError::BadInput("`after` takes what the page before gave; search again without it.".into())
         })?,
     };
-    let page = lib.browse_at(&BrowseQuery { text: query, ..BrowseQuery::default() }, index, limit)?;
     let tree = Tree::read(lib)?;
-    let shown = u32::try_from(page.rows.len()).unwrap_or(u32::MAX);
-    let left = page.total.unwrap_or(0).saturating_sub(index.saturating_add(shown));
+    let found = lib.match_cards(&search::parse(query)?.to_match(&tree))?;
+    let page: Vec<CardId> = found.iter().skip(index).take(limit as usize).map(|&(id, _)| id).collect();
+    let next = index + page.len();
+    let left = u32::try_from(found.len().saturating_sub(next)).unwrap_or(u32::MAX);
     Ok(Response::Page {
-        cards: page
-            .rows
+        cards: lib
+            .rows(&page)?
             .into_iter()
             .map(|r| CardLine {
                 id: r.id.to_string(),
@@ -271,13 +320,13 @@ fn find(lib: &Library, query: String, after: Option<&str>, limit: Option<u32>) -
                 draft: r.draft.is_some(),
             })
             .collect(),
-        after: (left > 0).then(|| (index + shown).to_string()),
+        after: (left > 0).then(|| next.to_string()),
         left,
     })
 }
 
 fn card(lib: &Library, caller: &Caller, id: &str) -> Result<Response, ApiError> {
-    let card = lib.card(card_id(caller, id)?)?.ok_or_else(|| gone(caller, id))?;
+    let card = lib.card(card_id(lib, caller, id)?)?.ok_or_else(|| gone(caller, id))?;
     Ok(Response::Card(Box::new(view(card, &Tree::read(lib)?))))
 }
 
@@ -365,7 +414,7 @@ fn edit_card(
     edit: CardEdit,
     suggest: Option<DraftFrom>,
 ) -> Result<Response, ApiError> {
-    let card = card_id(caller, id)?;
+    let card = card_id(lib, caller, id)?;
     if !lib.is_live(EntityRef::Card(card))? {
         return Err(gone(caller, id));
     }
@@ -392,12 +441,12 @@ fn edit_card(
         checks::fits(FieldName::Tags, tags.as_deref().map_or(0, checks::list_bytes))?;
         let note = note(caller, suggest)?;
         lib.suggest(card, Suggestion { front, back, extra, tags, note })?;
-        return Ok(Response::Done);
+        return Ok(Response::Edited { waits: true });
     }
     let tree = Tree::read(lib)?;
     let fields = checks::edit_fields(edit, |deck| deck_in(&tree, caller, deck))?;
     lib.edit_card(card, fields)?;
-    Ok(Response::Done)
+    Ok(Response::Edited { waits: false })
 }
 
 fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, ApiError> {
@@ -422,12 +471,17 @@ fn set_tags(
 ) -> Result<Response, ApiError> {
     check_tags(add)?;
     let ids = live_cards(lib, caller, ids)?;
+    // Capitals aside, as Anki reads tags: removing "Cells" takes "cells",
+    // and adding it beside "cells" adds nothing.
+    let remove: HashSet<String> = remove.iter().map(|t| t.to_lowercase()).collect();
     let mut edits = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(card) = lib.card(id)? else { return Err(gone(caller, &id.to_string())) };
-        let mut tags: Vec<String> = card.tags.into_iter().filter(|t| !remove.contains(t)).collect();
+        let mut tags: Vec<String> =
+            card.tags.into_iter().filter(|t| !remove.contains(&t.to_lowercase())).collect();
+        let mut held: HashSet<String> = tags.iter().map(|t| t.to_lowercase()).collect();
         for tag in add {
-            if !tags.contains(tag) {
+            if held.insert(tag.to_lowercase()) {
                 tags.push(tag.clone());
             }
         }

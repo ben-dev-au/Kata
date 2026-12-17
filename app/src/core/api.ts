@@ -99,7 +99,64 @@ export interface KeepCounts {
   drafts: number;
   suggestions: number;
   gone: number;
+  /** Left waiting: what waits changed since it showed. Absent for none. */
+  changed?: number;
 }
+
+/** How many drafts and suggested changes wait. */
+export interface DraftCounts {
+  drafts: number;
+  suggestions: number;
+}
+
+/** A suggested change: the fields it sets, as safe HTML (`null` for one it leaves), and who wrote it. */
+export interface SuggestionView {
+  frontHtml: string | null;
+  backHtml: string | null;
+  extraHtml: string | null;
+  tags: string[] | null;
+  note: DraftNote;
+}
+
+/** A card waiting in Drafts: a draft (`draft` set), or a card with a suggested change. */
+export interface DraftCard {
+  id: string;
+  deck: string;
+  kind: CardKind;
+  frontHtml: string;
+  backHtml: string;
+  extraHtml: string;
+  /** A multiple-choice card's other choices, as Keep keeps them. */
+  choicesHtml: string[];
+  tags: string[];
+  /** Which content this is: Keep and Discard given it leave the card waiting if it has changed since. */
+  version: string;
+  draft: DraftNote | null;
+  suggestion: SuggestionView | null;
+}
+
+/** The most cards one `draftCards` shows. */
+export const MOST_DRAFTS_SHOWN = 100;
+
+/** Whether the local server is answering: off, listening, its port taken by another app, or failed to start. */
+export type ConnectionsState = "off" | "listening" | "portInUse" | "failed";
+
+/** You › Connections: the local server other apps reach Kata through, on this computer only. */
+export interface Connections {
+  on: boolean;
+  port: number;
+  /** What other apps send to be let in. */
+  key: string;
+  /** Web addresses let in without the key. */
+  allowed: string[];
+  state: ConnectionsState;
+  /** Where the `kata` command installs to, in full; `null` with no home folder. */
+  command: string | null;
+  installed: boolean;
+}
+
+/** What installing the `kata` command did. */
+export type Installed = { kind: "installed"; path: string } | { kind: "refused"; message: string };
 
 export interface BrowseRow {
   id: string;
@@ -204,7 +261,7 @@ export type Ask = "today" | "allDue" | "early";
 export const DAILY_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60];
 
 /** A setting that syncs, by its stored name. */
-export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards";
+export type SettingName = "daily_minutes" | "easy_days" | "holidays" | "new_per_day" | "early_days" | "current_share" | "current_days" | "near_days" | "final_days" | "final_cards" | "assistant_cards" | "tool_cards";
 
 /** What an assessment's last days offer besides what's due, weakest first (decision 96). */
 export type FinalCards = "likely_forget" | "every_card";
@@ -230,7 +287,14 @@ export interface Workload {
   /** The last days before an assessment, kept for review: its deck's new cards are spread over the days before them. */
   finalDays: number;
   finalCards: FinalCards;
+  /** How cards from assistants (through MCP) arrive (decision 67). */
+  assistantCards: Arrival;
+  /** How cards from other apps (through the AnkiConnect door) arrive. */
+  toolCards: Arrival;
 }
+
+/** Drafts wait to be kept; straight cards are studied at once, and an edit is made at once. */
+export type Arrival = "drafts" | "straight";
 
 /** What today offers, and what Home says about it. */
 export interface Today {
@@ -348,7 +412,7 @@ export interface Unsaved {
   undos: number;
 }
 
-/** What opening found of the writes kept from quitting anyway last time, to tell once. */
+/** What opening found, to tell once: of the writes kept from quitting anyway last time, or a command it waited for. */
 export type OpeningNotice =
   /** Some kept writes couldn't be written yet: they are written before anything else, and what that finds is told then. */
   | { kind: "stillSaving" }
@@ -365,7 +429,9 @@ export type OpeningNotice =
    * reads now, or last read if it was deleted; `keptIn` is the file in
    * Kata's data folder the edit is kept in, or `null` if it couldn't be kept.
    */
-  | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null };
+  | { kind: "editNotApplied"; front: string; why: NotAppliedWhy; keptIn: string | null }
+  /** Kata waited, before opening, for a `kata` command or an assistant working on the library directly (begun with Kata closed): until it `finished`, or as long as it waits, opening beside it then. */
+  | { kind: "waitedForCommand"; finished: boolean };
 
 /**
  * Why a kept edit wasn't written: the card had changed elsewhere and that
@@ -813,4 +879,23 @@ export interface CoreApi {
   mediaText(name: string): Promise<string>;
   /** Calls `listener` each time another app changes the library through Connections; returns the function that stops. */
   onChangedElsewhere(listener: () => void): () => void;
+  /** Calls `listener` each time another app asks Kata to show something: one `card` (its id), or else Browse searching `query`; returns the function that stops. */
+  onBrowseAsked(listener: (query: string, card: string | null) => void): () => void;
+  /** Connections as they stand; `null` on a device without them (a phone). */
+  connections(): Promise<Connections | null>;
+  /** Turn the server on or off, on `port`, letting `allowed` in without the key; `badInput` for a port below 1024 or an address that isn't one. */
+  setConnections(on: boolean, port: number, allowed: string[]): Promise<Connections>;
+  /** A new key; apps holding the old one are refused from now. */
+  newConnectionsKey(): Promise<Connections>;
+  /** Puts the `kata` command where a terminal finds it. */
+  installCli(): Promise<Installed>;
+  draftCounts(): Promise<DraftCounts>;
+  /** Every draft and card with a suggested change, in Browse's order. */
+  draftIds(): Promise<string[]>;
+  /** The cards `ids` names that still wait, at most `MOST_DRAFTS_SHOWN`. */
+  draftCards(ids: string[]): Promise<DraftCard[]>;
+  /** Keeps drafts (they join their decks) and suggested changes (their fields replace the card's). */
+  keepCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
+  /** Discards drafts (to Recently deleted, together) and suggested changes (the card stays as it is). */
+  discardCards(ids: string[], shown: Record<string, string>): Promise<KeepCounts>;
 }
