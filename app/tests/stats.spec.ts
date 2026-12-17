@@ -83,6 +83,22 @@ test("empty_stats_say_what_to_do", async ({ page }) => {
   await expect(top(page).locator("svg[data-chart]")).toHaveCount(0);
 });
 
+test("cards_due_with_nothing_studied_lately_still_show_the_week", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  // Answered Again 40 days ago and never since: nothing mastered, nothing
+  // studied in the last 30 days, but the card is due now.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const deck = await fake.createDeck("Words", null);
+    const card = fake.addCard(deck, "basic", "one", "un");
+    fake.answerElsewhere({ card, key: "front" }, "again", 8_000, Date.now() - 40 * 86_400_000);
+  });
+  await openStats(page);
+  await expect(top(page).getByRole("heading", { name: "Next 7 days" })).toBeVisible();
+  await expect(top(page).getByText("Study a deck and your progress shows here.")).toHaveCount(0);
+});
+
 test("stats_wait_quietly_while_counting", async ({ page }) => {
   await page.goto("/?library=stacks");
   await expect(top(page)).toHaveAttribute("data-page", "home");

@@ -36,8 +36,13 @@
   });
 
   const today = $derived(stats?.nextWeek[0]?.localDay ?? 0);
-  /** Nothing studied yet: no mastery ever, nothing in the last 30 days. */
-  const empty = $derived(stats !== null && stats.mastered.length === 0 && stats.studied.every((cards) => cards === 0));
+  /** Nothing to show: no mastery ever, nothing in the last 30 days, and nothing due this week. */
+  const empty = $derived(
+    stats !== null &&
+      stats.mastered.length === 0 &&
+      stats.studied.every((cards) => cards === 0) &&
+      stats.nextWeek.every((day) => day.prompts === 0),
+  );
 </script>
 
 <PageHead title="Stats" sub="Progress counts. Gaps don't." />
