@@ -168,6 +168,12 @@ impl Library {
         Ok(lib)
     }
 
+    /// The library's own file, if it has one on disk.
+    #[must_use]
+    pub fn file(&self) -> Option<&Path> {
+        self.conn.path().filter(|p| !p.is_empty()).map(Path::new)
+    }
+
     /// A library that lives only in memory, for tests and the web demo.
     ///
     /// # Errors

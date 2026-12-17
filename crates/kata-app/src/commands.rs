@@ -755,6 +755,11 @@ pub fn remove_unused(lib: &mut Library) -> Result<u64, CommandError> {
 /// The library's own errors, or the file can't be written.
 pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandError> {
     use std::io::Write as _;
+    if lib.file().is_some_and(|file| is_library_file(file, path)) {
+        return Err(CommandError::Failed {
+            message: "the export can't replace the library itself: choose another name".into(),
+        });
+    }
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     // Cut short so the whole stays within the 255 bytes a name may have:
     // a dot, the name, a dot, 32 for the id, and ".part".
@@ -775,6 +780,30 @@ pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandErr
         let _ = std::fs::remove_file(&part);
     }
     written
+}
+
+/// Whether `path` is the library's file `file`, or one SQLite keeps
+/// beside it, however the path is written (another case, a link).
+fn is_library_file(file: &std::path::Path, path: &std::path::Path) -> bool {
+    // A file that isn't there yet can't be the library's.
+    let Ok(there) = std::fs::metadata(path) else { return false };
+    let base = file.as_os_str();
+    ["", "-wal", "-shm", "-journal"].iter().any(|end| {
+        let mut name = base.to_os_string();
+        name.push(end);
+        std::fs::metadata(&name).is_ok_and(|own| same_file(&own, &there))
+    })
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.len() == b.len() && a.modified().ok() == b.modified().ok() && a.created().ok() == b.created().ok()
 }
 
 fn export_failed(error: impl std::fmt::Display) -> CommandError {

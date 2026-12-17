@@ -39,6 +39,33 @@ fn export_saves_a_file() {
 }
 
 #[test]
+fn an_export_never_replaces_the_open_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    // Picked in the save panel, by its own name or another way to it.
+    let mut picked = vec![
+        dir.path().join("library.kata"),
+        dir.path().join(".").join("library.kata"),
+        dir.path().join("library.kata-wal"),
+        dir.path().join("Library.KATA"),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path().join("library.kata"), dir.path().join("link.kata")).unwrap();
+        picked.push(dir.path().join("link.kata"));
+    }
+    for over in picked {
+        assert!(commands::export_to(&lib, &over).is_err(), "{} refused", over.display());
+    }
+    let head = std::fs::read(dir.path().join("library.kata")).unwrap();
+    assert!(head.starts_with(b"SQLite format 3\0"), "the library is still a library");
+    drop(lib);
+    let again = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
+    let names: Vec<String> = again.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, ["Words"]);
+}
+
+#[test]
 fn an_export_that_cant_be_written_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
