@@ -334,13 +334,6 @@ pub fn switch(
     if shared.open_folder().map_or_else(|| libraries.open_id() == id, |open| open == folder) {
         return Ok(());
     }
-    // A screen import writes to the library open now: not across a switch,
-    // and one planned before it must be planned again.
-    let _no_imports = with.imports.map(crate::import_session::Imports::claim).transpose().map_err(|_| {
-        CommandError::Failed {
-            message: "an import is still running; open the library once it has finished".into(),
-        }
-    })?;
     // Nothing is taken from here until it is open, as it would be written
     // to whichever library is open by then.
     let _no_writes = shared.taking_no_writes().map_err(|waiting| CommandError::AnswersWaiting {
@@ -348,6 +341,16 @@ pub fn switch(
         elsewhere: false,
         unlocked: 0,
     })?;
+    // A screen import writes to the library open now: not across a switch,
+    // and one planned before it must be planned again.
+    let _no_imports = with.imports.map(crate::import_session::Imports::claim).transpose().map_err(|_| {
+        CommandError::Failed {
+            message: "an import is still running; open the library once it has finished".into(),
+        }
+    })?;
+    // Commands from the page asked for before now, or from now until it is
+    // open, are refused rather than reaching the other library.
+    let _era = shared.switching_era();
     // Held first, beside the library open now (which stays held, open and
     // syncing if this fails), so no `kata` command begins on it directly.
     let held = Shared::hold(&folder, local).map_err(CommandError::OpenFailed)?;
@@ -362,10 +365,13 @@ pub fn switch(
     if let Some(connections) = connections.filter(|c| shared.open_folder().as_deref() == Some(c.folder())) {
         connections.holding(false);
     }
-    // The library open now is let go only as this one takes its place.
-    shared.use_folder(held);
-    shared.replay_kept(&mut library);
-    shared.replace(library);
+    // The library open now is let go only as this one takes its place,
+    // once any command at work on it is done.
+    shared.replace_once(|| {
+        shared.use_folder(held);
+        shared.replay_kept(&mut library);
+        library
+    });
     if let Some(connections) = main {
         connections.holding(true);
     }

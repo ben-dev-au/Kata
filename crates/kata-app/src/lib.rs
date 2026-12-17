@@ -132,6 +132,13 @@ async fn run_on_library<T: Send + 'static>(
     f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let shared = Arc::clone(&shared);
+    // The library open as it is asked for, and only that one.
+    let era = shared.era();
+    let checking = Arc::clone(&shared);
+    let f = move |lib: &mut kata_core::store::Library| {
+        checking.same_era(era)?;
+        f(lib)
+    };
     let answer = tauri::async_runtime::spawn_blocking(move || match order {
         Order::Now => shared.with(f),
         Order::AfterOwnWrites => shared.after_own_writes(f),

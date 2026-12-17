@@ -747,7 +747,7 @@ fn while_a_library_opens_a_second_switch_and_new_answers_are_refused() {
 }
 
 /// A screen import writes to the library open: none runs across a switch,
-/// so a switch waits its turn behind one, and one can't begin mid-switch.
+/// so a switch is refused while one runs, and one can't begin mid-switch.
 #[test]
 fn a_switch_and_a_screen_import_never_overlap() {
     use kata_app::import_session::Imports;
@@ -804,5 +804,66 @@ fn a_switch_and_a_screen_import_never_overlap() {
     drop(turn);
     switching.join().unwrap().unwrap();
     assert!(imports.claim().is_ok(), "imports go on once it is open");
+    sync.stop();
+}
+
+/// A command from the page reaches only the library open when it was
+/// asked for: one asked for before or during a switch is refused once the
+/// switch has begun, and one asked for after reaches the new library.
+#[test]
+fn commands_asked_for_before_or_during_a_switch_never_reach_the_other_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let main_writer = main.device();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), main_writer);
+    let before = shared.era();
+    assert_eq!(shared.with(|_| shared.same_era(before)), Ok(()), "nothing has changed yet");
+    let folder = libraries.folder_of(&restored.id).unwrap();
+    let turn = kata_api::lock::direct_turn(&folder).unwrap().unwrap();
+    let switching = {
+        let (shared, sync, root, local) =
+            (Arc::clone(&shared), Arc::clone(&sync), dir.path().to_owned(), local.path().to_owned());
+        let id = restored.id.clone();
+        std::thread::spawn(move || {
+            kata_app::libraries::switch(
+                &shared,
+                &sync,
+                &Libraries::new(&root),
+                &id,
+                &local,
+                None,
+                &OpenWith::default(),
+            )
+        })
+    };
+    let started = std::time::Instant::now();
+    while !kata_api::lock::kata_is_open(&folder) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the switch never began");
+        std::thread::yield_now();
+    }
+    let during = shared.era();
+    assert!(shared.with(|_| shared.same_era(before)).is_err(), "asked for before the switch");
+    assert!(shared.with(|_| shared.same_era(during)).is_err(), "asked for during it");
+    drop(turn);
+    switching.join().unwrap().unwrap();
+    let after = shared.era();
+    assert!(shared.with(|_| shared.same_era(before)).is_err(), "still refused once it is done");
+    assert!(shared.with(|_| shared.same_era(during)).is_err());
+    assert_eq!(shared.with(|_| shared.same_era(after)), Ok(()), "asked for after: the new library");
     sync.stop();
 }
