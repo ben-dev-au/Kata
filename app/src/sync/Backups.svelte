@@ -116,7 +116,9 @@
   {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
 </section>
 
-{#if libraries.length > 1}
+<!-- Shown whenever there is another library to open, including the main
+     one when the list couldn't name the library open. -->
+{#if libraries.some((each) => !each.open)}
   <section aria-labelledby="libraries-heading">
     <h2 id="libraries-heading" class="section">Libraries on this device</h2>
     <ul class="rows">

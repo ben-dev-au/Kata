@@ -412,3 +412,16 @@ test("two_restores_on_one_day_both_keep", async ({ page }) => {
   await expect(page.locator("[data-restore-result]")).toContainText("Backup of 14 Dec 2026 (2):");
   await expect(page.locator("[data-library] p")).toHaveText(["Your library", "Backup of 14 Dec 2026", "Backup of 14 Dec 2026 (2)"]);
 });
+
+test("your_library_can_be_opened_when_the_list_has_lost_the_one_open", async ({ page }) => {
+  // A restored library is open, but the list of libraries couldn't be read,
+  // so it names only the main library, which isn't the one open.
+  await page.addInitScript(() => {
+    sessionStorage.setItem("kata-fake-libraries", JSON.stringify({ open: "lost", restored: [] }));
+  });
+  await start(page, "stacks");
+  await openSync(page);
+  const libraries = page.locator("[data-library]");
+  await expect(libraries).toHaveText([/Your library/]);
+  await expect(libraries.first().getByRole("button", { name: "Open" })).toBeVisible();
+});
