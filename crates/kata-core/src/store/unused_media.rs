@@ -48,7 +48,9 @@ impl Library {
     /// # Errors
     /// Database errors, or `Io` if the files can't be read.
     pub fn unused_media(&self) -> Result<Vec<UnusedMedia>> {
-        let unused = self.unused_names()?;
+        let used = self.media_in_use()?;
+        let unused: HashSet<String> =
+            self.media_names()?.into_iter().filter(|name| !used.contains(name)).collect();
         let today = self.wall.now_ms().div_euclid(DAY_MS);
         let tx = self.conn.unchecked_transaction()?;
         {
@@ -58,7 +60,14 @@ impl Library {
                 .collect::<rusqlite::Result<_>>()?;
             let mut forget = tx.prepare_cached("DELETE FROM media_unused_since WHERE name = ?1")?;
             for name in noted.iter().filter(|name| !unused.contains(name.as_str())) {
-                forget.execute(params![name])?;
+                if used.contains(name) {
+                    forget.execute(params![name])?;
+                } else {
+                    // Unused, and gone from this device without its removal
+                    // kept (Kata stopped between the two): kept now, so sync
+                    // still learns it went.
+                    self.mark_removed(name, today)?;
+                }
             }
             let mut note =
                 tx.prepare_cached("INSERT OR IGNORE INTO media_unused_since (name, day) VALUES (?1, ?2)")?;

@@ -71,6 +71,19 @@ fn a_file_that_cant_be_read_is_an_error_not_left_out() {
 }
 
 #[test]
+fn a_file_removed_before_its_removal_was_recorded_is_recorded_next_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let name = lib.add_media(&gif(500)).unwrap();
+    assert_eq!(lib.unused_media().unwrap().len(), 1);
+    // As if Kata stopped after the file went and before its record was kept.
+    std::fs::remove_file(dir.path().join(&name)).unwrap();
+    assert_eq!(lib.unused_media().unwrap(), []);
+    assert!(lib.removed_media().unwrap().contains_key(bare(&name)), "sync still learns it went");
+}
+
+#[test]
 fn an_image_named_in_any_field_is_used() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ManualClock::new(T0);
