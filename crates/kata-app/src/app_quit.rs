@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+#[cfg(desktop)]
 use tauri::menu::MenuEvent;
 #[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
@@ -72,7 +73,8 @@ pub(crate) fn on_window_event<R: Runtime>(shared: &Arc<Shared>, window: &Window<
     }
 }
 
-/// The app menu's Quit: as closing the window.
+/// The app menu's Quit: as closing the window. Phones have no menu.
+#[cfg(desktop)]
 pub fn on_menu_event<R: Runtime>(shared: &Arc<Shared>, app: &AppHandle<R>, event: &MenuEvent) {
     if event.id() == QUIT_ITEM {
         request(shared, app);

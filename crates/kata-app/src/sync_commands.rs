@@ -8,8 +8,12 @@ use tauri::{Manager, Runtime, WindowEvent};
 
 use crate::commands::CommandError;
 use crate::state::Shared;
-use crate::sync::app::{SyncHandle, pick_folder};
-use crate::sync::folder_choice::{SyncSettings, first_launch as is_first_launch, icloud_drive};
+use crate::sync::app::SyncHandle;
+#[cfg(not(target_os = "ios"))]
+use crate::sync::app::pick_folder;
+#[cfg(not(target_os = "ios"))]
+use crate::sync::folder_choice::icloud_drive;
+use crate::sync::folder_choice::{SyncSettings, first_launch as is_first_launch};
 use crate::sync::status::SyncStatus;
 
 /// Run blocking work (stopping a round, the picker) off the command thread.

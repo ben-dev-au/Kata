@@ -16,6 +16,13 @@ echo "==> cargo fmt"
 cargo fmt --all --check
 echo "==> cargo clippy"
 cargo clippy --workspace --all-targets -- -D warnings
+echo "==> the iPhone build"
+# Phones have no menus or window calls; this catches one used unguarded.
+if [ "$(uname)" = Darwin ]; then
+  rustup target list --installed | grep -qx aarch64-apple-ios-sim \
+    || { echo "Missing the iPhone simulator target. Install it with: rustup target add aarch64-apple-ios-sim" >&2; exit 1; }
+  cargo clippy -p kata-app --target aarch64-apple-ios-sim -- -D warnings
+fi
 echo "==> cargo test"
 cargo test --workspace
 echo "==> render tests with the web demo's highlighting engine"

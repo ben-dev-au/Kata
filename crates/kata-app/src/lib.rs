@@ -646,6 +646,7 @@ pub fn run() {
     let shared = Arc::new(Shared::default());
     let shared_at_exit = Arc::clone(&shared);
     let shared_at_close = Arc::clone(&shared);
+    #[cfg(desktop)]
     let shared_at_menu = Arc::clone(&shared);
     let sync = Arc::new(sync::app::SyncHandle::default());
     let sync_at_exit = Arc::clone(&sync);
@@ -656,6 +657,9 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_syncfolder::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(app_quit::menu);
+    #[cfg(desktop)]
+    let builder =
+        builder.on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event));
     builder
         .plugin(navigation::guard())
         .manage(Arc::clone(&shared))
@@ -666,7 +670,6 @@ pub fn run() {
             sync_commands::on_window_event(window, event);
             app_quit::on_window_event(&shared_at_close, window, event);
         })
-        .on_menu_event(move |app, event| app_quit::on_menu_event(&shared_at_menu, app, &event))
         .setup(move |app| {
             let timing = Timing(
                 app.path()

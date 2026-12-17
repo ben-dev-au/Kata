@@ -387,6 +387,7 @@ pub fn manage<R: tauri::Runtime>(
     window.bring_forward_with(move || {
         if let Some(main) = handle.get_webview_window("main") {
             // Best effort: a window that can't come forward still shows it.
+            #[cfg(desktop)]
             let _ = main.unminimize();
             let _ = main.show();
             let _ = main.set_focus();

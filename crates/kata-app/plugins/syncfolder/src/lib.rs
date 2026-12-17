@@ -72,13 +72,15 @@ impl<R: Runtime> SyncFolder<R> {
 #[must_use]
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("syncfolder")
-        .setup(|_app, _api| {
+        .setup(|app, api| {
             #[cfg(target_os = "ios")]
             {
                 use tauri::Manager as _;
-                let handle = _api.register_ios_plugin(init_plugin_syncfolder)?;
-                _app.manage(SyncFolder(handle));
+                let handle = api.register_ios_plugin(init_plugin_syncfolder)?;
+                app.manage(SyncFolder(handle));
             }
+            #[cfg(not(target_os = "ios"))]
+            let _ = (app, api);
             Ok(())
         })
         .build()
