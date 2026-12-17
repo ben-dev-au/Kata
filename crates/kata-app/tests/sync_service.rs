@@ -119,7 +119,12 @@ fn start_in(
     let telling = Arc::clone(&told);
     let sync = SyncService::start(Parts {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
-        folder: Some(Picked { folder: Box::new(folder), name: "Kata sync".into(), may_lag: true }),
+        folder: Some(Picked {
+            folder: Box::new(folder),
+            name: "Kata sync".into(),
+            may_lag: true,
+            unreachable: false,
+        }),
         data_dir: dir.path().to_path_buf(),
         study_writer: Some(study.device()),
         timing,
@@ -873,6 +878,7 @@ fn a_paused_worker_with_a_write_owed_waits_rather_than_spins() {
             folder: Box::new(LocalFolder::new(root.clone())),
             name: "Kata sync".into(),
             may_lag: true,
+            unreachable: false,
         }),
         data_dir: dir.path().to_path_buf(),
         study_writer: Some(study.device()),

@@ -105,6 +105,8 @@ fn a_bookmark_that_no_longer_resolves_says_the_folder_is_missing() {
     assert_eq!(status.state, SyncState::FolderGone, "{}", status.line);
     // Backups still run, beside the library.
     assert_eq!(sync.backup_root(), Some(dir.path().to_path_buf()));
+    let made = std::fs::read_dir(dir.path().join("backups")).map_or(0, Iterator::count);
+    assert_eq!(made, 1, "today's backup is made while the folder is missing");
     assert_eq!(
         SyncSettings::load(dir.path()).unwrap().choice,
         Some(FolderChoice::Bookmark(b"gone".to_vec())),

@@ -68,6 +68,9 @@ pub struct Picked {
     /// such as iCloud still starting), so a known folder looking new waits
     /// a minute before it is called missing. One known unreachable doesn't.
     pub may_lag: bool,
+    /// Known not to be reachable now (a bookmark that didn't resolve): the
+    /// day's backup is made beside the library meanwhile, as with no folder.
+    pub unreachable: bool,
 }
 
 /// What the service is made from.
@@ -394,6 +397,7 @@ impl Worker {
             seen_format: false,
         });
         let may_lag = parts.folder.as_ref().is_some_and(|picked| picked.may_lag);
+        let back_up_here = parts.folder.as_ref().is_none_or(|picked| picked.unreachable);
         let transport = parts.folder.map(|picked| {
             let progress = Arc::clone(&shared);
             let mut t = FolderTransport::new(AnyFolder(picked.folder), Box::new(parts.clock.clone()))
@@ -408,7 +412,7 @@ impl Worker {
             t
         });
         let mine = std::iter::once(parts.library.device()).chain(parts.study_writer).collect();
-        let device_backups = transport.is_none().then(|| {
+        let device_backups = back_up_here.then(|| {
             DeviceBackups::new(LocalFolder::new(parts.data_dir.clone()), Box::new(parts.clock.clone()))
         });
         Worker {
