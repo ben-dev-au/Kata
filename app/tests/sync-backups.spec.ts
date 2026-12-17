@@ -18,7 +18,7 @@ interface Fake {
   choicesNotKept(on: boolean): void;
   syncListsFail(on: boolean): void;
   restoresFail(kind: "unreadable" | "failed" | null): void;
-  opensFail(message: string | null): void;
+  opensFail(message: string | null, kind?: "notYet" | "failed"): void;
   changedElsewhere(): void;
   slowRewind(ms: number): void;
   setUnusedImages(count: number, bytes: number): void;
@@ -437,4 +437,14 @@ test("a_library_that_cant_open_yet_says_why", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveText(
     "A kata command is still working on that library; open it once it has finished. The library open now stays open.",
   );
+});
+
+test("a_library_that_fails_to_open_keeps_the_pages_own_words", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  await page.locator("[data-backup]").first().getByRole("button", { name: "Restore to a new library" }).click();
+  await fake(page, "opensFail", "opening the library stopped part way: task 7 panicked", "failed");
+  await page.locator("[data-library]").nth(1).getByRole("button", { name: "Open" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Kata couldn't open Backup of 14 Dec 2026. The library open now stays open.");
 });
