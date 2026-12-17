@@ -217,3 +217,72 @@ fn a_choice_made_for_a_library_switched_away_from_changes_nothing() {
     assert!(mine.is_ok(), "asked about the library open: kept {mine:?}");
     sync.stop();
 }
+
+/// Once a switch lets the library go, nothing starts sync on it again: a
+/// return to Kata that would read the choice again, or a choice made, in
+/// the moment before the next library opens.
+#[test]
+fn nothing_starts_sync_on_a_library_closed_for_a_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    std::fs::create_dir(dir.path().join("sync.json")).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), study.device());
+    let asked = sync.data_dir();
+    sync.closing();
+    std::fs::remove_dir(dir.path().join("sync.json")).unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(shared.path().to_path_buf()));
+    settings.save(dir.path()).unwrap();
+    sync.focus(true);
+    sync.settle();
+    assert_eq!(sync.status().folder, None, "not read again for a library let go");
+    assert!(sync.choose_for(asked.as_deref(), shared.path()).is_err(), "a choice for it is refused");
+    assert_eq!(sync.status().folder, None);
+    sync.stop();
+}
+
+/// A choice made after the kept one couldn't be read at launch stands: it
+/// isn't read again on return, so a read that fails then doesn't undo it.
+#[test]
+fn a_choice_made_after_an_unread_launch_isnt_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    std::fs::create_dir(dir.path().join("sync.json")).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), study.device());
+    std::fs::remove_dir(dir.path().join("sync.json")).unwrap();
+    sync.choose(shared.path()).unwrap();
+    sync.settle();
+    assert!(sync.status().folder.is_some());
+    std::fs::remove_file(dir.path().join("sync.json")).unwrap();
+    std::fs::create_dir(dir.path().join("sync.json")).unwrap();
+    sync.focus(true);
+    sync.settle();
+    assert!(sync.status().folder.is_some(), "still syncing to the folder chosen");
+    sync.stop();
+}
+
+/// A choice that couldn't be kept, made while the kept one couldn't be
+/// read, leaves it to be read again on return, as before.
+#[test]
+fn a_choice_not_kept_leaves_an_unread_one_to_be_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    std::fs::create_dir(dir.path().join("sync.json")).unwrap();
+    let sync = Arc::new(SyncHandle::default());
+    sync.opened(dir.path(), study.device());
+    assert!(sync.choose(first.path()).is_err(), "nowhere to keep it");
+    std::fs::remove_dir(dir.path().join("sync.json")).unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(kept.path().to_path_buf()));
+    settings.save(dir.path()).unwrap();
+    sync.focus(true);
+    sync.settle();
+    assert!(sync.status().folder.is_some(), "read again, and syncing");
+    sync.stop();
+}

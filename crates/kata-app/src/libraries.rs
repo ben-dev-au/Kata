@@ -370,7 +370,7 @@ pub fn switch(
     // doesn't in time refuses the switch, letting the folder go.
     shared.wait_to_switch(&folder, with.commands_time.unwrap_or(crate::quitting::COMMANDS_TIME))?;
     let mut library = open_in(Some(&folder), logs).map_err(CommandError::OpenFailed)?;
-    sync.stop();
+    sync.closing();
     // Connections answer for the main library only, so they stop before
     // it is let go, and start again once it is open.
     let main = connections.filter(|c| c.folder() == folder);

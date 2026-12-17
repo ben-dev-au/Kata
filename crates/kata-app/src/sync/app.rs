@@ -333,7 +333,9 @@ impl SyncHandle {
     /// into the data folder, stopping any earlier service first.
     fn start(&self, folder: Option<&Path>) {
         self.stop();
+        // Started as the choice says: nothing left to try again.
         *lock(&self.unreachable) = false;
+        *lock(&self.unread) = false;
         *lock(&self.folder) = folder.map(Path::to_path_buf);
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
@@ -377,6 +379,7 @@ impl SyncHandle {
         self.stop();
         *lock(&self.folder) = None;
         *lock(&self.unreachable) = true;
+        *lock(&self.unread) = false;
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };
@@ -406,6 +409,20 @@ impl SyncHandle {
 
     /// Stops the service: the round in hand finishes first. Never holds the
     /// lock while waiting, so a write telling sync never waits on a round.
+    /// The library is let go (another opens in its place): sync stops and
+    /// forgets it, in the turn the rest take, so nothing (a return to Kata
+    /// trying the choice again, a choice made) starts sync on it again
+    /// before the next one opens.
+    pub fn closing(&self) {
+        let _turn = lock(&self.lifecycle);
+        self.stop();
+        *lock(&self.data_dir) = None;
+        *lock(&self.study_writer) = None;
+        *lock(&self.folder) = None;
+        *lock(&self.unreachable) = false;
+        *lock(&self.unread) = false;
+    }
+
     pub fn stop(&self) {
         let running = lock(&self.running).take();
         if let Some(running) = running {
@@ -485,12 +502,16 @@ impl SyncHandle {
     /// (a switch while the picker was up), in the turn a switch takes.
     fn keep(&self, choice: FolderChoice, folder: Option<&Path>, asked: Option<&Path>) -> std::io::Result<()> {
         let _turn = lock(&self.lifecycle);
-        let Some(data_dir) = lock(&self.data_dir).clone() else { return Ok(()) };
+        let Some(data_dir) = lock(&self.data_dir).clone() else {
+            // Asked about a library let go since, with none open yet.
+            return if asked.is_some() { Err(another_opened()) } else { Ok(()) };
+        };
         if asked.is_some_and(|asked| asked != data_dir) {
-            return Err(std::io::Error::other("another library opened meanwhile, so nothing changed"));
+            return Err(another_opened());
         }
         let before = lock(&self.folder).clone();
         let unreachable = *lock(&self.unreachable);
+        let unread = *lock(&self.unread);
         // Stopped first: its thread saves `sync.json` too, and must not
         // write the old folder back over the new choice.
         self.stop();
@@ -500,6 +521,8 @@ impl SyncHandle {
             } else {
                 self.start(before.as_deref());
             }
+            // Still to be read again, as before.
+            *lock(&self.unread) = unread;
             return Err(e);
         }
         self.start(folder);
@@ -639,6 +662,11 @@ impl kata_sync::folder::Folder for Unreachable {
     fn place(&self) -> String {
         "the sync folder".to_string()
     }
+}
+
+/// A choice for a library that isn't open any more.
+fn another_opened() -> std::io::Error {
+    std::io::Error::other("another library opened meanwhile, so nothing changed")
 }
 
 #[cfg(test)]
