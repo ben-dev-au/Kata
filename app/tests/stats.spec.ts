@@ -16,6 +16,7 @@ interface Fake {
   stats(day: { zone: string; now: number }): Promise<{ mastered: [number, number][] }>;
   slowStats(ms: number): void;
   failStats(fail: boolean): void;
+  changedElsewhere(): void;
 }
 
 async function openStats(page: Page) {
@@ -104,6 +105,24 @@ test("stats_that_cant_be_read_say_so_and_can_be_tried_again", async ({ page }) =
   await top(page).getByRole("button", { name: "Try again" }).click();
   await expect(top(page).getByRole("region", { name: "Mastered" })).toBeVisible();
   await expect(top(page).getByRole("alert")).toHaveCount(0);
+});
+
+test("a_refresh_that_fails_says_so_and_keeps_the_stats", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await openStats(page);
+  await expect(top(page).getByRole("region", { name: "Mastered" })).toBeVisible();
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    fake.failStats(true);
+    fake.changedElsewhere();
+  });
+  await expect(top(page).getByRole("alert")).toHaveText("Kata couldn't count your progress.");
+  await expect(top(page).getByRole("region", { name: "Mastered" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failStats(false));
+  await top(page).getByRole("button", { name: "Try again" }).click();
+  await expect(top(page).getByRole("alert")).toHaveCount(0);
+  await expect(top(page).getByRole("region", { name: "Mastered" })).toBeVisible();
 });
 
 test("charts_have_a_table_for_screen_readers", async ({ page }) => {

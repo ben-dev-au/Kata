@@ -42,11 +42,12 @@
 
 <PageHead title="Stats" sub="Progress counts. Gaps don't." />
 
-{#if failed && stats === null}
+{#if failed}
   <p class="quiet" role="alert">Kata couldn't count your progress.</p>
   <button class="btn" onclick={() => (tries += 1)}>Try again</button>
-{:else if stats === null}
-  <p class="quiet">Counting your progress.</p>
+{/if}
+{#if stats === null}
+  {#if !failed}<p class="quiet">Counting your progress.</p>{/if}
 {:else if empty}
   <p class="quiet">Study a deck and your progress shows here.</p>
 {:else}
