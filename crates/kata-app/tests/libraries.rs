@@ -905,3 +905,40 @@ fn a_switch_that_fails_leaves_commands_on_the_library_open() {
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(shared.with(|_| shared.same_era(before)), Ok(()), "nothing changed");
 }
+
+/// A restored library whose file has gone (removed by hand) can't be
+/// opened: none is made empty in its place, and the library open stays.
+#[test]
+fn a_restored_library_whose_file_is_gone_isnt_made_again_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let restored = libraries
+        .restore(
+            &LocalFolder::new(dir.path().to_path_buf()),
+            &backup_id(dir.path()),
+            &main,
+            Box::new(clock.clone()),
+        )
+        .unwrap();
+    let shared = Arc::new(Shared::default());
+    shared.hold_folder(dir.path(), local.path()).unwrap();
+    shared.opener().finish(Ok(main));
+    let sync = Arc::new(SyncHandle::default());
+    let file = libraries.folder_of(&restored.id).unwrap().join(LIBRARY_FILE);
+    std::fs::remove_file(&file).unwrap();
+    let refused = kata_app::libraries::switch(
+        &shared,
+        &sync,
+        &libraries,
+        &restored.id,
+        local.path(),
+        None,
+        &OpenWith::default(),
+    );
+    assert!(matches!(refused, Err(CommandError::OpenFailed(_))), "{refused:?}");
+    assert!(!file.exists(), "none made in its place");
+    assert_eq!(shared.open_folder(), Some(dir.path().to_path_buf()));
+}

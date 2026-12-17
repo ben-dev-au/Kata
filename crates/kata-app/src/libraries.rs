@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::commands::CommandError;
-use crate::state::{LIBRARY_FILE, Shared, open_in};
+use crate::state::{LIBRARY_FILE, OpenFailed, OpenFailure, Shared, open_in};
 use crate::sync::app::SyncHandle;
 use crate::sync::folder_choice::{FolderChoice, SyncSettings};
 
@@ -333,6 +333,14 @@ pub fn switch(
     // couldn't record an earlier switch.
     if shared.open_folder().map_or_else(|| libraries.open_id() == id, |open| open == folder) {
         return Ok(());
+    }
+    // A restored library is its file: one gone (removed by hand) isn't
+    // made again empty, as opening would. The main library may be new.
+    if id != MAIN && !folder.join(LIBRARY_FILE).is_file() {
+        return Err(CommandError::OpenFailed(OpenFailed {
+            reason: OpenFailure::Damaged,
+            folder: folder.display().to_string(),
+        }));
     }
     // Nothing is taken from here until it is open, as it would be written
     // to whichever library is open by then.
