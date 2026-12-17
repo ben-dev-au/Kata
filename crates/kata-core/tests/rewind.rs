@@ -812,8 +812,12 @@ fn rewinds_on_two_devices_offline_can_both_be_undone() {
     for lib in [&a.lib, &b.lib] {
         let firsts: Vec<String> = lib.rewinds().unwrap().into_iter().map(|r| r.first_change).collect();
         assert_eq!(firsts.len(), 2, "both rewinds can be undone: {firsts:?}");
+        assert_ne!(firsts[0], firsts[1], "each its own rewind");
     }
     assert_eq!(a.lib.rewinds().unwrap(), b.lib.rewinds().unwrap(), "the same list on both");
+    // Each undoes from a point of its own, just before its rewind.
+    let undos: Vec<_> = a.lib.rewinds().unwrap().iter().map(|r| a.lib.undo_point(r).unwrap()).collect();
+    assert_ne!(undos[0], undos[1], "two points: {undos:?}");
 }
 
 #[test]
