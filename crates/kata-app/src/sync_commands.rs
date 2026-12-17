@@ -139,7 +139,8 @@ pub async fn sync_now(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<(), Com
 #[tauri::command]
 pub async fn sync_use_folder(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<(), CommandError> {
     let sync = Arc::clone(&sync);
-    blocking(move || sync.use_folder()).await
+    let asked = sync.data_dir();
+    blocking(move || sync.use_folder_for(asked.as_deref())).await
 }
 
 /// The window coming to the front runs a round; going to the back slows

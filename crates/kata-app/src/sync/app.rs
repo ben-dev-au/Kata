@@ -152,6 +152,11 @@ impl SyncHandle {
     /// open by then, never on one switched away from.
     fn resume(&self) {
         let _turn = lock(&self.lifecycle);
+        self.resume_in_turn();
+    }
+
+    /// As [`SyncHandle::resume`], `lifecycle` held.
+    fn resume_in_turn(&self) {
         let (Some(data_dir), Some(writer)) = (self.data_dir(), self.study_writer()) else { return };
         self.opened_in_turn(&data_dir, writer);
     }
@@ -313,17 +318,28 @@ impl SyncHandle {
         }
     }
 
-    /// "Use this folder", though it looks new.
-    pub fn use_folder(&self) {
+    /// As [`SyncHandle::use_folder`], pressed on a page that showed the
+    /// library in `asked`: nothing once another has opened in its place,
+    /// checked in the turn a switch takes.
+    pub fn use_folder_for(&self, asked: Option<&Path>) {
+        let _turn = lock(&self.lifecycle);
+        if asked.is_some_and(|asked| lock(&self.data_dir).as_deref() != Some(asked)) {
+            return;
+        }
         // A kept bookmark that can't be reached isn't a folder that looks
         // new: try it again, keeping the guard for when it comes back.
         if self.take_retry() {
-            self.resume();
+            self.resume_in_turn();
             return;
         }
         if let Some(s) = self.service() {
             s.use_this_folder();
         }
+    }
+
+    /// "Use this folder", though it looks new.
+    pub fn use_folder(&self) {
+        self.use_folder_for(None);
     }
 
     /// Whether the sync folder is watched for changes.

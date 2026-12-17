@@ -287,3 +287,31 @@ fn a_bookmark_still_out_of_reach_keeps_sync_as_it_was() {
     assert_eq!(sync.status().state, SyncState::FolderGone);
     sync.stop();
 }
+
+/// "Use this folder" pressed for a library another has opened in place of
+/// changes nothing for the one open now.
+#[test]
+fn use_this_folder_for_a_library_switched_away_from_does_nothing() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let writer = data_folder(first.path());
+    let other = data_folder(second.path());
+    keep(first.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    keep(second.path(), FolderChoice::Bookmark(b"gone".to_vec()), true);
+    let fake = Arc::new(Fake { folder: PathBuf::from("/made/up"), fresh: None, asked: Mutex::default() });
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::clone(&fake) as Arc<dyn Bookmarks>);
+    sync.opened(first.path(), writer);
+    let page = sync.data_dir();
+    sync.opened(second.path(), other);
+    sync.settle();
+    let asked = || fake.asked.lock().unwrap().len();
+    assert_eq!(asked(), 2);
+    sync.use_folder_for(page.as_deref());
+    sync.settle();
+    assert_eq!(asked(), 2, "not tried for the library open now");
+    sync.use_folder_for(sync.data_dir().as_deref());
+    sync.settle();
+    assert_eq!(asked(), 3, "pressed for the library open: tried again");
+    sync.stop();
+}
