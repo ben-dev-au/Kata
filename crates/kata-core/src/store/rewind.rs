@@ -195,6 +195,23 @@ fn default_of(table: Table, name: &str) -> Option<Field> {
     })
 }
 
+/// The fields to write so an entity reads as it did at the point: each
+/// that differs now, or, for one that isn't live now (`is` false), every
+/// one, as something brought back has every field written.
+fn fields_back(table: Table, past: &State, now: &State, is: bool) -> Vec<Field> {
+    let mut names: Vec<&'static str> = past.fields.keys().chain(now.fields.keys()).copied().collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .filter(|name| set_back(name))
+        .filter_map(|name| {
+            let want = past.value(name).cloned().or_else(|| default_of(table, name))?;
+            (!is || now.value(name) != Some(&want)).then_some(want)
+        })
+        .collect()
+}
+
 /// Import marks only grow (`source_answers`) or can't be cleared
 /// (`source`): a rewind leaves them, as importing again reads them.
 fn set_back(name: &str) -> bool {
@@ -391,19 +408,7 @@ impl Library {
             let Folded { past, now } = self.fold(table, id, key)?;
             let (was, is) = (past.live(table), now.live(table));
             if was {
-                let mut names: Vec<&'static str> =
-                    past.fields.keys().chain(now.fields.keys()).copied().collect();
-                names.sort_unstable();
-                names.dedup();
-                let mut fields: Vec<Field> = names
-                    .into_iter()
-                    .filter(|name| set_back(name))
-                    .filter_map(|name| {
-                        let want = past.value(name).cloned().or_else(|| default_of(table, name))?;
-                        // Something deleted since comes back with every field written.
-                        (!is || now.value(name) != Some(&want)).then_some(want)
-                    })
-                    .collect();
+                let mut fields = fields_back(table, &past, &now, is);
                 // Content written back is the rewind's, not an edit: a card
                 // that hadn't been edited since its import at the point
                 // takes its import mark again with it, so importing again
@@ -417,6 +422,15 @@ impl Library {
                     sets.push(set_op(table, id, fields));
                 }
             } else if is {
+                // Deleted at the point yet changed since (a deck a card
+                // still showed): its fields go back first, so what shows
+                // through the card is as it was.
+                if past.touch.is_some() && !matches!(table, Table::Cards) {
+                    let fields = fields_back(table, &past, &now, true);
+                    if !fields.is_empty() {
+                        sets.push(set_op(table, id, fields));
+                    }
+                }
                 deletes.push(Op::Delete { target: entity(table, id), batch: None });
                 if matches!(table, Table::Cards) {
                     dying.insert(id);

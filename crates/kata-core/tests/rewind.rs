@@ -560,6 +560,30 @@ fn a_suggestion_made_after_the_point_is_rewound_away() {
     same_as(&lib, &copy);
 }
 
+/// A deck deleted on one device while another, offline, added a card to
+/// it still shows through that card; renamed after the point, a rewind
+/// gives it its name back.
+#[test]
+fn a_deck_shown_through_a_card_gets_its_name_back() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("Old", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    b.at(T0 + 60_000);
+    b.lib.add_card(deck, card(CardKind::Basic, "K")).unwrap();
+    a.at(T0 + 120_000);
+    a.lib.delete(EntityRef::Deck(deck)).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.set_deck(deck, vec![DeckField::Name("New".into())]).unwrap();
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    let names: Vec<String> =
+        a.lib.decks(&Day::utc(T0)).unwrap().into_iter().filter(|d| d.id == deck).map(|d| d.name).collect();
+    assert_eq!(names, ["Old"]);
+}
+
 #[test]
 fn cards_the_rewind_deletes_keep_their_answers() {
     let mut lib = open();
