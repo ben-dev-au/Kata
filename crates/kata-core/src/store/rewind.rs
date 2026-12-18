@@ -186,6 +186,18 @@ impl State {
         let edited = CONTENT.iter().any(|name| self.fields.get(name).is_some_and(|(key, _)| key > at));
         (!edited).then_some(source)
     }
+
+    /// The newest content field set after a card's import mark: the edit
+    /// that makes it count as edited since it last took the file's fields.
+    fn edit_since_source(&self) -> Option<&Field> {
+        let (at, _) = self.fields.get("source")?;
+        CONTENT
+            .iter()
+            .filter_map(|name| self.fields.get(name))
+            .filter(|(key, _)| key > at)
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, field)| field)
+    }
 }
 
 /// A card's content fields, as importing counts an edit (`CONTENT_FIELDS`).
@@ -475,6 +487,16 @@ impl Library {
                         || (is && now.unedited_source().is_none()))
                 {
                     fields.push(source.clone());
+                } else if is
+                    && now.unedited_source().is_some()
+                    && !fields.iter().any(|f| CONTENT.contains(&f.name()))
+                    && let Some(edit) = past.edit_since_source()
+                {
+                    // The other way (undoing such a rewind, say): edited at
+                    // the point but not now, though its text is the same.
+                    // Its newest edit is written again, so it counts as
+                    // edited and importing again keeps its text.
+                    fields.push(edit.clone());
                 }
                 // Counted with the mark: a card edited and edited back is
                 // still a change the preview says it makes.

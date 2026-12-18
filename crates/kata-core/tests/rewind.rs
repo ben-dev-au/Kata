@@ -1045,6 +1045,33 @@ fn what_a_rewind_deletes_is_one_delete_in_recently_deleted() {
 
 /// A card edited after the point and then edited back has the same text,
 /// but counts as edited; the rewind still makes it unedited, as it was.
+/// Undoing that rewind makes the card count as edited again, as it did
+/// before the rewind: importing again keeps its text.
+#[test]
+fn undoing_a_rewind_past_an_edit_made_back_keeps_the_card_edited() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("Changed".into())]).unwrap();
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("One".into())]).unwrap();
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.rewind(&point);
+    let record = lib.lib.rewinds().unwrap().pop().unwrap();
+    lib.at(T0 + 5 * HOUR_MS);
+    let undo = lib.lib.undo_point(&record).unwrap();
+    assert_eq!(lib.lib.rewind_preview(&undo).unwrap().edits, 1, "the undo changes the card back");
+    lib.rewind(&undo);
+    lib.at(T0 + 6 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "One", "edited before the rewind, so importing again keeps its text");
+}
+
 #[test]
 fn rewind_past_an_edit_made_back_still_leaves_the_card_unedited() {
     let mut lib = open();
