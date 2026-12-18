@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // How the web demo's worker answers: one request at a time, in the order
-// they came. A failed open is tried again on the next request, and an
-// answer that can't be sent goes back as a failure, so the worker never
-// stops answering.
+// they came. A failed open is tried again on the next request, starting
+// again works on a library that won't open, and an answer that can't be
+// sent goes back as a failure, so the worker never stops answering.
 import { START_AGAIN, type Reply, type Request } from "./demo-protocol";
 
 /** Kata's core for the browser (crates/kata-web), as the worker calls it. */
@@ -24,12 +24,21 @@ function failed(error: unknown): unknown {
 }
 
 export function serve(scope: Scope, core: BrowserCore): void {
+  let loaded: Promise<unknown> | null = null;
   let opened: Promise<unknown> | null = null;
   let queue: Promise<void> = Promise.resolve();
 
+  /** The core itself, without opening the library. */
+  function load(): Promise<unknown> {
+    loaded ??= core.load().catch((error: unknown) => {
+      loaded = null;
+      throw error;
+    });
+    return loaded;
+  }
+
   function ready(): Promise<unknown> {
-    opened ??= core
-      .load()
+    opened ??= load()
       .then(() => core.open())
       .catch((error: unknown) => {
         opened = null;
@@ -40,15 +49,17 @@ export function serve(scope: Scope, core: BrowserCore): void {
 
   async function answer({ id, command, args }: Request): Promise<Reply> {
     try {
-      await ready();
       if (command === START_AGAIN) {
-        // The reset closes the library, so it opens again next, even if
-        // the reset itself fails.
+        // Needs only the core, not the library open: a library that won't
+        // open is what starting again is for. The reset closes the library,
+        // so it opens again next, even if the reset itself fails.
+        await load();
         opened = null;
         await core.reset();
         await ready();
         return { id, ok: null };
       }
+      await ready();
       return { id, ok: await core.call(command, args ?? null) };
     } catch (error) {
       return { id, error: failed(error) };

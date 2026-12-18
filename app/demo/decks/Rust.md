@@ -23,7 +23,7 @@ The two variants of `Option<T>`::`Some(T)` and `None`.
 
 What must every field be for a struct to derive `Copy`?
 ?
-`Copy` too (and the struct must also derive `Clone`).
+`Copy` too (and the struct must also implement `Clone`).
 
 Write a closure that adds one to its argument.
 ?

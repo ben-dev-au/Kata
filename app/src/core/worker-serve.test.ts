@@ -74,6 +74,27 @@ describe("serve", () => {
     expect(answered[2]).toEqual({ id: 3, ok: 2 });
   });
 
+  it("starts again with a library that won't open, since that's what starting again is for", async () => {
+    let reset = false;
+    const self = scope();
+    serve(
+      self,
+      core({
+        open: async () => (reset ? { kept: true } : Promise.reject(new Error("the stored library is damaged"))),
+        reset: async () => {
+          reset = true;
+        },
+      }),
+    );
+    self.send({ id: 1, command: "decks", args: undefined });
+    self.send({ id: 2, command: "start_again", args: undefined });
+    self.send({ id: 3, command: "decks", args: undefined });
+    const answered = await replies(self, 3);
+    expect(answered[0]).toEqual({ id: 1, error: { kind: "failed", message: "the stored library is damaged" } });
+    expect(answered[1]).toEqual({ id: 2, ok: null });
+    expect(answered[2]).toEqual({ id: 3, ok: "decks" });
+  });
+
   it("answers an answer it can't send as a failure, and goes on answering", async () => {
     let posts = 0;
     const self = scope((reply) => {
