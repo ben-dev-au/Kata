@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Checks a release build before it goes out:
 #   release-checks.sh <Kata.dmg or Kata.app> <Kata.ipa> <version> <build> <page folder>
-# A disk image is mounted, read-only, and the app inside it checked: the one
-# that ships. Both apps carry the version and build number, and the Mac app
-# an ad-hoc signature; neither
+# A disk image is mounted, read-only, and the app inside it checked, and
+# the whole image searched: what ships. Both apps carry the version and
+# build number, and the Mac app an ad-hoc signature; neither
 # build, nor the built page they embed (app/dist), holds a source map or a
 # home folder's path, and the page holds no made-up core; the iPhone build
 # holds no provisioning profile or team id. The page is checked as built:
@@ -21,7 +21,7 @@ mounted=""
 finish() {
   if [ -n "$mounted" ] && ! hdiutil detach -quiet "$mounted" && ! hdiutil detach -quiet -force "$mounted"; then
     echo "release-checks: couldn't detach $mounted; detach it by hand" >&2
-    return
+    exit 2
   fi
   rm -rf "$work"
 }
@@ -74,7 +74,7 @@ fi
 
 for where in "$mac" "$work/ipa" "$page"; do
   case "$where" in
-    "$mac") name="the Mac app" ;;
+    "$mac") if [ -n "$mounted" ]; then name="the disk image"; else name="the Mac app"; fi ;;
     "$page") name="the page" ;;
     *) name="the iPhone build" ;;
   esac

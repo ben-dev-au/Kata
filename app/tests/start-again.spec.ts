@@ -11,11 +11,12 @@ async function reloads(page: Page, act: () => Promise<void>): Promise<void> {
   await Promise.all([page.waitForEvent("load"), act()]);
 }
 
-/** Acts, and says whether the page is still the same one a moment later. */
+/** Acts, and says whether the page is still the same one once the failure
+ *  note shows (a failed start again shows it in place of reloading). */
 async function stays(page: Page, act: () => Promise<void>): Promise<boolean> {
   await page.evaluate(() => ((window as unknown as { stayed: boolean }).stayed = true));
   await act();
-  await page.waitForTimeout(300);
+  await expect(page.locator("[data-start-again-failed]")).toBeVisible();
   return page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed === true);
 }
 

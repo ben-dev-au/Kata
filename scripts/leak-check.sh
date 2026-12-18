@@ -14,5 +14,5 @@ status=$?
 case $status in
   0) exit 0 ;;
   1) echo "Possible leaks (lines above). Rewriting history is the owner's call." >&2; exit 1 ;;
-  *) echo "leak-check: the scan itself failed (status $status)" >&2; exit 2 ;;
+  *) echo "leak-check: the scan couldn't finish (status $status), so it vouches for nothing" >&2; exit 2 ;;
 esac

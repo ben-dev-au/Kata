@@ -98,7 +98,7 @@ grep -q "the Mac app's version is '0.0.9'" <<<"$out" || { echo "the disk image's
 # Everything in the image ships, not only the app.
 expect_ok_again; dmg; rm -rf "$dir/Kata.dmg"; printf 'from /Users/maker/x\n' > "$dir/dmg/.background.txt"; hdiutil create -quiet -srcfolder "$dir/dmg" -volname Kata -format UDZO "$dir/Kata.dmg"
 out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && { echo "a home folder beside the app in the image passed"; fail=1; }
-grep -q "holds a home folder" <<<"$out" || { echo "the image's other files weren't searched: $out"; fail=1; }
+grep -q "the disk image holds a home folder" <<<"$out" || { echo "the image's other files weren't searched, or not named: $out"; fail=1; }
 [ -z "$(hdiutil info | grep -F "$dir")" ] || { echo "an image was left attached"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"

@@ -29,4 +29,6 @@ crates/kata-app/binaries/
 
 # The web demo's core for the browser (scripts/build-demo.sh).
 /app/demo/pkg/
+
+# Python's compiled copies of the scripts (they hold this machine's paths).
 __pycache__/

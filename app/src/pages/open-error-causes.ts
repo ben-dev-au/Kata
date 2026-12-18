@@ -11,11 +11,14 @@ const APP: Record<OpenFailure, string> = {
   unknown: "Kata hit a problem reading your library. Close Kata and open it again. If it happens again, the library may be damaged.",
 };
 
-const DEMO: Partial<Record<OpenFailure, string>> = {
+const DEMO: Record<OpenFailure, string> = {
+  newer: "A newer version of the demo saved this library. Reload the page to get it.",
   locked: "The demo is open in another tab. Close that tab, then reload this one.",
+  damaged: "The demo's library is damaged, so Kata can't read it.",
+  disk: "This browser wouldn't let the demo read or save its library. Check the browser has space for this site, then reload the page.",
   unknown: "The demo couldn't start in this browser. Reload the page. If it happens again, this browser may not let the site keep data.",
 };
 
 export function causeOf(reason: OpenFailure, demo: boolean): string {
-  return (demo ? DEMO[reason] : undefined) ?? APP[reason];
+  return (demo ? DEMO : APP)[reason];
 }
