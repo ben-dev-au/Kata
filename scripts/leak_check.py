@@ -32,14 +32,20 @@ PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WE
 SVG_ROOT = re.compile(rb"<svg[\s>/]", re.I)
 
 
+# Pieces of a doctype's declarations read whole: comments, instructions.
+PIECES = ((b"<!--", b"-->"), (b"<?", b"?>"))
+
+
 def subset_close(head, at):
     """Where the doctype's own declarations, opened before `at`, end: the
-    > after their ], stepping over quoted values and comments, where a ]
-    or a > ends nothing. -1 if they never close."""
+    > after their ], stepping over quoted values, comments and
+    instructions, where a ], a > or a quote ends nothing. -1 if they never
+    close."""
     while at < len(head):
-        if head.startswith(b"<!--", at):
-            end = head.find(b"-->", at + 4)
-            at = end + 3 if end >= 0 else len(head)
+        piece = next(((start, stop) for start, stop in PIECES if head.startswith(start, at)), None)
+        if piece:
+            end = head.find(piece[1], at + len(piece[0]))
+            at = end + len(piece[1]) if end >= 0 else len(head)
             continue
         char = head[at:at + 1]
         if char in (b'"', b"'"):

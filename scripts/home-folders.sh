@@ -5,11 +5,11 @@
 # prints nothing when there are none. Web addresses are set aside first
 # (their paths are no folder), each ending at a character none can hold
 # (a space, a quote, or one of {}|\^<>); a home folder packed straight
-# after a character a web address can hold reads as part of it. Exact case, as compilers write them; only
-# a Mac's names hold spaces. The Mac's shared folder, and a public CI
-# runner's home (/home/runner/ or /Users/runner/, named by packages
-# built there), are no one's. A name ends at a slash, or at the end of its
-# string (a HOME setting).
+# after a character a web address can hold reads as part of it. Exact
+# case, as compilers write them; only a Mac's names hold spaces. The
+# Mac's shared folder, and a public CI runner's home (/home/runner/ or
+# /Users/runner/, named by packages built there), are no one's. A name
+# ends at a slash, or at the end of its string (a HOME setting).
 # A folder or file it can't read fails the scan (status 2), so a missing
 # build never reads as a clean one.
 #   home-folders.sh <folder>...

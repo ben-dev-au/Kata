@@ -280,5 +280,10 @@ fresh
 printf "<!DOCTYPE svg [ <!ENTITY a 'x'> <!-- x]>y --> ]>\n<svg xmlns=\"x\">c2pa</svg>\n" > "$other/drawing.txt"
 git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with a comment"
 ends "a drawing with ]> in a comment" 1 "drawing.txt: a provenance block"
+# Nor does a quote in an instruction among them.
+fresh
+printf "<!DOCTYPE svg [ <?pi it's?> ]>\n<svg xmlns=\"x\">c2pa</svg>\n" > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with an instruction"
+ends "a drawing with a quote in an instruction" 1 "drawing.txt: a provenance block"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"

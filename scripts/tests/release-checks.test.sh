@@ -160,7 +160,7 @@ mkdir -p "$dir/scanned" && printf 'at /Users/maker/src
 [ "$("$here/home-folders.sh" "$dir/scanned")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder"; fail=1; }
 # A web address ends at a character no web address holds, so a home folder
 # packed after one is still found; one inside a web address is not.
-for cut in '}' '{' '|' '\\' '^' '<' '>'; do
+for cut in '}' '{' '|' '\' '^' '<' '>'; do
   mkdir -p "$dir/packed" && printf 'see https://a.test/p%s/Users/maker/s\n' "$cut" > "$dir/packed/a.js"
   [ "$("$here/home-folders.sh" "$dir/packed")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder after $cut in a web address"; fail=1; }
 done
