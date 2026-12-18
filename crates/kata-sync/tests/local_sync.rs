@@ -678,11 +678,13 @@ fn a_root_replaced_mid_round_fails_the_round() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "wrote to the new folder");
 }
 
-/// A folder whose listings time out once a log file has been written, as a
-/// provider may for a moment.
+/// A folder whose listings fail with `kind` once a log file has been
+/// written: a timeout, as a provider may give for a moment, or a lasting
+/// refusal.
 struct Hiccups {
     inner: LocalFolder,
     written: std::cell::Cell<bool>,
+    kind: io::ErrorKind,
 }
 
 impl Folder for Hiccups {
@@ -694,7 +696,7 @@ impl Folder for Hiccups {
     }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         if self.written.get() {
-            return Err(io::Error::from(io::ErrorKind::TimedOut));
+            return Err(io::Error::from(self.kind));
         }
         self.inner.list(dir)
     }
@@ -731,9 +733,35 @@ fn a_passing_listing_hiccup_at_the_end_leaves_the_round_as_it_was() {
     let clock = ManualClock::new(T0);
     let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
     add(&mut lib, 2);
-    let folder = Hiccups { inner: LocalFolder::new(root.clone()), written: false.into() };
+    let folder = Hiccups {
+        inner: LocalFolder::new(root.clone()),
+        written: false.into(),
+        kind: io::ErrorKind::TimedOut,
+    };
     let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
     let result = sync.sync(&mut lib);
     assert!(result.is_ok(), "{result:?}");
     assert!(root.join("log").exists());
+}
+
+/// A folder that refuses for good partway (its permissions taken away, say)
+/// fails the round at its end, as it would at its start.
+#[test]
+fn a_folder_refused_partway_fails_the_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    add(&mut lib, 2);
+    let folder = Hiccups {
+        inner: LocalFolder::new(root.clone()),
+        written: false.into(),
+        kind: io::ErrorKind::PermissionDenied,
+    };
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
+    let result = sync.sync(&mut lib);
+    assert!(
+        matches!(&result, Err(SyncError::Folder(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+        "{result:?}"
+    );
 }
