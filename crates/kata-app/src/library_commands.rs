@@ -137,6 +137,43 @@ pub async fn export_library<R: Runtime>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<Option<String>, CommandError> {
+    #[cfg(target_os = "ios")]
+    return save_to_files(app, shared, timing).await;
+    #[cfg(not(target_os = "ios"))]
+    export_to_picked(app, shared, timing).await
+}
+
+/// The iPhone has no save panel: the export is written to a folder of its
+/// own, then Files' Save to Files puts a copy where the person chooses
+/// (decision 155). The library is free again before Files opens, however
+/// long it stays open; the written export goes once Files answers.
+#[cfg(target_os = "ios")]
+async fn save_to_files<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Option<String>, CommandError> {
+    let staging = app.path().temp_dir().map_err(export_unwritten)?;
+    let staged = after_own_writes(shared, timing, move |lib| commands::stage_export(lib, &staging)).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<tauri_plugin_syncfolder::SyncFolder<R>>().export(staged.path())
+    })
+    .await
+    .map_err(export_unwritten)?
+    .map_err(|message| CommandError::Failed { message })
+}
+
+#[cfg(target_os = "ios")]
+fn export_unwritten(error: impl std::fmt::Display) -> CommandError {
+    CommandError::Failed { message: format!("the export couldn't be saved: {error}") }
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn export_to_picked<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Option<String>, CommandError> {
     let picked = tauri::async_runtime::spawn_blocking(move || pick_export(&app))
         .await
         .map_err(|e| CommandError::Failed { message: format!("the save panel closed part way: {e}") })?;
@@ -156,7 +193,7 @@ fn pick_export<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     receive.recv().ok().flatten()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn pick_export<R: Runtime>(_app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     None
 }

@@ -819,6 +819,43 @@ pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandErr
     written
 }
 
+/// An export written to a folder of its own, for the iPhone's Files picker
+/// to save a copy of (decision 155). The file and its folder are removed
+/// when this is dropped, whatever the picker did.
+#[derive(Debug)]
+pub struct StagedExport {
+    folder: std::path::PathBuf,
+    file: std::path::PathBuf,
+}
+
+impl StagedExport {
+    /// The export, named as the picker offers it.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.file
+    }
+}
+
+impl Drop for StagedExport {
+    fn drop(&mut self) {
+        // Best effort: the system clears its temporary folder in time.
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Writes the export as `Kata export.jsonl` in a new folder of its own
+/// inside `staging`, for the picker to save a copy of.
+///
+/// # Errors
+/// As [`export_to`], or the folder can't be made.
+pub fn stage_export(lib: &Library, staging: &std::path::Path) -> Result<StagedExport, CommandError> {
+    let folder = staging.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(&folder).map_err(export_failed)?;
+    let staged = StagedExport { file: folder.join("Kata export.jsonl"), folder };
+    export_to(lib, &staged.file)?;
+    Ok(staged)
+}
+
 /// Whether `path` is the library's file `file`, or one SQLite keeps
 /// beside it, however the path is written (another case, a link).
 fn is_library_file(file: &std::path::Path, path: &std::path::Path) -> bool {

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Kata on the iPhone: pick the sync folder in Files, and keep access to
-//! it through a security-scoped bookmark. Only Kata's Rust side calls this,
-//! never the page, so no path or bookmark reaches the page. On other
-//! platforms it registers nothing.
+//! Kata on the iPhone and Files: pick the sync folder, and keep access to
+//! it through a security-scoped bookmark; and save a copy of an export
+//! where the person chooses. Only Kata's Rust side calls this, never the
+//! page, so no path or bookmark reaches the page. On other platforms it
+//! registers nothing.
 
 use std::path::PathBuf;
 
@@ -37,6 +38,16 @@ enum Picking {
     Cancelled {},
 }
 
+/// What Save to Files gave back: the name saved under, or nothing when
+/// cancelled.
+#[cfg(target_os = "ios")]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Saving {
+    Saved { name: String },
+    Cancelled {},
+}
+
 /// The plugin, kept in the app's state on the iPhone.
 #[cfg(target_os = "ios")]
 pub struct SyncFolder<R: Runtime>(tauri::plugin::PluginHandle<R>);
@@ -65,6 +76,23 @@ impl<R: Runtime> SyncFolder<R> {
             bookmark: &'a [u8],
         }
         self.0.run_mobile_plugin("resolve", Args { bookmark }).map_err(|e| e.to_string())
+    }
+
+    /// Shows Files' Save to Files for a copy of the file at `path`, and
+    /// waits; the name it was saved under, or `None` when cancelled.
+    ///
+    /// # Errors
+    /// The picker couldn't show, or another is already open.
+    pub fn export(&self, path: &std::path::Path) -> Result<Option<String>, String> {
+        #[derive(serde::Serialize)]
+        struct Args<'a> {
+            path: &'a std::path::Path,
+        }
+        match self.0.run_mobile_plugin::<Saving>("export", Args { path }) {
+            Ok(Saving::Saved { name }) => Ok(Some(name)),
+            Ok(Saving::Cancelled {}) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

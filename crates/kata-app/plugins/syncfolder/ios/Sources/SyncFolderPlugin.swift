@@ -3,6 +3,8 @@
 // keeps access to it through a security-scoped bookmark. Swift only picks
 // and holds access; Rust reads and writes the folder by its path, as on
 // the Mac. No iCloud entitlement is used: access comes from the picker.
+// Export uses Files too: Rust writes the export, and Save to Files puts a
+// copy where the person chooses.
 
 import Foundation
 import SwiftRs
@@ -13,6 +15,14 @@ import WebKit
 
 struct ResolveArgs: Decodable {
   let bookmark: [UInt8]
+}
+
+struct ExportArgs: Decodable {
+  let path: String
+}
+
+struct Saved: Encodable {
+  let name: String
 }
 
 struct Picked: Encodable {
@@ -30,13 +40,25 @@ struct Cancelled: Encodable {
   let cancelled = true
 }
 
+/// The picker showing, and the call waiting on it.
+private enum Showing {
+  case folder(Invoke)
+  case export(Invoke)
+}
+
 class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
-  private var pending: Invoke?
+  /// One picker at a time: a second call while one shows is refused, so
+  /// no call is left waiting on an answer that never comes.
+  private var showing: Showing?
   /// Folders being accessed; access lasts while Kata runs.
   private var held: [URL] = []
 
   @objc public func pick(_ invoke: Invoke) {
     DispatchQueue.main.async {
+      guard self.showing == nil else {
+        invoke.reject("Files is already open in Kata.")
+        return
+      }
       guard let presenter = invoke.presentingViewController() else {
         invoke.reject("Kata couldn't show the folder picker.")
         return
@@ -44,14 +66,51 @@ class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
       picker.delegate = self
       picker.allowsMultipleSelection = false
-      self.pending = invoke
+      self.showing = .folder(invoke)
+      presenter.present(picker, animated: true)
+    }
+  }
+
+  /// Save to Files for a copy of the file at `path`, which Kata removes
+  /// once this answers.
+  @objc public func export(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(ExportArgs.self)
+    DispatchQueue.main.async {
+      guard self.showing == nil else {
+        invoke.reject("Files is already open in Kata.")
+        return
+      }
+      guard let presenter = invoke.presentingViewController() else {
+        invoke.reject("Kata couldn't show Save to Files.")
+        return
+      }
+      let picker = UIDocumentPickerViewController(
+        forExporting: [URL(fileURLWithPath: args.path)], asCopy: true)
+      picker.delegate = self
+      self.showing = .export(invoke)
       presenter.present(picker, animated: true)
     }
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard let invoke = pending, let url = urls.first else { return }
-    pending = nil
+    guard let waiting = showing else { return }
+    showing = nil
+    switch waiting {
+    case .export(let invoke):
+      // The name it was saved under: Files may have changed it to avoid
+      // replacing a file already there.
+      invoke.resolve(Saved(name: urls.first?.lastPathComponent ?? "Kata export.jsonl"))
+    case .folder(let invoke):
+      guard let url = urls.first else {
+        invoke.resolve(Cancelled())
+        return
+      }
+      keep(url, for: invoke)
+    }
+  }
+
+  /// Holds access to the picked folder and answers with its bookmark.
+  private func keep(_ url: URL, for invoke: Invoke) {
     let started = url.startAccessingSecurityScopedResource()
     do {
       let data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
@@ -64,8 +123,13 @@ class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    pending?.resolve(Cancelled())
-    pending = nil
+    switch showing {
+    case .folder(let invoke), .export(let invoke):
+      invoke.resolve(Cancelled())
+    case nil:
+      break
+    }
+    showing = nil
   }
 
   @objc public func resolve(_ invoke: Invoke) throws {

@@ -111,6 +111,32 @@ fn an_export_with_a_long_name_is_written() {
     assert!(out.is_file());
 }
 
+/// On the iPhone the export is written to a private folder first, then
+/// handed to the Files picker to save a copy where the person chooses
+/// (decision 155). The file is named for the picker, holds the whole
+/// export, and goes with its folder once the picker is done with it, so
+/// no copy is left behind; two at once never share a file.
+#[test]
+fn a_staged_export_is_the_whole_export_and_goes_when_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let staging = dir.path().join("tmp");
+    let whole = dir.path().join("whole.jsonl");
+    commands::export_to(&lib, &whole).unwrap();
+    let staged = commands::stage_export(&lib, &staging).unwrap();
+    let other = commands::stage_export(&lib, &staging).unwrap();
+    assert_eq!(staged.path().file_name().unwrap(), "Kata export.jsonl");
+    assert_ne!(staged.path(), other.path(), "each has its own");
+    assert_eq!(std::fs::read(staged.path()).unwrap(), std::fs::read(&whole).unwrap());
+    let path = staged.path().to_path_buf();
+    drop(staged);
+    assert!(!path.exists(), "gone once done");
+    assert!(!path.parent().unwrap().exists(), "and its folder");
+    assert!(other.path().exists(), "the other is still there");
+    drop(other);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0, "nothing left behind");
+}
+
 #[test]
 fn unused_images_show_their_size_and_remove() {
     let dir = tempfile::tempdir().unwrap();
