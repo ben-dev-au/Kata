@@ -106,6 +106,35 @@ expect_ok_again; dmg; rm -rf "$dir/Kata.dmg"; printf 'from /Users/maker/x\n' > "
 out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && { echo "a home folder beside the app in the image passed"; fail=1; }
 grep -q "the disk image holds a home folder" <<<"$out" || { echo "the image's other files weren't searched, or not named: $out"; fail=1; }
 [ -z "$(hdiutil info | grep -F "$dir")" ] || { echo "an image was left attached"; fail=1; }
+# Images still attached from a file: what a check that went wrong leaves.
+attached() { hdiutil info -plist | python3 -I -c 'import plistlib, sys, os
+want = os.path.realpath(sys.argv[1])
+for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
+    if os.path.realpath(image.get("image-path", "")) == want:
+        print(min(e["dev-entry"] for e in image["system-entities"]))' "$1"; }
+# An hdiutil that attaches without mounting, then says it failed; and one
+# whose detach never works.
+mkdir -p "$dir/fakes" && cat > "$dir/fakes/hdiutil" <<'STUB'
+#!/usr/bin/env bash
+case "$1:$STUB" in
+  attach:half) /usr/bin/hdiutil attach -quiet -nomount "${@: -1}"; exit 1 ;;
+  detach:stuck) exit 1 ;;
+  *) exec /usr/bin/hdiutil "$@" ;;
+esac
+STUB
+chmod +x "$dir/fakes/hdiutil"
+expect_ok_again; dmg
+out="$(STUB=half PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
+[ "$status" = 2 ] || { echo "an image that wouldn't open gave status $status, not 2: $out"; fail=1; }
+[ -z "$(attached "$dir/Kata.dmg")" ] || { echo "an image that half opened was left attached"; fail=1; }
+for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
+out="$(STUB=stuck PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
+[ "$status" = 2 ] || { echo "an image that wouldn't detach gave status $status, not 2: $out"; fail=1; }
+grep -q "detach it by hand" <<<"$out" || { echo "an image that wouldn't detach wasn't said: $out"; fail=1; }
+left="$(sed -n 's/.*detach \(.*\); detach it by hand.*/\1/p' <<<"$out")"
+[ -n "$left" ] && [ ! -e "$(dirname "$left")/ipa" ] || { echo "an image that wouldn't detach left the unpacked iPhone build behind: $left"; fail=1; }
+for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
+[ -n "$left" ] && rm -rf "$(dirname "$left")"
 
 # The scan itself: a folder it can't read is a failure, never "no home folder".
 "$here/home-folders.sh" "$dir/nowhere" >/dev/null 2>&1 && { echo "the home-folder scan passed a folder that isn't there"; fail=1; }

@@ -10,26 +10,39 @@
 # holds no provisioning profile or team id. The page is checked as built:
 # inside the apps it is compressed, where no search can read it. Prints
 # each check; fails (1) if any does, and stops (2) if a file can't be read,
-# since a search that didn't finish proves nothing.
+# since a search that didn't finish proves nothing, or if the image won't
+# detach afterwards.
 set -uo pipefail
 command -v strings >/dev/null || { echo "release-checks: needs strings (Xcode's command line tools)" >&2; exit 2; }
 [ $# = 5 ] || { echo "usage: release-checks.sh <Kata.dmg or Kata.app> <Kata.ipa> <version> <build> <page folder>" >&2; exit 2; }
 app="$1" ipa="$2" version="$3" build="$4" page="$5"
 work="$(mktemp -d)"
 mounted=""
-# A mount that won't let go is left, and said, rather than searched by rm.
+# A mount that won't let go is left, and said, rather than searched by rm;
+# what was unpacked beside it goes.
 finish() {
   if [ -n "$mounted" ] && ! hdiutil detach -quiet "$mounted" && ! hdiutil detach -quiet -force "$mounted"; then
+    rm -rf "$work/ipa"
     echo "release-checks: couldn't detach $mounted; detach it by hand" >&2
     exit 2
   fi
   rm -rf "$work"
 }
+# An attach that fails part-way can leave the image attached, unmounted:
+# let go of anything attached from it.
+let_go() { # image
+  hdiutil info -plist | python3 -I -c 'import plistlib, sys, os
+want = os.path.realpath(sys.argv[1])
+for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
+    if os.path.realpath(image.get("image-path", "")) == want:
+        print(min(e["dev-entry"] for e in image["system-entities"]))' "$1" \
+    | while read -r dev; do hdiutil detach -quiet -force "$dev"; done
+}
 trap finish EXIT
 if [[ "$app" == *.dmg ]]; then
   [ -f "$app" ] || { echo "release-checks: no disk image at $app" >&2; exit 2; }
   mkdir "$work/dmg"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { let_go "$app"; echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
   mounted="$work/dmg"
   app="$work/dmg/Kata.app"
 fi
