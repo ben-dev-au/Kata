@@ -1033,11 +1033,13 @@ fn connections_never_kept_keep_their_key_over_a_switch() {
     sync.stop();
 }
 
-/// A folder that counts what is asked of it outside any round.
+/// A folder that counts what is asked of it outside any round, and the
+/// outermost rounds begun.
 struct Counting {
     inner: LocalFolder,
     open: std::sync::atomic::AtomicI64,
     outside: std::sync::atomic::AtomicU64,
+    outermost: std::sync::atomic::AtomicU64,
 }
 
 impl Counting {
@@ -1050,7 +1052,9 @@ impl Counting {
 
 impl kata_sync::folder::Folder for Counting {
     fn round_begins(&self) {
-        self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            self.outermost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.inner.round_begins();
     }
     fn round_ends(&self) {
@@ -1094,8 +1098,12 @@ fn a_restore_lists_and_reads_in_one_round() {
     let clock = ManualClock::new(T0);
     let main = main_with_backup(dir.path(), &clock);
     let libraries = Libraries::new(dir.path());
-    let folder =
-        Counting { inner: LocalFolder::new(dir.path().to_path_buf()), open: 0.into(), outside: 0.into() };
+    let folder = Counting {
+        inner: LocalFolder::new(dir.path().to_path_buf()),
+        open: 0.into(),
+        outside: 0.into(),
+        outermost: 0.into(),
+    };
     let id = backup_id(dir.path());
     libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
     assert_eq!(
@@ -1104,4 +1112,9 @@ fn a_restore_lists_and_reads_in_one_round() {
         "asked of the folder outside a round"
     );
     assert_eq!(folder.open.load(std::sync::atomic::Ordering::SeqCst), 0, "the round was left open");
+    assert_eq!(
+        folder.outermost.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "listed and read in more than one round"
+    );
 }
