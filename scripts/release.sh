@@ -32,6 +32,15 @@ if [ -e "$kept" ]; then
   echo "release: an iPhone project set aside by an earlier run is at $kept; move it back to crates/kata-app/gen/apple (or delete it), then run again" >&2
   exit 2
 fi
+# On Xcode 27 the iPhone build links the files plugin's Swift half only
+# when llvm-objcopy from rustup's llvm-tools is there to make its entry
+# point visible; without it the link fails late, so check first. Looked
+# for under the toolchain's own host, as swift-rs does (under Rosetta the
+# shell's machine isn't it).
+sysroot="$(rustc --print sysroot)"
+host="$(rustc -vV | sed -n 's/^host: //p')"
+objcopy="$sysroot/lib/rustlib/$host/bin/llvm-objcopy"
+[ -x "$objcopy" ] || { echo "release: the iPhone build needs llvm-objcopy from rustup (rustup component add llvm-tools)" >&2; exit 2; }
 out="$root/release/$version"
 rm -rf "$out" && mkdir -p "$out"
 
