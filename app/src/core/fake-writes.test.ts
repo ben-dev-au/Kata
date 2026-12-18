@@ -814,4 +814,6 @@ test("an answer undone since on a card deleted at the point isn't counted as giv
   vi.setSystemTime(Date.now() + 2 * 3_600_000);
   await core.retract(ticket);
   expect((await core.rewindPreview(point?.key ?? "")).restoredAnswers).toBe(0);
+  expect((await core.rewind(point?.key ?? "")).restoredAnswers).toBe(0);
+  expect(core.answers(), "it stays undone, as the report says").toEqual([]);
 });

@@ -2265,7 +2265,15 @@ export class FakeCore implements CoreApi {
     this.#beforeWrite();
     const state = this.#pointState(key);
     const undo = this.#rewinds.keepBeforeRewind(this.#captured());
-    if (state !== "now") this.#restore(structuredClone(state));
+    if (state !== "now") {
+      const undone = new Set([...this.#reviews].filter(([, r]) => !r.live).map(([id]) => id));
+      this.#restore(structuredClone(state));
+      // As the core: an answer undone since on a card deleted at the point
+      // stays undone (giving it back would bring its card back).
+      for (const [id, r] of this.#reviews) {
+        if (undone.has(id) && !this.#cardsById.has(r.card)) r.live = false;
+      }
+    }
     this.#rewindsDone.unshift({ point: key, undo, atMs: Date.now() });
     return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: preview.restoredAnswers };
   }
