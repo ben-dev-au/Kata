@@ -1242,6 +1242,11 @@ export class FakeCore implements CoreApi {
     if (!record.live) {
       return;
     }
+    this.#forgetAnswer(review, record);
+  }
+
+  /** Undoes a live answer: no longer counted, nor in its card's schedule. */
+  #forgetAnswer(review: string, record: FakeReview): void {
     record.live = false;
     const history = this.#history.get(`${record.card}/${record.key}`) ?? [];
     const card = this.#cardsById.get(record.card) ?? this.#binnedCard(record.card);
@@ -1251,7 +1256,8 @@ export class FakeCore implements CoreApi {
       card.prompts.set(record.key, record.before);
       card.progress = progressNow(card);
     }
-    history.splice(history.indexOf(review), 1);
+    const at = history.indexOf(review);
+    if (at >= 0) history.splice(at, 1);
   }
 
   /** A deleted card, as its delete keeps it. */
@@ -2266,12 +2272,13 @@ export class FakeCore implements CoreApi {
     const state = this.#pointState(key);
     const undo = this.#rewinds.keepBeforeRewind(this.#captured());
     if (state !== "now") {
-      const undone = new Set([...this.#reviews].filter(([, r]) => !r.live).map(([id]) => id));
+      const live = new Set([...this.#reviews].filter(([, r]) => r.live).map(([id]) => id));
       this.#restore(structuredClone(state));
-      // As the core: an answer undone since on a card deleted at the point
-      // stays undone (giving it back would bring its card back).
+      // As the core: an answer not live now (undone, or taken away by an
+      // earlier rewind) on a card deleted at the point stays undone, as the
+      // preview counts it (giving it back would bring its card back).
       for (const [id, r] of this.#reviews) {
-        if (undone.has(id) && !this.#cardsById.has(r.card)) r.live = false;
+        if (r.live && !live.has(id) && !this.#cardsById.has(r.card) && !this.#drafts.has(r.card)) this.#forgetAnswer(id, r);
       }
     }
     this.#rewindsDone.unshift({ point: key, undo, atMs: Date.now() });
