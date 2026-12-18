@@ -30,9 +30,30 @@ PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WE
 # A drawing is one whose first element is <svg; a declaration, comments
 # or a doctype may come first. Text with a drawing inside it is not one.
 SVG_ROOT = re.compile(rb"<svg[\s>/]", re.I)
-# A doctype's own declarations end at a ] before its >; a ] inside them
-# (in a value, or a comment) doesn't.
-SUBSET_END = re.compile(rb"\][ \t\r\n]*>")
+
+
+def subset_close(head, at):
+    """Where the doctype's own declarations, opened before `at`, end: the
+    > after their ], stepping over quoted values and comments, where a ]
+    or a > ends nothing. -1 if they never close."""
+    while at < len(head):
+        if head.startswith(b"<!--", at):
+            end = head.find(b"-->", at + 4)
+            at = end + 3 if end >= 0 else len(head)
+            continue
+        char = head[at:at + 1]
+        if char in (b'"', b"'"):
+            end = head.find(char, at + 1)
+            at = end + 1 if end >= 0 else len(head)
+        elif char == b"]":
+            at += 1
+            while head[at:at + 1].isspace():
+                at += 1
+            if head.startswith(b">", at):
+                return at
+        else:
+            at += 1
+    return -1
 
 
 def is_drawing(head):
@@ -51,8 +72,7 @@ def is_drawing(head):
             close, size = head.find(b">", at), 1
             bracket = head.find(b"[", at, close) if close >= 0 else -1
             if bracket >= 0:
-                end = SUBSET_END.search(head, bracket)
-                close = end.end() - 1 if end else -1
+                close = subset_close(head, bracket + 1)
         else:
             return bool(SVG_ROOT.match(head, at))
         if close < 0:  # a piece that never closes: no drawing starts here

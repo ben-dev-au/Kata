@@ -72,7 +72,8 @@ expect_ok_again; printf 'at /Users/maker/src\n' >> "$dir/page/assets/index.js"; 
 expect_ok_again; printf 'at /Users/Some Maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with a space in its name" "the page holds a home folder"
 expect_ok_again; printf '\0\1value/Users/maker/src/lib.rs\0' > "$dir/Kata.app/Contents/Resources/core.bin"; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "a home folder packed against another string in a binary" "the Mac app holds a home folder"
 expect_ok_again; printf 'at /System/Volumes/Data/Users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder under the data volume" "the page holds a home folder"
-expect_ok_again; printf 'src: "file://localhost/Users/maker/x" -isystem/home/maker/inc\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after localhost or -isystem" "the page holds a home folder"
+expect_ok_again; printf 'src: "file://localhost/Users/maker/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after localhost" "the page holds a home folder"
+expect_ok_again; printf 'cc -isystem/home/maker/inc\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after -isystem" "the page holds a home folder"
 expect_ok_again; printf 'src: "file:///Users/maker/src/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in a file URL" "the page holds a home folder"
 expect_ok_again; printf 'cc -I/home/maker/include\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after a flag" "the page holds a home folder"
 expect_ok_again; printf 'at /home/runners/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder named only like the runner's" "the page holds a home folder"
@@ -157,6 +158,14 @@ for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; 
 mkdir -p "$dir/scanned" && printf 'at /Users/maker/src
 ' > "$dir/scanned/a.js"
 [ "$("$here/home-folders.sh" "$dir/scanned")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder"; fail=1; }
+# A web address ends at a character no web address holds, so a home folder
+# packed after one is still found; one inside a web address is not.
+for cut in '}' '{' '|' '\\' '^' '<' '>'; do
+  mkdir -p "$dir/packed" && printf 'see https://a.test/p%s/Users/maker/s\n' "$cut" > "$dir/packed/a.js"
+  [ "$("$here/home-folders.sh" "$dir/packed")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder after $cut in a web address"; fail=1; }
+done
+printf 'see https://a.test/q=1,/Users/maker/s\n' > "$dir/packed/a.js"
+[ -z "$("$here/home-folders.sh" "$dir/packed")" ] || { echo "the home-folder scan read a web address's path as a home folder"; fail=1; }
 # A step of the scan that fails (here, sorting) fails the scan.
 mkdir -p "$dir/badsort" && printf '#!/bin/sh\nexit 3\n' > "$dir/badsort/sort" && chmod +x "$dir/badsort/sort"
 PATH="$dir/badsort:$PATH" "$here/home-folders.sh" "$dir/scanned" >/dev/null 2>&1 && status=0 || status=$?

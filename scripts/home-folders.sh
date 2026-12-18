@@ -3,7 +3,9 @@
 # Prints up to three home folders' paths found in the files under the
 # folders given, binaries included, even packed against another string;
 # prints nothing when there are none. Web addresses are set aside first
-# (their paths are no folder). Exact case, as compilers write them; only
+# (their paths are no folder), each ending at a character none can hold
+# (a space, a quote, or one of {}|\^<>); a home folder packed straight
+# after a character a web address can hold reads as part of it. Exact case, as compilers write them; only
 # a Mac's names hold spaces. The Mac's shared folder, and a public CI
 # runner's home (/home/runner/ or /Users/runner/, named by packages
 # built there), are no one's. A name ends at a slash, or at the end of its
@@ -20,7 +22,7 @@ found="$(find -H "$@" -type f -exec strings -a {} +)" || { echo "home-folders: c
 # Step by step, so a step that fails fails the scan (2); grep's "found
 # nothing" (1) is an answer, not a failure.
 broken() { echo "home-folders: the scan's $1 failed" >&2; exit 2; }
-text="$(sed -E 's#https?://[^[:space:]"'"'"'`]*##g' <<<"$found")" || broken "web address step"
+text="$(sed -E 's#https?://[^[:space:]"'"'"'`{}|\^<>]*##g' <<<"$found")" || broken "web address step"
 paths="$(grep -oE -e '/(Users|home)/[A-Za-z0-9._-]+(/|$)' -e '/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)' <<<"$text")"
 [ $? -le 1 ] || broken "search"
 paths="$(grep -vE '^/(Users/Shared|Users/runner|home/runner)(/|$)' <<<"$paths")"

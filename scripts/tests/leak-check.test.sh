@@ -271,5 +271,14 @@ fresh
 printf '<!DOCTYPE svg [ <!ENTITY a "x]y"> <!-- [1] --> ]>\n<svg xmlns="x">c2pa</svg>\n' > "$other/drawing.txt"
 git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with declarations"
 ends "a drawing whose declarations hold a ]" 1 "drawing.txt: a provenance block"
+# Nor does a ]> inside a value, or inside a comment.
+fresh
+printf '<!DOCTYPE svg [ <!ENTITY a "x]>y"> ]>\n<svg xmlns="x">c2pa</svg>\n' > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with a value"
+ends "a drawing with ]> in a value" 1 "drawing.txt: a provenance block"
+fresh
+printf "<!DOCTYPE svg [ <!ENTITY a 'x'> <!-- x]>y --> ]>\n<svg xmlns=\"x\">c2pa</svg>\n" > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with a comment"
+ends "a drawing with ]> in a comment" 1 "drawing.txt: a provenance block"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"
