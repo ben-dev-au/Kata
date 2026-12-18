@@ -17,8 +17,14 @@ for where in "$@"; do
   [ -d "$where" ] && [ -r "$where" ] || { echo "home-folders: can't read the folder $where" >&2; exit 2; }
 done
 found="$(find -H "$@" -type f -exec strings -a {} +)" || { echo "home-folders: couldn't read every file under $*" >&2; exit 2; }
-printf '%s\n' "$found" \
-  | sed -E 's#https?://[^[:space:]"'"'"'`]*##g' \
-  | grep -oE -e '/(Users|home)/[A-Za-z0-9._-]+(/|$)' -e '/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)' \
-  | grep -vE '^/(Users/Shared|Users/runner|home/runner)(/|$)' | sort -u | head -3
+# Step by step, so a step that fails fails the scan (2); grep's "found
+# nothing" (1) is an answer, not a failure.
+broken() { echo "home-folders: the scan's $1 failed" >&2; exit 2; }
+text="$(sed -E 's#https?://[^[:space:]"'"'"'`]*##g' <<<"$found")" || broken "web address step"
+paths="$(grep -oE -e '/(Users|home)/[A-Za-z0-9._-]+(/|$)' -e '/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)' <<<"$text")"
+[ $? -le 1 ] || broken "search"
+paths="$(grep -vE '^/(Users/Shared|Users/runner|home/runner)(/|$)' <<<"$paths")"
+[ $? -le 1 ] || broken "set-aside step"
+paths="$(sort -u <<<"$paths")" || broken "sorting"
+[ -z "$paths" ] || sed -n 1,3p <<<"$paths"
 exit 0

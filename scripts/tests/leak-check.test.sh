@@ -248,7 +248,7 @@ git -C "$other" add scripts && git -C "$other" commit -qm "A test's file"
 base="$(git -C "$other" symbolic-ref --short HEAD)"
 git -C "$other" checkout -qb side && printf 'side\n' > "$other/side.txt" && git -C "$other" add side.txt && git -C "$other" commit -qm "Side"
 git -C "$other" checkout -q "$base" && printf 'main\n' > "$other/main.txt" && git -C "$other" add main.txt && git -C "$other" commit -qm "Main"
-git -C "$other" merge -q --no-commit side >/dev/null
+git -C "$other" merge -q --no-ff --no-commit side >/dev/null 2>&1
 cp "$other/scripts/tests/leak-check.test.sh" "$other/z-notes.txt" && git -C "$other" add z-notes.txt && git -C "$other" commit -qm "Merge, adding our copy"
 ends "bytes added in a merge, under combined merges" 1 "z-notes.txt: an email address"
 # Wide text cut across two zstd frames: only the first holds its mark.

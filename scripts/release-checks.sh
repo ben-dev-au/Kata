@@ -28,28 +28,36 @@ finish() {
   fi
   rm -rf "$work"
 }
-# The devices an image is attached at, one a line.
+# The devices an image is attached at, one a line (its whole disk, the
+# lowest numbered); fails if hdiutil can't say.
 devices_of() { # image
-  hdiutil info -plist | python3 -I -c 'import plistlib, sys, os
+  local listed
+  listed="$(hdiutil info -plist)" || return 1
+  python3 -I -c 'import plistlib, sys, os, re
 want = os.path.realpath(sys.argv[1])
 for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
     if os.path.realpath(image.get("image-path", "")) == want:
-        print(min(e["dev-entry"] for e in image["system-entities"]))' "$1"
+        print(min((e["dev-entry"] for e in image["system-entities"]), key=lambda d: [int(n) for n in re.findall(r"\d+", d)]))' "$1" <<<"$listed"
 }
-# An attach that fails part-way can leave the image attached, unmounted:
-# let go of what this attach left, never a copy that was open before.
-let_go() { # image, the devices it was attached at before
-  local dev
-  for dev in $(devices_of "$1"); do
-    grep -qxF -- "$dev" <<<"$2" || hdiutil detach -quiet -force "$dev"
+# An attach that fails part-way can leave the image attached, unmounted.
+# Nothing of it was attached before (an image already open is refused), so
+# whatever is attached now is this attach's to let go; what won't go is said.
+let_go() { # image
+  local dev devices
+  devices="$(devices_of "$1")" || { echo "release-checks: couldn't tell whether $1 is still attached; check hdiutil info" >&2; return; }
+  for dev in $devices; do
+    hdiutil detach -quiet -force "$dev" || echo "release-checks: couldn't detach $dev; detach it by hand" >&2
   done
 }
 trap finish EXIT
 if [[ "$app" == *.dmg ]]; then
   [ -f "$app" ] || { echo "release-checks: no disk image at $app" >&2; exit 2; }
   mkdir "$work/dmg"
-  before="$(devices_of "$app")"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { let_go "$app" "$before"; echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
+  # One already open is left to its owner: checking it would share its
+  # mount, and letting go afterwards would take it from them.
+  before="$(devices_of "$app")" || { echo "release-checks: couldn't tell what's attached (hdiutil info failed)" >&2; exit 2; }
+  [ -z "$before" ] || { echo "release-checks: $app is already attached ($before); detach it first" >&2; exit 2; }
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { echo "release-checks: couldn't open the disk image $app" >&2; let_go "$app"; exit 2; }
   mounted="$work/dmg"
   app="$work/dmg/Kata.app"
 fi

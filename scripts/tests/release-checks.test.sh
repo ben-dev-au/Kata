@@ -117,8 +117,8 @@ for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
 mkdir -p "$dir/fakes" && cat > "$dir/fakes/hdiutil" <<'STUB'
 #!/usr/bin/env bash
 case "$1:$STUB" in
-  attach:half) /usr/bin/hdiutil attach -quiet -nomount "${@: -1}"; exit 1 ;;
-  detach:stuck) exit 1 ;;
+  attach:half|attach:halfstuck) /usr/bin/hdiutil attach -quiet -nomount "${@: -1}"; exit 1 ;;
+  detach:stuck|detach:halfstuck|info:blind) exit 1 ;;
   *) exec /usr/bin/hdiutil "$@" ;;
 esac
 STUB
@@ -128,11 +128,21 @@ out="$(STUB=half PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0
 [ "$status" = 2 ] || { echo "an image that wouldn't open gave status $status, not 2: $out"; fail=1; }
 [ -z "$(attached "$dir/Kata.dmg")" ] || { echo "an image that half opened was left attached"; fail=1; }
 for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
-# The owner's own copy of the image, open before the checks, stays open.
+# The owner's own copy of the image, open before the checks: they stop
+# rather than share it, and it stays open.
 hdiutil attach -quiet -nomount "$dir/Kata.dmg"
 mine="$(attached "$dir/Kata.dmg")"
-STUB=half PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" >/dev/null 2>&1 || true
+out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
+[ "$status" = 2 ] && grep -q "already attached" <<<"$out" || { echo "an image already open gave status $status: $out"; fail=1; }
 [ -n "$mine" ] && [ "$(attached "$dir/Kata.dmg")" = "$mine" ] || { echo "the owner's own open image was detached"; fail=1; }
+for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
+# An hdiutil that can't say what's attached: the checks stop before attaching.
+out="$(STUB=blind PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
+[ "$status" = 2 ] && grep -q "couldn't tell what's attached" <<<"$out" || { echo "an hdiutil that couldn't list gave status $status: $out"; fail=1; }
+[ -z "$(attached "$dir/Kata.dmg")" ] || { echo "an image was attached without knowing what was before"; fail=1; }
+# A half-open image that won't let go is named, to detach by hand.
+out="$(STUB=halfstuck PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
+[ "$status" = 2 ] && grep -q "couldn't detach /dev/disk[0-9]*; detach it by hand" <<<"$out" || { echo "a half-open image that wouldn't let go gave status $status: $out"; fail=1; }
 for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
 out="$(STUB=stuck PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
 [ "$status" = 2 ] || { echo "an image that wouldn't detach gave status $status, not 2: $out"; fail=1; }
@@ -147,6 +157,10 @@ for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; 
 mkdir -p "$dir/scanned" && printf 'at /Users/maker/src
 ' > "$dir/scanned/a.js"
 [ "$("$here/home-folders.sh" "$dir/scanned")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder"; fail=1; }
+# A step of the scan that fails (here, sorting) fails the scan.
+mkdir -p "$dir/badsort" && printf '#!/bin/sh\nexit 3\n' > "$dir/badsort/sort" && chmod +x "$dir/badsort/sort"
+PATH="$dir/badsort:$PATH" "$here/home-folders.sh" "$dir/scanned" >/dev/null 2>&1 && status=0 || status=$?
+[ "$status" = 2 ] || { echo "a scan whose sorting failed gave status $status, not 2"; fail=1; }
 ln -s "$dir/scanned" "$dir/linked"
 [ "$("$here/home-folders.sh" "$dir/linked")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder in a folder given by a link"; fail=1; }
 
