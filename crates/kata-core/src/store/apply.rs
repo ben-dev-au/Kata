@@ -352,22 +352,30 @@ pub(crate) fn setting_clock(conn: &Connection, name: &str) -> Result<Option<Hlc>
 }
 
 /// The rewinds done are merged, never one list over another: see
-/// [`super::rewind::merged_rewinds`].
+/// [`super::rewind::merged_rewinds`]. The list is worked out again from
+/// every change to it, in clock order, so devices that got them in another
+/// order keep the same list. A list that doesn't read (a newer Kata's)
+/// takes over from what came before it, as any later setting would.
 fn apply_rewinds(conn: &Connection, value: &str, hlc: &[u8]) -> Result<()> {
     let name = super::rewind::REWINDS;
-    let claimed = claim(conn, SETTING_ENTITY, name, hlc)?;
-    let stored: Option<String> = conn
-        .prepare_cached("SELECT value FROM settings WHERE name = ?1")?
-        .query_row(params![name], |r| r.get(0))
-        .optional()?;
-    let value = match stored {
-        None => Some(value.to_owned()),
-        // A list that doesn't read is kept, or not, as any setting is.
-        Some(stored) => {
-            super::rewind::merged_rewinds(&stored, value).or_else(|| claimed.then(|| value.to_owned()))
-        }
-    };
-    if let Some(value) = value {
+    claim(conn, SETTING_ENTITY, name, hlc)?;
+    let mut changes: Vec<(Vec<u8>, String)> = conn
+        .prepare_cached(&format!(
+            "SELECT hlc, json_extract(body, '$.op.value') FROM events WHERE {} = 'setting:' || ?1",
+            super::rewind::TARGET
+        ))?
+        .query_map(params![name], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    changes.push((hlc.to_vec(), value.to_owned()));
+    changes.sort();
+    let mut kept: Option<String> = None;
+    for (_, value) in changes {
+        kept = Some(match kept {
+            None => value,
+            Some(kept) => super::rewind::merged_rewinds(&kept, &value).unwrap_or(value),
+        });
+    }
+    if let Some(value) = kept {
         conn.prepare_cached(
             "INSERT INTO settings (name, value) VALUES (?1, ?2)
              ON CONFLICT (name) DO UPDATE SET value = excluded.value",

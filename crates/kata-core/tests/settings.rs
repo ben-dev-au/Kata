@@ -227,3 +227,32 @@ fn cards_from_assistants_arrive_as_drafts_and_from_tools_straight_in() {
         assert!(lib.set_setting(Setting::ToolCards, value).is_err(), "{value} refused");
     }
 }
+
+/// One device's change to the rewinds done, by its number.
+fn rewinds_from(device: u128, value: &str, wall_ms: i64) -> Event {
+    let device = DeviceId::from_uuid(uuid::Uuid::from_u128(device));
+    Event {
+        id: EventId { device, seq: 1 },
+        hlc: Hlc { wall_ms, counter: 0, device },
+        op: Op::Setting { name: kata_core::store::REWINDS.into(), value: value.into() },
+    }
+}
+
+/// A list of rewinds that doesn't read (a newer Kata's) between two that
+/// do: every device keeps the same rewinds, whatever order they arrive in.
+#[test]
+fn rewinds_with_one_that_doesnt_read_end_the_same_in_any_order() {
+    let record = |first: &str| format!(r#"[{{"point":"00","first_change":"{first}","at_ms":0}}]"#);
+    let a = rewinds_from(0xa, &record("0a"), T0);
+    let newer = rewinds_from(0xb, r#"{"any": "thing"}"#, T0 + HOUR_MS);
+    let c = rewinds_from(0xc, &record("0c"), T0 + 2 * HOUR_MS);
+    let (mut in_order, _) = device_at(T0);
+    for event in [&a, &newer, &c] {
+        in_order.apply_remote(std::slice::from_ref(event)).unwrap();
+    }
+    let (mut newer_last, _) = device_at(T0);
+    for event in [&a, &c, &newer] {
+        newer_last.apply_remote(std::slice::from_ref(event)).unwrap();
+    }
+    assert_eq!(newer_last.rewinds().unwrap(), in_order.rewinds().unwrap());
+}
