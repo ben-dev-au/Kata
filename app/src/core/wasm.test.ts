@@ -125,6 +125,20 @@ describe("startWasmCore", () => {
     await locks.released;
   });
 
+  it("stops a worker that fails", async () => {
+    const worker = { ...port(() => null), terminated: false, terminate() { this.terminated = true; } };
+    const core = await startWasmCore(granting(), () => worker);
+    worker.onerror?.({ message: "the worker's code didn't load" });
+    expect(core).toBeInstanceOf(WasmCore);
+    expect(worker.terminated).toBe(true);
+  });
+
+  it("lets go of the library when its worker can't even be made", async () => {
+    const locks = granting();
+    await expect(startWasmCore(locks, () => { throw new Error("no workers here"); })).rejects.toThrow("no workers here");
+    await locks.released;
+  });
+
   it("keeps the library while its worker is well", async () => {
     const locks = granting();
     await startWasmCore(locks, () => port(() => null));

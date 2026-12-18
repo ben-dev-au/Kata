@@ -5,9 +5,11 @@
 <script lang="ts">
   interface Props {
     startAgain: () => Promise<void>;
+    /** Told when a start again fails, since it may have emptied the library. */
+    onfailed?: () => void;
   }
 
-  const { startAgain }: Props = $props();
+  const { startAgain, onfailed }: Props = $props();
 
   let failed = $state(false);
   let going = $state(false);
@@ -20,6 +22,7 @@
     } catch {
       failed = true;
       going = false;
+      onfailed?.();
       return;
     }
     location.reload();

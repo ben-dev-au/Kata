@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   import type { OpenFailure } from "../core/api";
+  import { causeOf } from "./open-error-causes";
   import StartAgain from "./StartAgain.svelte";
 
   interface Props {
@@ -12,28 +13,24 @@
 
   const { reason, folder, startAgain }: Props = $props();
 
-  const CAUSES: Record<OpenFailure, string> = {
-    newer: "This library was saved by a newer version of Kata. Update Kata to open it.",
-    locked:
-      import.meta.env.MODE === "demo"
-        ? "The demo is open in another tab. Close that tab, then reload this one."
-        : "Another copy of Kata has this library open. Close it, then open Kata again.",
-    damaged: "This library file is damaged, so Kata can't read it.",
-    disk: "Kata couldn't read or write its folder. Check the disk has free space and Kata may use the folder.",
-    unknown: "Kata hit a problem reading your library. Close Kata and open it again. If it happens again, the library may be damaged.",
-  };
+  // A start again that failed may have emptied the library, or not.
+  let tried = $state(false);
+  // Not when another tab has it (it can't), nor over a newer page's library.
+  const offered = $derived(startAgain && reason !== "locked" && reason !== "newer" ? startAgain : undefined);
 </script>
 
 <main class="open-error" data-open-error={reason}>
   <h1>Kata can't open your library</h1>
-  <p data-cause>{CAUSES[reason]}</p>
-  <p>Nothing has been changed or deleted.</p>
+  <p data-cause>{causeOf(reason, import.meta.env.MODE === "demo")}</p>
+  {#if !tried}
+    <p>Nothing has been changed or deleted.</p>
+  {/if}
   {#if folder}
     <p>Your library is in <code data-folder>{folder}</code></p>
   {/if}
-  {#if startAgain && reason !== "locked"}
+  {#if offered}
     <p>Start again empties the demo's library and brings back the sample decks.</p>
-    <StartAgain {startAgain} />
+    <StartAgain startAgain={offered} onfailed={() => (tried = true)} />
   {/if}
 </main>
 

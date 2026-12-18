@@ -15,6 +15,8 @@ export interface Port {
   onmessage: ((event: { data: Reply }) => void) | null;
   /** A worker whose code failed to load or threw outside a request. */
   onerror: ((event: { message?: string }) => void) | null;
+  /** Stops it (a real worker); a stand-in may have none. */
+  terminate?(): void;
 }
 
 /** The demo has no files from the device, so nothing goes as raw bytes. */
@@ -91,10 +93,16 @@ export async function startWasmCore(
       })
       .catch(refused);
   });
-  const worker = start();
+  let worker: Port;
+  try {
+    worker = start();
+  } catch (error) {
+    release(); // no worker at all (a page that may not make one): nothing to hold the library for
+    throw error;
+  }
   // A worker that fails holds nothing: another tab, or a reload, can have the library.
   return new WasmCore(worker, mine, () => {
     release();
-    (worker as unknown as { terminate?: () => void }).terminate?.();
+    worker.terminate?.();
   });
 }
