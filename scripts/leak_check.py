@@ -26,7 +26,13 @@ ALLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak-check-all
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".ico", ".icns")
 # How each of those starts: git names stored bytes by one of their paths,
 # which may not be the picture's, so a picture is known by its bytes too.
-PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WEBP|....ftyp(?:heic|heix|mif1|avif)|\x00\x00\x01\x00|icns|\s*(?:<\?xml[^>]*>\s*)?<svg)", re.S)
+PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WEBP|....ftyp(?:hei[cxms]|hev[cxms]|mif[12]|msf1|avi[fs])|\x00\x00\x01\x00[\x01-\xff]\x00|icns\x00)", re.S)
+# A drawing can open with a declaration, comments or a doctype first.
+DRAWING = re.compile(rb"<svg[\s>]", re.I)
+
+
+def is_picture(data):
+    return bool(PICTURE.match(data) or DRAWING.search(data[:4096]))
 
 # Addresses kept for made-up data: the names RFC 2606 and 6761 set aside,
 # and `x` as tests use for any site (`x.com`, `www.x.org`).
@@ -122,10 +128,13 @@ def text_of(data, budget=None):
                 raise Unreadable(f"a zstd frame unpacks past {mb} MB")
             spend(len(whole))
             texts.extend(text_of(whole, budget))
-            frames.append(whole)
+            if whole:  # a skippable frame holds nothing
+                frames.append(whole)
             rest = frame.unused_data
-        # And as one stream, since a writer can end a frame mid-word.
+        # And as one stream, since a writer can end a frame mid-word. The
+        # joined copy counts against the budget like the frames did.
         if len(frames) > 1:
+            spend(sum(map(len, frames)))
             texts.append(b"".join(frames))
     if data[:4] == b"PK\x03\x04":
         try:
@@ -174,7 +183,7 @@ def scan(path, data, public, hits, shapes=True):
             for kind, shape in SHAPES:
                 if shape.search(text):
                     hit(kind)
-    if (path.lower().endswith(IMAGES) or PICTURE.match(data)) and PROVENANCE.search(data):
+    if (path.lower().endswith(IMAGES) or is_picture(data)) and PROVENANCE.search(data):
         hit("a provenance block")
 
 

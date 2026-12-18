@@ -207,6 +207,11 @@ ends "an address across two zstd frames" 1 "cut.person$at$mail"
 fresh
 printf '\x89PNG\r\n\x1a\n\0c2pa.claim\0' > "$other/a-copy.txt" && cp "$other/a-copy.txt" "$other/z.png"
 git -C "$other" add a-copy.txt z.png && git -C "$other" commit -qm "One picture at two paths"
-ends "a picture also stored under a text name" 1 "a provenance block"
+ends "a picture also stored under a text name" 1 "a-copy.txt: a provenance block"
+# A drawing whose maker wrote a comment and a doctype before the drawing.
+fresh
+printf '<?xml version="1.0"?>\n<!-- Generator: Some Drawing App -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x">\n<svg xmlns="x"><metadata>c2pa</metadata></svg>\n' > "$other/a-drawing.txt" && cp "$other/a-drawing.txt" "$other/z.svg"
+git -C "$other" add a-drawing.txt z.svg && git -C "$other" commit -qm "One drawing at two paths"
+ends "a drawing also stored under a text name" 1 "a-drawing.txt: a provenance block"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"
