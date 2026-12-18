@@ -98,9 +98,9 @@ pub const AFTER_WRITES: &[&str] = &[
 ];
 
 /// Of [`AFTER_WRITES`], those the app doesn't run past a write that has
-/// failed: its direct writes, and a retry. Its reads go on regardless.
-const STOPPED_BY_A_FAILED_WRITE: &[&str] =
-    &["keep_cards", "discard_cards", "add_cards", "edit_card", "retry_writes"];
+/// failed: its direct writes. Its reads go on regardless, and a retry
+/// answers too, the queue's state saying whether it worked.
+const STOPPED_BY_A_FAILED_WRITE: &[&str] = &["keep_cards", "discard_cards", "add_cards", "edit_card"];
 
 /// What the page is told when it asks for something only the app does.
 pub const ONLY_IN_THE_APP: &str = "The web demo doesn't do this; the app does.";
@@ -127,8 +127,9 @@ pub struct Demo {
     next_edit: u64,
     waiting: Vec<WaitingEdit>,
     cards: CardRecords,
-    /// The waiting edit that last failed to be written, by number, and why.
-    failed: Option<(u64, String)>,
+    /// Why the edit at the head of the waiting ones couldn't be written,
+    /// until it is written or discarded (typing into it again keeps it).
+    failed: Option<String>,
 }
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T, CommandError> {
@@ -208,10 +209,11 @@ impl Demo {
             if let Err(e) = &outcome
                 && !lasting(e)
             {
-                self.failed = Some((edit.number, crate::queued::failure_message(e)));
+                self.failed = Some(crate::queued::failure_message(e));
                 return Err(e.clone());
             }
             let edit = self.waiting.remove(0);
+            self.failed = None;
             self.cards.written(edit.card, &edit.editor, edit.number, &edit.seen, outcome);
         }
         Ok(())
@@ -236,18 +238,20 @@ impl Demo {
         match name {
             "review" => self.review(value),
             "retract" => self.retract(value),
-            "settle_writes" => {
-                // Why the edit at the head is stuck, while it is still there.
-                let head = self.waiting.first().map(|w| w.number);
-                let failed =
-                    self.failed.clone().filter(|(number, _)| Some(*number) == head).map(|(_, why)| why);
-                answer(WriteState { saving: false, failed, gone: std::mem::take(&mut self.gone) })
-            }
+            "settle_writes" => answer(WriteState {
+                saving: false,
+                failed: self.failed.clone(),
+                gone: std::mem::take(&mut self.gone),
+            }),
             "edit_card_later" => self.edit_card_later(value),
             "discard_edit" => {
                 let (id, editor) = take!(value, { id: String, editor: String });
                 let (card, editor) = (crate::card_id(&id)?, editor.parse::<Editor>()?);
+                let head = self.waiting.first().map(|w| w.number);
                 self.waiting.retain(|w| !(w.card == card && w.editor == editor));
+                if self.waiting.first().map(|w| w.number) != head {
+                    self.failed = None;
+                }
                 self.cards.forget(card, &editor);
                 answer(())
             }

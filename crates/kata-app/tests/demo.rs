@@ -379,8 +379,17 @@ fn a_read_goes_on_past_an_edit_that_cant_be_written_yet() {
     assert!(demo.call("decks", day.clone()).is_ok(), "a read stopped on a waiting edit");
     let state = call(&mut demo, "settle_writes", json!({}));
     assert!(state["failed"].is_string(), "{state}");
+    // A retry that fails again answers, as the app's does, and the queue
+    // still says why; so it does once the stuck edit is typed into again.
+    assert!(demo.call("retry_writes", json!({})).is_ok(), "a retry failed the page");
+    assert!(call(&mut demo, "settle_writes", json!({}))["failed"].is_string());
+    edit_later(&mut demo, &card, "editor-a", &seen, "Changed again");
+    assert!(
+        call(&mut demo, "settle_writes", json!({}))["failed"].is_string(),
+        "typing again hid the failure"
+    );
     other.execute_batch("COMMIT").unwrap();
     call(&mut demo, "retry_writes", json!({}));
     assert_eq!(call(&mut demo, "settle_writes", json!({}))["failed"], Value::Null);
-    assert!(front_of(&mut demo, &card).contains("Changed"));
+    assert!(front_of(&mut demo, &card).contains("Changed again"));
 }
