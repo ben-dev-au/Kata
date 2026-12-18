@@ -23,7 +23,16 @@ const NO_BYTES: CoreError = new CoreError({ kind: "failed", message: "The web de
 /** What a second tab is told: the browser's copy is open in the first. */
 const ELSEWHERE: CoreError = new CoreError({ kind: "openFailed", reason: "locked", folder: "" });
 
-function sender(port: Port, mine: boolean): Send {
+/** The browser's lock manager, as startWasmCore uses it. */
+export interface Locks {
+  request(
+    name: string,
+    options: { ifAvailable: true },
+    callback: (lock: { name: string } | null) => Promise<unknown> | undefined,
+  ): Promise<unknown>;
+}
+
+function sender(port: Port, mine: boolean, onBroken: () => void): Send {
   let next = 0;
   let broken: CoreError | null = null;
   const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: unknown) => void }>();
@@ -33,6 +42,7 @@ function sender(port: Port, mine: boolean): Send {
     broken = new CoreError({ kind: "failed", message: event.message ?? "The demo's core stopped." });
     for (const call of waiting.values()) call.reject(broken);
     waiting.clear();
+    onBroken();
   };
   port.onmessage = ({ data }) => {
     const call = waiting.get(data.id);
@@ -54,9 +64,9 @@ function sender(port: Port, mine: boolean): Send {
 }
 
 export class WasmCore extends CommandCore {
-  /** `mine`: whether this tab holds the demo's library. */
-  constructor(port: Port, mine: boolean) {
-    super(sender(port, mine), DEMO_CAPABILITIES);
+  /** `mine`: whether this tab holds the demo's library; `onBroken`: what to let go of if the worker fails. */
+  constructor(port: Port, mine: boolean, onBroken: () => void = () => undefined) {
+    super(sender(port, mine, onBroken), DEMO_CAPABILITIES);
   }
 
   /** Empties the demo's library; the sample decks come back as new. */
@@ -66,14 +76,25 @@ export class WasmCore extends CommandCore {
 }
 
 /** The demo's core in this tab: the library's lock if no other tab holds it, and the worker. */
-export async function startWasmCore(): Promise<WasmCore> {
-  const mine = await new Promise<boolean>((answered) => {
-    // Held for as long as the tab is open; `ifAvailable` answers at once.
-    void navigator.locks.request("kata-demo-library", { ifAvailable: true }, (lock) => {
-      answered(lock !== null);
-      return lock === null ? undefined : new Promise<never>(() => undefined);
-    });
+export async function startWasmCore(
+  locks: Locks = navigator.locks,
+  start: () => Port = () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }) as unknown as Port,
+): Promise<WasmCore> {
+  let release: () => void = () => undefined;
+  const mine = await new Promise<boolean>((answered, refused) => {
+    // Held while the tab is open and its worker well; `ifAvailable` answers
+    // at once. A browser that refuses locks (no storage) fails the start.
+    locks
+      .request("kata-demo-library", { ifAvailable: true }, (lock) => {
+        answered(lock !== null);
+        return lock === null ? undefined : new Promise<void>((done) => (release = done));
+      })
+      .catch(refused);
   });
-  const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
-  return new WasmCore(worker as unknown as Port, mine);
+  const worker = start();
+  // A worker that fails holds nothing: another tab, or a reload, can have the library.
+  return new WasmCore(worker, mine, () => {
+    release();
+    (worker as unknown as { terminate?: () => void }).terminate?.();
+  });
 }

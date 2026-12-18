@@ -10,6 +10,7 @@
   import Icon from "../nav/Icon.svelte";
   import { offeredPages } from "../nav/library-pages";
   import PageHead from "./PageHead.svelte";
+  import StartAgain from "./StartAgain.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
     ["system", "Match system"],
@@ -69,12 +70,6 @@
     scheme = next;
     applyScheme(next);
     saveScheme(next);
-  }
-
-  /** The web demo: empty its library, then open on the sample decks as new. */
-  async function startAgain(): Promise<void> {
-    await library.core.startAgain?.();
-    location.reload();
   }
 </script>
 
@@ -256,7 +251,7 @@
   <p data-version>Kata {__KATA_VERSION__}</p>
   {#if library.core.startAgain}
     <p class="note">This demo keeps what you do in this browser only.</p>
-    <button class="toggle" data-start-again onclick={() => void startAgain()}>Start again</button>
+    <StartAgain startAgain={() => library.core.startAgain?.() ?? Promise.resolve()} />
   {/if}
   <p class="note">Free software under the GNU Affero General Public License, version 3 or later. Your library is kept on your devices, and exports to an open format any program can read.</p>
 </section>

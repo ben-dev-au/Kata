@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 import { CoreError, DEMO_CAPABILITIES } from "./api";
-import { WasmCore, type Port, type Reply, type Request } from "./wasm";
+import { startWasmCore, WasmCore, type Locks, type Port, type Reply, type Request } from "./wasm";
 
 /** A worker stand-in that answers each request with `answer`. */
 function port(answer: (request: Request) => Reply | null): Port & { sent: Request[] } {
@@ -95,5 +95,40 @@ describe("a worker that fails", () => {
     worker.onerror?.({ message: "the worker's code didn't load" });
     expect((await failure(waiting)).detail.kind).toBe("failed");
     expect((await failure(core.decks({ zone: "UTC", now: 0 }))).detail.kind).toBe("failed");
+  });
+});
+
+describe("startWasmCore", () => {
+  /** A lock manager that grants the lock, and says when the tab lets go. */
+  function granting(): Locks & { released: Promise<void> } {
+    let release!: () => void;
+    const released = new Promise<void>((done) => (release = done));
+    return {
+      released,
+      request(_name, _options, callback) {
+        void Promise.resolve(callback({ name: "kata-demo-library" })).then(release);
+        return Promise.resolve();
+      },
+    };
+  }
+
+  it("fails when the browser refuses the lock, rather than waiting for ever", async () => {
+    const refusing: Locks = { request: () => Promise.reject(new DOMException("No storage here", "SecurityError")) };
+    await expect(startWasmCore(refusing, () => port(() => null))).rejects.toThrow("No storage here");
+  });
+
+  it("lets go of the library when its worker fails to start, so another tab can have it", async () => {
+    const locks = granting();
+    const worker = port(() => null);
+    await startWasmCore(locks, () => worker);
+    worker.onerror?.({ message: "the worker's code didn't load" });
+    await locks.released;
+  });
+
+  it("keeps the library while its worker is well", async () => {
+    const locks = granting();
+    await startWasmCore(locks, () => port(() => null));
+    const settled = await Promise.race([locks.released.then(() => true), new Promise((done) => setTimeout(() => done(false), 20))]);
+    expect(settled).toBe(false);
   });
 });

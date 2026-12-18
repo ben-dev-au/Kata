@@ -1,13 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   import type { OpenFailure } from "../core/api";
+  import StartAgain from "./StartAgain.svelte";
 
   interface Props {
     reason: OpenFailure;
     folder: string;
+    /** The web demo's way back to the sample decks, when this tab may use it. */
+    startAgain?: (() => Promise<void>) | undefined;
   }
 
-  const { reason, folder }: Props = $props();
+  const { reason, folder, startAgain }: Props = $props();
 
   const CAUSES: Record<OpenFailure, string> = {
     newer: "This library was saved by a newer version of Kata. Update Kata to open it.",
@@ -27,6 +30,10 @@
   <p>Nothing has been changed or deleted.</p>
   {#if folder}
     <p>Your library is in <code data-folder>{folder}</code></p>
+  {/if}
+  {#if startAgain && reason !== "locked"}
+    <p>Start again empties the demo's library and brings back the sample decks.</p>
+    <StartAgain {startAgain} />
   {/if}
 </main>
 

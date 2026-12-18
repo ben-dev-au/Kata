@@ -75,7 +75,11 @@
 </script>
 
 {#if failed}
-  <OpenError reason={failed.reason} folder={failed.folder} />
+  <OpenError
+    reason={failed.reason}
+    folder={failed.folder}
+    startAgain={chosenCore?.startAgain ? () => chosenCore?.startAgain?.() ?? Promise.resolve() : undefined}
+  />
 {:else if library && asking}
   <FirstLaunch core={library.core} onchosen={() => (asking = false)} />
 {:else if library}

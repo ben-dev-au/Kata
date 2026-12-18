@@ -5,6 +5,7 @@
 // rules; schedules are simpler (a fixed interval for each grade).
 import {
   CoreError,
+  DEMO_CAPABILITIES,
   EVERY_CAPABILITY,
   type Capabilities,
   MAX_EDITOR_LABEL,
@@ -681,9 +682,18 @@ export class FakeCore implements CoreApi {
   readonly #rewinds = new FakeRewinds<FakeState>(() => this.#captured());
 
   readonly capabilities: Capabilities;
+  /** The web demo's (`?build=demo`): resolves, or fails while `startAgainFails`; the page then reloads as made. */
+  readonly startAgain?: () => Promise<void>;
+  #startAgainFails = false;
 
   constructor(options: FakeOptions = SCREENSHOT) {
     this.capabilities = options.capabilities ?? EVERY_CAPABILITY;
+    if (this.capabilities === DEMO_CAPABILITIES) {
+      this.startAgain = () =>
+        this.#startAgainFails
+          ? Promise.reject(new CoreError({ kind: "failed", message: "The demo's core stopped." }))
+          : Promise.resolve();
+    }
     this.#syncChosen = options.firstLaunch !== true;
     const decks = options.decks ?? 0;
     const cards = options.cards ?? 0;
@@ -2311,6 +2321,11 @@ export class FakeCore implements CoreApi {
     this.#holdUnused = false;
     // Counted now, answered when the test lets it go.
     return new Promise((resolve) => (this.#heldUnused = () => resolve(counted)));
+  }
+
+  /** For tests: the demo's Start again fails while `on`. */
+  startAgainFails(on: boolean): void {
+    this.#startAgainFails = on;
   }
 
   /** For tests: removing unused images fails while `on`. */

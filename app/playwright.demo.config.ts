@@ -15,7 +15,7 @@ export default defineConfig({
     { name: "desktop-webkit", use: { ...devices["Desktop Safari"], viewport: { width: 1280, height: 800 } } },
   ],
   webServer: {
-    command: "sh ../scripts/build-demo.sh && pnpm exec vite preview --outDir dist-demo --port 4174 --strictPort",
+    command: "bash ../scripts/build-demo.sh && pnpm exec vite preview --outDir dist-demo --port 4174 --strictPort",
     port: 4174,
     reuseExistingServer: false,
   },
