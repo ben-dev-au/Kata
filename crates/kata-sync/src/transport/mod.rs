@@ -740,10 +740,17 @@ impl<F: Folder> FolderTransport<F> {
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
         self.save_counts(library);
-        // A folder replaced or removed partway refused every call since,
-        // each counted as skipped: the round didn't happen, so it fails as
-        // a folder gone rather than passing as one with nothing to do.
-        self.folder.list("")?;
+        // A folder gone partway refused every call since, each counted as
+        // skipped: the round didn't happen, so it fails as a folder gone
+        // rather than passing as one with nothing to do. On Apple systems
+        // a root replaced partway is gone too, as the round holds the one
+        // it began with; elsewhere only a picked folder gone is caught. A
+        // listing that only hiccups leaves the round as it was.
+        if let Err(e) = self.folder.list("")
+            && e.kind() == ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
         match format {
             Format::Damaged => Err(SyncError::Damaged { file: "format.json".into(), report }),
             Format::NotDownloaded => Err(SyncError::NotDownloaded { file: "format.json".into(), report }),

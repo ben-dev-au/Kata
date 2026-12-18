@@ -677,3 +677,63 @@ fn a_root_replaced_mid_round_fails_the_round() {
     );
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "wrote to the new folder");
 }
+
+/// A folder whose listings time out once a log file has been written, as a
+/// provider may for a moment.
+struct Hiccups {
+    inner: LocalFolder,
+    written: std::cell::Cell<bool>,
+}
+
+impl Folder for Hiccups {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        if self.written.get() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        let made = self.inner.create(path, bytes);
+        if path.starts_with("log/") {
+            self.written.set(true);
+        }
+        made
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
+/// Only a folder gone fails a round at its end: a listing that times out
+/// for a moment, with the folder still there, leaves the round as it was.
+#[test]
+fn a_passing_listing_hiccup_at_the_end_leaves_the_round_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    add(&mut lib, 2);
+    let folder = Hiccups { inner: LocalFolder::new(root.clone()), written: false.into() };
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
+    let result = sync.sync(&mut lib);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(root.join("log").exists());
+}
