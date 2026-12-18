@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The leak check against a made-up repo: each kind of leak, planted once in
-# history and then removed, is found; the made-up data tests use is not.
+# history and then removed, is found; the made-up data tests use is not. A
+# scan that can't finish (an object git can't give, an archive too large
+# to read whole) fails (2), never passes.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(mktemp -d)"
-trap 'rm -rf "$repo"' EXIT
+other="$(mktemp -d)"
+trap 'rm -rf "$repo" "$other"' EXIT
 cd "$repo"
 git init -q
 git config user.email "maker@project.test"
@@ -113,5 +116,35 @@ for allowed in "someone@example.com" "/Users/someone/" "maker@project.test" "ico
   if grep -q -- "$allowed" <<<"$out"; then echo "flagged made-up or public data: $allowed"; fail=1; fi
 done
 [ "$status" = 1 ] || { echo "exit $status, not 1"; fail=1; }
+
+# A repo of its own for each scan that can't finish.
+fresh() { rm -rf "$other" && mkdir "$other" && git -C "$other" init -q && git -C "$other" config user.email "maker@project.test" && git -C "$other" config user.name "Maker"; }
+ends() { # what, the status the scan should end with, the words it should say, then a PATH to use if given
+  set +e
+  said="$(PATH="${4:-$PATH}" "$here/leak-check.sh" "$other" 2>&1)"
+  ended=$?
+  set -e
+  [ "$ended" = "$2" ] || { echo "$1 ended the scan $ended, not $2: $said"; fail=1; }
+  grep -q -- "$3" <<<"$said" || { echo "$1 stopped the scan for another reason: $said"; fail=1; }
+}
+# A git whose object reader stops at once, as one that crashed would.
+fresh
+printf 'kept\n' > "$other/kept.txt"
+git -C "$other" add kept.txt && git -C "$other" commit -qm "A file"
+mkdir -p "$other.bin"
+real="$(command -v git)"
+printf '#!/usr/bin/env bash\n[ "$1 $2" = "cat-file --batch" ] && exit 1\nexec "%s" "$@"\n' "$real" > "$other.bin/git"
+chmod +x "$other.bin/git"
+ends "a git that stops giving objects" 2 "git gave no object" "$other.bin:$PATH"
+rm -rf "$other.bin"
+# Each member under the per-member limit, all of them together far past
+# what a scan holds at once.
+fresh
+python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    for n in range(5):
+        z.writestr(f"part{n}.bin", bytes(60 * 1024 * 1024))' "$other/many.zip"
+git -C "$other" add many.zip && git -C "$other" commit -qm "An archive"
+ends "an archive too large to read whole" 2 "unpacks past"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"

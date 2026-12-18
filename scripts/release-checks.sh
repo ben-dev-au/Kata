@@ -7,8 +7,10 @@
 # home folder's path, and the page holds no made-up core; the iPhone build
 # holds no provisioning profile or team id. The page is checked as built:
 # inside the apps it is compressed, where no search can read it. Prints
-# each check; fails if any does.
+# each check; fails (1) if any does, and stops (2) if a file can't be read,
+# since a search that didn't finish proves nothing.
 set -uo pipefail
+command -v strings >/dev/null || { echo "release-checks: needs strings (Xcode's command line tools)" >&2; exit 2; }
 [ $# = 4 ] || { echo "usage: release-checks.sh <Kata.app> <Kata.ipa> <version> <page folder>" >&2; exit 2; }
 app="$1" ipa="$2" version="$3" page="$4"
 [ -d "$app" ] && [ -f "$ipa" ] && [ -f "$page/index.html" ] || { echo "release-checks: no app at $app, ipa at $ipa or built page at $page" >&2; exit 2; }
@@ -18,6 +20,13 @@ unzip -q "$ipa" -d "$work/ipa" || { echo "release-checks: $ipa isn't a zip" >&2;
 failed=0
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; failed=1; }
+unread() { echo "release-checks: couldn't read all of $1" >&2; cat "$work/strings.err" >&2 2>/dev/null; exit 2; }
+# Whether `where` holds a match for the extended pattern: a match fails the
+# check, none passes, and a file grep can't read stops it.
+holds() { # pattern, where
+  grep -rqaE -- "$1" "$2"
+  case $? in 0) return 0 ;; 1) return 1 ;; *) unread "$2" ;; esac
+}
 
 shown="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)"
 [ "$shown" = "$version" ] && pass "the Mac app's version is $version" || fail "the Mac app's version is '$shown', not $version"
@@ -49,16 +58,17 @@ for where in "$app" "$work/ipa" "$page"; do
   # A home folder starts a path (not mid-way through a web address's path,
   # but after `file://` or a flag like `-I`). Only a Mac's names hold spaces.
   start='(^|[^A-Za-z0-9._~/-]|//|-[A-Za-z])'
-  homes="$(find "$where" -type f -exec strings -a {} + 2>/dev/null \
-    | grep -oE -e "$start/[Uu][Ss][Ee][Rr][Ss]/[A-Za-z0-9._-]+/" -e "$start/[Hh][Oo][Mm][Ee]/[A-Za-z0-9._-]+/" -e "$start/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+/" \
-    | grep -oiE '/(users|home)/.*' | grep -viE '^/users/shared/' | sort -u | head -3)"
+  # A name ends at a slash, or at the end of its string (a HOME setting).
+  find "$where" -type f -exec strings -a {} + > "$work/strings" 2>"$work/strings.err" || unread "$where"
+  homes="$(grep -oE -e "$start/[Uu][Ss][Ee][Rr][Ss]/[A-Za-z0-9._-]+(/|$)" -e "$start/[Hh][Oo][Mm][Ee]/[A-Za-z0-9._-]+(/|$)" -e "$start/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)" "$work/strings" \
+    | grep -oiE '/(users|home)/.*' | grep -viE '^/users/shared(/|$)' | sort -u | head -3)"
   [ -z "$homes" ] && pass "$name holds no home folder's path" || fail "$name holds a home folder's path: $(echo $homes)"
-  if grep -rqa 'kata-made-up-core' "$where"; then fail "$name holds the made-up core"; else pass "$name holds no made-up core"; fi
+  if holds 'kata-made-up-core' "$where"; then fail "$name holds the made-up core"; else pass "$name holds no made-up core"; fi
 done
 
 profiles="$(find "$work/ipa" -name '*.mobileprovision' | head -3)"
 [ -z "$profiles" ] && pass "the iPhone build holds no provisioning profile" || fail "the iPhone build holds a provisioning profile: $profiles"
-if grep -rqaE 'DEVELOPMENT_TEAM|TeamIdentifier|com\.apple\.developer\.team-identifier' "$work/ipa"; then
+if holds 'DEVELOPMENT_TEAM|TeamIdentifier|com\.apple\.developer\.team-identifier' "$work/ipa"; then
   fail "the iPhone build holds a team id"
 else
   pass "the iPhone build holds no team id"

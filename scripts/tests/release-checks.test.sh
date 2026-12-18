@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The release checks against made-up bundles: a clean Mac app and iPhone
-# build pass, and each planted fault is named.
+# build pass, each planted fault is named, and a file it can't read is the
+# check failing (2), never a pass.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$(mktemp -d)"
-trap 'rm -rf "$dir"' EXIT
+trap 'chmod -R u+rwx "$dir"; rm -rf "$dir"' EXIT
 fail=0
 # An unsigned program to sign (system ones carry Apple's signature).
 printf 'int main(void) { return 0; }\n' | cc -x c - -o "$dir/stub"
@@ -67,7 +68,12 @@ expect_ok_again; printf 'at /Users/Some Maker/src\n' >> "$dir/page/assets/index.
 expect_ok_again; printf 'at /users/maker/src\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder spelt in lower case" "the page holds a home folder"
 expect_ok_again; printf 'src: "file:///Users/maker/src/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in a file URL" "the page holds a home folder"
 expect_ok_again; printf 'cc -I/home/maker/include\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after a flag" "the page holds a home folder"
+expect_ok_again; printf 'HOME=/Users/maker\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with nothing after it" "the page holds a home folder"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 2>&1)" && { echo "passed without the page folder"; fail=1; }
+expect_ok_again; printf 'x' > "$dir/page/assets/shut.js"; chmod 000 "$dir/page/assets/shut.js"
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" && status=0 || status=$?
+[ "$status" = 2 ] || { echo "a file it can't read gave status $status, not 2: $out"; fail=1; }
+chmod 644 "$dir/page/assets/shut.js"
 
 [ "$fail" = 0 ] && echo "release check tests passed"
 exit "$fail"

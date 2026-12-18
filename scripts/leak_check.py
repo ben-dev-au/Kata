@@ -41,7 +41,9 @@ HOME = re.compile(
     rb"|(?<=-[A-Za-z])(?<![\w.~/-]-[A-Za-z])|(?<=/var)(?<![\w.~/-]/var))"
     rb"(?:/Users|/home)/(?:([A-Za-z0-9._-]+(?: [A-Za-z0-9._-]+)+)/|([A-Za-z0-9._-]+))")
 WINDOWS_HOME = re.compile(rb"[A-Za-z]:\\{1,2}Users\\{1,2}([A-Za-z0-9._-]+)")
-MADE_UP_HOMES = {b"someone", b"you", b"me", b"user", b"username", b"name", b"example", b"runner", b"Shared", b"person", b"Public", b"Default"}
+# Names tests and docs use for a home folder: placeholders, system folders,
+# and a made-up person the install-line tests quote.
+MADE_UP_HOMES = {b"someone", b"you", b"me", b"user", b"username", b"name", b"example", b"runner", b"Shared", b"person", b"Public", b"Default", b"Jane Doe"}
 SHAPES = [
     ("an Apple team id", re.compile(rb"(DEVELOPMENT_TEAM|TeamIdentifier|developmentTeam|teamID|team-identifier)(?:[^A-Za-z0-9\n]{1,20}|</key>\s*<string>)[A-Z0-9]{10}\b")),
     ("a private key", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -66,15 +68,28 @@ def public_addresses(identities):
 
 # Past this, a zip or zstd member is read no further (a bomb stays small here).
 ZIP_MEMBER_LIMIT = 64 * 1024 * 1024
+# What one stored file may unpack to in all, members and nested archives
+# together; past it the scan fails rather than fill memory.
+UNPACKED_LIMIT = 256 * 1024 * 1024
 
 
 class Unreadable(Exception):
     """Data this Python can't read, so the scan can't vouch for it."""
 
 
-def text_of(data):
+def text_of(data, budget=None):
     """The bytes as stored; as UTF-8 when they are UTF-16 text; and each
-    member's, when they are a zip (Anki packages and spreadsheets are)."""
+    member's, when they are a zip (Anki packages and spreadsheets are).
+    `budget` is what the stored file may still unpack to, shared by its
+    nested archives."""
+    if budget is None:
+        budget = [UNPACKED_LIMIT]
+
+    def spend(size):
+        budget[0] -= size
+        if budget[0] < 0:
+            raise Unreadable(f"an archive unpacks past {UNPACKED_LIMIT // (1024 * 1024)} MB in all")
+
     texts = [data]
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         texts.append(data.decode("utf-16", "replace").encode("utf-8"))
@@ -83,15 +98,19 @@ def text_of(data):
             raise Unreadable("zstd data needs Python 3.14 or later to be read")
         try:
             whole = zstd.ZstdDecompressor().decompress(data, max_length=ZIP_MEMBER_LIMIT)
-            texts.extend(text_of(whole))
+            spend(len(whole))
+            texts.extend(text_of(whole, budget))
         except zstd.ZstdError:
             pass  # not zstd after all
     if data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                for member in archive.infolist():
-                    if member.file_size <= ZIP_MEMBER_LIMIT:
-                        texts.extend(text_of(archive.read(member)))
+                members = [m for m in archive.infolist() if m.file_size <= ZIP_MEMBER_LIMIT]
+                # Read no further than each member's stated size, so the sum
+                # is known before anything is unpacked.
+                spend(sum(m.file_size for m in members))
+                for member in members:
+                    texts.extend(text_of(archive.read(member), budget))
         except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError):
             pass  # a member compressed in a way Python can't open stays as stored
     return texts
@@ -111,6 +130,10 @@ def scan(path, data, public, hits, shapes=True):
             if address not in public and not MADE_UP_DOMAIN.search(domain) and not GITHUB.search(address):
                 hit("an email address", address)
         for m in HOME.finditer(text):
+            # A name with an apostrophe (the install-line tests quote
+            # O'Neil) can't be a Mac or Linux account's short name.
+            if text[m.end():m.end() + 1] == b"'":
+                continue
             if (m.group(1) or m.group(2)) not in MADE_UP_HOMES:
                 hit("a home folder", m.group().decode("utf-8", "replace"))
         for m in WINDOWS_HOME.finditer(text):
@@ -148,16 +171,21 @@ def main():
         batch.stdin.write(sha.encode() + b"\n")
         batch.stdin.flush()
         header = batch.stdout.readline().split()
+        # Every object rev-list named is there, so anything but its header
+        # (git stopped, or said "missing") means the scan can't finish.
         if len(header) != 3:
-            continue  # "missing": nothing follows the header
+            raise Unreadable(f"git gave no object for {sha}: {b' '.join(header).decode('utf-8', 'replace') or 'nothing'}")
         data = batch.stdout.read(int(header[2]))
+        if len(data) != int(header[2]):
+            raise Unreadable(f"git gave only part of {sha}")
         batch.stdout.read(1)
         if header[1] == b"blob":
             # This check's own files hold the shapes it looks for, but never
             # an address or a home folder.
             scan(theirs[0] if theirs else stored[0], data, public, hits, shapes=bool(theirs))
     batch.stdin.close()
-    batch.wait()
+    if batch.wait() != 0:
+        raise Unreadable("git's object reader failed")
     # Every path any commit ever touched (one object can sit at several).
     for path in set(git("log", "--all", "--name-only", "--format=").decode("utf-8", "replace").splitlines()):
         if "gen/apple/" in path:

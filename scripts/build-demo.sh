@@ -32,12 +32,12 @@ pnpm -C app exec vite build --mode demo
 
 echo "==> the service worker"
 python3 -I - app/dist-demo <<'PY'
-import hashlib, json, os, sys
+import hashlib, json, os, pathlib, sys
 out = sys.argv[1]
 files = sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs if f != "sw.js")
 digest = hashlib.sha256()
 for name in files:
-    digest.update(name.encode() + b"\0" + open(os.path.join(out, name), "rb").read())
+    digest.update(name.encode() + b"\0" + pathlib.Path(out, name).read_bytes())
 cache = "kata-demo-" + digest.hexdigest()[:16]
 listed = json.dumps(["./"] + ["./" + f for f in files])
 sw = f"""// SPDX-License-Identifier: AGPL-3.0-or-later
@@ -59,7 +59,7 @@ self.addEventListener("fetch", (event) => {{
   event.respondWith(caches.match(event.request, {{ ignoreSearch: true }}).then((hit) => hit ?? fetch(event.request)));
 }});
 """
-open(os.path.join(out, "sw.js"), "w").write(sw)
+pathlib.Path(out, "sw.js").write_text(sw)
 print(f"{len(files)} files cached as {cache}")
 PY
 

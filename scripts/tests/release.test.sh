@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # release.sh's refusals, before it builds anything, in a made-up repo: a tag
-# that isn't there, or names another commit, stops it.
+# that isn't there, or names another commit, stops it, whether the tag is
+# lightweight or annotated; one on this commit gets past the tag checks.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(mktemp -d)"
@@ -12,7 +13,7 @@ git config user.email "maker@project.test"
 git config user.name "Maker"
 mkdir scripts && cp "$here/release.sh" scripts/
 printf '[workspace.package]\nversion = "0.1.0"\n' > Cargo.toml
-git add -A && git commit -qm "First"
+git add scripts Cargo.toml && git commit -qm "First"
 fail=0
 refuses() { # what, then the words it should say
   if out="$(scripts/release.sh v0.1.0 2>&1)"; then echo "built with $1"; fail=1
@@ -39,6 +40,13 @@ mkdir -p release/0.1.0 && printf 'earlier\n' > release/0.1.0/Kata.dmg
 refuses "a project set aside by an earlier run" "set aside by an earlier run"
 [ -f release/0.1.0/Kata.dmg ] || { echo "the refusal deleted the earlier release first"; fail=1; }
 [ -f target/release-build/gen-apple-before-release/project.yml ] || { echo "the set-aside project was lost"; fail=1; }
+
+# An annotated tag is checked by the commit it names, as a lightweight one
+# is: on this commit it reaches the set-aside refusal, past the tag checks.
+git tag -d v0.1.0 >/dev/null && git tag -a v0.1.0 -m "Release 0.1.0"
+refuses "an annotated tag on this commit (then the set-aside project)" "set aside by an earlier run"
+git commit -q --allow-empty -m "Later still"
+refuses "an annotated tag on another commit" "v0.1.0 isn't this commit"
 
 checked=0
 for config in "$here"/../crates/kata-app/tauri*.json; do [ -f "$config" ] && checked=$((checked + 1)); done

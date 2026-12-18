@@ -46,6 +46,7 @@ scripts/spdx.sh
 echo "==> no raw invisible characters"
 scripts/no-invisibles.sh
 echo "==> every link in the docs resolves"
+scripts/tests/check-docs.test.sh
 scripts/check-docs.sh
 echo "==> nothing private in anything the repo has stored"
 scripts/tests/leak-check.test.sh
