@@ -153,13 +153,30 @@ async fn save_to_files<R: Runtime>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<Option<String>, CommandError> {
+    /// Set while an export runs: a page opened again could ask for a
+    /// second while the first is still written or still in Files.
+    static EXPORTING: AtomicBool = AtomicBool::new(false);
+    struct Exporting;
+    impl Drop for Exporting {
+        fn drop(&mut self) {
+            EXPORTING.store(false, Ordering::SeqCst);
+        }
+    }
+    if EXPORTING.swap(true, Ordering::SeqCst) {
+        return Err(CommandError::Failed { message: "an export is already under way".into() });
+    }
+    let exporting = Exporting;
     let staging = app.path().temp_dir().map_err(export_unwritten)?.join("Kata exports");
-    // One left by a Kata closed while Files was open; only one export runs
-    // at a time, so nothing here is in use.
+    // One left by a Kata closed while Files was open; this is the only
+    // export running, so nothing here is in use.
     let _ = std::fs::remove_dir_all(&staging);
     let staged = after_own_writes(shared, timing, move |lib| commands::stage_export(lib, &staging)).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<tauri_plugin_syncfolder::SyncFolder<R>>().export(staged.path())
+        let saved = app.state::<tauri_plugin_syncfolder::SyncFolder<R>>().export(staged.path());
+        // The staged file goes before another export may start.
+        drop(staged);
+        drop(exporting);
+        saved
     })
     .await
     .map_err(export_unwritten)?
