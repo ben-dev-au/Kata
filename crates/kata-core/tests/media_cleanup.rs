@@ -328,3 +328,36 @@ fn an_image_added_or_used_again_in_the_last_day_is_neither_listed_nor_removed() 
     assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "used again just now");
     assert_eq!(lib.remove_media(&[bare(&image).to_owned()]).unwrap(), 0);
 }
+
+/// A file kept again is stamped even if it can't be written to (copied in
+/// read-only), so pasting it again still holds it for a day.
+#[cfg(unix)]
+#[test]
+fn a_read_only_image_kept_again_is_still_held_a_day() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    clock.advance(2 * DAY_MS);
+    let file = lib.media_path(bare(&image)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    lib.add_media(&gif(10)).unwrap();
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "pasted again just now");
+}
+
+/// An image another device made, fetched by sync, is held a day too.
+#[test]
+fn an_image_fetched_by_sync_is_held_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    let name = bare(&image).to_owned();
+    std::fs::remove_file(lib.media_path(&name).unwrap()).unwrap();
+    clock.advance(2 * DAY_MS);
+    lib.add_stored(&name, &gif(10)).unwrap();
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "fetched just now");
+    a_day_on(&clock);
+    assert_eq!(names(&lib.unused_media().unwrap()), vec![name.as_str()]);
+}

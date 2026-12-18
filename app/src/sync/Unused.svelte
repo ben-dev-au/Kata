@@ -71,9 +71,9 @@
         {#if unused.count > 0}
           {unused.count === 1 ? "1 image" : `${String(unused.count)} images`} no card uses, {sizeWords(unused.bytes)}.
         {:else if freed !== null}
-          Removed {sizeWords(freed)}. Every image left is used by a card.
+          Removed {sizeWords(freed)}. Every image left is used by a card, or was added in the last day.
         {:else}
-          Every image is used by a card.
+          Every image is used by a card, or was added in the last day.
         {/if}
       </p>
       {#if unused.count > 0}

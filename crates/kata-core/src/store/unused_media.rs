@@ -2,7 +2,8 @@
 //! Stored files no card names (decision 72): listed with their size, and
 //! removed here only when asked, each still unused at that moment. A card
 //! deleted in the last 30 days still names its files, since restoring it
-//! would want them back.
+//! would want them back; and a file kept or kept again in the last day is
+//! left alone, since a card being written may be about to name it.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -42,7 +43,7 @@ fn key_from(wall_ms: i64) -> [u8; 8] {
 
 impl Library {
     /// The stored files no card names, live or deleted in the last 30 days,
-    /// sorted by name. Notes the day each was first seen unused here, and
+    /// and not kept in the last day, sorted by name. Notes the day each was first seen unused here, and
     /// forgets it once a card names it again.
     ///
     /// # Errors
@@ -123,7 +124,8 @@ impl Library {
     }
 
     /// Removes each of `names` from this device's files if it is a stored
-    /// file no card names at this moment; anything else is left alone.
+    /// file no card names at this moment, not kept in the last day;
+    /// anything else is left alone.
     /// Returns the bytes freed. Done holding the write lock, so no card
     /// naming a file can arrive between the check and the delete; each
     /// removal is recorded before its file goes, and kept if a later one

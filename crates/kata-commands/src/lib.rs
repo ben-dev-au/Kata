@@ -759,7 +759,8 @@ pub struct Unused {
     pub bytes: u64,
 }
 
-/// The images no card uses on this device.
+/// The images no card uses on this device, leaving out any added or kept
+/// again in the last day (decision 156).
 ///
 /// # Errors
 /// The library's own errors.

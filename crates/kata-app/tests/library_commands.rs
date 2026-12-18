@@ -9,10 +9,10 @@ use kata_core::store::Library;
 
 const T0: i64 = 1_764_800_000_000;
 
-/// A library on disk (images live beside it), with a deck.
 /// Past the day a newly kept image is left alone (decision 156).
 const A_DAY_MS: i64 = 86_400_000;
 
+/// A library on disk (images live beside it), with a deck.
 fn library(dir: &std::path::Path) -> Library {
     library_at(dir, &ManualClock::new(T0))
 }

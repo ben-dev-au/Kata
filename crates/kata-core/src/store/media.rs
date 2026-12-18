@@ -143,6 +143,13 @@ pub(super) fn tidy(dir: &Path) {
     }
 }
 
+/// The file opened so its modified time can be set: on Unix the owner may
+/// set it through a read-only handle, so a read-only file is stamped too;
+/// Windows needs a handle that may write its attributes.
+fn stampable(path: &Path) -> std::io::Result<fs::File> {
+    if cfg!(unix) { fs::File::open(path) } else { fs::File::options().write(true).open(path) }
+}
+
 impl Library {
     /// Keep the image `bytes` and return its path relative to the library,
     /// `media/<sha-256>.<ext>`. The same bytes again give the same path and
@@ -221,7 +228,7 @@ impl Library {
         // card may be about to name isn't taken for unused for a day
         // (`unused_media`). Best effort: unstamped, it is only listed sooner.
         if let Ok(ms) = u64::try_from(self.wall.now_ms())
-            && let Ok(file) = fs::File::options().write(true).open(&path)
+            && let Ok(file) = stampable(&path)
         {
             let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
         }

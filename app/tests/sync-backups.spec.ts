@@ -264,13 +264,22 @@ test("export_saves_a_file", async ({ page }) => {
   expect(await fake<number>(page, "exports")).toBe(1);
 });
 
+// An image added in the last day isn't counted yet (decision 156), so
+// "none" says so rather than claiming every image is on a card.
+test("no_unused_images_says_new_ones_wait_a_day", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await expect(page.locator("[data-unused]")).toHaveText("Every image is used by a card, or was added in the last day.");
+  await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
+});
+
 test("unused_images_show_their_size_and_remove", async ({ page }) => {
   await start(page, "stacks");
   await fake(page, "setUnusedImages", 3, 2_500_000);
   await openSync(page);
   await expect(page.locator("[data-unused]")).toHaveText("3 images no card uses, 2.5 MB.");
   await page.getByRole("button", { name: "Remove" }).click();
-  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card, or was added in the last day.");
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
 
@@ -283,9 +292,9 @@ test("an_older_count_never_shows_over_a_removal", async ({ page }) => {
   await fake(page, "holdUnused");
   await fake(page, "changedElsewhere");
   await page.getByRole("button", { name: "Remove" }).click();
-  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card, or was added in the last day.");
   await fake(page, "releaseUnused");
-  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card, or was added in the last day.");
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
 
@@ -336,7 +345,7 @@ test("removing_images_says_only_what_failed", async ({ page }) => {
   await page.getByRole("button", { name: "Remove" }).click();
   await expect(page.getByText("Kata couldn't count the images no card uses.")).toBeVisible();
   await expect(page.getByText("Kata couldn't remove them. Try again.")).toHaveCount(0);
-  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card.");
+  await expect(page.locator("[data-unused]")).toHaveText("Removed 2.5 MB. Every image left is used by a card, or was added in the last day.");
   // Two more unused, counted; then a count that fails leaves them shown.
   await fake(page, "syncListsFail", false);
   await fake(page, "setUnusedImages", 2, 1_000_000);
