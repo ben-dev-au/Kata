@@ -260,9 +260,9 @@
   <p data-version>Kata {__KATA_VERSION__}</p>
   {#if library.core.startAgain}
     {#if kept === false}
-      <p class="note" data-kept="no">This browser won't let the demo keep anything, so what you do here goes when you close the tab.</p>
+      <p class="note" data-keeps-progress="no">This browser won't let the demo keep anything, so what you do here goes when you close the tab.</p>
     {:else if kept}
-      <p class="note" data-kept="yes">This demo keeps what you do in this browser only. Safari may clear it after 7 days without a visit.</p>
+      <p class="note" data-keeps-progress="yes">This demo keeps what you do in this browser only. Safari may clear it after 7 days without a visit.</p>
     {/if}
     <StartAgain startAgain={() => library.core.startAgain?.() ?? Promise.resolve()} />
   {/if}

@@ -12,7 +12,7 @@ const APP: Record<OpenFailure, string> = {
 };
 
 const DEMO: Record<OpenFailure, string> = {
-  newer: "A newer version of the demo saved this library. Reload the page to get the newer version. If this shows again, try again later.",
+  newer: "A newer version of the demo saved this library. Reload the page to get the newer version; it can take a second reload.",
   locked: "The demo is open in another tab. Close that tab, then reload this one.",
   damaged: "The demo's library is damaged, so the demo can't read it.",
   disk: "This browser wouldn't let the demo read or save its library. Check the browser has space for this site, then reload the page.",

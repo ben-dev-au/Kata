@@ -132,7 +132,7 @@ test("it_says_whether_progress_is_kept", async ({ page, browserName }) => {
   await opened(page);
   await place(page, "you").click();
   // A throwaway WebKit profile has no private storage, as the spike found.
-  await expect(page.locator("[data-kept]")).toHaveAttribute("data-kept", browserName === "webkit" ? "no" : "yes");
+  await expect(page.locator("[data-keeps-progress]")).toHaveAttribute("data-keeps-progress", browserName === "webkit" ? "no" : "yes");
 });
 
 test("start_again_resets_the_sample_decks", async ({ page }) => {
