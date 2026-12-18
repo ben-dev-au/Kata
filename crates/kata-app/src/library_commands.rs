@@ -129,8 +129,8 @@ pub async fn remove_unused(
     after_writes(shared, timing, commands::remove_unused).await
 }
 
-/// Exports the library to a file picked in the save panel. Returns the
-/// file's name, or `None` if the panel was cancelled.
+/// Exports the library to a file picked in the save panel (Save to Files
+/// on the iPhone). Returns the file's name, or `None` if it was cancelled.
 #[tauri::command]
 pub async fn export_library<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -153,7 +153,10 @@ async fn save_to_files<R: Runtime>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<Option<String>, CommandError> {
-    let staging = app.path().temp_dir().map_err(export_unwritten)?;
+    let staging = app.path().temp_dir().map_err(export_unwritten)?.join("Kata exports");
+    // One left by a Kata closed while Files was open; only one export runs
+    // at a time, so nothing here is in use.
+    let _ = std::fs::remove_dir_all(&staging);
     let staged = after_own_writes(shared, timing, move |lib| commands::stage_export(lib, &staging)).await?;
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<tauri_plugin_syncfolder::SyncFolder<R>>().export(staged.path())

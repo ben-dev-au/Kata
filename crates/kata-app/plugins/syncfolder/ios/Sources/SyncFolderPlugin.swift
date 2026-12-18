@@ -46,7 +46,7 @@ private enum Showing {
   case export(Invoke)
 }
 
-class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
+class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
   /// One picker at a time: a second call while one shows is refused, so
   /// no call is left waiting on an answer that never comes.
   private var showing: Showing?
@@ -59,13 +59,16 @@ class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
         invoke.reject("Files is already open in Kata.")
         return
       }
-      guard let presenter = invoke.presentingViewController() else {
+      // Something already showing (an alert, a sheet) would leave the
+      // picker unshown and the call waiting.
+      guard let presenter = invoke.presentingViewController(), presenter.presentedViewController == nil else {
         invoke.reject("Kata couldn't show the folder picker.")
         return
       }
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
       picker.delegate = self
       picker.allowsMultipleSelection = false
+      picker.presentationController?.delegate = self
       self.showing = .folder(invoke)
       presenter.present(picker, animated: true)
     }
@@ -80,13 +83,14 @@ class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
         invoke.reject("Files is already open in Kata.")
         return
       }
-      guard let presenter = invoke.presentingViewController() else {
+      guard let presenter = invoke.presentingViewController(), presenter.presentedViewController == nil else {
         invoke.reject("Kata couldn't show Save to Files.")
         return
       }
       let picker = UIDocumentPickerViewController(
         forExporting: [URL(fileURLWithPath: args.path)], asCopy: true)
       picker.delegate = self
+      picker.presentationController?.delegate = self
       self.showing = .export(invoke)
       presenter.present(picker, animated: true)
     }
@@ -99,7 +103,11 @@ class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
     case .export(let invoke):
       // The name it was saved under: Files may have changed it to avoid
       // replacing a file already there.
-      invoke.resolve(Saved(name: urls.first?.lastPathComponent ?? "Kata export.jsonl"))
+      if let url = urls.first {
+        invoke.resolve(Saved(name: url.lastPathComponent))
+      } else {
+        invoke.resolve(Cancelled())
+      }
     case .folder(let invoke):
       guard let url = urls.first else {
         invoke.resolve(Cancelled())
@@ -123,6 +131,16 @@ class SyncFolderPlugin: Plugin, UIDocumentPickerDelegate {
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    answerCancelled()
+  }
+
+  /// A picker swiped away may close without saying it was cancelled.
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    answerCancelled()
+  }
+
+  /// Answers the waiting call as cancelled, if one still waits.
+  private func answerCancelled() {
     switch showing {
     case .folder(let invoke), .export(let invoke):
       invoke.resolve(Cancelled())
