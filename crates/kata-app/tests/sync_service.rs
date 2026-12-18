@@ -273,6 +273,28 @@ fn a_folder_once_used_that_looks_new_is_never_written() {
     assert_eq!(a.sync.status().state, SyncState::Synced);
 }
 
+#[test]
+fn use_this_folder_pressed_while_synced_keeps_the_guard() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Synced);
+    // A press that arrives with nothing waiting for it (a page shown
+    // before the folder came back): the folder is emptied in the same round.
+    // Held still until the press is in, so no round sees the empty folder
+    // first (which would make the press one that answers it).
+    let paused = a.sync.pause();
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    clock.advance(GRACE_MS);
+    a.sync.use_this_folder();
+    drop(paused);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::FolderGone, "still waits for the person");
+    assert!(!root.join("format.json").exists(), "nothing written");
+}
+
 /// How long after starting a folder without its format still counts as
 /// on its way (a provider listing nothing while it starts).
 const GRACE_MS: i64 = 60_000;

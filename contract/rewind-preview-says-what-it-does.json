@@ -1,0 +1,17 @@
+{
+  "about": "A rewind's preview says what the rewind will do: a card made and deleted since is neither removed nor brought back (an answer it took is undone), an answer given and undone since is not undone again, and an answer from before the point undone since is given back.",
+  "steps": [
+    { "deck": "Words" },
+    { "add": { "deck": "Words", "kind": "basic", "count": 2 } },
+    { "answer": { "card": 0, "key": "front", "grade": "good" } },
+    { "mark": "before" },
+    { "wait": 7200000 },
+    { "add": { "deck": "Words", "kind": "basic", "count": 1 } },
+    { "answer": { "card": 2, "key": "front", "grade": "good" } },
+    { "delete": 2 },
+    { "answer": { "card": 1, "key": "front", "grade": "good" } },
+    { "undo": 2 },
+    { "undo": 0 },
+    { "preview": { "at": "before", "answers": 1, "restoredAnswers": 1, "added": 0, "deleted": 0, "edits": 0, "settings": 0 } }
+  ]
+}

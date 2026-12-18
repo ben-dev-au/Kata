@@ -254,6 +254,15 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         await core.rewind(point);
         break;
       }
+      case "preview": {
+        const point = marks.get(String(arg["at"]));
+        if (point === undefined) throw new Error(`${at}: no mark ${String(arg["at"])}`);
+        const preview = await core.rewindPreview(point);
+        for (const [field, expected] of Object.entries(arg).filter(([f]) => f !== "at")) {
+          expect((preview as unknown as Record<string, unknown>)[field], `${at}: preview ${field}`).toEqual(expected);
+        }
+        break;
+      }
       case "deckOrder": {
         const names = (await core.decks(day())).decks.map((d) => d.name);
         expect(names, `${at}: the deck list's order`).toEqual(arg);

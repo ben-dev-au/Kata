@@ -443,7 +443,10 @@ impl Worker {
             if let Some(front) = inbox.in_front.take() {
                 self.schedule.set_in_front(front, now);
             }
-            if std::mem::take(&mut inbox.use_folder) {
+            // Only an answer to the folder waiting for the person: a press
+            // that finds nothing waiting leaves the guard as it is.
+            if std::mem::take(&mut inbox.use_folder) && lock(&self.shared.seen).state == SyncState::FolderGone
+            {
                 self.settings.seen_format = false;
                 self.save_settings();
                 self.schedule.nudge(Nudge::Now, now);

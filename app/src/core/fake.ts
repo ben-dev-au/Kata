@@ -1242,6 +1242,11 @@ export class FakeCore implements CoreApi {
     if (!record.live) {
       return;
     }
+    this.#forgetAnswer(review, record);
+  }
+
+  /** Undoes a live answer: no longer counted, nor in its card's schedule. */
+  #forgetAnswer(review: string, record: FakeReview): void {
     record.live = false;
     const history = this.#history.get(`${record.card}/${record.key}`) ?? [];
     const card = this.#cardsById.get(record.card) ?? this.#binnedCard(record.card);
@@ -1251,7 +1256,8 @@ export class FakeCore implements CoreApi {
       card.prompts.set(record.key, record.before);
       card.progress = progressNow(card);
     }
-    history.splice(history.indexOf(review), 1);
+    const at = history.indexOf(review);
+    if (at >= 0) history.splice(at, 1);
   }
 
   /** A deleted card, as its delete keeps it. */
@@ -1624,7 +1630,7 @@ export class FakeCore implements CoreApi {
     return () => this.#elsewhere.delete(listener);
   }
 
-  /** Tests: listing backups and libraries, and counting unused images, fail for now. */
+  /** Tests: listing backups, libraries and rewind points, and counting unused images, fail for now. */
   syncListsFail(on: boolean): void {
     this.#syncListsFail = on;
   }
@@ -2208,6 +2214,7 @@ export class FakeCore implements CoreApi {
 
   /** Hours with writes, newest first. */
   rewindPoints(): Promise<FakePoint[]> {
+    if (this.#syncListsFail) return Promise.reject(new Error("the points couldn't be read"));
     return Promise.resolve(this.#rewinds.points());
   }
 
@@ -2222,9 +2229,20 @@ export class FakeCore implements CoreApi {
     const things = new Map<string, string>();
     for (const c of state.collections) things.set(c.id, JSON.stringify(c));
     for (const d of state.decks) things.set(d.id, JSON.stringify(d));
-    for (const card of [...state.cards.values()].flat()) things.set(card.id, JSON.stringify(card));
-    for (const draft of state.drafts.values()) things.set(draft.id, JSON.stringify(draft));
-    return { things, answers: new Set(state.reviews.keys()), settings: state.settings };
+    // A card's own fields, as the core sets them back: not what its answers
+    // made of its schedule, nor its stamps.
+    const fields = (card: FakeCard) => {
+      const own: Partial<FakeCard> = { ...card };
+      delete own.changed;
+      delete own.progress;
+      delete own.prompts;
+      delete own.folded;
+      return JSON.stringify(own);
+    };
+    for (const card of [...state.cards.values()].flat()) things.set(card.id, fields(card));
+    for (const draft of state.drafts.values()) things.set(draft.id, fields(draft));
+    const answers = new Map([...state.reviews].filter(([, r]) => r.live).map(([id, r]) => [id, r.card]));
+    return { things, answers, settings: state.settings };
   }
 
   rewindPreview(key: string): Promise<RewindPreview> {
@@ -2238,7 +2256,12 @@ export class FakeCore implements CoreApi {
   }
 
   /** The library as it was when `key`'s hour ended; what it was just before is kept, to undo it. */
-  async rewind(key: string): Promise<RewindReport> {
+  rewind(key: string): Promise<RewindReport> {
+    // After the answers still being written, as the app's rewind waits for them.
+    return this.#afterWrites(() => this.#rewindNow(key));
+  }
+
+  async #rewindNow(key: string): Promise<RewindReport> {
     const preview = await this.rewindPreview(key);
     if (this.#rewindDelay > 0) {
       this.#rewinding = { done: 0, total: preview.edits + preview.added + preview.answers };
@@ -2248,9 +2271,20 @@ export class FakeCore implements CoreApi {
     this.#beforeWrite();
     const state = this.#pointState(key);
     const undo = this.#rewinds.keepBeforeRewind(this.#captured());
-    if (state !== "now") this.#restore(structuredClone(state));
+    if (state !== "now") {
+      const live = new Set([...this.#reviews].filter(([, r]) => r.live).map(([id]) => id));
+      this.#restore(structuredClone(state));
+      // As the core: an answer not live now (undone, or taken away by an
+      // earlier rewind) on a card deleted at the point stays undone, as the
+      // preview counts it (giving it back would bring its card back).
+      // Newest first, so each is its prompt's latest when undone and its
+      // schedule goes back exactly.
+      for (const [id, r] of [...this.#reviews].reverse()) {
+        if (r.live && !live.has(id) && !this.#cardsById.has(r.card) && !this.#drafts.has(r.card)) this.#forgetAnswer(id, r);
+      }
+    }
     this.#rewindsDone.unshift({ point: key, undo, atMs: Date.now() });
-    return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: 0 };
+    return { set: preview.edits + preview.settings, deleted: preview.added, undone: preview.answers, restoredAnswers: preview.restoredAnswers };
   }
 
   rewindProgress(): Promise<RewindProgress | null> {

@@ -52,7 +52,10 @@ pub struct RewindPoint {
 /// What rewinding to a point would undo, counted from the changes after it.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct RewindPreview {
+    /// Answers given since, which the rewind undoes.
     pub answers: u32,
+    /// Answers given before the point and undone since, which it gives back.
+    pub restored_answers: u32,
     /// Changes to collections, decks and cards there at the point.
     pub edits: u32,
     /// Collections, decks and cards made since.
@@ -84,6 +87,26 @@ pub struct RewindRecord {
     /// rewinds to just before this.
     pub first_change: String,
     pub at_ms: i64,
+}
+
+/// Two rewind lists as one: every rewind either holds, by its first
+/// change, then the latest [`KEPT_REWINDS`] by when they began. Merging in
+/// any order gives the same list, so rewinds two devices did before hearing
+/// of each other's can both be undone. `None` if either doesn't read (a
+/// newer Kata's), for the caller to keep the later as it would any setting.
+pub(super) fn merged_rewinds(stored: &str, incoming: &str) -> Option<String> {
+    let stored: Vec<RewindRecord> = serde_json::from_str(stored).ok()?;
+    let incoming: Vec<RewindRecord> = serde_json::from_str(incoming).ok()?;
+    let mut all: BTreeMap<String, RewindRecord> = BTreeMap::new();
+    for record in stored.into_iter().chain(incoming) {
+        all.entry(record.first_change.clone()).or_insert(record);
+    }
+    // Keys in hex sort as the clock does: oldest first.
+    let mut list: Vec<RewindRecord> = all.into_values().collect();
+    if list.len() > KEPT_REWINDS {
+        list.drain(..list.len() - KEPT_REWINDS);
+    }
+    serde_json::to_string(&list).ok()
 }
 
 /// A field of any entity.
@@ -162,6 +185,18 @@ impl State {
         let (at, source) = self.fields.get("source")?;
         let edited = CONTENT.iter().any(|name| self.fields.get(name).is_some_and(|(key, _)| key > at));
         (!edited).then_some(source)
+    }
+
+    /// The newest content field set after a card's import mark: the edit
+    /// that makes it count as edited since it last took the file's fields.
+    fn edit_since_source(&self) -> Option<&Field> {
+        let (at, _) = self.fields.get("source")?;
+        CONTENT
+            .iter()
+            .filter_map(|name| self.fields.get(name))
+            .filter(|(key, _)| key > at)
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, field)| field)
     }
 }
 
@@ -308,6 +343,33 @@ struct Folded {
     now: State,
 }
 
+/// What a rewind writes, and what it means for the preview.
+#[derive(Default)]
+struct Plan {
+    /// Fields set back.
+    sets: Vec<Op>,
+    /// What was made since, or changed while deleted, deleted.
+    deletes: Vec<Op>,
+    settings: Vec<Op>,
+    /// Answers undone, then those given back.
+    answers: Vec<Op>,
+    undone: u32,
+    restored: u32,
+    /// There at the point and now, with a field to set back.
+    edited: u32,
+    /// There at the point, deleted since.
+    brought_back: u32,
+    /// Not there at the point and there now: the rewind deletes it.
+    removed: u32,
+    /// Stored files cards named at the point that are no longer here.
+    missing: HashSet<String>,
+}
+
+/// A count of `n` things, as the page takes it.
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 impl Library {
     /// Hours with changes, newest first, each as the point just after its
     /// last change: rewinding to one keeps its own hour whole.
@@ -334,48 +396,20 @@ impl Library {
     /// `InvalidInput` for a point that isn't one; database or decoding errors.
     pub fn rewind_preview(&self, point: &str) -> Result<RewindPreview> {
         let key = point_key(point)?;
-        let after = self.after(&key)?;
-        let mut preview = RewindPreview {
-            answers: u32::try_from(after.answers.len()).unwrap_or(u32::MAX),
-            deleted: after.deletes,
-            settings: u32::try_from(after.settings.len()).unwrap_or(u32::MAX),
-            ..RewindPreview::default()
-        };
-        let mut missing = HashSet::new();
-        let mut edited = HashSet::new();
-        for (&(_, id), &table) in &after.touched {
-            let folded = self.fold(table, id, &key)?;
-            if !folded.past.live(table) {
-                if folded.now.live(table) {
-                    preview.added += 1;
-                }
-                continue;
-            }
-            if folded.now.fields.values().any(|(at, _)| at.as_slice() > key.as_slice()) {
-                edited.insert(id);
-            }
-            if matches!(table, Table::Cards) {
-                for name in ["front", "back", "extra", "choices"] {
-                    let text = match folded.past.value(name) {
-                        Some(Field::Card(CardField::Front(t) | CardField::Back(t) | CardField::Extra(t))) => {
-                            t.clone()
-                        }
-                        Some(Field::Card(CardField::Choices(items))) => items.join("\n"),
-                        _ => continue,
-                    };
-                    for media in named_media(&text) {
-                        if self.media_path(media).is_none() {
-                            missing.insert(media.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-        preview.edits = u32::try_from(edited.len()).unwrap_or(u32::MAX);
-        let mut missing: Vec<String> = missing.into_iter().collect();
+        // One revision throughout: sync writes through a connection of its own.
+        let _snapshot = self.read_snapshot()?;
+        let plan = self.plan(&key, &|_, _| {})?;
+        let mut missing: Vec<String> = plan.missing.into_iter().collect();
         missing.sort_unstable();
-        preview.missing_images = missing;
-        Ok(preview)
+        Ok(RewindPreview {
+            answers: plan.undone,
+            restored_answers: plan.restored,
+            edits: plan.edited,
+            added: plan.removed,
+            deleted: plan.brought_back,
+            settings: count(plan.settings.len()),
+            missing_images: missing,
+        })
     }
 
     /// Put the library back as it was at `point`, in one transaction:
@@ -395,84 +429,15 @@ impl Library {
         key: &[u8],
         progress: &dyn Fn(u32, u32),
     ) -> Result<RewindReport> {
-        let after = self.after(key)?;
-        let mut report = RewindReport::default();
-        let mut sets = Vec::new();
-        let mut deletes = Vec::new();
-        let mut dying: HashSet<Uuid> = HashSet::new();
-        let of = u32::try_from(after.touched.len()).unwrap_or(u32::MAX);
-        for (done, (&(_, id), &table)) in after.touched.iter().enumerate() {
-            if done % 256 == 0 {
-                progress(u32::try_from(done).unwrap_or(u32::MAX), of);
-            }
-            let Folded { past, now } = self.fold(table, id, key)?;
-            let (was, is) = (past.live(table), now.live(table));
-            if was {
-                let mut fields = fields_back(table, &past, &now, is);
-                // Content written back is the rewind's, not an edit: a card
-                // that hadn't been edited since its import at the point
-                // takes its import mark again with it, so importing again
-                // still takes the file's fields.
-                if fields.iter().any(|f| CONTENT.contains(&f.name()))
-                    && let Some(source) = past.unedited_source()
-                {
-                    fields.push(source.clone());
-                }
-                if !fields.is_empty() {
-                    sets.push(set_op(table, id, fields));
-                }
-            } else {
-                // Deleted at the point yet changed since (a deck a card
-                // still showed, live now or deleted again): its fields go
-                // back, then its delete, so what shows through the card is
-                // as it was and the write never brings it back.
-                let mut set = false;
-                if past.touch.is_some() && !matches!(table, Table::Cards) {
-                    let fields = fields_back(table, &past, &now, true);
-                    if !fields.is_empty() {
-                        sets.push(set_op(table, id, fields));
-                        set = true;
-                    }
-                }
-                if is || set {
-                    deletes.push(Op::Delete { target: entity(table, id), batch: None });
-                }
-                if is && matches!(table, Table::Cards) {
-                    dying.insert(id);
-                }
-            }
-        }
-        progress(of, of);
-        let mut settings = Vec::new();
-        let mut names: Vec<&String> = after.settings.iter().collect();
-        names.sort_unstable();
-        for name in names {
-            if let Some(op) = self.setting_back(name, key)? {
-                settings.push(op);
-            }
-        }
-        let mut answers = Vec::new();
-        for (id, card) in &after.answers {
-            if !dying.contains(card) && !self.is_retracted(*id)? {
-                answers.push(Op::Retract { review: *id });
-            }
-        }
-        report.undone = u32::try_from(answers.len()).unwrap_or(u32::MAX);
-        for op in self.answers_from_before(&after.undone, key)? {
-            // Only for a card live at the point: an answer touches its
-            // card, so one given back would bring back a card deleted then
-            // (and one this rewind deletes).
-            if let Op::Review(review) = &op
-                && !self.fold(Table::Cards, review.prompt.card.as_uuid(), key)?.past.live(Table::Cards)
-            {
-                continue;
-            }
-            answers.push(op);
-            report.restored_answers += 1;
-        }
-        report.set = u32::try_from(sets.len() + settings.len()).unwrap_or(u32::MAX);
-        report.deleted = u32::try_from(deletes.len()).unwrap_or(u32::MAX);
-        let ops: Vec<Op> = sets.into_iter().chain(deletes).chain(settings).chain(answers).collect();
+        let plan = self.plan(key, progress)?;
+        let report = RewindReport {
+            set: count(plan.sets.len() + plan.settings.len()),
+            deleted: count(plan.deletes.len()),
+            undone: plan.undone,
+            restored_answers: plan.restored,
+        };
+        let ops: Vec<Op> =
+            plan.sets.into_iter().chain(plan.deletes).chain(plan.settings).chain(plan.answers).collect();
         let Some(first) = self.commit_whole(ops)?.first().map(|e| hlc_key(&e.hlc)) else {
             return Ok(report);
         };
@@ -488,6 +453,139 @@ impl Library {
         let value = serde_json::to_string(&kept)?;
         self.commit_whole(vec![Op::Setting { name: REWINDS.into(), value }])?;
         Ok(report)
+    }
+
+    /// What rewinding to `key` writes, worked out without writing, so the
+    /// preview says exactly what the rewind does: `progress(done, of)` as
+    /// touched entities are worked out.
+    fn plan(&self, key: &[u8], progress: &dyn Fn(u32, u32)) -> Result<Plan> {
+        let after = self.after(key)?;
+        let mut plan = Plan::default();
+        let mut dying: HashSet<Uuid> = HashSet::new();
+        let of = count(after.touched.len());
+        for (done, (&(_, id), &table)) in after.touched.iter().enumerate() {
+            if done % 256 == 0 {
+                progress(count(done), of);
+            }
+            let Folded { past, now } = self.fold(table, id, key)?;
+            let (was, is) = (past.live(table), now.live(table));
+            if was {
+                let mut fields = fields_back(table, &past, &now, is);
+                if !is {
+                    plan.brought_back += 1;
+                }
+                if matches!(table, Table::Cards) {
+                    self.note_missing(&past, &mut plan.missing);
+                }
+                // Content written back is the rewind's, not an edit: a card
+                // that hadn't been edited since its import at the point
+                // takes its import mark again with it, so importing again
+                // still takes the file's fields. So does one edited since
+                // whose text is the same again: still an edit to importing.
+                if let Some(source) = past.unedited_source()
+                    && (fields.iter().any(|f| CONTENT.contains(&f.name()))
+                        || (is && now.unedited_source().is_none()))
+                {
+                    fields.push(source.clone());
+                } else if is
+                    && now.unedited_source().is_some()
+                    && !fields.iter().any(|f| CONTENT.contains(&f.name()))
+                    && let Some(edit) = past.edit_since_source()
+                {
+                    // The other way (undoing such a rewind, say): edited at
+                    // the point but not now, though its text is the same.
+                    // Its newest edit is written again, so it counts as
+                    // edited and importing again keeps its text.
+                    fields.push(edit.clone());
+                }
+                // Counted with the mark: a card edited and edited back is
+                // still a change the preview says it makes.
+                if is && !fields.is_empty() {
+                    plan.edited += 1;
+                }
+                if !fields.is_empty() {
+                    plan.sets.push(set_op(table, id, fields));
+                }
+            } else {
+                // Deleted at the point yet changed since (a deck a card
+                // still showed, live now or deleted again): its fields go
+                // back, then its delete, so what shows through the card is
+                // as it was and the write never brings it back.
+                let mut set = false;
+                if past.touch.is_some() && !matches!(table, Table::Cards) {
+                    let fields = fields_back(table, &past, &now, true);
+                    if !fields.is_empty() {
+                        plan.sets.push(set_op(table, id, fields));
+                        set = true;
+                    }
+                }
+                if is || set {
+                    plan.deletes.push(Op::Delete { target: entity(table, id), batch: None });
+                }
+                if is {
+                    plan.removed += 1;
+                }
+                if is && matches!(table, Table::Cards) {
+                    dying.insert(id);
+                }
+            }
+        }
+        progress(of, of);
+        let mut names: Vec<&String> = after.settings.iter().collect();
+        names.sort_unstable();
+        for name in names {
+            if let Some(op) = self.setting_back(name, key)? {
+                plan.settings.push(op);
+            }
+        }
+        for (id, card) in &after.answers {
+            if !dying.contains(card) && !self.is_retracted(*id)? {
+                plan.answers.push(Op::Retract { review: *id });
+                plan.undone += 1;
+            }
+        }
+        // Each card's history read once, however many answers it gets back.
+        let mut live_then: HashMap<Uuid, bool> = HashMap::new();
+        for op in self.answers_from_before(&after.undone, key)? {
+            // Only for a card live at the point: an answer touches its
+            // card, so one given back would bring back a card deleted then
+            // (and one this rewind deletes).
+            if let Op::Review(review) = &op {
+                let card = review.prompt.card.as_uuid();
+                let live = if let Some(&live) = live_then.get(&card) {
+                    live
+                } else {
+                    let live = self.fold(Table::Cards, card, key)?.past.live(Table::Cards);
+                    live_then.insert(card, live);
+                    live
+                };
+                if !live {
+                    continue;
+                }
+            }
+            plan.answers.push(op);
+            plan.restored += 1;
+        }
+        Ok(plan)
+    }
+
+    /// Adds to `missing` each stored file the card `past` named that is no
+    /// longer on this device.
+    fn note_missing(&self, past: &State, missing: &mut HashSet<String>) {
+        for name in ["front", "back", "extra", "choices"] {
+            let text = match past.value(name) {
+                Some(Field::Card(CardField::Front(t) | CardField::Back(t) | CardField::Extra(t))) => {
+                    t.clone()
+                }
+                Some(Field::Card(CardField::Choices(items))) => items.join("\n"),
+                _ => continue,
+            };
+            for media in named_media(&text) {
+                if self.media_path(media).is_none() {
+                    missing.insert(media.to_owned());
+                }
+            }
+        }
     }
 
     /// Rewinds done, oldest first, as recorded on any device.

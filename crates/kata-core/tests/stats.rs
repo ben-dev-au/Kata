@@ -221,6 +221,34 @@ fn next_week_counts_whats_due_each_day() {
     assert!(s.next_week.iter().all(|d| (d.prompts == 0) == (d.minutes == 0)));
 }
 
+/// Each prompt is filed on the day it falls due (an overdue one today), and
+/// each day's minutes are its prompts at the recent pace, rounded up.
+#[test]
+fn next_week_files_each_prompt_on_its_day_and_rounds_minutes_up() {
+    let mut l = Lib::new();
+    let p = l.cards(4, 30);
+    l.answer_at(p[0], Grade::Again, 20, 0);
+    l.answer_at(p[1], Grade::Good, 3, 0);
+    l.answer_at(p[2], Grade::Easy, 2, 0);
+    l.answer_at(p[3], Grade::Good, 1, 0);
+    let s = l.stats();
+    let today_start = NOW / DAY_MS * DAY_MS;
+    let mut expected = [0_u32; 7];
+    for prompt in &p {
+        let card = l.lib.card(prompt.card).unwrap().unwrap();
+        let due = card.prompts[0].1.due_ms.unwrap();
+        let at = usize::try_from((due - today_start).max(0) / DAY_MS).unwrap();
+        if at < 7 {
+            expected[at] += 1;
+        }
+    }
+    assert!(expected[0] >= 1, "the overdue one is today's: {expected:?}");
+    assert!(expected[1..].iter().any(|&n| n > 0), "some fall on later days: {expected:?}");
+    assert_eq!(s.next_week.map(|d| d.prompts), expected);
+    // Ten seconds an answer: one prompt is a sixth of a minute, shown as 1.
+    assert_eq!(s.next_week.map(|d| d.minutes), expected.map(|n| (n * 10_000).div_ceil(60_000)));
+}
+
 /// Mastered over time follows the cards' progress: today's count is the
 /// cards mastered now, and a card that loses it leaves the count that day.
 #[test]

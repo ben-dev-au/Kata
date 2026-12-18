@@ -25,6 +25,8 @@
   let progress = $state.raw<RewindProgress | null>(null);
   let result = $state<string | null>(null);
   let problem = $state<string | null>(null);
+  // The points' own failure, cleared when they next read.
+  let unread = $state(false);
   let now = $state(Date.now());
   let reads = 0;
   let previews = 0;
@@ -39,10 +41,11 @@
       if (asked !== reads) return;
       points = found.slice(1);
       done = rewound;
+      unread = false;
       now = Date.now();
       if (picked !== null && !points.some((p) => p.key === picked?.key)) picked = null;
     } catch {
-      if (asked === reads) problem = "Kata couldn't read the points to rewind to. Try again soon.";
+      if (asked === reads) unread = true;
     }
   }
 
@@ -157,6 +160,7 @@
     </p>
   {/if}
   {#if result}<p class="result" role="status" data-rewind-result>{result}</p>{/if}
+  {#if unread}<p class="note problem" role="alert">Kata couldn't read the points to rewind to. Try again soon.</p>{/if}
   {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
   {#if undoable.length > 0}
     <ul class="done">

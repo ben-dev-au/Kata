@@ -651,6 +651,7 @@ fn a_deck_shown_through_a_card_and_deleted_again_gets_its_name_back() {
     a.at(T0 + HOUR_MS + 60_000);
     a.lib.delete(EntityRef::Deck(deck)).unwrap();
     a.at(T0 + 2 * HOUR_MS);
+    assert_eq!(a.lib.rewind_preview(&point).unwrap().added, 0, "nothing made since is removed");
     a.rewind(&point);
     let names: Vec<String> =
         a.lib.decks(&Day::utc(T0)).unwrap().into_iter().filter(|d| d.id == deck).map(|d| d.name).collect();
@@ -701,6 +702,34 @@ fn the_preview_counts_only_changes_after_the_point() {
         "{preview:?}"
     );
     assert_eq!(preview.missing_images, [""; 0]);
+}
+
+#[test]
+fn the_preview_says_what_the_rewind_will_do() {
+    let mut lib = open();
+    let deck = lib.lib.create_deck("D", None).unwrap();
+    let ids =
+        lib.lib.add_cards(deck, (0..3).map(|i| card(CardKind::Basic, &format!("Q{i}"))).collect()).unwrap();
+    let given = lib.answer(ids[0], Grade::Good);
+    let point = lib.now_point();
+    lib.at(T0 + HOUR_MS);
+    // Made and deleted since: the rewind neither removes nor brings it back.
+    let passing = lib.lib.add_card(deck, card(CardKind::Basic, "Passing")).unwrap();
+    lib.lib.delete(EntityRef::Card(passing)).unwrap();
+    // Answered and undone since: nothing to undo.
+    let undone = lib.answer(ids[1], Grade::Good);
+    lib.lib.retract(undone).unwrap();
+    // Answered before the point, undone since: the rewind gives it back.
+    lib.lib.retract(given).unwrap();
+    let preview = lib.lib.rewind_preview(&point).unwrap();
+    assert_eq!(
+        (preview.answers, preview.restored_answers, preview.added, preview.deleted, preview.edits),
+        (0, 1, 0, 0, 0),
+        "{preview:?}"
+    );
+    lib.at(T0 + 2 * HOUR_MS);
+    let report = lib.rewind(&point);
+    assert_eq!((report.undone, report.restored_answers, report.deleted), (0, 1, 0), "{report:?}");
 }
 
 #[test]
@@ -761,6 +790,34 @@ fn undo_this_rewind_works_after_a_restart_and_on_another_device() {
     exchange(&mut a.lib, &mut b.lib);
     same_as(&a, &before);
     same_as(&b, &before);
+}
+
+#[test]
+fn rewinds_on_two_devices_offline_can_both_be_undone() {
+    let mut a = open();
+    let mut b = open();
+    let deck = a.lib.create_deck("D", None).unwrap();
+    exchange(&mut a.lib, &mut b.lib);
+    let point = a.now_point();
+    a.at(T0 + HOUR_MS);
+    a.lib.add_card(deck, card(CardKind::Basic, "From a")).unwrap();
+    b.at(T0 + HOUR_MS + 5);
+    b.lib.add_card(deck, card(CardKind::Basic, "From b")).unwrap();
+    // Each rewinds before hearing of the other's.
+    a.at(T0 + 2 * HOUR_MS);
+    a.rewind(&point);
+    b.at(T0 + 2 * HOUR_MS + 5);
+    b.rewind(&point);
+    exchange(&mut a.lib, &mut b.lib);
+    for lib in [&a.lib, &b.lib] {
+        let firsts: Vec<String> = lib.rewinds().unwrap().into_iter().map(|r| r.first_change).collect();
+        assert_eq!(firsts.len(), 2, "both rewinds can be undone: {firsts:?}");
+        assert_ne!(firsts[0], firsts[1], "each its own rewind");
+    }
+    assert_eq!(a.lib.rewinds().unwrap(), b.lib.rewinds().unwrap(), "the same list on both");
+    // Each undoes from a point of its own, just before its rewind.
+    let undos: Vec<_> = a.lib.rewinds().unwrap().iter().map(|r| a.lib.undo_point(r).unwrap()).collect();
+    assert_ne!(undos[0], undos[1], "two points: {undos:?}");
 }
 
 #[test]
@@ -984,4 +1041,60 @@ fn what_a_rewind_deletes_is_one_delete_in_recently_deleted() {
         .map(|d| (d.what, d.name, d.decks, d.cards))
         .collect();
     assert_eq!(deleted, [(EntityRef::Deck(later), "Later".to_owned(), 1, 2)]);
+}
+
+/// A card edited after the point and then edited back has the same text,
+/// but counts as edited; the rewind still makes it unedited, as it was.
+/// Undoing that rewind makes the card count as edited again, as it did
+/// before the rewind: importing again keeps its text.
+#[test]
+fn undoing_a_rewind_past_an_edit_made_back_keeps_the_card_edited() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("Changed".into())]).unwrap();
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("One".into())]).unwrap();
+    lib.at(T0 + 4 * HOUR_MS);
+    lib.rewind(&point);
+    let record = lib.lib.rewinds().unwrap().pop().unwrap();
+    lib.at(T0 + 5 * HOUR_MS);
+    let undo = lib.lib.undo_point(&record).unwrap();
+    assert_eq!(lib.lib.rewind_preview(&undo).unwrap().edits, 1, "the undo changes the card back");
+    lib.rewind(&undo);
+    lib.at(T0 + 6 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(front_of(&lib, id), "One", "edited before the rewind, so importing again keeps its text");
+}
+
+#[test]
+fn rewind_past_an_edit_made_back_still_leaves_the_card_unedited() {
+    let mut lib = open();
+    let first =
+        lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
+    let id = only_card(&lib);
+    let here = ImportCollection::Existing(first.collection);
+    lib.at(T0 + HOUR_MS);
+    let point = lib.now_point();
+    lib.at(T0 + 2 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("Changed".into())]).unwrap();
+    lib.at(T0 + 3 * HOUR_MS);
+    lib.lib.edit_card(id, vec![CardField::Front("One".into())]).unwrap();
+    lib.at(T0 + 4 * HOUR_MS);
+    // The preview counts the change the rewind makes: the card unedited again.
+    assert_eq!(lib.lib.rewind_preview(&point).unwrap().edits, 1);
+    lib.rewind(&point);
+    assert_eq!(front_of(&lib, id), "One");
+    lib.at(T0 + 5 * HOUR_MS);
+    lib.lib.import_batch(&from_file(here, Some(id), "Two", 2)).unwrap();
+    assert_eq!(
+        front_of(&lib, id),
+        "Two",
+        "unedited at the point, so importing again takes the file's fields"
+    );
 }

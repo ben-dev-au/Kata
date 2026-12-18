@@ -831,6 +831,7 @@ pub struct RewindPointView {
 #[serde(rename_all = "camelCase")]
 pub struct RewindPreviewView {
     pub answers: u32,
+    pub restored_answers: u32,
     pub edits: u32,
     pub added: u32,
     pub deleted: u32,
@@ -870,6 +871,7 @@ impl From<kata_core::store::RewindPreview> for RewindPreviewView {
     fn from(p: kata_core::store::RewindPreview) -> Self {
         RewindPreviewView {
             answers: p.answers,
+            restored_answers: p.restored_answers,
             edits: p.edits,
             added: p.added,
             deleted: p.deleted,
