@@ -161,6 +161,10 @@ mkdir -p "$dir/scanned" && printf 'at /Users/maker/src
 mkdir -p "$dir/badsort" && printf '#!/bin/sh\nexit 3\n' > "$dir/badsort/sort" && chmod +x "$dir/badsort/sort"
 PATH="$dir/badsort:$PATH" "$here/home-folders.sh" "$dir/scanned" >/dev/null 2>&1 && status=0 || status=$?
 [ "$status" = 2 ] || { echo "a scan whose sorting failed gave status $status, not 2"; fail=1; }
+# So does its last step, printing what it found.
+mkdir -p "$dir/badsed" && printf '#!/bin/sh\ncase "$1" in -n) exit 3 ;; esac\nexec /usr/bin/sed "$@"\n' > "$dir/badsed/sed" && chmod +x "$dir/badsed/sed"
+PATH="$dir/badsed:$PATH" "$here/home-folders.sh" "$dir/scanned" >/dev/null 2>&1 && status=0 || status=$?
+[ "$status" = 2 ] || { echo "a scan whose printing failed gave status $status, not 2"; fail=1; }
 ln -s "$dir/scanned" "$dir/linked"
 [ "$("$here/home-folders.sh" "$dir/linked")" = "/Users/maker/" ] || { echo "the home-folder scan missed a home folder in a folder given by a link"; fail=1; }
 

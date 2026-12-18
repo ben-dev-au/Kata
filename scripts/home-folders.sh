@@ -26,5 +26,5 @@ paths="$(grep -oE -e '/(Users|home)/[A-Za-z0-9._-]+(/|$)' -e '/Users/[A-Za-z0-9.
 paths="$(grep -vE '^/(Users/Shared|Users/runner|home/runner)(/|$)' <<<"$paths")"
 [ $? -le 1 ] || broken "set-aside step"
 paths="$(sort -u <<<"$paths")" || broken "sorting"
-[ -z "$paths" ] || sed -n 1,3p <<<"$paths"
+[ -z "$paths" ] || sed -n 1,3p <<<"$paths" || broken "printing"
 exit 0

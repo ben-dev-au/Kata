@@ -232,13 +232,7 @@ impl Demo {
                 self.cards.forget(card, &editor);
                 answer(())
             }
-            "settle_edit" => {
-                let (id, editor) = take!(value, { id: String, editor: String });
-                let (card, editor) = (crate::card_id(&id)?, editor.parse::<Editor>()?);
-                self.write_waiting()?;
-                answer(self.cards.settled_for(card, &editor))
-            }
-            "flush_edit" => {
+            "settle_edit" | "flush_edit" => {
                 // Through this editor's last edit only, as the app's queue
                 // does: another editor's later edit can still be left.
                 let (id, editor) = take!(value, { id: String, editor: String });

@@ -200,6 +200,21 @@ fn a_flush_leaves_another_editors_later_edit_to_be_discarded() {
     assert!(front_of(&mut demo, &cards[1]).contains("Country 1"));
 }
 
+/// Settling one editor, like saving it, never writes another editor's
+/// later edit.
+#[test]
+fn a_settle_leaves_another_editors_later_edit_to_be_discarded() {
+    let (mut demo, cards) = demo_with(2);
+    let seen_a = seen(&mut demo, &cards[0]);
+    let seen_b = seen(&mut demo, &cards[1]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen_a, "Kept");
+    edit_later(&mut demo, &cards[1], "editor-b", &seen_b, "Left");
+    call(&mut demo, "settle_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    call(&mut demo, "discard_edit", json!({ "id": cards[1], "editor": "editor-b" }));
+    assert!(front_of(&mut demo, &cards[0]).contains("Kept"));
+    assert!(front_of(&mut demo, &cards[1]).contains("Country 1"));
+}
+
 #[test]
 fn settling_names_the_last_edit_and_what_came_of_it() {
     let (mut demo, cards) = demo_with(1);

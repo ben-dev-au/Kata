@@ -132,10 +132,25 @@ fn add_samples(demo: &mut Demo) -> Result<(), JsValue> {
 pub async fn reset() -> Result<(), JsValue> {
     OPEN.with(|o| o.borrow_mut().take());
     let found = install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await;
-    if let Some(pool) = to_clear(found, |e| matches!(e, OpfsSAHError::NotSupported)).map_err(js)? {
+    if let Some(pool) = to_clear(found, storage_refused).map_err(js)? {
         pool.clear().map_err(js)?;
     }
     Ok(())
+}
+
+/// Whether the browser has no private storage for the demo, or refused
+/// it before the demo's own part of it was reached (site data blocked, a
+/// private window): there is nothing kept to clear. Storage reached but
+/// held, by another worker say, is not this.
+fn storage_refused(e: &OpfsSAHError) -> bool {
+    matches!(
+        e,
+        OpfsSAHError::NotSupported
+            | OpfsSAHError::Opfs {
+                operation: "check OPFS support" | "get OPFS root" | "get pool directory",
+                ..
+            }
+    )
 }
 
 /// Run one command as the app would: its answer, or the app's own error
