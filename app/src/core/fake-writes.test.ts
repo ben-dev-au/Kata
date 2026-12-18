@@ -804,3 +804,14 @@ test("a rewind waits for answers still being written, and undoes them too, as th
   expect((await rewound).undone).toBe(1);
   expect(core.answers()).toEqual([]);
 });
+
+test("an answer undone since on a card deleted at the point isn't counted as given back, as the core counts it", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const { ticket } = await core.review({ card, key: "front" }, "good", "flip", 1_000);
+  core.deleteCard(card);
+  const [point] = await core.rewindPoints();
+  vi.setSystemTime(Date.now() + 2 * 3_600_000);
+  await core.retract(ticket);
+  expect((await core.rewindPreview(point?.key ?? "")).restoredAnswers).toBe(0);
+});
