@@ -337,6 +337,9 @@ fn check(path: &str) -> io::Result<()> {
 }
 
 impl Folder for SimFolder {
+    /// A simulated cloud holds no handle on a folder.
+    fn round_begins(&self) {}
+    fn round_ends(&self) {}
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         if !dir.is_empty() {
             check(dir)?;

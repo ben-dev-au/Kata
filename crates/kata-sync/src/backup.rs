@@ -698,8 +698,10 @@ pub struct BackupFile {
 /// # Errors
 /// Folder errors.
 pub fn list_backups<F: Folder + ?Sized>(folder: &F) -> io::Result<Vec<BackupFile>> {
-    let mut found: Vec<BackupFile> = folder
-        .list("backups")?
+    folder.round_begins();
+    let listed = folder.list("backups");
+    folder.round_ends();
+    let mut found: Vec<BackupFile> = listed?
         .into_iter()
         .filter_map(|listed| {
             let day = backup_day(&listed.name)?;
@@ -743,6 +745,14 @@ impl<F: Folder> DeviceBackups<F> {
     /// # Errors
     /// Folder or database errors.
     pub fn back_up(&mut self, library: &mut Library) -> Result<Backup, SyncError> {
+        self.folder.round_begins();
+        let done = self.back_up_in_round(library);
+        self.folder.round_ends();
+        done
+    }
+
+    /// `back_up`, between the folder's `round_begins` and `round_ends`.
+    fn back_up_in_round(&mut self, library: &mut Library) -> Result<Backup, SyncError> {
         let all = library.sync_counts()?;
         let mut seen = self.seen.take().unwrap_or_else(|| seen_from_counts(&all, DEVICE_PLACE));
         let done = back_up(&self.folder, library, self.wall.now_ms(), true, &mut seen);

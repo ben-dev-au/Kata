@@ -382,3 +382,96 @@ fn a_kata_link_is_refused_however_it_is_spelled() {
     real.create("format.json", b"x").unwrap();
     assert_eq!(std::fs::read(dir.path().join("Real/format.json")).unwrap(), b"x");
 }
+
+/// A folder swapped for a link between two calls is never followed: the
+/// next call refuses it, and nothing lands outside.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_mid_round_is_never_followed() {
+    let (root, folder) = folder();
+    folder.round_begins();
+    folder.create("log/w/1-1.jsonl", b"x").unwrap();
+    assert_eq!(folder.list("log").unwrap().len(), 1);
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::rename(root.path().join("log"), root.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("log")).unwrap();
+    assert!(folder.create("log/w/1-2.jsonl", b"x").is_err());
+    assert!(folder.create("log/new.jsonl", b"x").is_err());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0, "wrote through a link");
+}
+
+/// The sync folder itself turned into a link (to a folder that is there)
+/// after a round has used it is refused.
+#[cfg(unix)]
+#[test]
+fn a_root_that_becomes_a_link_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    std::fs::create_dir(&root).unwrap();
+    let folder = LocalFolder::new(root.clone());
+    folder.round_begins();
+    folder.create("format.json", b"{}").unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::rename(&root, dir.path().join("old")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+    folder.round_ends();
+    folder.round_begins();
+    assert!(folder.create("log/w/1-1.jsonl", b"x").is_err());
+    assert!(folder.list("").is_err());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "something was made there");
+}
+
+/// A sync folder replaced by another folder is used from the next round.
+#[test]
+fn a_root_replaced_by_another_folder_is_used_from_the_next_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    std::fs::create_dir(&root).unwrap();
+    let folder = LocalFolder::new(root.clone());
+    folder.round_begins();
+    folder.create("format.json", b"{}").unwrap();
+    std::fs::rename(&root, dir.path().join("old")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    folder.round_ends();
+    folder.round_begins();
+    folder.create("format.json", b"[]").unwrap();
+    assert_eq!(std::fs::read(root.join("format.json")).unwrap(), b"[]");
+    assert_eq!(std::fs::read(dir.path().join("old/format.json")).unwrap(), b"{}");
+}
+
+/// A round reads and writes one folder: one swapped in under its path
+/// mid-round stops the round, and nothing is written to the new one
+/// until the next round begins.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn a_root_replaced_mid_round_stops_the_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    std::fs::create_dir(&root).unwrap();
+    let folder = LocalFolder::new(root.clone());
+    folder.round_begins();
+    folder.create("format.json", b"{}").unwrap();
+    std::fs::rename(&root, dir.path().join("old")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let mid = folder.create("log/w/1-1.jsonl", b"x");
+    assert_eq!(mid.map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "wrote to the new folder mid-round");
+}
+
+/// A root the round already held, removed mid-round, is gone: it never
+/// lists as an empty folder (only a root not made yet does).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn a_root_removed_mid_round_fails_its_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    std::fs::create_dir(&root).unwrap();
+    let folder = LocalFolder::new(root.clone());
+    folder.round_begins();
+    folder.create("format.json", b"{}").unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(folder.list("").map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+    assert_eq!(folder.list("log").map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+    folder.round_ends();
+}

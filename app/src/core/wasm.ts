@@ -5,7 +5,7 @@
 // the browser keeps one copy, so a second tab says the demo is open elsewhere.
 import { CoreError, DEMO_CAPABILITIES } from "./api";
 import { asCoreError, CommandCore, type Send } from "./commands";
-import { START_AGAIN, type Reply, type Request } from "./demo-protocol";
+import { KEPT, START_AGAIN, type Reply, type Request } from "./demo-protocol";
 
 export type { Reply, Request } from "./demo-protocol";
 
@@ -74,6 +74,11 @@ export class WasmCore extends CommandCore {
   /** Empties the demo's library; the sample decks come back as new. */
   startAgain(): Promise<void> {
     return this.send(START_AGAIN);
+  }
+
+  /** Whether what is done here is kept in this browser, or goes with the tab. */
+  keepsProgress(): Promise<boolean> {
+    return this.send(KEPT);
   }
 }
 

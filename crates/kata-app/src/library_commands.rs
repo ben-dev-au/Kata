@@ -57,8 +57,7 @@ pub async fn rewind_points(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
 ) -> Result<Vec<commands::RewindPointView>, CommandError> {
-    after_own_writes(shared, timing, |lib| Ok(lib.rewind_points()?.into_iter().map(Into::into).collect()))
-        .await
+    after_own_writes(shared, timing, |lib| commands::rewind_points(lib)).await
 }
 
 #[tauri::command]
@@ -67,7 +66,7 @@ pub async fn rewind_preview(
     timing: tauri::State<'_, Timing>,
     point: String,
 ) -> Result<commands::RewindPreviewView, CommandError> {
-    after_own_writes(shared, timing, move |lib| Ok(lib.rewind_preview(&point)?.into())).await
+    after_own_writes(shared, timing, move |lib| commands::rewind_preview(lib, &point)).await
 }
 
 /// Rewinds to `point`, once the writes queued before it are written. Sync
@@ -89,7 +88,7 @@ pub async fn rewind(
     let sync = Arc::clone(&sync);
     let report = after_writes(shared, timing, move |lib| {
         let _still = sync.pause();
-        Ok(lib.rewind(&point, &|done, total| told.set(done, total))?.into())
+        commands::rewind(lib, &point, &|done, total| told.set(done, total))
     })
     .await;
     progress.running.store(false, Ordering::Release);
@@ -130,10 +129,67 @@ pub async fn remove_unused(
     after_writes(shared, timing, commands::remove_unused).await
 }
 
-/// Exports the library to a file picked in the save panel. Returns the
-/// file's name, or `None` if the panel was cancelled.
+/// Exports the library to a file picked in the save panel (Save to Files
+/// on the iPhone). Returns the file's name, or `None` if it was cancelled.
 #[tauri::command]
 pub async fn export_library<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Option<String>, CommandError> {
+    #[cfg(target_os = "ios")]
+    return save_to_files(app, shared, timing).await;
+    #[cfg(not(target_os = "ios"))]
+    export_to_picked(app, shared, timing).await
+}
+
+/// The iPhone has no save panel: the export is written to a folder of its
+/// own, then Files' Save to Files puts a copy where the person chooses
+/// (decision 155). The library is free again before Files opens, however
+/// long it stays open; the written export goes once Files answers.
+#[cfg(target_os = "ios")]
+async fn save_to_files<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+) -> Result<Option<String>, CommandError> {
+    /// Set while an export runs: a page opened again could ask for a
+    /// second while the first is still written or still in Files.
+    static EXPORTING: AtomicBool = AtomicBool::new(false);
+    struct Exporting;
+    impl Drop for Exporting {
+        fn drop(&mut self) {
+            EXPORTING.store(false, Ordering::SeqCst);
+        }
+    }
+    if EXPORTING.swap(true, Ordering::SeqCst) {
+        return Err(CommandError::Failed { message: "an export is already under way".into() });
+    }
+    let exporting = Exporting;
+    let staging = app.path().temp_dir().map_err(export_unwritten)?.join("Kata exports");
+    // One left by a Kata closed while Files was open; this is the only
+    // export running, so nothing here is in use.
+    let _ = std::fs::remove_dir_all(&staging);
+    let staged = after_own_writes(shared, timing, move |lib| commands::stage_export(lib, &staging)).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = app.state::<tauri_plugin_syncfolder::SyncFolder<R>>().export(staged.path());
+        // The staged file goes before another export may start.
+        drop(staged);
+        drop(exporting);
+        saved
+    })
+    .await
+    .map_err(export_unwritten)?
+    .map_err(|message| CommandError::Failed { message })
+}
+
+#[cfg(target_os = "ios")]
+fn export_unwritten(error: impl std::fmt::Display) -> CommandError {
+    CommandError::Failed { message: format!("the export couldn't be saved: {error}") }
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn export_to_picked<R: Runtime>(
     app: tauri::AppHandle<R>,
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
@@ -157,7 +213,7 @@ fn pick_export<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     receive.recv().ok().flatten()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn pick_export<R: Runtime>(_app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     None
 }

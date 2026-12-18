@@ -266,6 +266,12 @@ impl Folder for Asking {
     fn place(&self) -> String {
         self.inner.place()
     }
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
 }
 
 /// A backup the cloud provider hasn't downloaded yet (an iCloud
@@ -322,6 +328,8 @@ fn removing_images_in_a_restored_library_leaves_the_main_ones() {
     let image = lib.media_in_use().unwrap().into_iter().next().unwrap();
     assert!(lib.media_path(&image).is_some(), "the image came with it");
     lib.edit_card(card, vec![kata_core::event::CardField::Front("Which?".into())]).unwrap();
+    // Past the day a newly kept image is left alone (decision 156).
+    clock.advance(DAY_MS);
     assert_eq!(commands::unused(&lib).unwrap().count, 1);
     commands::remove_unused(&mut lib).unwrap();
     assert!(lib.media_path(&image).is_none(), "gone from the restored library");
@@ -1023,4 +1031,90 @@ fn connections_never_kept_keep_their_key_over_a_switch() {
     assert_eq!(connections.view().key, before);
     connections.stop();
     sync.stop();
+}
+
+/// A folder that counts what is asked of it outside any round, and the
+/// outermost rounds begun.
+struct Counting {
+    inner: LocalFolder,
+    open: std::sync::atomic::AtomicI64,
+    outside: std::sync::atomic::AtomicU64,
+    outermost: std::sync::atomic::AtomicU64,
+}
+
+impl Counting {
+    fn note(&self) {
+        if self.open.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            self.outside.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+impl kata_sync::folder::Folder for Counting {
+    fn round_begins(&self) {
+        if self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            self.outermost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.round_ends();
+    }
+    fn list(&self, dir: &str) -> std::io::Result<Vec<kata_sync::folder::Listed>> {
+        self.note();
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> std::io::Result<()> {
+        self.note();
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> std::io::Result<Vec<u8>> {
+        self.note();
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.note();
+        self.inner.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> std::io::Result<()> {
+        self.note();
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> std::io::Result<()> {
+        self.note();
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
+/// Restoring lists the backups and reads one in a single round, so the
+/// backup read is from the folder listed, and the round is ended.
+#[test]
+fn a_restore_lists_and_reads_in_one_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let main = main_with_backup(dir.path(), &clock);
+    let libraries = Libraries::new(dir.path());
+    let folder = Counting {
+        inner: LocalFolder::new(dir.path().to_path_buf()),
+        open: 0.into(),
+        outside: 0.into(),
+        outermost: 0.into(),
+    };
+    let id = backup_id(dir.path());
+    libraries.restore(&folder, &id, &main, Box::new(clock.clone())).unwrap();
+    assert_eq!(
+        folder.outside.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "asked of the folder outside a round"
+    );
+    assert_eq!(folder.open.load(std::sync::atomic::Ordering::SeqCst), 0, "the round was left open");
+    assert_eq!(
+        folder.outermost.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "listed and read in more than one round"
+    );
 }

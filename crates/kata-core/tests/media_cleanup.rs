@@ -29,6 +29,11 @@ fn names(unused: &[UnusedMedia]) -> Vec<&str> {
     unused.iter().map(|u| u.name.as_str()).collect()
 }
 
+/// Moves on past the day a newly kept file is left alone (decision 156).
+fn a_day_on(clock: &ManualClock) {
+    clock.advance(DAY_MS);
+}
+
 /// `media/<name>` as stored in card text, without the folder.
 fn bare(path: &str) -> &str {
     path.trim_start_matches("media/")
@@ -44,6 +49,7 @@ fn an_image_no_card_uses_is_listed_with_its_size() {
     let unused = lib.add_media(&gif(500)).unwrap();
     let text = lib.add_text(&"long ".repeat(2_000)).unwrap();
     lib.add_card(deck, card(CardKind::Basic, &format!("![]({used})"))).unwrap();
+    a_day_on(&clock);
     let found = lib.unused_media().unwrap();
     assert_eq!(names(&found), {
         let mut want = vec![bare(&unused), bare(&text)];
@@ -62,6 +68,7 @@ fn a_file_that_cant_be_read_is_an_error_not_left_out() {
     let clock = ManualClock::new(T0);
     let mut lib = open(dir.path(), &clock);
     lib.add_media(&gif(500)).unwrap();
+    a_day_on(&clock);
     let media = dir.path().join("media");
     // The names can be listed, but not one file's size read.
     std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -76,6 +83,7 @@ fn a_library_opened_without_its_images_folder_records_nothing_removed() {
     let clock = ManualClock::new(T0);
     let mut lib = open(dir.path(), &clock);
     let name = lib.add_media(&gif(500)).unwrap();
+    a_day_on(&clock);
     assert_eq!(lib.unused_media().unwrap().len(), 1);
     // The library file without its folder (copied alone, or the folder away).
     std::fs::rename(dir.path().join("media"), dir.path().join("away")).unwrap();
@@ -98,6 +106,7 @@ fn an_image_named_in_any_field_is_used() {
     .unwrap();
     let choices = lib.add_card(deck, card(CardKind::MultipleChoice, "Pick")).unwrap();
     lib.edit_card(choices, vec![CardField::Choices(vec![format!("![]({})", paths[2]), "B".into()])]).unwrap();
+    a_day_on(&clock);
     assert_eq!(names(&lib.unused_media().unwrap()), [bare(&paths[3])]);
 }
 
@@ -110,6 +119,7 @@ fn remove_frees_only_unused_images() {
     let used = lib.add_media(&gif(10)).unwrap();
     let unused = lib.add_media(&gif(20)).unwrap();
     lib.add_card(deck, card(CardKind::Basic, &format!("![]({used})"))).unwrap();
+    a_day_on(&clock);
     let freed = lib.remove_media(&[bare(&used).to_owned(), bare(&unused).to_owned()]).unwrap();
     assert_eq!(freed, 26, "only the unused one");
     assert!(lib.media_path(bare(&used)).is_some());
@@ -163,6 +173,7 @@ fn a_removal_that_cant_be_recorded_leaves_the_file_and_keeps_the_others() {
     let mut lib = open(dir.path(), &clock);
     let first = lib.add_media(&gif(10)).unwrap();
     let second = lib.add_media(&gif(20)).unwrap();
+    a_day_on(&clock);
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other
         .execute(
@@ -189,6 +200,7 @@ fn a_removal_whose_write_is_lost_still_records_the_files_gone() {
     let mut lib = open(dir.path(), &clock);
     let first = lib.add_media(&gif(10)).unwrap();
     let second = lib.add_media(&gif(20)).unwrap();
+    a_day_on(&clock);
     let other = rusqlite::Connection::open(dir.path().join("library.kata")).unwrap();
     other
         .execute(
@@ -244,11 +256,13 @@ fn when_each_became_unused_here_is_kept() {
     let id = lib.add_card(deck, card(CardKind::Basic, &format!("![]({path})"))).unwrap();
     assert_eq!(lib.media_unused_since().unwrap(), std::collections::HashMap::new());
     lib.edit_card(id, vec![CardField::Front("No image".into())]).unwrap();
+    a_day_on(&clock);
     lib.unused_media().unwrap();
     clock.set(T0 + 5 * DAY_MS);
     lib.unused_media().unwrap();
     let since = lib.media_unused_since().unwrap();
-    assert_eq!(since.get(bare(&path)), Some(&T0.div_euclid(DAY_MS)), "the day first seen unused");
+    let first_seen = (T0 + DAY_MS).div_euclid(DAY_MS);
+    assert_eq!(since.get(bare(&path)), Some(&first_seen), "the day first seen unused");
     // Used again, then unused: it starts over.
     lib.edit_card(id, vec![CardField::Front(format!("![]({path})"))]).unwrap();
     lib.unused_media().unwrap();
@@ -282,13 +296,68 @@ fn a_removed_files_day_waits_for_sync() {
     let path = lib.add_media(&gif(10)).unwrap();
     lib.add_card(deck, card(CardKind::Basic, &format!("![]({used})"))).unwrap();
     assert_eq!(lib.media_in_use().unwrap(), std::collections::HashSet::from([bare(&used).to_owned()]));
+    a_day_on(&clock);
     lib.unused_media().unwrap();
     clock.set(T0 + 3 * DAY_MS);
     lib.remove_media(&[bare(&path).to_owned()]).unwrap();
     lib.unused_media().unwrap();
     let removed = lib.removed_media().unwrap();
-    assert_eq!(removed.get(bare(&path)), Some(&T0.div_euclid(DAY_MS)), "the day it became unused");
+    assert_eq!(removed.get(bare(&path)), Some(&(T0 + DAY_MS).div_euclid(DAY_MS)), "the day it became unused");
     assert!(lib.media_unused_since().unwrap().is_empty(), "no longer here to list");
     lib.forget_removed_media(&[bare(&path).to_owned()]).unwrap();
     assert_eq!(lib.removed_media().unwrap(), std::collections::HashMap::new());
+}
+
+/// An image added or used again in the last day is neither listed nor
+/// removed: a card being written in another window may name it any moment
+/// (decision 156).
+#[test]
+fn an_image_added_or_used_again_in_the_last_day_is_neither_listed_nor_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "added just now");
+    assert_eq!(lib.remove_media(&[bare(&image).to_owned()]).unwrap(), 0);
+    assert!(lib.media_path(bare(&image)).is_some(), "still kept");
+    clock.advance(DAY_MS - 1);
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "not yet a day");
+    clock.advance(1);
+    assert_eq!(names(&lib.unused_media().unwrap()), vec![bare(&image)], "a day on");
+    assert_eq!(lib.add_media(&gif(10)).unwrap(), image, "the same image again");
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "used again just now");
+    assert_eq!(lib.remove_media(&[bare(&image).to_owned()]).unwrap(), 0);
+}
+
+/// A file kept again is stamped even if it can't be written to (copied in
+/// read-only), so pasting it again still holds it for a day.
+#[cfg(unix)]
+#[test]
+fn a_read_only_image_kept_again_is_still_held_a_day() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    clock.advance(2 * DAY_MS);
+    let file = lib.media_path(bare(&image)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    lib.add_media(&gif(10)).unwrap();
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "pasted again just now");
+}
+
+/// An image another device made, fetched by sync, is held a day too.
+#[test]
+fn an_image_fetched_by_sync_is_held_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = open(dir.path(), &clock);
+    let image = lib.add_media(&gif(10)).unwrap();
+    let name = bare(&image).to_owned();
+    std::fs::remove_file(lib.media_path(&name).unwrap()).unwrap();
+    clock.advance(2 * DAY_MS);
+    lib.add_stored(&name, &gif(10)).unwrap();
+    assert_eq!(names(&lib.unused_media().unwrap()), Vec::<&str>::new(), "fetched just now");
+    a_day_on(&clock);
+    assert_eq!(names(&lib.unused_media().unwrap()), vec![name.as_str()]);
 }

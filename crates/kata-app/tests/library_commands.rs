@@ -9,6 +9,9 @@ use kata_core::store::Library;
 
 const T0: i64 = 1_764_800_000_000;
 
+/// Past the day a newly kept image is left alone (decision 156).
+const A_DAY_MS: i64 = 86_400_000;
+
 /// A library on disk (images live beside it), with a deck.
 fn library(dir: &std::path::Path) -> Library {
     library_at(dir, &ManualClock::new(T0))
@@ -108,14 +111,42 @@ fn an_export_with_a_long_name_is_written() {
     assert!(out.is_file());
 }
 
+/// On the iPhone the export is written to a private folder first, then
+/// handed to the Files picker to save a copy where the person chooses
+/// (decision 155). The file is named for the picker, holds the whole
+/// export, and goes with its folder once the picker is done with it, so
+/// no copy is left behind; two at once never share a file.
+#[test]
+fn a_staged_export_is_the_whole_export_and_goes_when_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let staging = dir.path().join("tmp");
+    let whole = dir.path().join("whole.jsonl");
+    commands::export_to(&lib, &whole).unwrap();
+    let staged = commands::stage_export(&lib, &staging).unwrap();
+    let other = commands::stage_export(&lib, &staging).unwrap();
+    assert_eq!(staged.path().file_name().unwrap(), "Kata export.jsonl");
+    assert_ne!(staged.path(), other.path(), "each has its own");
+    assert_eq!(std::fs::read(staged.path()).unwrap(), std::fs::read(&whole).unwrap());
+    let path = staged.path().to_path_buf();
+    drop(staged);
+    assert!(!path.exists(), "gone once done");
+    assert!(!path.parent().unwrap().exists(), "and its folder");
+    assert!(other.path().exists(), "the other is still there");
+    drop(other);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0, "nothing left behind");
+}
+
 #[test]
 fn unused_images_show_their_size_and_remove() {
     let dir = tempfile::tempdir().unwrap();
-    let mut lib = library(dir.path());
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
     // A made-up PNG: its signature, then filler.
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&[7; 1_000]);
     lib.add_media(&png).unwrap();
+    clock.advance(A_DAY_MS);
     assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 1, bytes: png.len() as u64 });
     assert_eq!(commands::remove_unused(&mut lib).unwrap(), png.len() as u64);
     assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 0, bytes: 0 });
@@ -124,12 +155,14 @@ fn unused_images_show_their_size_and_remove() {
 #[test]
 fn only_images_are_counted_and_removed_as_images() {
     let dir = tempfile::tempdir().unwrap();
-    let mut lib = library(dir.path());
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&[7; 1_000]);
     lib.add_media(&png).unwrap();
     // A long field kept beside a card, which no card names now.
     let text = lib.add_text(&"long ".repeat(2_000)).unwrap();
+    clock.advance(A_DAY_MS);
     assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 1, bytes: png.len() as u64 });
     assert_eq!(commands::remove_unused(&mut lib).unwrap(), png.len() as u64);
     assert!(dir.path().join(&text).exists(), "the text is left alone");

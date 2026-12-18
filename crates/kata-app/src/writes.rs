@@ -13,9 +13,7 @@
 //! The writer takes the library's lock one item at a time. Nothing here
 //! waits while holding it: waits are on the queue's own lock.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fmt;
-use std::str::FromStr;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,7 +22,7 @@ use kata_core::event::CardField;
 use kata_core::ids::{CardId, EventId, PromptRef};
 use kata_core::model::{Grade, StudyMode};
 use kata_core::store::Library;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::Serialize;
 
 use crate::commands::{self, CardEdit, CommandError, EditOutcomeView, PromptInput};
 use crate::state::Shared;
@@ -37,123 +35,9 @@ pub const EDIT_DELAY_MS: u64 = 500;
 /// can reach (it undoes the last answer only).
 const TICKETS_KEPT: usize = 10_000;
 
-/// A card's own writes remembered, so an edit sent with a stamp one of them
-/// replaced isn't taken for a change made elsewhere.
-const STAMPS_KEPT: usize = 64;
-
-/// Editors of one card whose last result is remembered: far more than can
-/// be open on it at once.
-const EDITORS_KEPT: usize = 64;
-
-/// An answer as queued: what undoing it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Ticket(u64);
-
-impl fmt::Display for Ticket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl FromStr for Ticket {
-    type Err = CommandError;
-
-    fn from_str(text: &str) -> Result<Self, CommandError> {
-        let digits = !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit());
-        digits.then(|| text.parse().ok()).flatten().map(Ticket).ok_or_else(|| CommandError::BadInput {
-            message: format!("not a ticket: {:?}", text.chars().take(24).collect::<String>()),
-        })
-    }
-}
-
-impl Serialize for Editor {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for Editor {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(|_| serde::de::Error::custom("not an editor label"))
-    }
-}
-
-impl Serialize for Ticket {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for Ticket {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(|_| serde::de::Error::custom("not a ticket"))
-    }
-}
-
-/// An editor page's own label: the queue keeps each editor's edits of a
-/// card apart, and tells each only what came of its own.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Editor(String);
-
-/// The longest editor label taken, in bytes.
-const EDITOR_LABEL_MAX: usize = 64;
-
-impl FromStr for Editor {
-    type Err = CommandError;
-
-    fn from_str(text: &str) -> Result<Self, CommandError> {
-        let fits = (1..=EDITOR_LABEL_MAX).contains(&text.len());
-        let plain = text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if fits && plain {
-            Ok(Self(text.to_owned()))
-        } else {
-            Err(CommandError::BadInput {
-                message: format!("not an editor label: {:?}", text.chars().take(24).collect::<String>()),
-            })
-        }
-    }
-}
-
-/// An answer queued: undo it with `retract(ticket)`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Queued {
-    pub ticket: Ticket,
-}
-
-/// How the queue stands, for the page's "Saving" and "Couldn't save".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WriteState {
-    /// Answers or retractions still to be written.
-    pub saving: bool,
-    /// Why the write at the head of the queue failed; it waits for a retry.
-    pub failed: Option<String>,
-    /// Answers dropped since last asked: their card was deleted, or no
-    /// longer asks that prompt. Each is told once.
-    pub gone: Vec<Ticket>,
-}
-
-/// What became of an editor's last edit of a card: `edit` is the number
-/// queueing it gave, so a result always names the edit it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SettledEdit {
-    pub edit: u64,
-    #[serde(flatten)]
-    pub result: Settled,
-}
-
-/// An edit written (`outcome`, which may still be a change made elsewhere)
-/// or refused when written (`refused`: a deck deleted since it was shown).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Settled {
-    Outcome(EditOutcomeView),
-    Refused(CommandError),
-}
+pub use kata_commands::queued::{
+    CardRecords, Editor, Queued, Settled, SettledEdit, Ticket, WriteState, lasting,
+};
 
 #[derive(Debug, Clone)]
 enum Item {
@@ -199,25 +83,6 @@ struct Entry {
     item: Item,
 }
 
-/// What a card's edits have done.
-#[derive(Debug, Default)]
-struct CardRecord {
-    /// Each editor's last edit written: its number and what came of it,
-    /// the editor heard from last at the back.
-    settled: VecDeque<(Editor, SettledEdit)>,
-    /// This queue's own writes of the card, oldest first.
-    ours: VecDeque<OwnWrite>,
-}
-
-/// One of this queue's own writes of a card: the stamp it replaced, the
-/// stamp it gave, and the editor that made it.
-#[derive(Debug)]
-struct OwnWrite {
-    from: String,
-    to: String,
-    editor: Editor,
-}
-
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools, reason = "separate states, each read under the queue's one lock")]
 struct Queue {
@@ -238,7 +103,7 @@ struct Queue {
     reviews: BTreeMap<Ticket, EventId>,
     next_ticket: u64,
     next_edit: u64,
-    cards: HashMap<CardId, CardRecord>,
+    cards: CardRecords,
     writer: bool,
     closed: bool,
     /// A library is being opened in place of the one these are written
@@ -267,24 +132,6 @@ struct Queue {
     /// They are with the writer again: if the folder still isn't held
     /// alone, they wait as they did, and nothing fails.
     retrying_unguarded: bool,
-}
-
-impl CardRecord {
-    fn settled_for(&self, editor: &Editor) -> Option<&SettledEdit> {
-        self.settled.iter().find(|(e, _)| e == editor).map(|(_, settled)| settled)
-    }
-
-    fn remember(&mut self, editor: &Editor, settled: SettledEdit) {
-        self.forget(editor);
-        self.settled.push_back((editor.clone(), settled));
-        if self.settled.len() > EDITORS_KEPT {
-            self.settled.pop_front();
-        }
-    }
-
-    fn forget(&mut self, editor: &Editor) {
-        self.settled.retain(|(e, _)| e != editor);
-    }
 }
 
 impl Queue {
@@ -446,22 +293,6 @@ pub(crate) enum Done {
     Edit(EditOutcomeView),
 }
 
-/// The stamp an edit of `card` by `editor`, sent with `seen`, goes from.
-/// One a write of the same editor's replaced was sent before its page heard
-/// of that write, so it goes from the stamp the editor's last write gave,
-/// not as a change made elsewhere. That stamp moved on only for the fields
-/// the editor wrote. Any other edit goes from `seen`, so another editor's
-/// change since, to any field it sets or to the kind, is met as one made
-/// elsewhere (decision 101).
-fn stamp_for(queue: &Queue, card: CardId, editor: &Editor, seen: &str) -> String {
-    let Some(record) = queue.cards.get(&card) else { return seen.to_owned() };
-    let mine = || record.ours.iter().filter(|w| w.editor == *editor);
-    match mine().next_back() {
-        Some(last) if mine().any(|w| w.from == seen) => last.to.clone(),
-        _ => seen.to_owned(),
-    }
-}
-
 /// Write one item kept from quitting through the queue's own write path.
 ///
 /// # Errors
@@ -496,7 +327,7 @@ impl Job {
             Item::Retract { ticket } => Self::Retract(queue.reviews.get(ticket).copied()),
             Item::Edit { card, editor, seen, fields, .. } => Self::Edit {
                 card: *card,
-                seen: stamp_for(queue, *card, editor, seen),
+                seen: queue.cards.stamp_for(*card, editor, seen),
                 fields: fields.clone(),
             },
         }
@@ -516,19 +347,7 @@ impl Job {
     }
 }
 
-/// A fault that will fail the same way every time: the item is dropped.
-pub(crate) fn lasting(e: &CommandError) -> bool {
-    !matches!(e, CommandError::Failed { .. } | CommandError::OpenFailed(_))
-}
-
-/// A fault in words for the log.
-pub(crate) fn message(e: &CommandError) -> String {
-    match e {
-        CommandError::Failed { message } => message.clone(),
-        CommandError::OpenFailed(failed) => format!("the library couldn't be opened: {:?}", failed.reason),
-        e => format!("{e:?}"),
-    }
-}
+pub(crate) use kata_commands::queued::failure_message as message;
 
 /// Record what writing the head did; `true` when it is done with.
 fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) -> bool {
@@ -545,30 +364,11 @@ fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) ->
         }
         (Item::Review { ticket, .. }, Err(_)) => queue.gone.push(*ticket),
         (Item::Edit { card, editor, number, seen, .. }, result) => {
-            // The stamp it was written from, as `Job::of` found it: nothing
-            // else is written in between.
-            let from = stamp_for(queue, *card, editor, seen);
-            let record = queue.cards.entry(*card).or_default();
             let outcome = result.and_then(|done| match done {
                 Done::Edit(outcome) => Ok(outcome),
                 _ => Err(CommandError::Failed { message: "an edit wrote something else".into() }),
             });
-            if let Ok(EditOutcomeView::Saved { seen: now }) = &outcome {
-                record.ours.push_back(OwnWrite { from, to: now.clone(), editor: editor.clone() });
-                if record.ours.len() > STAMPS_KEPT {
-                    record.ours.pop_front();
-                }
-            }
-            // Any other outcome wrote nothing, so the queue's own writes still
-            // go on from their stamps, a card deleted since included, as an
-            // edit synced in can bring it back. Those move on only for the
-            // fields each wrote, so a change made elsewhere since, to any
-            // field, is still met (decision 101).
-            let result = match outcome {
-                Ok(outcome) => Settled::Outcome(outcome),
-                Err(e) => Settled::Refused(e),
-            };
-            record.remember(editor, SettledEdit { edit: *number, result });
+            queue.cards.written(*card, editor, *number, seen, outcome);
         }
         (Item::Retract { .. }, Err(e)) => eprintln!("kata: an undo was dropped: {}", message(&e)),
         (_, Ok(_)) => {}
@@ -596,7 +396,7 @@ impl Shared {
         let prompt = commands::prompt_ref(prompt)?;
         let at_ms = self.clock.now_ms();
         let mut queue = self.writes().open()?;
-        let ticket = Ticket(queue.next_ticket);
+        let ticket = Ticket::new(queue.next_ticket);
         queue.next_ticket += 1;
         queue.push(Item::Review { ticket, prompt, grade, mode, duration_ms, at_ms });
         self.wake(queue);
@@ -702,7 +502,7 @@ impl Shared {
             // The editor's own state first: a write failing after its edits
             // were written is no fault of theirs.
             if !queue.items.iter().any(|q| q.item.edits_from(card, &editor)) {
-                return Ok(queue.cards.get(&card).and_then(|r| r.settled_for(&editor)).cloned());
+                return Ok(queue.cards.settled_for(card, &editor).cloned());
             }
             if let Some(failed) = &queue.failed {
                 return Err(CommandError::Failed { message: failed.clone() });
@@ -759,9 +559,7 @@ impl Shared {
             queue.failed = None;
         }
         // The editor is leaving: what came of its edits is told no more.
-        if let Some(record) = queue.cards.get_mut(&card) {
-            record.forget(&editor);
-        }
+        queue.cards.forget(card, &editor);
         drop(queue);
         self.writes().changed.notify_all();
         Ok(())
@@ -1009,7 +807,7 @@ impl Shared {
             .iter()
             .map(|q| match &q.item {
                 Item::Review { ticket, prompt, grade, mode, duration_ms, at_ms } => Kept::Review {
-                    ticket: ticket.0,
+                    ticket: ticket.number(),
                     prompt: *prompt,
                     grade: *grade,
                     mode: *mode,
@@ -1017,11 +815,11 @@ impl Shared {
                     at_ms: *at_ms,
                 },
                 Item::Retract { ticket } => {
-                    Kept::Retract { ticket: ticket.0, review: queue.reviews.get(ticket).copied() }
+                    Kept::Retract { ticket: ticket.number(), review: queue.reviews.get(ticket).copied() }
                 }
                 Item::Edit { card, editor, seen, fields, .. } => Kept::Edit {
                     card: *card,
-                    seen: stamp_for(&queue, *card, editor, seen),
+                    seen: queue.cards.stamp_for(*card, editor, seen),
                     fields: fields.clone(),
                     editor: Some(editor.clone()),
                 },

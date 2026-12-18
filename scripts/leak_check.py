@@ -32,6 +32,36 @@ PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WE
 SVG_ROOT = re.compile(rb"<svg[\s>/]", re.I)
 
 
+# Pieces of a doctype's declarations read whole: comments, instructions.
+PIECES = ((b"<!--", b"-->"), (b"<?", b"?>"))
+
+
+def subset_close(head, at):
+    """Where the doctype's own declarations, opened before `at`, end: the
+    > after their ], stepping over quoted values, comments and
+    instructions, where a ], a > or a quote ends nothing. -1 if they never
+    close."""
+    while at < len(head):
+        piece = next(((start, stop) for start, stop in PIECES if head.startswith(start, at)), None)
+        if piece:
+            end = head.find(piece[1], at + len(piece[0]))
+            at = end + len(piece[1]) if end >= 0 else len(head)
+            continue
+        char = head[at:at + 1]
+        if char in (b'"', b"'"):
+            end = head.find(char, at + 1)
+            at = end + 1 if end >= 0 else len(head)
+        elif char == b"]":
+            at += 1
+            while head[at:at + 1].isspace():
+                at += 1
+            if head.startswith(b">", at):
+                return at
+        else:
+            at += 1
+    return -1
+
+
 def is_drawing(head):
     """Steps over the opening once, piece by piece, so no opening can make
     it slow (a pattern for the whole opening can be tried every way)."""
@@ -45,10 +75,10 @@ def is_drawing(head):
             close, size = head.find(b"-->", at + 4), 3
         elif head[at:at + 9].upper() == b"<!DOCTYPE":
             # Its own declarations, if any, sit in [...] before its >.
-            bracket, close, size = head.find(b"[", at), head.find(b">", at), 1
-            if 0 <= bracket < close:
-                inner = head.find(b"]", bracket)
-                close = head.find(b">", inner) if inner >= 0 else -1
+            close, size = head.find(b">", at), 1
+            bracket = head.find(b"[", at, close) if close >= 0 else -1
+            if bracket >= 0:
+                close = subset_close(head, bracket + 1)
         else:
             return bool(SVG_ROOT.match(head, at))
         if close < 0:  # a piece that never closes: no drawing starts here
@@ -161,7 +191,7 @@ def text_of(data, budget=None):
         # joined copy counts against the budget like the frames did.
         if len(frames) > 1:
             spend(sum(map(len, frames)))
-            texts.append(b"".join(frames))
+            texts.extend(text_of(b"".join(frames), budget))
     if data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -178,7 +208,7 @@ def text_of(data, budget=None):
     return texts
 
 
-def scan(path, data, public, hits, shapes=True):
+def scan(path, data, public, hits, shapes=True, named_picture=False):
     def hit(kind, shown=""):
         hits.add(f"{path}: {kind}{': ' + shown if shown else ''}")
 
@@ -209,8 +239,31 @@ def scan(path, data, public, hits, shapes=True):
             for kind, shape in SHAPES:
                 if shape.search(text):
                     hit(kind)
-    if (path.lower().endswith(IMAGES) or is_picture(data)) and PROVENANCE.search(data):
+    # A picture by any name it was stored at, or by its bytes: stored as
+    # it is, or inside an archive (an Anki package's media).
+    named = named_picture or path.lower().endswith(IMAGES)
+    if (named and PROVENANCE.search(data)) or any(is_picture(text) and PROVENANCE.search(text) for text in texts):
         hit("a provenance block")
+
+
+def stored_at():
+    """Each (object, path) any commit wrote: what every commit added or
+    changed, against each parent, the first commit included."""
+    # Settings that change this output (combined merges, signatures shown,
+    # renames as one entry) are set here, so the parse never depends on them.
+    fields = git("log", "--all", "--raw", "--diff-merges=separate", "--no-show-signature", "--no-renames", "--root", "--no-abbrev", "-z", "--format=").split(b"\0")
+    at = 0
+    while at < len(fields):
+        meta = fields[at].rsplit(b"\n", 1)[-1]
+        at += 1
+        if not meta.startswith(b":"):
+            continue
+        _, _, _, sha, status = meta.split()[:5]
+        count = 2 if status[:1] in (b"R", b"C") else 1
+        names = fields[at:at + count]
+        at += count
+        if names and sha.strip(b"0"):
+            yield sha.decode(), names[-1].decode("utf-8", "replace")
 
 
 def main():
@@ -224,13 +277,16 @@ def main():
     identities |= {a.strip("<>").lower() for a in git("for-each-ref", "refs/tags", "--format=%(taggeremail)").decode().split() if a}
     public = public_addresses(identities)
     hits = set()
-    # Every object, with every path it was stored at (the same bytes can
-    # be stored at several).
+    # Every object, with every path it was stored at: the same bytes can be
+    # stored at several, and rev-list names each object by one only.
     paths = {}
     for line in git("rev-list", "--objects", "--all").decode("utf-8", "replace").splitlines():
         sha, _, path = line.partition(" ")
         if path:
             paths.setdefault(sha, []).append(path)
+    for sha, path in stored_at():
+        if sha in paths and path not in paths[sha]:
+            paths[sha].append(path)
     batch = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     for sha, stored in paths.items():
         stored = [path for path in stored if path not in PLANTS]
@@ -251,7 +307,8 @@ def main():
         if header[1] == b"blob":
             # This check's own files hold the shapes it looks for, but never
             # an address or a home folder.
-            scan(theirs[0] if theirs else stored[0], data, public, hits, shapes=bool(theirs))
+            pictured = any(path.lower().endswith(IMAGES) for path in stored)
+            scan(theirs[0] if theirs else stored[0], data, public, hits, shapes=bool(theirs), named_picture=pictured)
     batch.stdin.close()
     if batch.wait() != 0:
         raise Unreadable("git's object reader failed")

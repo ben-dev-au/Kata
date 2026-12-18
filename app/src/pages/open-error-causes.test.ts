@@ -15,6 +15,11 @@ describe("causeOf", () => {
     }
   });
 
+  it("speaks of the demo, not Kata, and says what a reload brings", () => {
+    expect(causeOf("damaged", true)).toContain("so the demo can't read it");
+    expect(causeOf("newer", true)).toContain("Reload the page to get the newer version");
+  });
+
   it("speaks of a browser tab in the web demo, never of closing Kata or damage", () => {
     for (const reason of ["unknown", "locked"] as const) {
       const said = causeOf(reason, true);

@@ -913,6 +913,8 @@ export interface CoreApi {
   readonly capabilities: Capabilities;
   /** The web demo only: empty the library, so the sample decks start again. */
   startAgain?(): Promise<void>;
+  /** The web demo only: whether what is done is kept in this browser, or only in memory, as where the browser refuses its private storage. */
+  keepsProgress?(): Promise<boolean>;
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
   decks(day: Day): Promise<DeckList>;

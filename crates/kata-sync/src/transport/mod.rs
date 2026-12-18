@@ -644,6 +644,44 @@ impl<F: Folder> FolderTransport<F> {
 
 impl<F: Folder> Transport for FolderTransport<F> {
     fn sync(&mut self, library: &mut Library) -> Result<SyncReport, SyncError> {
+        // The round holds the folder from here to its end, however it ends.
+        self.folder.round_begins();
+        let done = self.sync_round(library);
+        self.folder.round_ends();
+        done
+    }
+}
+
+/// What a round found of `format.json`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// Read and of this format: the round may write.
+    Ready,
+    /// Not readable yet: the round may read, but must not write.
+    NotYet,
+    /// Unreadable for `PATIENCE` rounds: reported, after reading.
+    Damaged,
+    /// Not downloaded for `DOWNLOAD_PATIENCE` rounds: reported, after
+    /// reading.
+    NotDownloaded,
+}
+
+/// What an archive already under a name this device would write is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Already {
+    /// What this device would write there.
+    Same,
+    /// Not downloaded yet: asked for, and waited on.
+    Waiting,
+    /// Something else, or never downloading: this device writes under a
+    /// second name.
+    Foreign,
+}
+
+impl<F: Folder> FolderTransport<F> {
+    /// One round of `sync`, between the folder's `round_begins` and
+    /// `round_ends`.
+    fn sync_round(&mut self, library: &mut Library) -> Result<SyncReport, SyncError> {
         let me = library.device();
         if self.library != Some(me) {
             // Counts that can't be read start again from nothing.
@@ -702,41 +740,24 @@ impl<F: Folder> Transport for FolderTransport<F> {
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
         self.save_counts(library);
+        // A folder gone or refused partway failed every call since, each
+        // counted as skipped: the round didn't happen, so it fails as it
+        // would at its first look rather than passing as one with nothing
+        // to do. On Apple systems a root replaced partway counts as gone,
+        // as the round holds the one it began with. A listing that only
+        // hiccups (a passing error) leaves the round as it was.
+        if let Err(e) = self.folder.list("")
+            && !is_passing(&e)
+        {
+            return Err(e.into());
+        }
         match format {
             Format::Damaged => Err(SyncError::Damaged { file: "format.json".into(), report }),
             Format::NotDownloaded => Err(SyncError::NotDownloaded { file: "format.json".into(), report }),
             Format::Ready | Format::NotYet => Ok(report),
         }
     }
-}
 
-/// What a round found of `format.json`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
-    /// Read and of this format: the round may write.
-    Ready,
-    /// Not readable yet: the round may read, but must not write.
-    NotYet,
-    /// Unreadable for `PATIENCE` rounds: reported, after reading.
-    Damaged,
-    /// Not downloaded for `DOWNLOAD_PATIENCE` rounds: reported, after
-    /// reading.
-    NotDownloaded,
-}
-
-/// What an archive already under a name this device would write is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Already {
-    /// What this device would write there.
-    Same,
-    /// Not downloaded yet: asked for, and waited on.
-    Waiting,
-    /// Something else, or never downloading: this device writes under a
-    /// second name.
-    Foreign,
-}
-
-impl<F: Folder> FolderTransport<F> {
     /// Ask the provider to download `path`. Asking is all that can be done:
     /// a refusal (signed out, out of space, a path through a link) leaves the
     /// file waited on, with the same patience as any other, and then

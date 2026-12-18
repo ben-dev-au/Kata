@@ -25,13 +25,27 @@ use kata_sync::folder::{Folder, Listed, LocalFolder};
 
 const T0: i64 = 1_800_000_000_000;
 
-/// A folder that can be made slow, or full.
+/// A folder that can be made slow, or full, and that counts what is asked
+/// of it outside any round.
 #[derive(Clone, Default)]
 struct Knobs {
     slow_ms: Arc<AtomicU64>,
     full: Arc<AtomicBool>,
     /// Listing fails for a moment, as a provider still starting can.
     list_fails: Arc<AtomicBool>,
+    rounds_open: Arc<AtomicU64>,
+    outside: Arc<AtomicU64>,
+    /// A root to swap for an empty folder when a round begins inside a
+    /// round, as a provider might between a round's first look and its sync.
+    swap_when_nested: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl Knobs {
+    fn note(&self) {
+        if self.rounds_open.load(Ordering::SeqCst) == 0 {
+            self.outside.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 struct Testing {
@@ -40,7 +54,21 @@ struct Testing {
 }
 
 impl Folder for Testing {
+    fn round_begins(&self) {
+        if self.knobs.rounds_open.fetch_add(1, Ordering::SeqCst) == 1
+            && let Some(root) = self.knobs.swap_when_nested.lock().unwrap().take()
+        {
+            std::fs::rename(&root, root.with_file_name("swapped away")).unwrap();
+            std::fs::create_dir(&root).unwrap();
+        }
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.knobs.rounds_open.fetch_sub(1, Ordering::SeqCst);
+        self.inner.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.knobs.note();
         let slow = self.knobs.slow_ms.load(Ordering::SeqCst);
         if slow > 0 {
             std::thread::sleep(Duration::from_millis(slow));
@@ -51,21 +79,26 @@ impl Folder for Testing {
         self.inner.list(dir)
     }
     fn request(&self, path: &str) -> io::Result<()> {
+        self.knobs.note();
         self.inner.request(path)
     }
     fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.knobs.note();
         self.inner.read(path, limit)
     }
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        self.knobs.note();
         if self.knobs.full.load(Ordering::SeqCst) {
             return Err(io::Error::new(ErrorKind::StorageFull, "no space left on the made-up disk"));
         }
         self.inner.create(path, bytes)
     }
     fn remove(&self, path: &str) -> io::Result<()> {
+        self.knobs.note();
         self.inner.remove(path)
     }
     fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.knobs.note();
         self.inner.remove_dir(dir)
     }
     fn place(&self) -> String {
@@ -335,6 +368,96 @@ fn a_folder_that_cant_be_listed_for_now_is_waited_for_not_missing() {
     a.sync.now();
     after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::Synced);
+}
+
+/// Copies the folder `from` to `to`, files and folders alike.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Every round, its format checks included, asks the folder only between
+/// its beginning and its end, and ends what it began (nothing is held
+/// between rounds, so a drive holding the folder can be ejected).
+#[test]
+fn every_round_ends_what_it_began() {
+    let (_keep, clock, mut a, b) = pair();
+    add(&mut a.study, 3);
+    carry(&clock, &a, &b);
+    a.sync.now();
+    after(&clock, 0, &[&a, &b]);
+    for d in [&a, &b] {
+        assert_eq!(d.knobs.outside.load(Ordering::SeqCst), 0, "asked of the folder outside a round");
+        assert_eq!(d.knobs.rounds_open.load(Ordering::SeqCst), 0, "a round left open");
+    }
+}
+
+/// A round reads and writes the one folder it first looked at: a folder
+/// swapped for an empty one mid-round, after the check that it still holds
+/// a format, is never written, and the person is told the folder is gone,
+/// never that it synced. On Apple systems only: elsewhere each call
+/// reads the path afresh (docs/sync-format.md says what that leaves open).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn a_folder_swapped_mid_round_is_never_written() {
+    let (_keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let mut a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert!(root.join("format.json").exists());
+    let synced = a.sync.status().last_ok_ms;
+    clock.advance(1_000);
+    *a.knobs.swap_when_nested.lock().unwrap() = Some(root.clone());
+    add(&mut a.study, 2);
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert!(a.knobs.swap_when_nested.lock().unwrap().is_none(), "no round began inside a round");
+    assert!(std::fs::read_dir(&root).unwrap().next().is_none(), "the empty folder was written");
+    let status = a.sync.status();
+    assert_eq!(status.state, SyncState::FolderGone);
+    assert_eq!(status.last_ok_ms, synced, "the swapped round was taken for a sync");
+}
+
+/// A Kata folder replaced between rounds by a copy of itself (restored, or
+/// made again by its provider) is the same folder to sync: it syncs on.
+#[test]
+fn a_folder_replaced_by_its_copy_syncs_on() {
+    let (keep, root) = shared_root("made-up-provider");
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert!(root.join("format.json").exists());
+    let copy = keep.path().join("copy");
+    copy_tree(&root, &copy);
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&copy, &root).unwrap();
+    a.sync.now();
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::Synced);
+}
+
+/// A Kata folder that is a link is refused as a folder that isn't there,
+/// as the sync format says, not retried as a passing failure.
+#[test]
+fn a_kata_folder_that_is_a_link_says_the_folder_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(dir.path().join("made-up-provider")).unwrap();
+    let root = dir.path().join("made-up-provider").join("Kata");
+    std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+    let clock = ManualClock::new(T0);
+    let a = device(&root, &clock, WATCHING);
+    after(&clock, 0, &[&a]);
+    assert_eq!(a.sync.status().state, SyncState::FolderGone);
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none(), "nothing written through the link");
 }
 
 #[test]

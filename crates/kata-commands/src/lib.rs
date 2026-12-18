@@ -5,12 +5,15 @@
 
 use std::str::FromStr;
 
+pub mod demo;
+pub mod drafts;
 mod editing;
+pub mod queued;
 pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
 };
-pub(crate) use editing::{checked_edit, write_edit};
+pub use editing::{checked_edit, write_edit};
 
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
@@ -25,9 +28,33 @@ use kata_core::store::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::names::NameProblem;
-use crate::names::checked_name;
-use crate::state::OpenFailed;
+pub use kata_api::names::NameProblem;
+use kata_api::names::checked_name;
+
+/// Why the library couldn't be opened, in the words the screen explains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenFailure {
+    /// Written by a newer Kata.
+    Newer,
+    /// Held by another program (another copy of Kata) past the wait.
+    Locked,
+    /// Not a library, or damaged.
+    Damaged,
+    /// The disk refused: full, gone, or no permission.
+    Disk,
+    /// Anything else: a fault while opening, or a library that opened but
+    /// can't be read.
+    Unknown,
+}
+
+/// The library couldn't be opened: why, and the folder it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFailed {
+    pub reason: OpenFailure,
+    pub folder: String,
+}
 
 /// How far the instant that names the user's day may be from the library's
 /// clock: a session keeps the day it began on for a day and a half, and
@@ -564,7 +591,7 @@ pub fn review(
 /// # Errors
 /// `Gone` when the card is deleted or no longer asks the prompt; the
 /// library's own errors.
-pub(crate) fn review_at(
+pub fn review_at(
     lib: &mut Library,
     prompt: PromptRef,
     grade: Grade,
@@ -589,7 +616,7 @@ pub fn retract(lib: &mut Library, review: &str) -> Result<(), CommandError> {
 ///
 /// # Errors
 /// `Gone` when no such review is stored; the library's own errors.
-pub(crate) fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
+pub fn retract_event(lib: &mut Library, review: EventId) -> Result<(), CommandError> {
     lib.retract(review).map_err(CommandError::or_gone)?;
     Ok(())
 }
@@ -685,7 +712,11 @@ fn scope(input: &ScopeInput) -> Result<Scope, CommandError> {
     })
 }
 
-pub(crate) fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
+/// The prompt `input` names, parsed with the core's own parsers.
+///
+/// # Errors
+/// `BadId` or `BadInput` when the card id or the prompt key isn't one.
+pub fn prompt_ref(input: &PromptInput) -> Result<PromptRef, CommandError> {
     let key: PromptKey = input.key.parse().map_err(|_| CommandError::BadInput {
         message: format!("not a prompt key: {:?}", input.key.chars().take(16).collect::<String>()),
     })?;
@@ -728,7 +759,8 @@ pub struct Unused {
     pub bytes: u64,
 }
 
-/// The images no card uses on this device.
+/// The images no card uses on this device, leaving out any added or kept
+/// again in the last day (decision 156).
 ///
 /// # Errors
 /// The library's own errors.
@@ -786,6 +818,43 @@ pub fn export_to(lib: &Library, path: &std::path::Path) -> Result<(), CommandErr
         let _ = std::fs::remove_file(&part);
     }
     written
+}
+
+/// An export written to a folder of its own, for the iPhone's Files picker
+/// to save a copy of (decision 155). The file and its folder are removed
+/// when this is dropped, whatever the picker did.
+#[derive(Debug)]
+pub struct StagedExport {
+    folder: std::path::PathBuf,
+    file: std::path::PathBuf,
+}
+
+impl StagedExport {
+    /// The export, named as the picker offers it.
+    #[must_use]
+    pub fn path(&self) -> &std::path::Path {
+        &self.file
+    }
+}
+
+impl Drop for StagedExport {
+    fn drop(&mut self) {
+        // Best effort: the system clears its temporary folder in time.
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Writes the export as `Kata export.jsonl` in a new folder of its own
+/// inside `staging`, for the picker to save a copy of.
+///
+/// # Errors
+/// As [`export_to`], or the folder can't be made.
+pub fn stage_export(lib: &Library, staging: &std::path::Path) -> Result<StagedExport, CommandError> {
+    let folder = staging.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(&folder).map_err(export_failed)?;
+    let staged = StagedExport { file: folder.join("Kata export.jsonl"), folder };
+    export_to(lib, &staged.file)?;
+    Ok(staged)
 }
 
 /// Whether `path` is the library's file `file`, or one SQLite keeps
@@ -890,6 +959,34 @@ impl From<kata_core::store::RewindReport> for RewindReportView {
             restored_answers: r.restored_answers,
         }
     }
+}
+
+/// The points the library can be rewound to, newest first.
+///
+/// # Errors
+/// The library's own errors.
+pub fn rewind_points(lib: &Library) -> Result<Vec<RewindPointView>, CommandError> {
+    Ok(lib.rewind_points()?.into_iter().map(Into::into).collect())
+}
+
+/// What rewinding to `point` would undo.
+///
+/// # Errors
+/// `BadInput` for a point that isn't one; the library's own errors.
+pub fn rewind_preview(lib: &Library, point: &str) -> Result<RewindPreviewView, CommandError> {
+    Ok(lib.rewind_preview(point)?.into())
+}
+
+/// Rewind to `point`, telling `progress` how far it has got (done, total).
+///
+/// # Errors
+/// `BadInput` for a point that isn't one; the library's own errors.
+pub fn rewind(
+    lib: &mut Library,
+    point: &str,
+    progress: &dyn Fn(u32, u32),
+) -> Result<RewindReportView, CommandError> {
+    Ok(lib.rewind(point, progress)?.into())
 }
 
 /// The rewinds done, newest first, each with the point that undoes it.

@@ -62,6 +62,12 @@ impl CaseBlind {
 }
 
 impl Folder for CaseBlind {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
+    fn round_ends(&self) {
+        self.0.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -152,6 +158,12 @@ fn a_format_that_never_downloads_is_reported() {
 struct RequestsTimeOut(LocalFolder);
 
 impl Folder for RequestsTimeOut {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
+    fn round_ends(&self) {
+        self.0.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -433,6 +445,12 @@ fn a_request_through_a_link_is_refused() {
 struct Refusing(LocalFolder);
 
 impl Folder for Refusing {
+    fn round_begins(&self) {
+        self.0.round_begins();
+    }
+    fn round_ends(&self) {
+        self.0.round_ends();
+    }
     fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
         self.0.list(dir)
     }
@@ -547,4 +565,203 @@ fn round_progress_counts_each_file_up_to_the_claim() {
     assert_eq!(told.last(), Some(&(claimed, claimed)), "{told:?}");
     assert_eq!(told.len(), 5, "{told:?}");
     assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{told:?}");
+}
+
+/// A sync folder replaced by another (moved away, a new one made in its
+/// place) is used from the next sync, never refused for good.
+#[test]
+fn a_replaced_sync_folder_is_used_from_the_next_sync() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    fs::create_dir(&root).unwrap();
+    let (mut lib, mut sync) = device(&root, &clock);
+    add(&mut lib, 2);
+    sync.sync(&mut lib).unwrap();
+    fs::rename(&root, dir.path().join("old")).unwrap();
+    fs::create_dir(&root).unwrap();
+    clock.advance(60_000);
+    add(&mut lib, 1);
+    sync.sync(&mut lib).unwrap();
+    assert!(!files(&root, "").is_empty(), "nothing was written to the new folder");
+}
+
+/// A finished round keeps no hold on the folder (a drive holding it can be
+/// ejected between rounds): the folder its path names afterwards is the one
+/// read, even before another round begins.
+#[test]
+fn a_finished_round_holds_no_folder() {
+    let clock = ManualClock::new(T0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    fs::create_dir(&root).unwrap();
+    let (mut lib, mut sync) = device(&root, &clock);
+    add(&mut lib, 2);
+    sync.sync(&mut lib).unwrap();
+    fs::rename(&root, dir.path().join("old")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(sync.folder().list("").is_ok_and(|l| l.is_empty()), "a sync round still holds the old folder");
+    // Listing the backups is a round of its own.
+    kata_sync::backup::list_backups(sync.folder()).unwrap();
+    fs::rename(&root, dir.path().join("older")).unwrap();
+    fs::create_dir(&root).unwrap();
+    assert!(
+        sync.folder().list("").is_ok_and(|l| l.is_empty()),
+        "listing the backups still holds the old folder"
+    );
+}
+
+/// A folder whose root is swapped for a new, empty one the first time a
+/// log file is written: as when the folder is replaced while a round runs.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+struct SwapsRoot {
+    inner: LocalFolder,
+    root: std::path::PathBuf,
+    swapped: std::cell::Cell<bool>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl Folder for SwapsRoot {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        if path.starts_with("log/") && !self.swapped.replace(true) {
+            fs::rename(&self.root, self.root.with_file_name("old")).unwrap();
+            fs::create_dir(&self.root).unwrap();
+        }
+        self.inner.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
+/// A round whose folder was replaced partway fails as a folder gone, never
+/// an ordinary round with nothing to show for it, and writes nothing to
+/// the new folder.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn a_root_replaced_mid_round_fails_the_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    fs::create_dir(&root).unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    add(&mut lib, 2);
+    let folder =
+        SwapsRoot { inner: LocalFolder::new(root.clone()), root: root.clone(), swapped: false.into() };
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
+    let result = sync.sync(&mut lib);
+    assert!(
+        matches!(&result, Err(SyncError::Folder(e)) if e.kind() == io::ErrorKind::NotFound),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "wrote to the new folder");
+}
+
+/// A folder whose listings fail with `kind` once a log file has been
+/// written: a timeout, as a provider may give for a moment, or a lasting
+/// refusal.
+struct Hiccups {
+    inner: LocalFolder,
+    written: std::cell::Cell<bool>,
+    kind: io::ErrorKind,
+}
+
+impl Folder for Hiccups {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        if self.written.get() {
+            return Err(io::Error::from(self.kind));
+        }
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        let made = self.inner.create(path, bytes);
+        if path.starts_with("log/") {
+            self.written.set(true);
+        }
+        made
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
+/// Only a lasting failure fails a round at its end: a listing that times out
+/// for a moment, with the folder still there, leaves the round as it was.
+#[test]
+fn a_passing_listing_hiccup_at_the_end_leaves_the_round_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    add(&mut lib, 2);
+    let folder = Hiccups {
+        inner: LocalFolder::new(root.clone()),
+        written: false.into(),
+        kind: io::ErrorKind::TimedOut,
+    };
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
+    let result = sync.sync(&mut lib);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(root.join("log").exists());
+}
+
+/// A folder that refuses for good partway (its permissions taken away, say)
+/// fails the round at its end, as it would at its start.
+#[test]
+fn a_folder_refused_partway_fails_the_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    add(&mut lib, 2);
+    let folder = Hiccups {
+        inner: LocalFolder::new(root.clone()),
+        written: false.into(),
+        kind: io::ErrorKind::PermissionDenied,
+    };
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
+    let result = sync.sync(&mut lib);
+    assert!(
+        matches!(&result, Err(SyncError::Folder(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+        "{result:?}"
+    );
 }

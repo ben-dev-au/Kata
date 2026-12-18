@@ -180,7 +180,7 @@ The database schema version is **14** (separate from the event format version ab
 
 ## Images and text files
 
-Images are files, not events. Each lives in `media/` beside the library file, named `<sha-256 of the bytes>.<ext>`: 64 lower-case hex digits and `png`, `jpg`, `gif` or `webp`. A card names one by that path (`![](media/<name>)`).
+Images are files, not events. Each lives in `media/` beside the library file, named `<sha-256 of the bytes>.<ext>`: 64 lower-case hex digits and `png`, `jpg`, `gif` or `webp`. A card names one by that path (`![](media/<name>)`). Keeping a stored file (an image or a long field's text, new, kept again as when the same image is pasted twice, or fetched by sync) sets its modified time to the library clock's now where the system allows; for a day after that it is never listed as unused or removed, since a card still being written elsewhere may be about to name it (decision 156).
 
 A field too long for a card (an imported one over 256 KB) is kept the same way as a text file, `<sha-256>.txt`: UTF-8, up to 20 MB, written by `Library::add_text`. The card keeps its opening and a link to it. A text file is never shown as an image (`is_image_name` says which names are) and is read only as plain text.
 

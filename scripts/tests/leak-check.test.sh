@@ -219,8 +219,8 @@ printf '<script>\n// Inline <svg> icons have their C2PA blocks stripped.\n</scri
 git -C "$other" add Icon.svelte && git -C "$other" commit -qm "Strip the C2PA block from the <svg> logo"
 ends "text with an inline drawing that mentions C2PA" 0 ""
 # A page that opens with many comments, and isn't a drawing, is read in
-# a moment: the opening is stepped over once, never tried every way. One
-# whose comment never closes ends the stepping too.
+# a moment: the opening is stepped over once, never tried every way. And
+# one whose comment never closes is no drawing (a guard: it can't stall).
 fresh
 { for _ in $(seq 40); do echo "<!-- markdownlint-disable MD013 -->"; done; echo "About c2pa."; } > "$other/notes.md"
 printf '\n<!-- closed --><!-- never closed, about c2pa\n' > "$other/odd.md"
@@ -230,5 +230,60 @@ said="$(cd "$other" && timeout 20 python3 -I -B "$here/leak_check.py" 2>&1)"
 ended=$?
 set -e
 [ "$ended" = 0 ] || { echo "a page that opens with many comments ended $ended (124: still reading after 20 s): $said"; fail=1; }
+# The same bytes at a test's path and at another: git names them once,
+# by the first path it meets, and the other path is still ours.
+fresh
+mkdir -p "$other/scripts/tests"
+printf 'reach me at shared.person%s%s\n' "$at" "$mail" > "$other/scripts/tests/leak-check.test.sh"
+cp "$other/scripts/tests/leak-check.test.sh" "$other/z-notes.txt"
+git -C "$other" add scripts z-notes.txt && git -C "$other" commit -qm "One file at a test's path and ours"
+ends "bytes at a test's path and at ours" 1 "z-notes.txt: an email address"
+# The same, with our copy added only in a merge, under a git set to show
+# merges combined: the scan reads paths its own way, whatever git's settings.
+fresh
+git -C "$other" config log.diffMerges combined
+mkdir -p "$other/scripts/tests"
+printf 'reach me at merged.person%s%s\n' "$at" "$mail" > "$other/scripts/tests/leak-check.test.sh"
+git -C "$other" add scripts && git -C "$other" commit -qm "A test's file"
+base="$(git -C "$other" symbolic-ref --short HEAD)"
+git -C "$other" checkout -qb side && printf 'side\n' > "$other/side.txt" && git -C "$other" add side.txt && git -C "$other" commit -qm "Side"
+git -C "$other" checkout -q "$base" && printf 'main\n' > "$other/main.txt" && git -C "$other" add main.txt && git -C "$other" commit -qm "Main"
+git -C "$other" merge -q --no-ff --no-commit side >/dev/null 2>&1
+cp "$other/scripts/tests/leak-check.test.sh" "$other/z-notes.txt" && git -C "$other" add z-notes.txt && git -C "$other" commit -qm "Merge, adding our copy"
+ends "bytes added in a merge, under combined merges" 1 "z-notes.txt: an email address"
+# Wide text cut across two zstd frames: only the first holds its mark.
+fresh
+python3 -I -c 'import sys, compression.zstd as z
+first = "\ufeffwide words ".encode("utf-16-le")
+second = sys.argv[1].encode("utf-16-le")
+sys.stdout.buffer.write(z.compress(first) + z.compress(second))' "then cut.wide$at$mail" > "$other/wide.zst"
+git -C "$other" add wide.zst && git -C "$other" commit -qm "Wide text in two frames"
+ends "wide text cut across two zstd frames" 1 "cut.wide$at$mail"
+# A picture inside an archive (an Anki package's media) is a picture too.
+fresh
+python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("0", b"\x89PNG\r\n\x1a\n\0c2pa.claim\0")' "$other/deck.apkg"
+git -C "$other" add deck.apkg && git -C "$other" commit -qm "A package with a picture"
+ends "a picture inside an archive" 1 "deck.apkg: a provenance block"
+# A drawing whose own declarations hold a ], under a text name only.
+fresh
+printf '<!DOCTYPE svg [ <!ENTITY a "x]y"> <!-- [1] --> ]>\n<svg xmlns="x">c2pa</svg>\n' > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with declarations"
+ends "a drawing whose declarations hold a ]" 1 "drawing.txt: a provenance block"
+# Nor does a ]> inside a value, or inside a comment.
+fresh
+printf '<!DOCTYPE svg [ <!ENTITY a "x]>y"> ]>\n<svg xmlns="x">c2pa</svg>\n' > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with a value"
+ends "a drawing with ]> in a value" 1 "drawing.txt: a provenance block"
+fresh
+printf "<!DOCTYPE svg [ <!ENTITY a 'x'> <!-- x]>y --> ]>\n<svg xmlns=\"x\">c2pa</svg>\n" > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with a comment"
+ends "a drawing with ]> in a comment" 1 "drawing.txt: a provenance block"
+# Nor does a quote in an instruction among them.
+fresh
+printf "<!DOCTYPE svg [ <?pi it's?> ]>\n<svg xmlns=\"x\">c2pa</svg>\n" > "$other/drawing.txt"
+git -C "$other" add drawing.txt && git -C "$other" commit -qm "A drawing with an instruction"
+ends "a drawing with a quote in an instruction" 1 "drawing.txt: a provenance block"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"

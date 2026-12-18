@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kata-api", "crates/kata-app", "crates/kata-cli", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync", "crates/kata-app/plugins/syncfolder"]
+members = ["crates/kata-api", "crates/kata-app", "crates/kata-cli", "crates/kata-commands", "crates/kata-core", "crates/kata-import", "crates/kata-render", "crates/kata-sim", "crates/kata-sync", "crates/kata-web", "crates/kata-app/plugins/syncfolder"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 kata-api = { path = "crates/kata-api" }
+kata-commands = { path = "crates/kata-commands" }
 kata-core = { path = "crates/kata-core" }
 kata-import = { path = "crates/kata-import" }
 kata-render = { path = "crates/kata-render" }
@@ -75,10 +76,17 @@ unsafe_code = "forbid"
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 
+# Test builds keep line numbers, so a panic or backtrace still names the
+# file and line, without the full debugging details that filled each build
+# folder with gigabytes no one steps through.
+[profile.dev]
+debug = "line-tables-only"
+
 # Third-party crates are compiled optimised even in test builds, so timing
-# checks in tests measure what users get. Our own crates stay debuggable.
+# checks in tests measure what users get, and carry no debugging details.
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 # The shipped app: small and quick to start, at the cost of a slow build.
 # A profile of its own, so release test runs keep their quick builds.

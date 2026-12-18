@@ -24,6 +24,9 @@ libc.workspace = true
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true
+# Every file reached through one handle on the sync folder (decision 38).
+# Already in the build through kata-render and tempfile.
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 kata-core = { workspace = true, features = ["testing"] }

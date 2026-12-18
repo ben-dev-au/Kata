@@ -16,6 +16,11 @@ How Kata keeps devices in step through a folder that a cloud provider syncs (iCl
 
 Everything lives in a `Kata` folder inside the folder the user picks. A `Kata` folder that is missing is made again, and fills itself from the devices' events; a picked folder that is missing (a drive not mounted, a cloud folder switched off) is never made, and sync fails until it is back (a round it goes during ends as best it can, and the next fails). A `Kata` folder that is a link is refused the same way, so nothing outside the picked folder is reached.
 
+How the folder is reached decides how far a link can mislead it:
+
+- **On a Mac and an iPhone,** each round opens the `Kata` folder once and reaches every file through that open folder, never through a link (`O_NOFOLLOW_ANY`). A link swapped in for a folder inside it, even mid-round, is refused rather than followed. A `Kata` folder moved away and replaced mid-round stops that round, and the next round uses the new one. Nothing of the folder is held between rounds, so a drive holding it can be ejected.
+- **On other systems,** each file is reached by its path, after checking that no part of it is a link. A link swapped in between that check and the file's use is followed, so a program running as you could make a round read or write outside the folder. It could already change your files directly, so this gives it nothing new.
+
 | Path | What it holds |
 |---|---|
 | `format.json` | The format version: `{"format":1}`. Written by the first device. |

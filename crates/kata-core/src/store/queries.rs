@@ -369,6 +369,20 @@ impl Library {
         self.deck_summaries(day, false)
     }
 
+    /// Whether a deck or collection was ever made here, deleted ones
+    /// included: Recently deleted forgets them after its 30 days, but their
+    /// rows stay.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn has_ever_held_decks(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decks) OR EXISTS (SELECT 1 FROM collections)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The live decks [`Library::decks`] leaves out: archived, inside an
     /// archived deck, or in an archived collection; in tree order. For a
     /// deck page and Browse to name and mark them.

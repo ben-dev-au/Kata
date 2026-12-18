@@ -2,7 +2,8 @@
 //! Stored files no card names (decision 72): listed with their size, and
 //! removed here only when asked, each still unused at that moment. A card
 //! deleted in the last 30 days still names its files, since restoring it
-//! would want them back.
+//! would want them back; and a file kept or kept again in the last day is
+//! left alone, since a card being written may be about to name it.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -42,7 +43,7 @@ fn key_from(wall_ms: i64) -> [u8; 8] {
 
 impl Library {
     /// The stored files no card names, live or deleted in the last 30 days,
-    /// sorted by name. Notes the day each was first seen unused here, and
+    /// and not kept in the last day, sorted by name. Notes the day each was first seen unused here, and
     /// forgets it once a card names it again.
     ///
     /// # Errors
@@ -123,7 +124,8 @@ impl Library {
     }
 
     /// Removes each of `names` from this device's files if it is a stored
-    /// file no card names at this moment; anything else is left alone.
+    /// file no card names at this moment, not kept in the last day;
+    /// anything else is left alone.
     /// Returns the bytes freed. Done holding the write lock, so no card
     /// naming a file can arrive between the check and the delete; each
     /// removal is recorded before its file goes, and kept if a later one
@@ -212,7 +214,6 @@ impl Library {
         Ok(used)
     }
 
-    /// The stored files' names that no card names now.
     /// Records `name` as removed here, kept with the day it was first seen
     /// unused (`today` if it wasn't), so sync tells the folder.
     fn mark_removed(&self, name: &str, today: i64) -> Result<()> {
@@ -225,8 +226,26 @@ impl Library {
         Ok(())
     }
 
+    /// The stored files' names that no card names now, leaving out any kept or kept again
+    /// in the last day: a card being written elsewhere may name it any
+    /// moment (decision 156).
     fn unused_names(&self) -> Result<HashSet<String>> {
         let used = self.media_in_use()?;
-        Ok(self.media_names()?.into_iter().filter(|name| !used.contains(name)).collect())
+        let since = self.wall.now_ms() - DAY_MS;
+        Ok(self
+            .media_names()?
+            .into_iter()
+            .filter(|name| !used.contains(name) && !self.kept_after(name, since))
+            .collect())
+    }
+
+    /// Whether the stored file `name` was kept, or kept again, after
+    /// `since` (ms), as `keep` stamps it.
+    fn kept_after(&self, name: &str, since: i64) -> bool {
+        self.media_file(name)
+            .and_then(|path| fs::metadata(path).ok())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|at| i64::try_from(at.as_millis()).unwrap_or(i64::MAX) > since)
     }
 }

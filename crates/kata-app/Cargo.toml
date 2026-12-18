@@ -19,6 +19,7 @@ tauri = { version = "=2.13.0", features = [] }
 kata-core = { workspace = true }
 # Card inputs and their checks, shared with the local API.
 kata-api = { workspace = true }
+kata-commands = { workspace = true }
 # Reading other apps' files, planning and applying an import.
 kata-import = { workspace = true }
 kata-render = { workspace = true }

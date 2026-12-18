@@ -12,7 +12,7 @@ use kata_core::model::CardKind;
 use kata_core::store::{BrowseQuery, DraftCounts, KeepCounts, Library, MAX_PAGE, waiting_mark};
 use serde::Serialize;
 
-use crate::commands::{CommandError, card_id};
+use crate::{CommandError, card_id};
 
 /// The most cards one `draft_cards` shows.
 pub const MOST_SHOWN: usize = 100;

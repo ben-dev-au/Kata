@@ -10,26 +10,54 @@
 # holds no provisioning profile or team id. The page is checked as built:
 # inside the apps it is compressed, where no search can read it. Prints
 # each check; fails (1) if any does, and stops (2) if a file can't be read,
-# since a search that didn't finish proves nothing.
+# since a search that didn't finish proves nothing, or if the image won't
+# detach afterwards.
 set -uo pipefail
 command -v strings >/dev/null || { echo "release-checks: needs strings (Xcode's command line tools)" >&2; exit 2; }
 [ $# = 5 ] || { echo "usage: release-checks.sh <Kata.dmg or Kata.app> <Kata.ipa> <version> <build> <page folder>" >&2; exit 2; }
 app="$1" ipa="$2" version="$3" build="$4" page="$5"
 work="$(mktemp -d)"
 mounted=""
-# A mount that won't let go is left, and said, rather than searched by rm.
+# A mount that won't let go is left, and said, rather than searched by rm;
+# what was unpacked beside it goes.
 finish() {
   if [ -n "$mounted" ] && ! hdiutil detach -quiet "$mounted" && ! hdiutil detach -quiet -force "$mounted"; then
+    rm -rf "$work/ipa"
     echo "release-checks: couldn't detach $mounted; detach it by hand" >&2
     exit 2
   fi
   rm -rf "$work"
 }
+# The devices an image is attached at, one a line (its whole disk, the
+# lowest numbered); fails if hdiutil can't say.
+devices_of() { # image
+  local listed
+  listed="$(hdiutil info -plist)" || return 1
+  python3 -I -c 'import plistlib, sys, os, re
+want = os.path.realpath(sys.argv[1])
+for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
+    if os.path.realpath(image.get("image-path", "")) == want:
+        print(min((e["dev-entry"] for e in image["system-entities"]), key=lambda d: [int(n) for n in re.findall(r"\d+", d)]))' "$1" <<<"$listed"
+}
+# An attach that fails part-way can leave the image attached, unmounted.
+# Nothing of it was attached before (an image already open is refused), so
+# whatever is attached now is this attach's to let go; what won't go is said.
+let_go() { # image
+  local dev devices
+  devices="$(devices_of "$1")" || { echo "release-checks: couldn't tell whether $1 is still attached; check hdiutil info" >&2; return; }
+  for dev in $devices; do
+    hdiutil detach -quiet -force "$dev" || echo "release-checks: couldn't detach $dev; detach it by hand" >&2
+  done
+}
 trap finish EXIT
 if [[ "$app" == *.dmg ]]; then
   [ -f "$app" ] || { echo "release-checks: no disk image at $app" >&2; exit 2; }
   mkdir "$work/dmg"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
+  # One already open is left to its owner: checking it would share its
+  # mount, and letting go afterwards would take it from them.
+  before="$(devices_of "$app")" || { echo "release-checks: couldn't tell what's attached (hdiutil info failed)" >&2; exit 2; }
+  [ -z "$before" ] || { echo "release-checks: $app is already attached ($before); detach it first" >&2; exit 2; }
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { echo "release-checks: couldn't open the disk image $app" >&2; let_go "$app"; exit 2; }
   mounted="$work/dmg"
   app="$work/dmg/Kata.app"
 fi
@@ -40,7 +68,7 @@ unzip -q "$ipa" -d "$work/ipa" || { echo "release-checks: $ipa isn't a zip" >&2;
 failed=0
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; failed=1; }
-unread() { echo "release-checks: couldn't read all of $1" >&2; cat "$work/strings.err" >&2 2>/dev/null; exit 2; }
+unread() { echo "release-checks: couldn't read all of $1" >&2; exit 2; }
 # Whether `where` holds a match for the extended pattern: a match fails the
 # check, none passes, and a file grep can't read stops it.
 holds() { # pattern, where
@@ -80,17 +108,10 @@ for where in "$mac" "$work/ipa" "$page"; do
   esac
   maps="$(find "$where" -name '*.map' | head -3)"
   [ -z "$maps" ] && pass "$name holds no .map file" || fail "$name holds a .map file: $maps"
-  # Every file's text, binaries included. Made-up names tests use aren't shipped,
-  # so any home folder here is a real one, but for GitHub's CI machines'
-  # `runner`: a library built there keeps its paths, which name no one.
-  # A home folder starts a path (not mid-way through a web address's path,
-  # but after `file://` or a flag like `-I`). Only a Mac's names hold spaces.
-  start='(^|[^A-Za-z0-9._~/-]|//|-[A-Za-z])'
-  # A name ends at a slash, or at the end of its string (a HOME setting).
-  find "$where" -type f -exec strings -a {} + > "$work/strings" 2>"$work/strings.err" || unread "$where"
-  rm -f "$work/strings.err"
-  homes="$(grep -oE -e "$start/[Uu][Ss][Ee][Rr][Ss]/[A-Za-z0-9._-]+(/|$)" -e "$start/[Hh][Oo][Mm][Ee]/[A-Za-z0-9._-]+(/|$)" -e "$start/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)" "$work/strings" \
-    | grep -oiE '/(users|home)/.*' | grep -viE '^/(users/shared|users/runner|home/runner)(/|$)' | sort -u | head -3)"
+  # Every file's text, binaries included. Made-up names tests use aren't
+  # shipped, so any home folder here is a real one; a search that can't
+  # read every file can't vouch for it.
+  homes="$("$(dirname "$0")/home-folders.sh" "$where")" || unread "$where"
   [ -z "$homes" ] && pass "$name holds no home folder's path" || fail "$name holds a home folder's path: $(echo $homes)"
   if holds 'kata-made-up-core' "$where"; then fail "$name holds the made-up core"; else pass "$name holds no made-up core"; fi
 done
