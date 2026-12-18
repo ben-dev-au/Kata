@@ -184,6 +184,22 @@ fn leaving_without_saving_saves_nothing() {
     assert!(front_of(&mut demo, &cards[0]).contains("Country 0"));
 }
 
+/// Saving one editor writes its edits and those queued before them, as
+/// the app's queue does, never another editor's later edit, which can
+/// still be left unsaved.
+#[test]
+fn a_flush_leaves_another_editors_later_edit_to_be_discarded() {
+    let (mut demo, cards) = demo_with(2);
+    let seen_a = seen(&mut demo, &cards[0]);
+    let seen_b = seen(&mut demo, &cards[1]);
+    edit_later(&mut demo, &cards[0], "editor-a", &seen_a, "Kept");
+    edit_later(&mut demo, &cards[1], "editor-b", &seen_b, "Left");
+    call(&mut demo, "flush_edit", json!({ "id": cards[0], "editor": "editor-a" }));
+    call(&mut demo, "discard_edit", json!({ "id": cards[1], "editor": "editor-b" }));
+    assert!(front_of(&mut demo, &cards[0]).contains("Kept"));
+    assert!(front_of(&mut demo, &cards[1]).contains("Country 1"));
+}
+
 #[test]
 fn settling_names_the_last_edit_and_what_came_of_it() {
     let (mut demo, cards) = demo_with(1);
@@ -302,4 +318,16 @@ fn a_library_is_new_until_it_has_a_deck_of_any_kind() {
     let mut demo = Demo::new(Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap());
     call(&mut demo, "create_collection", json!({ "name": "Languages" }));
     assert!(!demo.is_new().unwrap(), "a collection with no deck");
+}
+
+/// Starting the demo again clears the storage it found, has nothing to
+/// clear in a browser with none, and fails, rather than saying it started
+/// again, when the storage is there but can't be reached.
+#[test]
+fn starting_again_fails_when_the_storage_cant_be_reached() {
+    use kata_commands::demo::to_clear;
+    let none_here = |e: &&str| *e == "no storage";
+    assert_eq!(to_clear::<u8, &str>(Ok(7), none_here), Ok(Some(7)));
+    assert_eq!(to_clear::<u8, &str>(Err("no storage"), none_here), Ok(None));
+    assert_eq!(to_clear::<u8, &str>(Err("held by another worker"), none_here), Err("held by another worker"));
 }

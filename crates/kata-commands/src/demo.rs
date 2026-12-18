@@ -186,7 +186,13 @@ impl Demo {
     /// `Failed` when one couldn't be written for now: it and those after it
     /// still wait.
     pub fn write_waiting(&mut self) -> Result<(), CommandError> {
-        while !self.waiting.is_empty() {
+        self.write_first(self.waiting.len())
+    }
+
+    /// Write the first `count` waiting edits, oldest first, as
+    /// [`Self::write_waiting`] does; those after them keep waiting.
+    fn write_first(&mut self, count: usize) -> Result<(), CommandError> {
+        for _ in 0..count.min(self.waiting.len()) {
             let edit = &self.waiting[0];
             let from = self.cards.stamp_for(edit.card, &edit.editor, &edit.seen);
             let outcome = crate::write_edit(&mut self.lib, edit.card, &from, edit.fields.clone());
@@ -226,10 +232,19 @@ impl Demo {
                 self.cards.forget(card, &editor);
                 answer(())
             }
-            "settle_edit" | "flush_edit" => {
+            "settle_edit" => {
                 let (id, editor) = take!(value, { id: String, editor: String });
                 let (card, editor) = (crate::card_id(&id)?, editor.parse::<Editor>()?);
                 self.write_waiting()?;
+                answer(self.cards.settled_for(card, &editor))
+            }
+            "flush_edit" => {
+                // Through this editor's last edit only, as the app's queue
+                // does: another editor's later edit can still be left.
+                let (id, editor) = take!(value, { id: String, editor: String });
+                let (card, editor) = (crate::card_id(&id)?, editor.parse::<Editor>()?);
+                let through = self.waiting.iter().rposition(|w| w.card == card && w.editor == editor);
+                self.write_first(through.map_or(0, |at| at + 1))?;
                 answer(self.cards.settled_for(card, &editor))
             }
             other if NOT_IN_THE_DEMO.contains(&other) => {
@@ -417,5 +432,20 @@ fn studying(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comman
         "opening_notices" | "kept_written" => answer(Vec::<()>::new()),
         "first_launch" => answer(false),
         other => Err(CommandError::Failed { message: format!("no command {other}") }),
+    }
+}
+
+/// What starting the demo again clears: the storage found; nothing in a
+/// browser with none (`none_here`); and an error, never a start again that
+/// says it cleared, when the storage is there but can't be reached (held
+/// by another worker, say), since what it keeps would come back.
+///
+/// # Errors
+/// The storage's own, when it is there but couldn't be reached.
+pub fn to_clear<P, E>(found: Result<P, E>, none_here: impl FnOnce(&E) -> bool) -> Result<Option<P>, E> {
+    match found {
+        Ok(storage) => Ok(Some(storage)),
+        Err(e) if none_here(&e) => Ok(None),
+        Err(e) => Err(e),
     }
 }

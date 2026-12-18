@@ -9,13 +9,13 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::time::Duration;
 
-use kata_commands::demo::Demo;
+use kata_commands::demo::{Demo, to_clear};
 use kata_core::clock::WallClock;
 use kata_core::store::Library;
 use rsqlite_vfs::VfsFilesManager;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfg, install};
+use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfg, install};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -125,12 +125,14 @@ fn add_samples(demo: &mut Demo) -> Result<(), JsValue> {
 /// library that can't be opened is cleared too.
 ///
 /// # Errors
-/// The storage's own, as text. A browser with no private storage has
-/// nothing to clear.
+/// The storage's own, as text, including storage there but out of reach
+/// (held by another worker): the page then says the start again failed.
+/// A browser with no private storage has nothing to clear.
 #[wasm_bindgen]
 pub async fn reset() -> Result<(), JsValue> {
     OPEN.with(|o| o.borrow_mut().take());
-    if let Ok(pool) = install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await {
+    let found = install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await;
+    if let Some(pool) = to_clear(found, |e| matches!(e, OpfsSAHError::NotSupported)).map_err(js)? {
         pool.clear().map_err(js)?;
     }
     Ok(())
