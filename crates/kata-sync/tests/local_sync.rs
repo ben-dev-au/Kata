@@ -610,3 +610,70 @@ fn a_finished_round_holds_no_folder() {
         "listing the backups still holds the old folder"
     );
 }
+
+/// A folder whose root is swapped for a new, empty one the first time a
+/// log file is written: as when the folder is replaced while a round runs.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+struct SwapsRoot {
+    inner: LocalFolder,
+    root: std::path::PathBuf,
+    swapped: std::cell::Cell<bool>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl Folder for SwapsRoot {
+    fn round_begins(&self) {
+        self.inner.round_begins();
+    }
+    fn round_ends(&self) {
+        self.inner.round_ends();
+    }
+    fn list(&self, dir: &str) -> io::Result<Vec<Listed>> {
+        self.inner.list(dir)
+    }
+    fn request(&self, path: &str) -> io::Result<()> {
+        self.inner.request(path)
+    }
+    fn read(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.inner.read(path, limit)
+    }
+    fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        if path.starts_with("log/") && !self.swapped.replace(true) {
+            fs::rename(&self.root, self.root.with_file_name("old")).unwrap();
+            fs::create_dir(&self.root).unwrap();
+        }
+        self.inner.create(path, bytes)
+    }
+    fn remove(&self, path: &str) -> io::Result<()> {
+        self.inner.remove(path)
+    }
+    fn remove_dir(&self, dir: &str) -> io::Result<()> {
+        self.inner.remove_dir(dir)
+    }
+    fn place(&self) -> String {
+        self.inner.place()
+    }
+}
+
+/// A round whose folder was replaced partway fails as a folder gone, never
+/// an ordinary round with nothing to show for it, and writes nothing to
+/// the new folder.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn a_root_replaced_mid_round_fails_the_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    fs::create_dir(&root).unwrap();
+    let clock = ManualClock::new(T0);
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(T0))).unwrap();
+    add(&mut lib, 2);
+    let folder =
+        SwapsRoot { inner: LocalFolder::new(root.clone()), root: root.clone(), swapped: false.into() };
+    let mut sync = FolderTransport::new(folder, Box::new(clock.clone()));
+    let result = sync.sync(&mut lib);
+    assert!(
+        matches!(&result, Err(SyncError::Folder(e)) if e.kind() == io::ErrorKind::NotFound),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0, "wrote to the new folder");
+}

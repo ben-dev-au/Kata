@@ -740,6 +740,10 @@ impl<F: Folder> FolderTransport<F> {
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
         self.save_counts(library);
+        // A folder replaced or removed partway refused every call since,
+        // each counted as skipped: the round didn't happen, so it fails as
+        // a folder gone rather than passing as one with nothing to do.
+        self.folder.list("")?;
         match format {
             Format::Damaged => Err(SyncError::Damaged { file: "format.json".into(), report }),
             Format::NotDownloaded => Err(SyncError::NotDownloaded { file: "format.json".into(), report }),
