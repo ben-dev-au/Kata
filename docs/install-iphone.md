@@ -1,6 +1,6 @@
 # Installing Kata on an iPhone
 
-Kata isn't on the App Store. You install it yourself with **SideStore**, a free app that installs apps signed with your own Apple Account. SideStore needs iOS 15 or later (Kata itself runs on iOS 14, but can't be installed there without it), a free Apple Account, and a computer once, to set SideStore up.
+Kata isn't on the App Store. You install it yourself with **SideStore**, a free app that installs apps signed with your own Apple Account. Kata and SideStore need iOS 15 or later, a free Apple Account, and a computer once, to set SideStore up.
 
 ## What to know first
 

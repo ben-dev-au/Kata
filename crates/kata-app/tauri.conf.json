@@ -35,6 +35,6 @@
     "copyright": "Kata contributors, AGPL-3.0-or-later",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "minimumSystemVersion": "11.0" },
-    "iOS": { "minimumSystemVersion": "14.0" }
+    "iOS": { "minimumSystemVersion": "15.0" }
   }
 }
