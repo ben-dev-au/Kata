@@ -244,12 +244,6 @@ struct Asking {
 }
 
 impl Folder for Asking {
-    fn round_begins(&self) {
-        self.inner.round_begins();
-    }
-    fn round_ends(&self) {
-        self.inner.round_ends();
-    }
     fn list(&self, dir: &str) -> std::io::Result<Vec<Listed>> {
         self.inner.list(dir)
     }

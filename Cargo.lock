@@ -2022,6 +2022,7 @@ dependencies = [
  "kata-render",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

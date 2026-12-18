@@ -16,6 +16,8 @@ kata-render.workspace = true
 serde.workspace = true
 # The web demo's commands, which arrive and answer as JSON.
 serde_json.workspace = true
+# An export's part file, named so two exports never share one.
+uuid.workspace = true
 
 [lints]
 workspace = true
