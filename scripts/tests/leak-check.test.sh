@@ -213,5 +213,10 @@ fresh
 printf '<?xml version="1.0"?>\n<!-- Generator: Some Drawing App -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x">\n<svg xmlns="x"><metadata>c2pa</metadata></svg>\n' > "$other/a-drawing.txt" && cp "$other/a-drawing.txt" "$other/z.svg"
 git -C "$other" add a-drawing.txt z.svg && git -C "$other" commit -qm "One drawing at two paths"
 ends "a drawing also stored under a text name" 1 "a-drawing.txt: a provenance block"
+# Text with a drawing inside it, and a message naming both, are no drawing.
+fresh
+printf '<script>\n// Inline <svg> icons have their C2PA blocks stripped.\n</script>\n<svg viewBox="0 0 1 1"></svg>\n' > "$other/Icon.svelte"
+git -C "$other" add Icon.svelte && git -C "$other" commit -qm "Strip the C2PA block from the <svg> logo"
+ends "text with an inline drawing that mentions C2PA" 0 ""
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"

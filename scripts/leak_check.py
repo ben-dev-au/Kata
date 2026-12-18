@@ -27,12 +27,14 @@ IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".ico", ".i
 # How each of those starts: git names stored bytes by one of their paths,
 # which may not be the picture's, so a picture is known by its bytes too.
 PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WEBP|....ftyp(?:hei[cxms]|hev[cxms]|mif[12]|msf1|avi[fs])|\x00\x00\x01\x00[\x01-\xff]\x00|icns\x00)", re.S)
-# A drawing can open with a declaration, comments or a doctype first.
-DRAWING = re.compile(rb"<svg[\s>]", re.I)
+# A drawing is one whose first element is <svg; a declaration, comments
+# or a doctype may come first. Text with a drawing inside it is not one.
+DRAWING = re.compile(rb"\A(?:\xef\xbb\xbf)?(?:\s|<\?.*?\?>|<!--.*?-->|<!DOCTYPE[^\[>]*(?:\[.*?\])?\s*>)*<svg[\s>/]", re.S | re.I)
 
 
 def is_picture(data):
-    return bool(PICTURE.match(data) or DRAWING.search(data[:4096]))
+    return bool(PICTURE.match(data) or DRAWING.match(data[:4096]))
+
 
 # Addresses kept for made-up data: the names RFC 2606 and 6761 set aside,
 # and `x` as tests use for any site (`x.com`, `www.x.org`).
