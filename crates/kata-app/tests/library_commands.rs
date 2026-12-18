@@ -10,6 +10,9 @@ use kata_core::store::Library;
 const T0: i64 = 1_764_800_000_000;
 
 /// A library on disk (images live beside it), with a deck.
+/// Past the day a newly kept image is left alone (decision 156).
+const A_DAY_MS: i64 = 86_400_000;
+
 fn library(dir: &std::path::Path) -> Library {
     library_at(dir, &ManualClock::new(T0))
 }
@@ -111,11 +114,13 @@ fn an_export_with_a_long_name_is_written() {
 #[test]
 fn unused_images_show_their_size_and_remove() {
     let dir = tempfile::tempdir().unwrap();
-    let mut lib = library(dir.path());
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
     // A made-up PNG: its signature, then filler.
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&[7; 1_000]);
     lib.add_media(&png).unwrap();
+    clock.advance(A_DAY_MS);
     assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 1, bytes: png.len() as u64 });
     assert_eq!(commands::remove_unused(&mut lib).unwrap(), png.len() as u64);
     assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 0, bytes: 0 });
@@ -124,12 +129,14 @@ fn unused_images_show_their_size_and_remove() {
 #[test]
 fn only_images_are_counted_and_removed_as_images() {
     let dir = tempfile::tempdir().unwrap();
-    let mut lib = library(dir.path());
+    let clock = ManualClock::new(T0);
+    let mut lib = library_at(dir.path(), &clock);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&[7; 1_000]);
     lib.add_media(&png).unwrap();
     // A long field kept beside a card, which no card names now.
     let text = lib.add_text(&"long ".repeat(2_000)).unwrap();
+    clock.advance(A_DAY_MS);
     assert_eq!(commands::unused(&lib).unwrap(), Unused { count: 1, bytes: png.len() as u64 });
     assert_eq!(commands::remove_unused(&mut lib).unwrap(), png.len() as u64);
     assert!(dir.path().join(&text).exists(), "the text is left alone");

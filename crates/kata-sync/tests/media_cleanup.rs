@@ -114,6 +114,8 @@ fn image_dropped(sim: &Sim, a: &mut Device, b: &mut Device) -> String {
     assert!(b.holds(&stored), "the image reached B");
     a.lib.edit_card(card, vec![kata_core::event::CardField::Front("No picture".into())]).unwrap();
     rounds(sim, &mut [a, b], 10);
+    // Past the day a newly kept image is left alone (decision 156).
+    sim.clock().advance(DAY_MS);
     a.lib.unused_media().unwrap();
     stored
 }

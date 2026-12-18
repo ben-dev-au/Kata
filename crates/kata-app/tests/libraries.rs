@@ -328,6 +328,8 @@ fn removing_images_in_a_restored_library_leaves_the_main_ones() {
     let image = lib.media_in_use().unwrap().into_iter().next().unwrap();
     assert!(lib.media_path(&image).is_some(), "the image came with it");
     lib.edit_card(card, vec![kata_core::event::CardField::Front("Which?".into())]).unwrap();
+    // Past the day a newly kept image is left alone (decision 156).
+    clock.advance(DAY_MS);
     assert_eq!(commands::unused(&lib).unwrap().count, 1);
     commands::remove_unused(&mut lib).unwrap();
     assert!(lib.media_path(&image).is_none(), "gone from the restored library");

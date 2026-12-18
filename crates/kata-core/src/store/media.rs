@@ -217,6 +217,14 @@ impl Library {
                 let _ = folder.sync_all();
             }
         }
+        // Stamped with this library's clock, new or kept again, so a file a
+        // card may be about to name isn't taken for unused for a day
+        // (`unused_media`). Best effort: unstamped, it is only listed sooner.
+        if let Ok(ms) = u64::try_from(self.wall.now_ms())
+            && let Ok(file) = fs::File::options().write(true).open(&path)
+        {
+            let _ = file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+        }
         Ok(format!("{MEDIA_DIR}/{name}"))
     }
 
