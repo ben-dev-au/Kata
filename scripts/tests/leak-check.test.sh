@@ -218,5 +218,17 @@ fresh
 printf '<script>\n// Inline <svg> icons have their C2PA blocks stripped.\n</script>\n<svg viewBox="0 0 1 1"></svg>\n' > "$other/Icon.svelte"
 git -C "$other" add Icon.svelte && git -C "$other" commit -qm "Strip the C2PA block from the <svg> logo"
 ends "text with an inline drawing that mentions C2PA" 0 ""
+# A page that opens with many comments, and isn't a drawing, is read in
+# a moment: the opening is stepped over once, never tried every way. One
+# whose comment never closes ends the stepping too.
+fresh
+{ for _ in $(seq 40); do echo "<!-- markdownlint-disable MD013 -->"; done; echo "About c2pa."; } > "$other/notes.md"
+printf '\n<!-- closed --><!-- never closed, about c2pa\n' > "$other/odd.md"
+git -C "$other" add notes.md odd.md && git -C "$other" commit -qm "Notes"
+set +e
+said="$(cd "$other" && timeout 20 python3 -I -B "$here/leak_check.py" 2>&1)"
+ended=$?
+set -e
+[ "$ended" = 0 ] || { echo "a page that opens with many comments ended $ended (124: still reading after 20 s): $said"; fail=1; }
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"

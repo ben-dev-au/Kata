@@ -29,11 +29,35 @@ IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".ico", ".i
 PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WEBP|....ftyp(?:hei[cxms]|hev[cxms]|mif[12]|msf1|avi[fs])|\x00\x00\x01\x00[\x01-\xff]\x00|icns\x00)", re.S)
 # A drawing is one whose first element is <svg; a declaration, comments
 # or a doctype may come first. Text with a drawing inside it is not one.
-DRAWING = re.compile(rb"\A(?:\xef\xbb\xbf)?(?:\s|<\?.*?\?>|<!--.*?-->|<!DOCTYPE[^\[>]*(?:\[.*?\])?\s*>)*<svg[\s>/]", re.S | re.I)
+SVG_ROOT = re.compile(rb"<svg[\s>/]", re.I)
+
+
+def is_drawing(head):
+    """Steps over the opening once, piece by piece, so no opening can make
+    it slow (a pattern for the whole opening can be tried every way)."""
+    at = 3 if head.startswith(b"\xef\xbb\xbf") else 0
+    while True:
+        while at < len(head) and head[at:at + 1].isspace():
+            at += 1
+        if head.startswith(b"<?", at):
+            close, size = head.find(b"?>", at + 2), 2
+        elif head.startswith(b"<!--", at):
+            close, size = head.find(b"-->", at + 4), 3
+        elif head[at:at + 9].upper() == b"<!DOCTYPE":
+            # Its own declarations, if any, sit in [...] before its >.
+            bracket, close, size = head.find(b"[", at), head.find(b">", at), 1
+            if 0 <= bracket < close:
+                inner = head.find(b"]", bracket)
+                close = head.find(b">", inner) if inner >= 0 else -1
+        else:
+            return bool(SVG_ROOT.match(head, at))
+        if close < 0:  # a piece that never closes: no drawing starts here
+            return False
+        at = close + size
 
 
 def is_picture(data):
-    return bool(PICTURE.match(data) or DRAWING.match(data[:4096]))
+    return bool(PICTURE.match(data) or is_drawing(data[:4096]))
 
 
 # Addresses kept for made-up data: the names RFC 2606 and 6761 set aside,
