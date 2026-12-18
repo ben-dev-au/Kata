@@ -184,6 +184,13 @@ impl AtFolder {
     }
 }
 
+impl AtFolder {
+    /// Whether this round has already opened its root.
+    fn holds_root(&self) -> bool {
+        self.round.lock().unwrap_or_else(PoisonError::into_inner).held.is_some()
+    }
+}
+
 impl Folder for AtFolder {
     fn round_begins(&self) {
         let mut round = self.round.lock().unwrap_or_else(PoisonError::into_inner);
@@ -207,11 +214,13 @@ impl Folder for AtFolder {
         let dir = if dir.is_empty() { None } else { Some(checked(dir)?) };
         // A folder not made yet lists as empty, but only inside a picked
         // folder still there: one gone fails the round at its first look,
-        // and a root that is a link, or another folder mid-round, fails it.
+        // and a root that is a link, another folder mid-round, or one this
+        // round held and has lost, fails it.
         let root = match self.root() {
             Ok(root) => root,
             Err(e)
                 if e.kind() == ErrorKind::NotFound
+                    && !self.holds_root()
                     && self.by_path.picked_is_there()
                     && matches!(rustix::fs::lstat(self.by_path.root()), Err(rustix::io::Errno::NOENT)) =>
             {

@@ -458,3 +458,20 @@ fn a_root_replaced_mid_round_stops_the_round() {
     assert_eq!(mid.map_err(|e| e.kind()), Err(ErrorKind::NotFound));
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "wrote to the new folder mid-round");
 }
+
+/// A root the round already held, removed mid-round, is gone: it never
+/// lists as an empty folder (only a root not made yet does).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn a_root_removed_mid_round_fails_its_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Kata");
+    std::fs::create_dir(&root).unwrap();
+    let folder = LocalFolder::new(root.clone());
+    folder.round_begins();
+    folder.create("format.json", b"{}").unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(folder.list("").map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+    assert_eq!(folder.list("log").map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+    folder.round_ends();
+}
