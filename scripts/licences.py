@@ -61,6 +61,9 @@ def allowed(expression):
         at += 1
         if token == "(":
             result = either()
+            # Only a closing bracket closes it, never the licence after.
+            if at >= len(joined) or joined[at] != ")":
+                return False
             at += 1
             return result
         return token in ALLOWED

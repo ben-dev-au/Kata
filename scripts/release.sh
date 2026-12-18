@@ -51,6 +51,9 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 sep=$'\x1f'
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home$sep--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$root=kata"
 unset RUSTFLAGS
+# Built for this Mac, where the paths below look: a target set elsewhere
+# would put the bundle under a folder of its own.
+unset CARGO_BUILD_TARGET
 export CARGO_TARGET_DIR="$build_dir"
 tauri="$root/app/node_modules/.bin/tauri"
 
@@ -63,8 +66,10 @@ echo "==> the Mac app"
   --config tauri.bundle.conf.json \
   --config "{\"bundle\":{\"macOS\":{\"bundleVersion\":\"$build\"}}}" \
   -- --profile app)
-cp "$bundle"/dmg/*.dmg "$out/"
-app="$bundle/macos/Kata.app"
+shopt -s nullglob; dmgs=("$bundle"/dmg/*.dmg); shopt -u nullglob
+[ "${#dmgs[@]}" -eq 1 ] || { echo "release: expected one .dmg under $bundle/dmg, found ${#dmgs[@]}" >&2; exit 1; }
+dmg="$out/$(basename "${dmgs[0]}")"
+cp "${dmgs[0]}" "$dmg"
 
 echo "==> the iPhone build"
 # Generated afresh, so it carries this version. Built through Tauri's CLI,
@@ -91,5 +96,6 @@ shopt -u nullglob
 cp "${ipas[0]}" "$out/Kata_${version}.ipa"
 
 echo "==> checks"
-scripts/release-checks.sh "$app" "$out/Kata_${version}.ipa" "$plain" app/dist
+# The disk image itself, as it goes out, not the app it was made from.
+scripts/release-checks.sh "$dmg" "$out/Kata_${version}.ipa" "$plain" "$build" app/dist
 echo "Release $version is in release/$version."

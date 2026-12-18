@@ -39,7 +39,7 @@ With Kata open, apps built for AnkiConnect (Yomitan, Obsidian_to_Anki), the `kat
 
 ## Building
 
-You need Rust (rustup installs the version in `rust-toolchain.toml`), `cargo-deny` (`cargo install --locked cargo-deny`), pnpm and, for the Apple apps, Xcode.
+You need Rust (rustup installs the version in `rust-toolchain.toml`), `cargo-deny` (`cargo install --locked cargo-deny`), pnpm, Python 3.14 or later (for the checks) and, for the Apple apps, Xcode.
 
 - **Checks:** `scripts/check.sh` formats, lints, tests and checks the text rules, and stops at the first failure. It names any tool that is missing before it starts.
 - **Install the frontend's packages:** `pnpm -C app install`.

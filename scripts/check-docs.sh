@@ -12,9 +12,9 @@ cd "$root" || exit 2
 if [ -d .git ] || git rev-parse --git-dir >/dev/null 2>&1; then
   # Test inputs hold broken links on purpose.
   # Names as they are, not quoted, so one beyond ASCII can be opened.
-  files=$(git -c core.quotepath=off ls-files -- '*.md' ':(exclude)**/tests/**')
+  files=$(git -c core.quotepath=off ls-files -- '*.md' ':(exclude)**/tests/**') || { echo "check-docs: git couldn't list the docs" >&2; exit 2; }
 else
-  files=$(find . -name '*.md' -not -path './node_modules/*' | sed 's|^\./||')
+  files=$(find . -name '*.md' -not -path './node_modules/*' | sed 's|^\./||') || { echo "check-docs: couldn't list the docs" >&2; exit 2; }
 fi
 
 printf '%s\n' "$files" | python3 -I -c '
@@ -23,7 +23,8 @@ import re, sys, os
 def slug(heading, seen):
     # GitHub: lower case, drop what is not a letter, digit, space, hyphen or
     # underscore, spaces become hyphens; repeats get -1, -2 and so on.
-    text = re.sub(r"`|\*|_(?=\W)|(?<=\W)_", "", heading.strip()).lower()
+    # Emphasis goes (an underscore at a word edge); snake_case keeps its own.
+    text = re.sub(r"`|\*|(?<!\w)_|_(?!\w)", "", heading.strip()).lower()
     text = "".join(c for c in text if c.isalnum() or c in " -_")
     text = text.replace(" ", "-")
     n = seen.get(text, 0)
@@ -45,6 +46,9 @@ def anchors(path, cache={}):
 # found on its own so both targets of a linked image are checked.
 link = re.compile(r"(?<!!)\[(?:[^\[\]]|!\[[^\]]*\]\([^)\s]*(?:\s+\"[^\"]*\")?\))*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 image = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
+# A reference-style link or image takes its target from a definition line,
+# so each definition is checked: `[name]: target "title"`.
+definition = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
 
 def main():
     bad = 0
@@ -57,7 +61,7 @@ def main():
             if fenced:
                 continue
             line = re.sub(r"`[^`]*`", "", line)
-            for m in [*link.finditer(line), *image.finditer(line)]:
+            for m in [*link.finditer(line), *image.finditer(line), *definition.finditer(line)]:
                 target = m.group(1)
                 if re.match(r"[a-z][a-z0-9+.-]*:", target, re.I):
                     continue

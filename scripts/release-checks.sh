@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Checks a release build before it goes out:
-#   release-checks.sh <Kata.app> <Kata.ipa> <version> <page folder>
-# Both apps carry the version and the Mac app an ad-hoc signature; neither
+#   release-checks.sh <Kata.dmg or Kata.app> <Kata.ipa> <version> <build> <page folder>
+# A disk image is mounted, read-only, and the app inside it checked: the one
+# that ships. Both apps carry the version and build number, and the Mac app
+# an ad-hoc signature; neither
 # build, nor the built page they embed (app/dist), holds a source map or a
 # home folder's path, and the page holds no made-up core; the iPhone build
 # holds no provisioning profile or team id. The page is checked as built:
@@ -11,11 +13,19 @@
 # since a search that didn't finish proves nothing.
 set -uo pipefail
 command -v strings >/dev/null || { echo "release-checks: needs strings (Xcode's command line tools)" >&2; exit 2; }
-[ $# = 4 ] || { echo "usage: release-checks.sh <Kata.app> <Kata.ipa> <version> <page folder>" >&2; exit 2; }
-app="$1" ipa="$2" version="$3" page="$4"
-[ -d "$app" ] && [ -f "$ipa" ] && [ -f "$page/index.html" ] || { echo "release-checks: no app at $app, ipa at $ipa or built page at $page" >&2; exit 2; }
+[ $# = 5 ] || { echo "usage: release-checks.sh <Kata.dmg or Kata.app> <Kata.ipa> <version> <build> <page folder>" >&2; exit 2; }
+app="$1" ipa="$2" version="$3" build="$4" page="$5"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+mounted=""
+trap '[ -z "$mounted" ] || hdiutil detach -quiet "$mounted"; rm -rf "$work"' EXIT
+if [[ "$app" == *.dmg ]]; then
+  [ -f "$app" ] || { echo "release-checks: no disk image at $app" >&2; exit 2; }
+  mkdir "$work/dmg"
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
+  mounted="$work/dmg"
+  app="$work/dmg/Kata.app"
+fi
+[ -d "$app" ] && [ -f "$ipa" ] && [ -f "$page/index.html" ] || { echo "release-checks: no app at $app, ipa at $ipa or built page at $page" >&2; exit 2; }
 unzip -q "$ipa" -d "$work/ipa" || { echo "release-checks: $ipa isn't a zip" >&2; exit 2; }
 failed=0
 pass() { echo "ok    $1"; }
@@ -28,13 +38,20 @@ holds() { # pattern, where
   case $? in 0) return 0 ;; 1) return 1 ;; *) unread "$2" ;; esac
 }
 
-shown="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)"
-[ "$shown" = "$version" ] && pass "the Mac app's version is $version" || fail "the Mac app's version is '$shown', not $version"
-phone=""
-for plist in "$work"/ipa/Payload/*.app/Info.plist; do
-  [ -f "$plist" ] && phone="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null)"
-done
-[ "$phone" = "$version" ] && pass "the iPhone build's version is $version" || fail "the iPhone build's version is '$phone', not $version"
+# Each app's version and build number: a plist that isn't there, or won't
+# read, can't be checked (2); one that reads holds the right ones or not (1).
+versions() { # name, plist
+  [ -f "$2" ] && /usr/libexec/PlistBuddy -c 'Print' "$2" >/dev/null 2>&1 || unread "$1's Info.plist"
+  local shown number
+  shown="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$2" 2>/dev/null)"
+  number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$2" 2>/dev/null)"
+  [ "$shown" = "$version" ] && pass "$1's version is $version" || fail "$1's version is '$shown', not $version"
+  [ "$number" = "$build" ] && pass "$1's build number is $build" || fail "$1's build number is '$number', not $build"
+}
+versions "the Mac app" "$app/Contents/Info.plist"
+shopt -s nullglob; plists=("$work"/ipa/Payload/*.app/Info.plist); shopt -u nullglob
+[ "${#plists[@]}" = 1 ] || unread "the iPhone build's Info.plist (found ${#plists[@]})"
+versions "the iPhone build" "${plists[0]}"
 
 # Read in full before matching: `grep -q` stops early, and the writer's
 # broken pipe would fail the check under pipefail.

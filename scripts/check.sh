@@ -11,6 +11,9 @@ need() {
 }
 need cargo-deny "cargo install --locked cargo-deny"
 need pnpm "corepack enable pnpm (or see pnpm.io/installation)"
+# The leak check reads zstd (inside Anki packages), new in Python 3.14.
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 14))' \
+  || { echo "The checks need Python 3.14 or later (python3 is $(python3 -V 2>&1)): see python.org/downloads" >&2; exit 1; }
 
 echo "==> cargo fmt"
 cargo fmt --all --check

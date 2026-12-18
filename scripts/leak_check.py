@@ -93,26 +93,38 @@ def text_of(data, budget=None):
     texts = [data]
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         texts.append(data.decode("utf-16", "replace").encode("utf-8"))
+    mb = ZIP_MEMBER_LIMIT // (1024 * 1024)
     if data[:4] == b"\x28\xb5\x2f\xfd":
         if zstd is None:
             raise Unreadable("zstd data needs Python 3.14 or later to be read")
-        try:
-            whole = zstd.ZstdDecompressor().decompress(data, max_length=ZIP_MEMBER_LIMIT)
+        # Frame by frame: each unpacked whole, or the scan can't vouch for it.
+        rest = data
+        while rest:
+            frame = zstd.ZstdDecompressor()
+            try:
+                whole = frame.decompress(rest, max_length=ZIP_MEMBER_LIMIT)
+            except zstd.ZstdError as error:
+                raise Unreadable(f"zstd data that won't unpack: {error}") from error
+            if not frame.eof:
+                if frame.needs_input:
+                    raise Unreadable("zstd data that won't unpack: it ends early")
+                raise Unreadable(f"a zstd frame unpacks past {mb} MB")
             spend(len(whole))
             texts.extend(text_of(whole, budget))
-        except zstd.ZstdError:
-            pass  # not zstd after all
+            rest = frame.unused_data
     if data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                members = [m for m in archive.infolist() if m.file_size <= ZIP_MEMBER_LIMIT]
+                members = archive.infolist()
+                if any(m.file_size > ZIP_MEMBER_LIMIT for m in members):
+                    raise Unreadable(f"a zip member unpacks past {mb} MB")
                 # Read no further than each member's stated size, so the sum
                 # is known before anything is unpacked.
                 spend(sum(m.file_size for m in members))
                 for member in members:
                     texts.extend(text_of(archive.read(member), budget))
-        except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError):
-            pass  # a member compressed in a way Python can't open stays as stored
+        except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError, EOFError) as error:
+            raise Unreadable(f"a zip member that won't unpack: {error}") from error
     return texts
 
 
@@ -148,6 +160,9 @@ def scan(path, data, public, hits, shapes=True):
 
 
 def main():
+    # A shallow clone holds only part of the history this check vouches for.
+    if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise Unreadable("a shallow clone holds only part of the history; fetch it all first (git fetch --unshallow)")
     # Only what can be published names an address public: a stash or other
     # local ref can't.
     identities = {a.lower() for a in git("log", "--branches", "--tags", "--remotes", "--format=%ae%n%ce").decode().split()}

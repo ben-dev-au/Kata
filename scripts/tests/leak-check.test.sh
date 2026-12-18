@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The leak check against a made-up repo: each kind of leak, planted once in
 # history and then removed, is found; the made-up data tests use is not. A
-# scan that can't finish (an object git can't give, an archive too large
-# to read whole) fails (2), never passes.
+# scan that can't finish (an object git can't give, an archive or member
+# too large or that won't unpack, a shallow clone) fails (2), never passes.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(mktemp -d)"
@@ -46,12 +46,15 @@ mkdir -p zipped && { for _ in $(seq 200); do echo "filler, so the file is deflat
 # A modern Anki package keeps its collection zstd-compressed inside the zip.
 { for _ in $(seq 200); do echo "filler, so the member is compressed"; done; printf 'reach me at packed.person%s%s\n' "$at" "$mail"; } | python3 -I -c 'import sys, compression.zstd as z; sys.stdout.buffer.write(z.compress(sys.stdin.buffer.read()))' > collection.anki21b
 zip -q note15.apkg collection.anki21b && rm collection.anki21b
+# Two zstd frames back to back, the address in the second, written so its
+# compressed bytes never hold it whole (its halves come first).
+python3 -I -c 'import sys, compression.zstd as z; sys.stdout.buffer.write(z.compress(b"filler") + z.compress(sys.argv[1].encode()))' "second.person, then $mail; second.person$at$mail" > note17.zst
 mkdir -p scripts && printf 'listed.person%s%s\n' "$at" "$mail" > scripts/leak-check-allow.txt
 # The check's own source, as it is now, is scanned like any of our files:
 # its comments and examples must not read as a leak.
 cp "$here/leak_check.py" "$here/leak-check.sh" scripts/
 commit "Leaks"
-git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip note14.txt note15.apkg note16.txt
+git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip note14.txt note15.apkg note16.txt note17.zst
 commit "Gone again"
 printf 'x\n' > later.txt
 git add later.txt && git commit -qm "Later
@@ -97,6 +100,7 @@ expect "varname" "a home folder under /var/home"
 expect "note11.plist: an Apple team id" "a team id in a plist"
 expect "wide.person$at$mail" "an address in UTF-16 text"
 expect "note13.zip: an email address: zipped.person$at$mail" "an address inside a zip"
+expect "second.person$at$mail" "an address in a second zstd frame"
 expect "listed.person$at$mail" "a real address in the allow file"
 expect "noreply${at}anthropic.com" "an assistant's noreply address"
 expect "Co-authored-by" "a lower-case co-author trailer"
@@ -146,5 +150,37 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"part{n}.bin", bytes(60 * 1024 * 1024))' "$other/many.zip"
 git -C "$other" add many.zip && git -C "$other" commit -qm "An archive"
 ends "an archive too large to read whole" 2 "unpacks past"
+# One member, or one zstd frame, past what a member may unpack to.
+fresh
+python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("big.bin", bytes(65 * 1024 * 1024))' "$other/big.zip"
+git -C "$other" add big.zip && git -C "$other" commit -qm "A big member"
+ends "a zip member too large to read" 2 "a zip member unpacks past"
+fresh
+python3 -I -c 'import sys, compression.zstd as z; open(sys.argv[1], "wb").write(z.compress(bytes(65 * 1024 * 1024)))' "$other/big.zst"
+git -C "$other" add big.zst && git -C "$other" commit -qm "A big frame"
+ends "a zstd frame too large to read" 2 "a zstd frame unpacks past"
+# Data that says it is zstd, or a zip member Python can't open (here one
+# marked as encrypted), can't be vouched for.
+fresh
+printf '\x28\xb5\x2f\xfdnot really zstd' > "$other/broken.zst"
+git -C "$other" add broken.zst && git -C "$other" commit -qm "Broken zstd"
+ends "zstd data that won't unpack" 2 "zstd data that won't unpack"
+fresh
+python3 -I -c 'import sys, zipfile, io
+out = io.BytesIO()
+with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+    z.writestr("locked.txt", b"inside")
+data = bytearray(out.getvalue())
+data[6] |= 1  # the local header: encrypted
+central = data.find(b"PK")
+data[central + 8] |= 1  # and the central directory
+open(sys.argv[1], "wb").write(bytes(data))' "$other/locked.zip"
+git -C "$other" add locked.zip && git -C "$other" commit -qm "A locked member"
+ends "a zip member Python can't open" 2 "a zip member that won't unpack"
+# A shallow clone holds only part of the history.
+rm -rf "$other" && git clone -q --depth 1 "file://$repo" "$other"
+ends "a shallow clone" 2 "only part of the history"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"

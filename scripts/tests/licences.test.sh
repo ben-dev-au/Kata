@@ -38,11 +38,14 @@ for name in eta theta iota kappa; do
 done
 
 # A malformed expression is refused and named, never a crash.
-rust "$(crate lambda '"WITH LLVM-exception"' "$reg")"
+# (A bracket left open must not swallow the licence after it.)
+rust "$(crate lambda '"WITH LLVM-exception"' "$reg")" "$(crate mu '"(MIT SSPL-1.0"' "$reg")"
 js '{}'
 out="$(run)" && status=0 || status=$?
 [ "$status" = 1 ] || { echo "a malformed expression gave status $status, not 1: $out"; fail=1; }
-grep -q "lambda" <<<"$out" || { echo "lambda not named"; fail=1; }
+for name in lambda mu; do
+  grep -q "$name" <<<"$out" || { echo "$name not named"; fail=1; }
+done
 
 # A list it can't read is the check failing (2), never "licences to look at" (1).
 printf 'not json' > "$dir/rust.json"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The release checks against made-up bundles: a clean Mac app and iPhone
-# build pass, each planted fault is named, and a file it can't read is the
-# check failing (2), never a pass.
+# The release checks against made-up bundles: a clean Mac app (or its disk
+# image) and iPhone build pass, each planted fault is named, and a file it
+# can't read is the check failing (2), never a pass.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$(mktemp -d)"
@@ -20,6 +20,7 @@ app() { # a made-up Mac app at $1 with version $2
 <key>CFBundleExecutable</key><string>kata</string>
 <key>CFBundleIdentifier</key><string>test.made-up.kata</string>
 <key>CFBundleShortVersionString</key><string>$2</string>
+<key>CFBundleVersion</key><string>${bv:-3}</string>
 </dict></plist>
 PLIST
   cp "$dir/stub" "$1/Contents/MacOS/kata"
@@ -28,7 +29,7 @@ PLIST
 ipa() { # a made-up iPhone build at $1 with version $2, its app also holding file $3 (text $4) if given
   rm -rf "$dir/ipa" "$1" && mkdir -p "$dir/ipa/Payload/Kata.app"
   printf 'binary\n' > "$dir/ipa/Payload/Kata.app/Kata"
-  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>\n' "$2" > "$dir/ipa/Payload/Kata.app/Info.plist"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$2" "${bv:-3}" > "$dir/ipa/Payload/Kata.app/Info.plist"
   [ -n "${3:-}" ] && printf '%s\n' "${4:-x}" > "$dir/ipa/Payload/Kata.app/$3"
   (cd "$dir/ipa" && zip -qr "$1" Payload)
 }
@@ -39,17 +40,17 @@ page() { # the built page both apps embed
 }
 check() { "$here/release-checks.sh" "$@" 2>&1; }
 expect_fail() { # what, then the output it should name
-  if out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")"; then echo "passed with $1"; fail=1
+  if out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")"; then echo "passed with $1"; fail=1
   elif ! grep -q -- "$2" <<<"$out"; then echo "didn't name $1: $out"; fail=1; fi
 }
 
 app "$dir/Kata.app" 0.1.0 && codesign -fs - "$dir/Kata.app" 2>/dev/null
 ipa "$dir/Kata.ipa" 0.1.0
 page
-out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" || { echo "a clean build failed: $out"; fail=1; }
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a clean build failed: $out"; fail=1; }
 # A web address's path, or prose after a path, is no home folder.
 printf 'fetch("https://api.example/users/octocat/repos"); see /home/x and/or\n' >> "$dir/page/assets/index.js"
-out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" || { echo "a web address or prose failed the build: $out"; fail=1; }
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a web address or prose failed the build: $out"; fail=1; }
 
 expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa" 0.1.0; page; }
 
@@ -69,11 +70,30 @@ expect_ok_again; printf 'at /users/maker/src\n' >> "$dir/page/assets/index.js"; 
 expect_ok_again; printf 'src: "file:///Users/maker/src/x"\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder in a file URL" "the page holds a home folder"
 expect_ok_again; printf 'cc -I/home/maker/include\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder after a flag" "the page holds a home folder"
 expect_ok_again; printf 'HOME=/Users/maker\n' >> "$dir/page/assets/index.js"; expect_fail "a home folder with nothing after it" "the page holds a home folder"
-out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 2>&1)" && { echo "passed without the page folder"; fail=1; }
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 2>&1)" && { echo "passed without the page folder"; fail=1; }
 expect_ok_again; printf 'x' > "$dir/page/assets/shut.js"; chmod 000 "$dir/page/assets/shut.js"
-out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 "$dir/page")" && status=0 || status=$?
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && status=0 || status=$?
 [ "$status" = 2 ] || { echo "a file it can't read gave status $status, not 2: $out"; fail=1; }
 chmod 644 "$dir/page/assets/shut.js"
+
+# The build number (a candidate's, or the version's) in both apps.
+expect_ok_again; bv=2 app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; expect_fail "the Mac app's wrong build number" "the Mac app's build number"
+expect_ok_again; bv=2 ipa "$dir/Kata.ipa" 0.1.0; expect_fail "the iPhone build's wrong build number" "the iPhone build's build number"
+# An app with no Info.plist can't be checked at all (2), not "wrong version" (1).
+expect_ok_again; rm "$dir/Kata.app/Contents/Info.plist"
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && status=0 || status=$?
+[ "$status" = 2 ] || { echo "a Mac app with no Info.plist gave status $status, not 2: $out"; fail=1; }
+expect_ok_again; rm -rf "$dir/ipa" "$dir/Kata.ipa" && mkdir -p "$dir/ipa/Payload/Kata.app" && printf 'binary\n' > "$dir/ipa/Payload/Kata.app/Kata" && (cd "$dir/ipa" && zip -qr "$dir/Kata.ipa" Payload)
+out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && status=0 || status=$?
+[ "$status" = 2 ] || { echo "an iPhone build with no Info.plist gave status $status, not 2: $out"; fail=1; }
+
+# Given the disk image, it checks the app inside it, the one that ships.
+dmg() { rm -rf "$dir/dmg" "$dir/Kata.dmg" && mkdir "$dir/dmg" && cp -R "$dir/Kata.app" "$dir/dmg/" && hdiutil create -quiet -srcfolder "$dir/dmg" -volname Kata -format UDZO "$dir/Kata.dmg"; }
+expect_ok_again; dmg
+out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a clean disk image failed: $out"; fail=1; }
+app "$dir/Kata.app" 0.0.9 && codesign -fs - "$dir/Kata.app" 2>/dev/null; dmg; expect_ok_again
+out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && { echo "a disk image holding the wrong version passed"; fail=1; }
+grep -q "the Mac app's version is '0.0.9'" <<<"$out" || { echo "the disk image's app wasn't the one checked: $out"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"
 exit "$fail"
