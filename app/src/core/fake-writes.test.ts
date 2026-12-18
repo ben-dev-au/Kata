@@ -850,7 +850,7 @@ test("an answer a rewind leaves undone no longer counts in its card's schedule",
   expect(fresh.rows.map((r) => r.id), "new again: its one answer is undone").toEqual([card]);
 });
 
-test("two answers a rewind leaves undone on one card both leave its schedule, whichever order they were undone in", async () => {
+test("two answers a rewind leaves undone on one card both leave its schedule", async () => {
   const { core, cards } = await withCards(1);
   const card = cards[0] ?? "";
   const first = await core.review({ card, key: "front" }, "good", "flip", 1_000);
