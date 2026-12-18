@@ -24,6 +24,9 @@ OWN = {"scripts/leak-check.sh", "scripts/leak_check.py"}
 PLANTS = {"scripts/tests/leak-check.test.sh", "scripts/tests/release-checks.test.sh"}
 ALLOW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak-check-allow.txt")
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".heic", ".ico", ".icns")
+# How each of those starts: git names stored bytes by one of their paths,
+# which may not be the picture's, so a picture is known by its bytes too.
+PICTURE = re.compile(rb"\A(?:\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|RIFF....WEBP|....ftyp(?:heic|heix|mif1|avif)|\x00\x00\x01\x00|icns|\s*(?:<\?xml[^>]*>\s*)?<svg)", re.S)
 
 # Addresses kept for made-up data: the names RFC 2606 and 6761 set aside,
 # and `x` as tests use for any site (`x.com`, `www.x.org`).
@@ -106,6 +109,7 @@ def text_of(data, budget=None):
             raise Unreadable("zstd data needs Python 3.14 or later to be read")
         # Frame by frame: each unpacked whole, or the scan can't vouch for it.
         rest = data
+        frames = []
         while rest:
             frame = zstd.ZstdDecompressor()
             try:
@@ -118,7 +122,11 @@ def text_of(data, budget=None):
                 raise Unreadable(f"a zstd frame unpacks past {mb} MB")
             spend(len(whole))
             texts.extend(text_of(whole, budget))
+            frames.append(whole)
             rest = frame.unused_data
+        # And as one stream, since a writer can end a frame mid-word.
+        if len(frames) > 1:
+            texts.append(b"".join(frames))
     if data[:4] == b"PK\x03\x04":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -166,7 +174,7 @@ def scan(path, data, public, hits, shapes=True):
             for kind, shape in SHAPES:
                 if shape.search(text):
                     hit(kind)
-    if path.lower().endswith(IMAGES) and PROVENANCE.search(data):
+    if (path.lower().endswith(IMAGES) or PICTURE.match(data)) and PROVENANCE.search(data):
         hit("a provenance block")
 
 

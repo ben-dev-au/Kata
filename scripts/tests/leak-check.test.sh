@@ -197,5 +197,16 @@ ends "a zip member Python can't open" 2 "locked.zip: a zip member that won't unp
 # A shallow clone holds only part of the history.
 rm -rf "$other" && git clone -q --depth 1 "file://$repo" "$other"
 ends "a shallow clone" 2 "only part of the history"
+# An address cut in two at a zstd frame's end, as a streaming writer can.
+fresh
+python3 -I -c 'import sys, compression.zstd as z; sys.stdout.buffer.write(z.compress(sys.argv[1].encode()) + z.compress(sys.argv[2].encode()))' "cut.person$at" "$mail and more" > "$other/cut.zst"
+git -C "$other" add cut.zst && git -C "$other" commit -qm "An address across two frames"
+ends "an address across two zstd frames" 1 "cut.person$at$mail"
+# The same picture stored under a text name as well: git names it once,
+# by whichever path it meets first, so the picture is known by its bytes.
+fresh
+printf '\x89PNG\r\n\x1a\n\0c2pa.claim\0' > "$other/a-copy.txt" && cp "$other/a-copy.txt" "$other/z.png"
+git -C "$other" add a-copy.txt z.png && git -C "$other" commit -qm "One picture at two paths"
+ends "a picture also stored under a text name" 1 "a provenance block"
 [ "$fail" = 0 ] && echo "leak-check tests passed"
 exit "$fail"
