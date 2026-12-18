@@ -2277,7 +2277,9 @@ export class FakeCore implements CoreApi {
       // As the core: an answer not live now (undone, or taken away by an
       // earlier rewind) on a card deleted at the point stays undone, as the
       // preview counts it (giving it back would bring its card back).
-      for (const [id, r] of this.#reviews) {
+      // Newest first, so each is its prompt's latest when undone and its
+      // schedule goes back exactly.
+      for (const [id, r] of [...this.#reviews].reverse()) {
         if (r.live && !live.has(id) && !this.#cardsById.has(r.card) && !this.#drafts.has(r.card)) this.#forgetAnswer(id, r);
       }
     }

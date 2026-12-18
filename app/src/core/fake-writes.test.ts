@@ -849,3 +849,33 @@ test("an answer a rewind leaves undone no longer counts in its card's schedule",
   const fresh = await core.browse({ text: "", deck: null, state: "new" }, null, 10);
   expect(fresh.rows.map((r) => r.id), "new again: its one answer is undone").toEqual([card]);
 });
+
+test("two answers a rewind leaves undone on one card both leave its schedule, whichever order they were undone in", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const first = await core.review({ card, key: "front" }, "good", "flip", 1_000);
+  const second = await core.review({ card, key: "front" }, "good", "flip", 1_000);
+  core.deleteCard(card);
+  const [point] = await core.rewindPoints();
+  vi.setSystemTime(Date.now() + 2 * 3_600_000);
+  await core.restoreDeleted({ kind: "card", id: card });
+  await core.retract(second.ticket);
+  await core.retract(first.ticket);
+  vi.setSystemTime(Date.now() + 2 * 3_600_000);
+  await core.rewind(point?.key ?? "");
+  await core.restoreDeleted({ kind: "card", id: card });
+  const fresh = await core.browse({ text: "", deck: null, state: "new" }, null, 10);
+  expect(fresh.rows.map((r) => r.id), "new again: both its answers are undone").toEqual([card]);
+});
+
+test("an answer undone since on a card there at the point comes back with the rewind", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  const { ticket } = await core.review({ card, key: "front" }, "good", "flip", 1_000);
+  const [point] = await core.rewindPoints();
+  vi.setSystemTime(Date.now() + 2 * 3_600_000);
+  await core.retract(ticket);
+  expect((await core.rewindPreview(point?.key ?? "")).restoredAnswers).toBe(1);
+  await core.rewind(point?.key ?? "");
+  expect(core.answers().map((a) => a.card)).toEqual([card]);
+});
