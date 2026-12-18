@@ -1,0 +1,5 @@
+# The addresses commits are published under, one per line. An address
+# counts as public only when it is listed here and commits are also made
+# with it, so listing any other address hides nothing. Made-up addresses
+# need no listing: the check knows them by shape.
+ben@ben-dev.au

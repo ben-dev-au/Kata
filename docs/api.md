@@ -56,6 +56,16 @@ A refusal before the key is checked says nothing about the library.
 
 A failure answers `{"error": {"kind", "message"}}`, plus `"field"` inside it for one too large. The kinds are `badInput`, `notFound`, `tooLarge`, `unsupported`, `busy` and `failed`.
 
+For example, the first five cards due in one deck, with the key copied from You › Connections:
+
+```sh
+curl -s http://127.0.0.1:8765/v1/find \
+  -H "Authorization: Bearer $KATA_KEY" \
+  -d '{"query": "deck:Rust is:due", "limit": 5}'
+```
+
+The `kata` command does the same with `kata find "deck:Rust is:due" --limit 5`, and needs no key.
+
 | Op | Params | Answers |
 |---|---|---|
 | `decks` | none | Each deck's id, path (`A::B` is B inside A), cards and cards due |

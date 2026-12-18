@@ -13,7 +13,7 @@
   import FormatQuestion from "./FormatQuestion.svelte";
   import { formatBlock } from "./formatters/block";
   import { clangDownload } from "./formatters/download";
-  import type { Tools } from "./formatters/index";
+  import { offeredTools, type Tools } from "./formatters/index";
   import { Question } from "./formatters/question.svelte";
   import { EMPTY, MAX_CHOICES, afterAdding, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
   import type { FieldHandle } from "./field";
@@ -80,7 +80,12 @@
         openMenu(active, from, anchor);
       }
     },
+    // A build that keeps no files (the web demo) leaves a dropped or pasted
+    // image alone, as it offers no Image button.
     files: (view, files) => {
+      if (!library.core.capabilities.files) {
+        return false;
+      }
       void addImages(view, files);
       return true;
     },
@@ -104,16 +109,21 @@
   }
 
   const question = new Question();
-  const tools: Tools = {
-    rustfmt: (code, width) => core.rustfmt(code, width),
+  const tools: Tools = offeredTools(
+    {
+      rustfmt: (code, width) => core.rustfmt(code, width),
     clang: () =>
       clangDownload.bytes({
         stored: () => core.clangFormat(),
         keep: (bytes) => core.keepClangFormat(bytes),
         ask: (text) => question.ask(text),
-        fetch: (url) => fetch(url),
-      }),
-  };
+          fetch: (url) => fetch(url),
+        }),
+    },
+    core.capabilities.formatters,
+  );
+  /** Picking an image file, where the build has files. */
+  const pickImage = core.capabilities.files ? () => fileInput.click() : undefined;
 
   async function format(view: FieldHandle["view"], from: number) {
     note = await formatBlock(view, from, editor.width, tools);
@@ -329,7 +339,7 @@
   {/if}
   <div class="writing" hidden={previewing}>
     <div class="top-tools">
-      <Toolbar target={() => active} onimage={() => fileInput.click()} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
+      <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
     </div>
     <div class="card" data-kind={draft.kind}>
       <!-- Redrawn only when the text is replaced whole (a card added, theirs kept), not by a type change. -->
@@ -410,7 +420,7 @@
   <ToolRow
     view={previewing ? null : (place ?? menu?.field.view ?? null)}
     {moved}
-    onimage={() => fileInput.click()}
+    onimage={pickImage}
     onlanguage={languageFromToolbar}
     onformat={formatFromToolbar}
     onnext={nextField}

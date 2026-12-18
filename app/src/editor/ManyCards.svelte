@@ -74,6 +74,10 @@
     nextCloze: (same) => nextClozeNumber(at ? (many.rows[at.row]?.draft.front ?? "") : "", same),
     defaultLanguage: () => library.deck(deck)?.codeLanguage ?? "",
     files: (view, files) => {
+      // A build that keeps no files (the web demo) leaves the image alone.
+      if (!library.core.capabilities.files) {
+        return false;
+      }
       // Storing an image takes a moment: if its cell is left meanwhile, the cell's editor
       // is gone, so the Markdown goes onto the end of that cell's text instead.
       const row = at ? many.rows[at.row]?.id : undefined;

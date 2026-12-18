@@ -15,7 +15,7 @@
     view: EditorView | null;
     /** Counts the field's moves, so the row follows the cursor. */
     moved: number;
-    onimage?: () => void;
+    onimage?: (() => void) | undefined;
     /** Choose the block's language; without it, the language only shows. */
     onlanguage?: (button: HTMLButtonElement) => void;
     /** Format the block; without it, there is no Format button. */

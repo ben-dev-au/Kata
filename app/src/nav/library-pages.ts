@@ -3,6 +3,7 @@
 // 113), Recently deleted (decision 122) and Connections, the way other
 // apps reach it. The Mac's sidebar foot lists them, and You does on a
 // phone.
+import type { Capabilities } from "../core/api";
 import type { IconName } from "./Icon.svelte";
 import type { Router } from "./router.svelte";
 
@@ -11,6 +12,17 @@ export interface LibraryPage {
   readonly label: string;
   readonly icon: IconName;
   readonly open: (router: Router, from: HTMLElement) => void;
+}
+
+/** What each page needs of the build (decision 146). */
+const NEEDS: Partial<Record<LibraryPage["page"], (can: Capabilities) => boolean>> = {
+  import: (can) => can.files,
+  connections: (can) => can.connections,
+};
+
+/** The pages this build can offer, in their usual order. */
+export function offeredPages(can: Capabilities): LibraryPage[] {
+  return LIBRARY_PAGES.filter(({ page }) => NEEDS[page]?.(can) ?? true);
 }
 
 export const LIBRARY_PAGES: readonly LibraryPage[] = [

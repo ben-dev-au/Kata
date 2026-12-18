@@ -267,3 +267,7 @@ Each device applies the events it gets from other devices. Every device that has
 **A batch of events is all or nothing.** If one event in it can't be read, none of the batch is kept, and it can be fetched again.
 
 **Version vectors.** Each device keeps, for every writer it has heard from, the highest sequence number it holds with no gaps before it. Another device sends it only the events after that number. If an event goes missing in transit, the number stops before it, so it is sent again.
+
+## Changes
+
+- **Format version 1:** the first published version, with Kata's first release. Kinds of change and fields added since it was first written are in [sync-format.md](sync-format.md#files), under "Events newer Kata writes"; none changed the version.

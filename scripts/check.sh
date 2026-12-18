@@ -11,6 +11,9 @@ need() {
 }
 need cargo-deny "cargo install --locked cargo-deny"
 need pnpm "corepack enable pnpm (or see pnpm.io/installation)"
+# The leak check reads zstd (inside Anki packages), new in Python 3.14.
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 14))' \
+  || { echo "The checks need Python 3.14 or later (python3 is $(python3 -V 2>&1)): see python.org/downloads" >&2; exit 1; }
 
 echo "==> cargo fmt"
 cargo fmt --all --check
@@ -45,4 +48,17 @@ echo "==> a licence line in every source file"
 scripts/spdx.sh
 echo "==> no raw invisible characters"
 scripts/no-invisibles.sh
+echo "==> every link in the docs resolves"
+scripts/tests/check-docs.test.sh
+scripts/check-docs.sh
+echo "==> nothing private in anything the repo has stored"
+scripts/tests/leak-check.test.sh
+scripts/leak-check.sh
+echo "==> every shipped licence fits AGPL, and the list is current"
+scripts/tests/licences.test.sh
+scripts/licences.sh
+echo "==> the release checks catch what they should"
+scripts/tests/release-checks.test.sh
+scripts/tests/version.test.sh
+scripts/tests/release.test.sh
 echo "All checks passed."

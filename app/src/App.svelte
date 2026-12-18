@@ -46,7 +46,8 @@
         const loading = new Library(chosen);
         await loading.load();
         // Unknown, it isn't asked: Sync and backups can choose a folder later.
-        const first = await chosen.firstLaunch().catch(() => false);
+        // A build without sync (the web demo) never asks.
+        const first = chosen.capabilities.sync ? await chosen.firstLaunch().catch(() => false) : false;
         if (unmounted) {
           return;
         }
@@ -74,7 +75,11 @@
 </script>
 
 {#if failed}
-  <OpenError reason={failed.reason} folder={failed.folder} />
+  <OpenError
+    reason={failed.reason}
+    folder={failed.folder}
+    startAgain={chosenCore?.startAgain ? () => chosenCore?.startAgain?.() ?? Promise.resolve() : undefined}
+  />
 {:else if library && asking}
   <FirstLaunch core={library.core} onchosen={() => (asking = false)} />
 {:else if library}

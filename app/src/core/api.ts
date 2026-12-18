@@ -889,7 +889,30 @@ export interface Stats {
   nextWeek: readonly NextDay[];
 }
 
+/** A formatter only some builds have: the computer's rustfmt, and clang-format, downloaded when first used. */
+export type OptionalFormatter = "rustfmt" | "clang";
+
+/** What this build of Kata can do; the screens leave out what it can't. */
+export interface Capabilities {
+  /** A sync folder, its backups and the first launch's question about it. */
+  readonly sync: boolean;
+  /** Files from the device: images on cards, and importing from a file. */
+  readonly files: boolean;
+  /** The local server other apps and assistants reach. */
+  readonly connections: boolean;
+  readonly formatters: readonly OptionalFormatter[];
+}
+
+/** The apps. */
+export const EVERY_CAPABILITY: Capabilities = { sync: true, files: true, connections: true, formatters: ["rustfmt", "clang"] };
+
+/** The web demo: everything stays in the browser, and nothing is fetched from elsewhere (decision 146). */
+export const DEMO_CAPABILITIES: Capabilities = { sync: false, files: false, connections: false, formatters: [] };
+
 export interface CoreApi {
+  readonly capabilities: Capabilities;
+  /** The web demo only: empty the library, so the sample decks start again. */
+  startAgain?(): Promise<void>;
   appInfo(): Promise<AppInfo>;
   /** Every deck with its counts, today's on the user's `day`, and that day as counted. */
   decks(day: Day): Promise<DeckList>;

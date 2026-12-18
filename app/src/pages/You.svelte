@@ -8,8 +8,9 @@
   import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, FINAL_CARDS, FINAL_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, holidayDates, type NumberChoice } from "../settings/time";
   import { WorkloadSettings, type NumberSetting } from "../settings/workload.svelte";
   import Icon from "../nav/Icon.svelte";
-  import { LIBRARY_PAGES } from "../nav/library-pages";
+  import { offeredPages } from "../nav/library-pages";
   import PageHead from "./PageHead.svelte";
+  import StartAgain from "./StartAgain.svelte";
 
   const CHOICES: readonly [Scheme, string][] = [
     ["system", "Match system"],
@@ -90,7 +91,7 @@
 <section class="library" aria-labelledby="library">
   <h2 id="library" class="section">Library</h2>
   <div class="links">
-    {#each LIBRARY_PAGES as { page, label, icon, open } (page)}
+    {#each offeredPages(library.core.capabilities) as { page, label, icon, open } (page)}
       <button class="link" data-page-link={page} onclick={(e) => open(router, e.currentTarget)}><span><Icon name={icon} /><b>{label}</b></span><Icon name="chevron" /></button>
     {/each}
   </div>
@@ -235,6 +236,7 @@
   <button class="toggle" aria-pressed={motion.own} data-reduce-motion onclick={() => (motion.own = !motion.own)}>Reduce motion</button>
   <p class="note">Also on whenever this device asks for less motion.</p>
 </section>
+{#if library.core.capabilities.sync}
 <section aria-labelledby="sync-and-backups">
   <h2 id="sync-and-backups" class="section">Sync and backups</h2>
   <div class="links">
@@ -243,9 +245,14 @@
     </button>
   </div>
 </section>
+{/if}
 <section aria-labelledby="about">
   <h2 id="about" class="section">About</h2>
   <p data-version>Kata {__KATA_VERSION__}</p>
+  {#if library.core.startAgain}
+    <p class="note">This demo keeps what you do in this browser only.</p>
+    <StartAgain startAgain={() => library.core.startAgain?.() ?? Promise.resolve()} />
+  {/if}
   <p class="note">Free software under the GNU Affero General Public License, version 3 or later. Your library is kept on your devices, and exports to an open format any program can read.</p>
 </section>
 

@@ -5,7 +5,7 @@
   import { buildTree } from "../home/tree";
   import { useApp } from "./context";
   import Icon, { type IconName } from "./Icon.svelte";
-  import { LIBRARY_PAGES } from "./library-pages";
+  import { offeredPages } from "./library-pages";
   import type { Place } from "./router.svelte";
 
   const PLACES: readonly [Place, string, IconName][] = [
@@ -87,7 +87,7 @@
     {/each}
   {/each}
   <div class="foot">
-    {#each LIBRARY_PAGES as { page, label, icon, open } (page)}
+    {#each offeredPages(library.core.capabilities) as { page, label, icon, open } (page)}
       <button class="item" class:on={router.current.page === page} data-page-link={page} aria-current={router.current.page === page ? "page" : undefined} onclick={(e) => open(router, e.currentTarget)}
         ><Icon name={icon} />{label}</button
       >
