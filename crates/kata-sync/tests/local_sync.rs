@@ -724,7 +724,7 @@ impl Folder for Hiccups {
     }
 }
 
-/// Only a folder gone fails a round at its end: a listing that times out
+/// Only a lasting failure fails a round at its end: a listing that times out
 /// for a moment, with the folder still there, leaves the round as it was.
 #[test]
 fn a_passing_listing_hiccup_at_the_end_leaves_the_round_as_it_was() {

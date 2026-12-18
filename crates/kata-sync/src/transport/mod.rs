@@ -740,13 +740,12 @@ impl<F: Folder> FolderTransport<F> {
         // A path not struck this round starts again from nothing.
         self.memory.strikes = round.0;
         self.save_counts(library);
-        // A folder gone or refused partway refused every call since, each
-        // counted as skipped: the round didn't happen, so it fails as at
-        // its first look rather than passing as one with nothing to do. On
-        // Apple systems a root replaced partway is gone too, as the round
-        // holds the one it began with; elsewhere a picked folder gone, or a
-        // root become a link, is caught. A listing that only hiccups (a
-        // passing error) leaves the round as it was.
+        // A folder gone or refused partway failed every call since, each
+        // counted as skipped: the round didn't happen, so it fails as it
+        // would at its first look rather than passing as one with nothing
+        // to do. On Apple systems a root replaced partway counts as gone,
+        // as the round holds the one it began with. A listing that only
+        // hiccups (a passing error) leaves the round as it was.
         if let Err(e) = self.folder.list("")
             && !is_passing(&e)
         {
