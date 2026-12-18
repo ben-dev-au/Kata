@@ -251,3 +251,13 @@ impl CardRecord {
         self.settled.retain(|(e, _)| e != editor);
     }
 }
+
+/// A write's fault in words, for the log and for the queue's state.
+#[must_use]
+pub fn failure_message(e: &CommandError) -> String {
+    match e {
+        CommandError::Failed { message } => message.clone(),
+        CommandError::OpenFailed(failed) => format!("the library couldn't be opened: {:?}", failed.reason),
+        e => format!("{e:?}"),
+    }
+}

@@ -346,3 +346,41 @@ fn starting_again_fails_when_the_storage_cant_be_reached() {
     assert_eq!(to_clear::<u8, &str>(Err("no storage"), none_here), Ok(None));
     assert_eq!(to_clear::<u8, &str>(Err("held by another worker"), none_here), Err("held by another worker"));
 }
+
+/// An edit that can't be written for now (another program holds the
+/// library) doesn't stop a read, as the app's reads go on past a failed
+/// write, and the queue says why it is stuck until a retry writes it.
+#[test]
+fn a_read_goes_on_past_an_edit_that_cant_be_written_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.kata");
+    let mut lib = Library::open(&path, Box::new(ManualClock::new(T0))).unwrap();
+    let deck = commands::create_deck(&mut lib, "Capitals", None).unwrap();
+    let card = commands::add_cards(
+        &mut lib,
+        &deck,
+        vec![CardInput {
+            kind: CardKind::Basic,
+            front: "Country 0".into(),
+            back: "City 0".into(),
+            extra: String::new(),
+            choices: vec![],
+            tags: vec![],
+        }],
+    )
+    .unwrap()
+    .remove(0);
+    let mut demo = Demo::new(lib);
+    let seen = seen(&mut demo, &card);
+    edit_later(&mut demo, &card, "editor-a", &seen, "Changed");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let day = json!({ "day": { "zone": "UTC", "now": T0 } });
+    assert!(demo.call("decks", day.clone()).is_ok(), "a read stopped on a waiting edit");
+    let state = call(&mut demo, "settle_writes", json!({}));
+    assert!(state["failed"].is_string(), "{state}");
+    other.execute_batch("COMMIT").unwrap();
+    call(&mut demo, "retry_writes", json!({}));
+    assert_eq!(call(&mut demo, "settle_writes", json!({}))["failed"], Value::Null);
+    assert!(front_of(&mut demo, &card).contains("Changed"));
+}

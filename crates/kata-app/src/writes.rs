@@ -347,14 +347,7 @@ impl Job {
     }
 }
 
-/// A fault in words for the log.
-pub(crate) fn message(e: &CommandError) -> String {
-    match e {
-        CommandError::Failed { message } => message.clone(),
-        CommandError::OpenFailed(failed) => format!("the library couldn't be opened: {:?}", failed.reason),
-        e => format!("{e:?}"),
-    }
-}
+pub(crate) use kata_commands::queued::failure_message as message;
 
 /// Record what writing the head did; `true` when it is done with.
 fn settle(queue: &mut Queue, item: &Item, result: Result<Done, CommandError>) -> bool {

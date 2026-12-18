@@ -127,7 +127,8 @@ fn add_samples(demo: &mut Demo) -> Result<(), JsValue> {
 /// # Errors
 /// The storage's own, as text, including storage there but out of reach
 /// (held by another worker): the page then says the start again failed.
-/// A browser with no private storage has nothing to clear.
+/// A browser with no private storage, or one that refuses it, has
+/// nothing to clear.
 #[wasm_bindgen]
 pub async fn reset() -> Result<(), JsValue> {
     OPEN.with(|o| o.borrow_mut().take());
@@ -139,11 +140,11 @@ pub async fn reset() -> Result<(), JsValue> {
 }
 
 /// Whether the browser has no private storage for the demo, or refused
-/// its root (site data blocked, a private window, a throwaway Safari
-/// profile): there is nothing kept to clear. Told by which step failed,
-/// not the error's name, since Safari's engine refuses with its generic one. Any
-/// later failure, once the storage was reached (the demo's own folder,
-/// or storage held by another worker), is not this.
+/// its root (site data blocked, a private window): there is nothing kept
+/// to clear. Told by which step failed, not the error's name, since
+/// Safari's engine refuses with its generic one. Any later failure, once
+/// the storage was reached (the demo's own folder, or storage held by
+/// another worker), is not this.
 fn storage_refused(e: &OpfsSAHError) -> bool {
     matches!(e, OpfsSAHError::NotSupported | OpfsSAHError::Opfs { operation: "get OPFS root", .. })
 }

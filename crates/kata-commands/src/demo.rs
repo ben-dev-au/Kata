@@ -97,6 +97,11 @@ pub const AFTER_WRITES: &[&str] = &[
     "retry_writes",
 ];
 
+/// Of [`AFTER_WRITES`], those the app doesn't run past a write that has
+/// failed: its direct writes, and a retry. Its reads go on regardless.
+const STOPPED_BY_A_FAILED_WRITE: &[&str] =
+    &["keep_cards", "discard_cards", "add_cards", "edit_card", "retry_writes"];
+
 /// What the page is told when it asks for something only the app does.
 pub const ONLY_IN_THE_APP: &str = "The web demo doesn't do this; the app does.";
 
@@ -122,6 +127,8 @@ pub struct Demo {
     next_edit: u64,
     waiting: Vec<WaitingEdit>,
     cards: CardRecords,
+    /// The waiting edit that last failed to be written, by number, and why.
+    failed: Option<(u64, String)>,
 }
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T, CommandError> {
@@ -155,6 +162,7 @@ impl Demo {
             next_edit: 0,
             waiting: Vec::new(),
             cards: CardRecords::default(),
+            failed: None,
         }
     }
 
@@ -200,6 +208,7 @@ impl Demo {
             if let Err(e) = &outcome
                 && !lasting(e)
             {
+                self.failed = Some((edit.number, crate::queued::failure_message(e)));
                 return Err(e.clone());
             }
             let edit = self.waiting.remove(0);
@@ -216,14 +225,23 @@ impl Demo {
     pub fn call(&mut self, name: &str, value: Value) -> Result<Value, CommandError> {
         // An answer or an undo is queued behind any waiting edit in the app,
         // so it is written after it here too.
+        // Writes and answers wait on an edit that can't be written yet; the
+        // app's reads go on past it, as the queue's state says why.
         if AFTER_WRITES.contains(&name) || matches!(name, "review" | "retract") {
-            self.write_waiting()?;
+            let written = self.write_waiting();
+            if STOPPED_BY_A_FAILED_WRITE.contains(&name) || matches!(name, "review" | "retract") {
+                written?;
+            }
         }
         match name {
             "review" => self.review(value),
             "retract" => self.retract(value),
             "settle_writes" => {
-                answer(WriteState { saving: false, failed: None, gone: std::mem::take(&mut self.gone) })
+                // Why the edit at the head is stuck, while it is still there.
+                let head = self.waiting.first().map(|w| w.number);
+                let failed =
+                    self.failed.clone().filter(|(number, _)| Some(*number) == head).map(|(_, why)| why);
+                answer(WriteState { saving: false, failed, gone: std::mem::take(&mut self.gone) })
             }
             "edit_card_later" => self.edit_card_later(value),
             "discard_edit" => {
