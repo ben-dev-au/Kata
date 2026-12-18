@@ -58,9 +58,12 @@ cp "$bundle"/dmg/*.dmg "$out/"
 app="$bundle/macos/Kata.app"
 
 echo "==> the iPhone build"
-# Generated afresh, so it carries this version; the build number goes into
-# its Info.plist. Archived unsigned: SideStore signs it on the phone. A
-# project already generated here is set aside and put back afterwards.
+# Generated afresh, so it carries this version. Built through Tauri's CLI,
+# which Xcode's own Rust step asks for its settings, so xcodebuild alone
+# can't build it; the build number goes in as a setting, since the build
+# writes the project's Info.plist afresh. Unsigned: SideStore signs it on
+# the phone. A project already generated here is set aside and put back
+# afterwards.
 gen="crates/kata-app/gen/apple"
 set_aside=""
 if [ -e "$gen" ]; then
@@ -70,18 +73,13 @@ fi
 put_back() { if [ -n "$set_aside" ]; then rm -rf "$gen" && mv "$set_aside" "$gen"; fi; }
 trap put_back EXIT
 (cd crates/kata-app && "$tauri" ios init --ci)
-plist="crates/kata-app/gen/apple/kata-app_iOS/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $plain" -c "Set :CFBundleVersion $build" "$plist"
-archive="$CARGO_TARGET_DIR/Kata.xcarchive"
-rm -rf "$archive"
-xcodebuild -quiet -project crates/kata-app/gen/apple/kata-app.xcodeproj -scheme kata-app_iOS \
-  -configuration release -sdk iphoneos -destination 'generic/platform=iOS' \
-  -archivePath "$archive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=
-payload="$(mktemp -d)"
-mkdir "$payload/Payload"
-cp -R "$archive/Products/Applications/"*.app "$payload/Payload/"
-(cd "$payload" && zip -qr "$out/Kata_${version}.ipa" Payload)
-rm -rf "$payload"
+(cd crates/kata-app && "$tauri" ios build --ci --no-sign \
+  --config "{\"version\":\"$plain\",\"bundle\":{\"iOS\":{\"bundleVersion\":\"$build\"}}}")
+shopt -s nullglob
+ipas=("$gen"/build/*/*.ipa)
+shopt -u nullglob
+[ "${#ipas[@]}" -eq 1 ] || { echo "release: expected one .ipa under $gen/build, found ${#ipas[@]}" >&2; exit 1; }
+cp "${ipas[0]}" "$out/Kata_${version}.ipa"
 
 echo "==> checks"
 scripts/release-checks.sh "$app" "$out/Kata_${version}.ipa" "$plain" app/dist
