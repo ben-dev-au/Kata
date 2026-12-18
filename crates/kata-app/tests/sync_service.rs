@@ -282,10 +282,14 @@ fn use_this_folder_pressed_while_synced_keeps_the_guard() {
     assert_eq!(a.sync.status().state, SyncState::Synced);
     // A press that arrives with nothing waiting for it (a page shown
     // before the folder came back): the folder is emptied in the same round.
+    // Held still until the press is in, so no round sees the empty folder
+    // first (which would make the press one that answers it).
+    let paused = a.sync.pause();
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::create_dir_all(&root).unwrap();
     clock.advance(GRACE_MS);
     a.sync.use_this_folder();
+    drop(paused);
     after(&clock, 0, &[&a]);
     assert_eq!(a.sync.status().state, SyncState::FolderGone, "still waits for the person");
     assert!(!root.join("format.json").exists(), "nothing written");
