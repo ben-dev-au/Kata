@@ -139,18 +139,13 @@ pub async fn reset() -> Result<(), JsValue> {
 }
 
 /// Whether the browser has no private storage for the demo, or refused
-/// it before the demo's own part of it was reached (site data blocked, a
-/// private window): there is nothing kept to clear. Storage reached but
-/// held, by another worker say, is not this.
+/// its root (site data blocked, a private window, a throwaway Safari
+/// profile): there is nothing kept to clear. Told by which step failed,
+/// not the error's name, since Safari's engine refuses with its generic one. Any
+/// later failure, once the storage was reached (the demo's own folder,
+/// or storage held by another worker), is not this.
 fn storage_refused(e: &OpfsSAHError) -> bool {
-    matches!(
-        e,
-        OpfsSAHError::NotSupported
-            | OpfsSAHError::Opfs {
-                operation: "check OPFS support" | "get OPFS root" | "get pool directory",
-                ..
-            }
-    )
+    matches!(e, OpfsSAHError::NotSupported | OpfsSAHError::Opfs { operation: "get OPFS root", .. })
 }
 
 /// Run one command as the app would: its answer, or the app's own error
@@ -188,7 +183,8 @@ fn write_edits_later() -> Result<(), JsValue> {
     });
     let write = Closure::once_into_js(move || {
         if EDITS.with(Cell::get) == mine {
-            // A failed write still waits, for the next command or settle.
+            // A failed write still waits, for the next command that writes
+            // it, or its editor's settle.
             OPEN.with(|o| o.borrow_mut().as_mut().map(Demo::write_waiting));
         }
     });

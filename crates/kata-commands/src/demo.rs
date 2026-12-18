@@ -9,8 +9,9 @@
 //! once, keeping their tickets, and an editor's edits wait until a command
 //! the app runs after its queue (the same commands, by [`AFTER_WRITES`]),
 //! an answer or an undo (written after them, as queued behind them in the
-//! app), the editor's settle, or [`Demo::write_waiting`] once the page's
-//! timer fires. Leaving without saving still saves nothing.
+//! app), the editor's settle (through its own last edit), or
+//! [`Demo::write_waiting`] once the page's timer fires. Leaving without
+//! saving still saves nothing.
 
 use std::collections::BTreeMap;
 
