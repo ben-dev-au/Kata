@@ -223,10 +223,12 @@ def scan(path, data, public, hits, shapes=True, named_picture=False):
 def stored_at():
     """Each (object, path) any commit wrote: what every commit added or
     changed, against each parent, the first commit included."""
-    fields = git("log", "--all", "--raw", "-m", "--root", "--no-abbrev", "-z", "--format=").split(b"\0")
+    # Settings that change this output (combined merges, signatures shown,
+    # renames as one entry) are set here, so the parse never depends on them.
+    fields = git("log", "--all", "--raw", "--diff-merges=separate", "--no-show-signature", "--no-renames", "--root", "--no-abbrev", "-z", "--format=").split(b"\0")
     at = 0
     while at < len(fields):
-        meta = fields[at].lstrip(b"\n")
+        meta = fields[at].rsplit(b"\n", 1)[-1]
         at += 1
         if not meta.startswith(b":"):
             continue

@@ -238,6 +238,19 @@ printf 'reach me at shared.person%s%s\n' "$at" "$mail" > "$other/scripts/tests/l
 cp "$other/scripts/tests/leak-check.test.sh" "$other/z-notes.txt"
 git -C "$other" add scripts z-notes.txt && git -C "$other" commit -qm "One file at a test's path and ours"
 ends "bytes at a test's path and at ours" 1 "z-notes.txt: an email address"
+# The same, with our copy added only in a merge, under a git set to show
+# merges combined: the scan reads paths its own way, whatever git's settings.
+fresh
+git -C "$other" config log.diffMerges combined
+mkdir -p "$other/scripts/tests"
+printf 'reach me at merged.person%s%s\n' "$at" "$mail" > "$other/scripts/tests/leak-check.test.sh"
+git -C "$other" add scripts && git -C "$other" commit -qm "A test's file"
+base="$(git -C "$other" symbolic-ref --short HEAD)"
+git -C "$other" checkout -qb side && printf 'side\n' > "$other/side.txt" && git -C "$other" add side.txt && git -C "$other" commit -qm "Side"
+git -C "$other" checkout -q "$base" && printf 'main\n' > "$other/main.txt" && git -C "$other" add main.txt && git -C "$other" commit -qm "Main"
+git -C "$other" merge -q --no-commit side >/dev/null
+cp "$other/scripts/tests/leak-check.test.sh" "$other/z-notes.txt" && git -C "$other" add z-notes.txt && git -C "$other" commit -qm "Merge, adding our copy"
+ends "bytes added in a merge, under combined merges" 1 "z-notes.txt: an email address"
 # Wide text cut across two zstd frames: only the first holds its mark.
 fresh
 python3 -I -c 'import sys, compression.zstd as z

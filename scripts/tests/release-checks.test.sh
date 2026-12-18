@@ -128,6 +128,12 @@ out="$(STUB=half PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0
 [ "$status" = 2 ] || { echo "an image that wouldn't open gave status $status, not 2: $out"; fail=1; }
 [ -z "$(attached "$dir/Kata.dmg")" ] || { echo "an image that half opened was left attached"; fail=1; }
 for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
+# The owner's own copy of the image, open before the checks, stays open.
+hdiutil attach -quiet -nomount "$dir/Kata.dmg"
+mine="$(attached "$dir/Kata.dmg")"
+STUB=half PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" >/dev/null 2>&1 || true
+[ -n "$mine" ] && [ "$(attached "$dir/Kata.dmg")" = "$mine" ] || { echo "the owner's own open image was detached"; fail=1; }
+for dev in $(attached "$dir/Kata.dmg"); do hdiutil detach -quiet -force "$dev"; done
 out="$(STUB=stuck PATH="$dir/fakes:$PATH" check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page" 2>&1)" && status=0 || status=$?
 [ "$status" = 2 ] || { echo "an image that wouldn't detach gave status $status, not 2: $out"; fail=1; }
 grep -q "detach it by hand" <<<"$out" || { echo "an image that wouldn't detach wasn't said: $out"; fail=1; }

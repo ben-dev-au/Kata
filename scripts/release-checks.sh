@@ -28,21 +28,28 @@ finish() {
   fi
   rm -rf "$work"
 }
-# An attach that fails part-way can leave the image attached, unmounted:
-# let go of anything attached from it.
-let_go() { # image
+# The devices an image is attached at, one a line.
+devices_of() { # image
   hdiutil info -plist | python3 -I -c 'import plistlib, sys, os
 want = os.path.realpath(sys.argv[1])
 for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
     if os.path.realpath(image.get("image-path", "")) == want:
-        print(min(e["dev-entry"] for e in image["system-entities"]))' "$1" \
-    | while read -r dev; do hdiutil detach -quiet -force "$dev"; done
+        print(min(e["dev-entry"] for e in image["system-entities"]))' "$1"
+}
+# An attach that fails part-way can leave the image attached, unmounted:
+# let go of what this attach left, never a copy that was open before.
+let_go() { # image, the devices it was attached at before
+  local dev
+  for dev in $(devices_of "$1"); do
+    grep -qxF -- "$dev" <<<"$2" || hdiutil detach -quiet -force "$dev"
+  done
 }
 trap finish EXIT
 if [[ "$app" == *.dmg ]]; then
   [ -f "$app" ] || { echo "release-checks: no disk image at $app" >&2; exit 2; }
   mkdir "$work/dmg"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { let_go "$app"; echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
+  before="$(devices_of "$app")"
+  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/dmg" "$app" || { let_go "$app" "$before"; echo "release-checks: couldn't open the disk image $app" >&2; exit 2; }
   mounted="$work/dmg"
   app="$work/dmg/Kata.app"
 fi
@@ -53,7 +60,7 @@ unzip -q "$ipa" -d "$work/ipa" || { echo "release-checks: $ipa isn't a zip" >&2;
 failed=0
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; failed=1; }
-unread() { echo "release-checks: couldn't read all of $1" >&2; cat "$work/strings.err" >&2 2>/dev/null; exit 2; }
+unread() { echo "release-checks: couldn't read all of $1" >&2; exit 2; }
 # Whether `where` holds a match for the extended pattern: a match fails the
 # check, none passes, and a file grep can't read stops it.
 holds() { # pattern, where
