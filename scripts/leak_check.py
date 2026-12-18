@@ -4,11 +4,13 @@ for things that mustn't go public. Everything is found by its shape, never
 by a list of anyone's names. Run through scripts/leak-check.sh."""
 
 import io
+import lzma
 import os
 import re
 import subprocess
 import sys
 import zipfile
+import zlib
 
 try:  # Python 3.14 reads zstd, as modern Anki packages use inside their zip
     from compression import zstd
@@ -73,6 +75,10 @@ ZIP_MEMBER_LIMIT = 64 * 1024 * 1024
 UNPACKED_LIMIT = 256 * 1024 * 1024
 
 
+# A zip member that won't unpack raises its own codec's error.
+UNPACKING = (zstd.ZstdError,) if zstd is not None else ()
+
+
 class Unreadable(Exception):
     """Data this Python can't read, so the scan can't vouch for it."""
 
@@ -94,7 +100,8 @@ def text_of(data, budget=None):
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         texts.append(data.decode("utf-16", "replace").encode("utf-8"))
     mb = ZIP_MEMBER_LIMIT // (1024 * 1024)
-    if data[:4] == b"\x28\xb5\x2f\xfd":
+    # A zstd frame, or a skippable one (zstd allows those first too).
+    if data[:4] == b"\x28\xb5\x2f\xfd" or (len(data) >= 4 and data[0] & 0xF0 == 0x50 and data[1:4] == b"\x2a\x4d\x18"):
         if zstd is None:
             raise Unreadable("zstd data needs Python 3.14 or later to be read")
         # Frame by frame: each unpacked whole, or the scan can't vouch for it.
@@ -123,7 +130,7 @@ def text_of(data, budget=None):
                 spend(sum(m.file_size for m in members))
                 for member in members:
                     texts.extend(text_of(archive.read(member), budget))
-        except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError, EOFError) as error:
+        except (zipfile.BadZipFile, NotImplementedError, OSError, RuntimeError, EOFError, zlib.error, lzma.LZMAError, *UNPACKING) as error:
             raise Unreadable(f"a zip member that won't unpack: {error}") from error
     return texts
 
@@ -132,7 +139,11 @@ def scan(path, data, public, hits, shapes=True):
     def hit(kind, shown=""):
         hits.add(f"{path}: {kind}{': ' + shown if shown else ''}")
 
-    for text in text_of(data):
+    try:
+        texts = text_of(data)
+    except Unreadable as error:
+        raise Unreadable(f"{path}: {error}") from error
+    for text in texts:
         for m in EMAIL.finditer(text):
             address = m.group().decode("ascii", "replace").lower()
             domain = address.rsplit("@", 1)[1]
@@ -226,6 +237,9 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as error:  # the scan failed: never read as "possible leaks"
+    except Unreadable as error:  # the scan couldn't finish: never "possible leaks"
+        print(f"leak-check: couldn't finish: {error}", file=sys.stderr)
+        sys.exit(2)
+    except Exception as error:  # the scan itself failed
         print(f"leak-check: {error!r}", file=sys.stderr)
         sys.exit(2)

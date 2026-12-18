@@ -48,8 +48,9 @@ app "$dir/Kata.app" 0.1.0 && codesign -fs - "$dir/Kata.app" 2>/dev/null
 ipa "$dir/Kata.ipa" 0.1.0
 page
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a clean build failed: $out"; fail=1; }
-# A web address's path, or prose after a path, is no home folder.
-printf 'fetch("https://api.example/users/octocat/repos"); see /home/x and/or\n' >> "$dir/page/assets/index.js"
+# A web address's path, or prose after a path, is no home folder; nor is a
+# CI machine's (a library built on GitHub's runners keeps its paths).
+printf 'fetch("https://api.example/users/octocat/repos"); see /home/x and/or /home/runner/.cargo/x /Users/runner/work/x\n' >> "$dir/page/assets/index.js"
 out="$(check "$dir/Kata.app" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a web address or prose failed the build: $out"; fail=1; }
 
 expect_ok_again() { app "$dir/Kata.app" 0.1.0; codesign -fs - "$dir/Kata.app" 2>/dev/null; ipa "$dir/Kata.ipa" 0.1.0; page; }
@@ -94,6 +95,11 @@ out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" || { echo "a 
 app "$dir/Kata.app" 0.0.9 && codesign -fs - "$dir/Kata.app" 2>/dev/null; dmg; expect_ok_again
 out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && { echo "a disk image holding the wrong version passed"; fail=1; }
 grep -q "the Mac app's version is '0.0.9'" <<<"$out" || { echo "the disk image's app wasn't the one checked: $out"; fail=1; }
+# Everything in the image ships, not only the app.
+expect_ok_again; dmg; rm -rf "$dir/Kata.dmg"; printf 'from /Users/maker/x\n' > "$dir/dmg/.background.txt"; hdiutil create -quiet -srcfolder "$dir/dmg" -volname Kata -format UDZO "$dir/Kata.dmg"
+out="$(check "$dir/Kata.dmg" "$dir/Kata.ipa" 0.1.0 3 "$dir/page")" && { echo "a home folder beside the app in the image passed"; fail=1; }
+grep -q "holds a home folder" <<<"$out" || { echo "the image's other files weren't searched: $out"; fail=1; }
+[ -z "$(hdiutil info | grep -F "$dir")" ] || { echo "an image was left attached"; fail=1; }
 
 [ "$fail" = 0 ] && echo "release check tests passed"
 exit "$fail"

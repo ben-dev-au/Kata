@@ -39,11 +39,11 @@ done
 
 # A malformed expression is refused and named, never a crash.
 # (A bracket left open must not swallow the licence after it.)
-rust "$(crate lambda '"WITH LLVM-exception"' "$reg")" "$(crate mu '"(MIT SSPL-1.0"' "$reg")"
+rust "$(crate lambda '"WITH LLVM-exception"' "$reg")" "$(crate mu '"(MIT SSPL-1.0"' "$reg")" "$(crate nu '"MIT OR (Apache-2.0"' "$reg")"
 js '{}'
 out="$(run)" && status=0 || status=$?
 [ "$status" = 1 ] || { echo "a malformed expression gave status $status, not 1: $out"; fail=1; }
-for name in lambda mu; do
+for name in lambda mu nu; do
   grep -q "$name" <<<"$out" || { echo "$name not named"; fail=1; }
 done
 

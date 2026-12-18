@@ -13,7 +13,8 @@ fail=0
 run() { bash "$here/check-docs.sh" "$1" 2>&1; }
 
 mkdir "$dir/good"
-printf '# Top\n\n[Back](#top) and ![Logo](logo.png) and [![Logo](logo.png)](other.md)\n\n## _Stressed_ and snake_case\n\n[Here](#stressed-and-snake_case) and [Other][o]\n\n[o]: other.md\n' > "$dir/good/README.md"
+printf '# Top\n\n[Back](#top) and ![Logo](logo.png) and [![Logo](logo.png)](other.md)\n\n## _Stressed_ and snake_case\n\n[Here](#stressed-and-snake_case) and [Other][o]\n\n[o]: other.md\n[s]: <with space.md>\n\nA note.[^1]\n\n[^1]: Made up, not a file.\n' > "$dir/good/README.md"
+printf '# Spaced\n' > "$dir/good/with space.md"
 printf 'png' > "$dir/good/logo.png"
 printf '# Other\n' > "$dir/good/other.md"
 out="$(run "$dir/good")" || { echo "good links refused: $out"; fail=1; }

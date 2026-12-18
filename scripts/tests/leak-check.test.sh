@@ -49,12 +49,14 @@ zip -q note15.apkg collection.anki21b && rm collection.anki21b
 # Two zstd frames back to back, the address in the second, written so its
 # compressed bytes never hold it whole (its halves come first).
 python3 -I -c 'import sys, compression.zstd as z; sys.stdout.buffer.write(z.compress(b"filler") + z.compress(sys.argv[1].encode()))' "second.person, then $mail; second.person$at$mail" > note17.zst
+# A skippable frame first (zstd allows one anywhere), then the real one.
+python3 -I -c 'import sys, struct, compression.zstd as z; sys.stdout.buffer.write(struct.pack("<II", 0x184D2A50, 4) + b"skip" + z.compress(sys.argv[1].encode()))' "skipped.person, then $mail; skipped.person$at$mail" > note18.zst
 mkdir -p scripts && printf 'listed.person%s%s\n' "$at" "$mail" > scripts/leak-check-allow.txt
 # The check's own source, as it is now, is scanned like any of our files:
 # its comments and examples must not read as a leak.
 cp "$here/leak_check.py" "$here/leak-check.sh" scripts/
 commit "Leaks"
-git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip note14.txt note15.apkg note16.txt note17.zst
+git rm -rqf note1.txt note2.txt note3.txt note4.txt note5.txt note6.txt note7.md crates picture.png note8.txt note9.txt note10.txt note11.plist note12.txt note13.zip note14.txt note15.apkg note16.txt note17.zst note18.zst
 commit "Gone again"
 printf 'x\n' > later.txt
 git add later.txt && git commit -qm "Later
@@ -101,6 +103,7 @@ expect "note11.plist: an Apple team id" "a team id in a plist"
 expect "wide.person$at$mail" "an address in UTF-16 text"
 expect "note13.zip: an email address: zipped.person$at$mail" "an address inside a zip"
 expect "second.person$at$mail" "an address in a second zstd frame"
+expect "skipped.person$at$mail" "an address after a skippable zstd frame"
 expect "listed.person$at$mail" "a real address in the allow file"
 expect "noreply${at}anthropic.com" "an assistant's noreply address"
 expect "Co-authored-by" "a lower-case co-author trailer"
@@ -156,17 +159,29 @@ python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("big.bin", bytes(65 * 1024 * 1024))' "$other/big.zip"
 git -C "$other" add big.zip && git -C "$other" commit -qm "A big member"
-ends "a zip member too large to read" 2 "a zip member unpacks past"
+ends "a zip member too large to read" 2 "big.zip: a zip member unpacks past"
 fresh
 python3 -I -c 'import sys, compression.zstd as z; open(sys.argv[1], "wb").write(z.compress(bytes(65 * 1024 * 1024)))' "$other/big.zst"
 git -C "$other" add big.zst && git -C "$other" commit -qm "A big frame"
-ends "a zstd frame too large to read" 2 "a zstd frame unpacks past"
+ends "a zstd frame too large to read" 2 "big.zst: a zstd frame unpacks past"
 # Data that says it is zstd, or a zip member Python can't open (here one
 # marked as encrypted), can't be vouched for.
 fresh
 printf '\x28\xb5\x2f\xfdnot really zstd' > "$other/broken.zst"
 git -C "$other" add broken.zst && git -C "$other" commit -qm "Broken zstd"
-ends "zstd data that won't unpack" 2 "zstd data that won't unpack"
+ends "zstd data that won't unpack" 2 "broken.zst: zstd data that won't unpack"
+fresh
+python3 -I -c 'import sys, zipfile, io
+out = io.BytesIO()
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("text.txt", b"words that deflate, words that deflate, " * 50)
+data = bytearray(out.getvalue())
+start = 30 + len("text.txt")  # the member data, after its local header
+for i in range(start, start + 8):
+    data[i] ^= 0xFF
+open(sys.argv[1], "wb").write(bytes(data))' "$other/bad.zip"
+git -C "$other" add bad.zip && git -C "$other" commit -qm "A corrupt member"
+ends "a corrupt zip member" 2 "bad.zip: a zip member that won't unpack"
 fresh
 python3 -I -c 'import sys, zipfile, io
 out = io.BytesIO()
@@ -178,7 +193,7 @@ central = data.find(b"PK")
 data[central + 8] |= 1  # and the central directory
 open(sys.argv[1], "wb").write(bytes(data))' "$other/locked.zip"
 git -C "$other" add locked.zip && git -C "$other" commit -qm "A locked member"
-ends "a zip member Python can't open" 2 "a zip member that won't unpack"
+ends "a zip member Python can't open" 2 "locked.zip: a zip member that won't unpack"
 # A shallow clone holds only part of the history.
 rm -rf "$other" && git clone -q --depth 1 "file://$repo" "$other"
 ends "a shallow clone" 2 "only part of the history"

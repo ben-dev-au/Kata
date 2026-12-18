@@ -61,16 +61,17 @@ def allowed(expression):
         at += 1
         if token == "(":
             result = either()
-            # Only a closing bracket closes it, never the licence after.
+            # Only a closing bracket closes it, never the licence after;
+            # a bracket left open is malformed, whatever the rest says.
             if at >= len(joined) or joined[at] != ")":
-                return False
+                raise ValueError("a bracket left open")
             at += 1
             return result
         return token in ALLOWED
 
     try:
         result = either()
-    except IndexError:
+    except (IndexError, ValueError):
         return False
     return result and at == len(joined)
 

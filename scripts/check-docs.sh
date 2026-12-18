@@ -47,8 +47,9 @@ def anchors(path, cache={}):
 link = re.compile(r"(?<!!)\[(?:[^\[\]]|!\[[^\]]*\]\([^)\s]*(?:\s+\"[^\"]*\")?\))*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 image = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 # A reference-style link or image takes its target from a definition line,
-# so each definition is checked: `[name]: target "title"`.
-definition = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
+# so each definition is checked: `[name]: target "title"`, or `<a target>`
+# when it holds a space. A footnote (`[^1]: text`) names no file.
+definition = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*(?:<([^>]+)>|(\S+))")
 
 def main():
     bad = 0
@@ -62,7 +63,7 @@ def main():
                 continue
             line = re.sub(r"`[^`]*`", "", line)
             for m in [*link.finditer(line), *image.finditer(line), *definition.finditer(line)]:
-                target = m.group(1)
+                target = m.group(1) or m.group(m.lastindex)
                 if re.match(r"[a-z][a-z0-9+.-]*:", target, re.I):
                     continue
                 path, _, anchor = target.partition("#")

@@ -17,7 +17,15 @@ command -v strings >/dev/null || { echo "release-checks: needs strings (Xcode's 
 app="$1" ipa="$2" version="$3" build="$4" page="$5"
 work="$(mktemp -d)"
 mounted=""
-trap '[ -z "$mounted" ] || hdiutil detach -quiet "$mounted"; rm -rf "$work"' EXIT
+# A mount that won't let go is left, and said, rather than searched by rm.
+finish() {
+  if [ -n "$mounted" ] && ! hdiutil detach -quiet "$mounted" && ! hdiutil detach -quiet -force "$mounted"; then
+    echo "release-checks: couldn't detach $mounted; detach it by hand" >&2
+    return
+  fi
+  rm -rf "$work"
+}
+trap finish EXIT
 if [[ "$app" == *.dmg ]]; then
   [ -f "$app" ] || { echo "release-checks: no disk image at $app" >&2; exit 2; }
   mkdir "$work/dmg"
@@ -25,6 +33,8 @@ if [[ "$app" == *.dmg ]]; then
   mounted="$work/dmg"
   app="$work/dmg/Kata.app"
 fi
+# What ships for the Mac: the whole image when given one, else the app.
+mac="${mounted:-$app}"
 [ -d "$app" ] && [ -f "$ipa" ] && [ -f "$page/index.html" ] || { echo "release-checks: no app at $app, ipa at $ipa or built page at $page" >&2; exit 2; }
 unzip -q "$ipa" -d "$work/ipa" || { echo "release-checks: $ipa isn't a zip" >&2; exit 2; }
 failed=0
@@ -62,23 +72,25 @@ else
   fail "the Mac app has no valid ad-hoc signature"
 fi
 
-for where in "$app" "$work/ipa" "$page"; do
+for where in "$mac" "$work/ipa" "$page"; do
   case "$where" in
-    "$app") name="the Mac app" ;;
+    "$mac") name="the Mac app" ;;
     "$page") name="the page" ;;
     *) name="the iPhone build" ;;
   esac
   maps="$(find "$where" -name '*.map' | head -3)"
   [ -z "$maps" ] && pass "$name holds no .map file" || fail "$name holds a .map file: $maps"
   # Every file's text, binaries included. Made-up names tests use aren't shipped,
-  # so any home folder here is a real one.
+  # so any home folder here is a real one, but for GitHub's CI machines'
+  # `runner`: a library built there keeps its paths, which name no one.
   # A home folder starts a path (not mid-way through a web address's path,
   # but after `file://` or a flag like `-I`). Only a Mac's names hold spaces.
   start='(^|[^A-Za-z0-9._~/-]|//|-[A-Za-z])'
   # A name ends at a slash, or at the end of its string (a HOME setting).
   find "$where" -type f -exec strings -a {} + > "$work/strings" 2>"$work/strings.err" || unread "$where"
+  rm -f "$work/strings.err"
   homes="$(grep -oE -e "$start/[Uu][Ss][Ee][Rr][Ss]/[A-Za-z0-9._-]+(/|$)" -e "$start/[Hh][Oo][Mm][Ee]/[A-Za-z0-9._-]+(/|$)" -e "$start/Users/[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)+(/|$)" "$work/strings" \
-    | grep -oiE '/(users|home)/.*' | grep -viE '^/users/shared(/|$)' | sort -u | head -3)"
+    | grep -oiE '/(users|home)/.*' | grep -viE '^/(users/shared|users/runner|home/runner)(/|$)' | sort -u | head -3)"
   [ -z "$homes" ] && pass "$name holds no home folder's path" || fail "$name holds a home folder's path: $(echo $homes)"
   if holds 'kata-made-up-core' "$where"; then fail "$name holds the made-up core"; else pass "$name holds no made-up core"; fi
 done
