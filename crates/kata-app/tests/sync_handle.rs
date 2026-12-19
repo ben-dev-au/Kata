@@ -375,6 +375,39 @@ fn a_kata_folder_made_by_hand_is_used_and_its_other_files_stay() {
     assert_eq!(files_in(&chosen.join("Kata")), 1, "nothing written one folder down");
 }
 
+/// One made by hand as `kata` is found from the folder it is in too, so
+/// where names are told apart by case no second one is made beside it.
+#[test]
+fn a_kata_folder_spelled_another_way_is_found_from_the_folder_it_is_in() {
+    let shared = tempfile::tempdir().unwrap();
+    std::fs::create_dir(shared.path().join("kata")).unwrap();
+    let (_dir, _study, sync) = device();
+    sync.choose(shared.path()).unwrap();
+    sync.settle();
+    assert_eq!(sync.backup_root(), Some(shared.path().join("kata")), "under the name it has");
+    assert!(shared.path().join("kata").join("format.json").is_file());
+    sync.stop();
+}
+
+/// A folder synced before whose `Kata` folder isn't listed at launch (iCloud
+/// still starting, or the folder gone) has none made for it: where names are
+/// told apart by case, that could be a second one beside the real `kata`.
+#[test]
+fn a_known_folder_not_listed_at_launch_has_no_kata_folder_made() {
+    let shared = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let mut settings = SyncSettings::load(dir.path()).unwrap();
+    settings.choose(FolderChoice::Path(shared.path().to_path_buf()));
+    settings.seen_format = true;
+    settings.save(dir.path()).unwrap();
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert_eq!(std::fs::read_dir(shared.path()).unwrap().count(), 0, "nothing made in it");
+    sync.stop();
+}
+
 /// A choice kept before a `Kata` folder could be used as it is goes on in
 /// the folder it has been syncing in, so no device moves on its own.
 #[test]

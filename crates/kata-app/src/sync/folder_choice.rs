@@ -2,6 +2,7 @@
 //! The sync folder this device uses, kept in the app's data folder as
 //! `sync.json`: never synced, since it names this device's own folder.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -108,8 +109,10 @@ const ROOT: &str = "Kata";
 /// The folder picked, and where in it sync keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFolder {
-    picked: PathBuf,
+    root: PathBuf,
     is_root: bool,
+    /// It has held a `format.json` since it was chosen.
+    known: bool,
 }
 
 impl SyncFolder {
@@ -119,14 +122,17 @@ impl SyncFolder {
     /// the same place.
     #[must_use]
     pub fn picked(folder: &Path) -> SyncFolder {
-        let is_root = folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case(ROOT));
-        SyncFolder { picked: folder.to_path_buf(), is_root }
+        SyncFolder::at(folder, folder.file_name().is_some_and(is_kata), false)
     }
 
     /// `folder`, as `settings` kept it.
     #[must_use]
-    pub fn kept(folder: PathBuf, settings: &SyncSettings) -> SyncFolder {
-        SyncFolder { picked: folder, is_root: settings.is_root }
+    pub fn kept(folder: &Path, settings: &SyncSettings) -> SyncFolder {
+        SyncFolder::at(folder, settings.is_root, settings.seen_format)
+    }
+
+    fn at(folder: &Path, is_root: bool, known: bool) -> SyncFolder {
+        SyncFolder { root: if is_root { folder.to_path_buf() } else { kata_in(folder) }, is_root, known }
     }
 
     /// Whether the folder picked is the sync folder itself.
@@ -135,22 +141,49 @@ impl SyncFolder {
         self.is_root
     }
 
+    /// Whether to make the sync folder before the first round: only a new
+    /// one, inside the folder picked. A picked folder that is gone is said to
+    /// be missing, and so is a known one, which may only not be listed yet.
+    #[must_use]
+    pub fn to_be_made(&self) -> bool {
+        !self.is_root && !self.known
+    }
+
     /// The sync folder.
     #[must_use]
-    pub fn root(&self) -> PathBuf {
-        if self.is_root { self.picked.clone() } else { self.picked.join(ROOT) }
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The sync folder's display name, never its path: its own name after
     /// the folder it is in, the same whichever of the two was picked.
     #[must_use]
     pub fn name(&self) -> String {
-        let root = self.root();
-        match root.parent() {
-            Some(parent) => format!("{} \u{203a} {}", display_name(parent), display_name(&root)),
-            None => display_name(&root),
+        match self.root.parent() {
+            Some(parent) => format!("{} \u{203a} {}", display_name(parent), display_name(&self.root)),
+            None => display_name(&self.root),
         }
     }
+}
+
+/// Whether `name` is the sync folder's, however it is cased.
+fn is_kata(name: &OsStr) -> bool {
+    name.eq_ignore_ascii_case(ROOT)
+}
+
+/// The `Kata` folder in `folder`, under the name it has: one made by hand
+/// as `kata` is used, so where names are told apart by case (an iPhone) no
+/// second one is made beside it. `Kata` when there is none, or the folder
+/// can't be listed now.
+fn kata_in(folder: &Path) -> PathBuf {
+    let plain = folder.join(ROOT);
+    let entries = || fs::read_dir(folder).into_iter().flatten().flatten();
+    if entries().any(|entry| entry.file_name() == ROOT) {
+        return plain;
+    }
+    entries()
+        .find(|entry| is_kata(&entry.file_name()) && entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map_or(plain, |entry| entry.path())
 }
 
 /// `folder`, or where it leads if it is a link: sync refuses a sync folder
@@ -300,6 +333,13 @@ mod tests {
             assert_eq!(folder.root(), Path::new(root), "{picked}");
             assert_eq!(folder.name(), name, "{picked}");
         }
+    }
+
+    #[test]
+    fn only_a_folder_called_kata_is_taken_for_one() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("kata"), b"a file").unwrap();
+        assert_eq!(SyncFolder::picked(dir.path()).root(), dir.path().join("Kata"));
     }
 
     #[test]

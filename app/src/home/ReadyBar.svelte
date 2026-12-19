@@ -25,7 +25,7 @@
     children?: Snippet;
     /** Cards or minutes in the ring (decision 128). */
     main?: MainNumber;
-    /** With no decks: a joining device's cards coming in, said in place of "No decks yet". */
+    /** With no decks: what sync is doing about it, or where they are, said in place of "No decks yet". */
     joining?: string | null;
   }
 
@@ -273,6 +273,7 @@
     font-size: 1.25rem;
     font-weight: 700;
     line-height: 1.2;
+    overflow-wrap: anywhere;
   }
 
   .more {

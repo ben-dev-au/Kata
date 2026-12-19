@@ -127,10 +127,10 @@ impl SyncHandle {
         match SyncSettings::load(data_dir) {
             Ok(settings) => match &settings.choice {
                 Some(FolderChoice::Path(path)) => {
-                    self.start(Some(SyncFolder::kept(path.clone(), &settings)));
+                    self.start(Some(SyncFolder::kept(path, &settings)));
                 }
                 Some(FolderChoice::Bookmark(bookmark)) => match self.resolve(data_dir, bookmark) {
-                    Some(path) => self.start(Some(SyncFolder::kept(path, &settings))),
+                    Some(path) => self.start(Some(SyncFolder::kept(&path, &settings))),
                     None => self.start_unreachable(),
                 },
                 // No folder: the day's backup still runs, in the library's own folder.
@@ -201,7 +201,7 @@ impl SyncHandle {
         let data_dir = self.data_dir()?;
         // The folder sync uses now: with none (on this device only, or one
         // that can't be reached or read), the library's own.
-        Some(lock(&self.folder).as_ref().map_or(data_dir, SyncFolder::root))
+        Some(lock(&self.folder).as_ref().map_or(data_dir, |f| f.root().to_path_buf()))
     }
 
     /// Until a round has run. For tests, which must not guess at timing.
@@ -373,11 +373,11 @@ impl SyncHandle {
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };
-        let root = folder.as_ref().map(SyncFolder::root);
+        let root = folder.as_ref().map(|folder| folder.root().to_path_buf());
         // Only inside the chosen folder: one deleted meanwhile is reported
         // missing, never made again.
         if let Some(root) = &root
-            && folder.as_ref().is_some_and(|folder| !folder.is_root())
+            && folder.as_ref().is_some_and(SyncFolder::to_be_made)
             && let Err(e) = std::fs::create_dir(root)
             && !matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound)
         {
@@ -393,7 +393,7 @@ impl SyncHandle {
         let parts = Parts {
             library,
             folder: folder.map(|folder| Picked {
-                folder: Box::new(LocalFolder::new(folder.root())),
+                folder: Box::new(LocalFolder::new(folder.root().to_path_buf())),
                 name: folder.name(),
                 may_lag: true,
                 unreachable: false,
