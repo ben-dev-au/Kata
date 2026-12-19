@@ -561,7 +561,7 @@ export interface Deleted {
   what: EntityRef;
   /** Its name, or a card's front's first line. */
   name: string;
-  /** For a card, the name of the deck it was in, once known; else `null`. */
+  /** For a card, the name of the deck it was in, once known; `null` for cards deleted together from several, and for anything else. */
   deck: string | null;
   /** The decks it took, itself included for a deck. */
   decks: number;

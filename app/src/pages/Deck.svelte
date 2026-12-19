@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
@@ -116,10 +116,14 @@
   const source = $derived(listOf(library.core, { text: searched.text, state: null, deck: id, own }));
   /** How many cards its list shows: `null` while a search is on its way. */
   let count = $state<number | null>(null);
-  /** The last count answered, kept until the next. */
-  let shown = $state<number | null>(null);
+  /** What the last search answered found, "3 of 120", kept until the next one answers; `null` with nothing searched. */
+  let matched = $state<string | null>(null);
   $effect(() => {
-    if (count !== null) shown = count;
+    const matches = count;
+    if (matches === null) return;
+    untrack(() => {
+      matched = searched.text.trim() === "" ? null : `${n(matches)} of ${n(listed)}`;
+    });
   });
   let results = $state<HTMLElement>();
   /** How tall the list was when the search began. The page keeps that, up to a screen, so the field stays put as the list shrinks. */
@@ -127,6 +131,12 @@
 
   function typed() {
     if (kept === 0) kept = results?.offsetHeight ?? 0;
+  }
+
+  /** Show every card inside, or only the deck's own: a new list, so the room kept for the last one goes. */
+  function choose(only: boolean) {
+    own = only;
+    kept = 0;
   }
 
   /** The deck's own cards, as its own counts give them. */
@@ -471,7 +481,7 @@
     {/if}
 
     <section class="cards" aria-labelledby="cards-{id}">
-      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span data-cards-count aria-live="polite">{browsed === 0 ? "none yet" : searched.text.trim() !== "" && shown !== null ? `${n(shown)} of ${n(listed)}` : n(browsed)}</span></div>
+      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span data-cards-count aria-live="polite">{browsed === 0 ? "none yet" : listed > 0 && !failed && matched !== null ? matched : n(browsed)}</span></div>
       <div class="tools">
         <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
         {#if browsed > 0}
@@ -482,8 +492,8 @@
         {#if inside.length > 0}
           <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
           <div class="scope" role="group" aria-label="Which cards">
-            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => (own = false)}><Icon name="stack" />All {n(browsed)}</button>
-            <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => (own = true)}
+            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
+            <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => choose(true)}
               ><Icon name="one" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
             >
           </div>

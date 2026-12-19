@@ -19,12 +19,16 @@ export function holds(what: EntityRef, decks: number, cards: number): string {
 }
 
 /**
- * What was deleted: "Card in Anatomy", "Deck. 2 decks inside, 40 cards". The
+ * What was deleted: "Card in Anatomy", "30 cards" deleted together from
+ * several decks, "Deck. 2 decks inside, 40 cards". The
  * deck tells apart cloze cards listed by the same blank; its name is isolated,
  * so one in a right-to-left script keeps the rest in order.
  */
 export function deletedWhat({ what, deck, decks, cards }: Deleted): string {
-  if (what.kind === "card") return deck === null ? "Card" : `Card in \u2068${deck}\u2069`;
+  if (what.kind === "card") {
+    const cardsSaid = cards > 1 ? plural(cards, "card") : "Card";
+    return deck === null ? cardsSaid : `${cardsSaid} in \u2068${deck}\u2069`;
+  }
   return `${what.kind === "deck" ? "Deck" : "Collection"}. ${holds(what, decks, cards)}`;
 }
 

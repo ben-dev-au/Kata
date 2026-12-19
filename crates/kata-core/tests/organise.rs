@@ -165,6 +165,21 @@ fn a_deleted_card_says_which_deck_it_was_in() {
 }
 
 #[test]
+fn cards_deleted_together_name_a_deck_only_when_they_shared_it() {
+    let (mut lib, clock) = device_at(T0);
+    let one = lib.create_deck("One", None).unwrap();
+    let two = lib.create_deck("Two", None).unwrap();
+    let mut add = |deck, front: &str| lib.add_card(deck, card(CardKind::Basic, front)).unwrap();
+    let (a, b, c, d) = (add(one, "a"), add(one, "b"), add(one, "c"), add(two, "d"));
+    lib.delete_cards(&[a, b]).unwrap();
+    clock.advance(1);
+    lib.delete_cards(&[c, d]).unwrap();
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    let said: Vec<_> = deleted.iter().map(|d| (d.cards, d.deck.as_deref())).collect();
+    assert_eq!(said, [(2, None), (2, Some("One"))]);
+}
+
+#[test]
 fn a_deleted_card_known_only_in_part_is_named_without_its_answers() {
     // Its kind hasn't synced yet, so it may be a cloze card.
     let (mut from, clock) = device_at(T0);

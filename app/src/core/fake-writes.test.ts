@@ -893,3 +893,17 @@ test("a deleted cloze card, and a notice about one, are named without the answer
   const next = new FakeCore({ specs, unsaved, changedElsewhere: { [a]: "{{c1::Paris}} is a capital" } });
   expect(await next.openingNotices()).toMatchObject([{ kind: "editNotApplied", front: "[…] is a capital" }]);
 });
+
+test("drafts discarded together name a deck only when they shared it", async () => {
+  const core = new FakeCore({ specs: [] });
+  const one = await core.createDeck("One", null);
+  const two = await core.createDeck("Two", null);
+  const note = { by: "Assistant", source: null, passage: null };
+  const add = (deck: string) => core.addDraftCard(deck, "basic", "Q", "A", note);
+  const [a, b, c, d] = [add(one), add(one), add(one), add(two)];
+  core.discardDrafts([a, b]);
+  core.discardDrafts([c, d]);
+  const said = (await core.recentlyDeleted()).map((x) => ({ cards: x.cards, deck: x.deck }));
+  expect(said).toHaveLength(2);
+  expect(said).toEqual(expect.arrayContaining([{ cards: 2, deck: "One" }, { cards: 2, deck: null }]));
+});

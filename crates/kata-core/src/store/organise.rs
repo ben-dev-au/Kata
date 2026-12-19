@@ -43,7 +43,8 @@ pub struct Deleted {
     /// Its name, or a card's front's first line.
     pub name: String,
     /// For a card, the name of the deck it was in, once both are known: two
-    /// cloze cards can be listed by the same blank.
+    /// cloze cards can be listed by the same blank. `None` when cards deleted
+    /// together came from several decks.
     pub deck: Option<String>,
     /// The decks it took, itself included for a deck.
     pub decks: u32,
@@ -217,7 +218,7 @@ impl Library {
                     at,
                     what: target,
                     name: self.name_of(target)?,
-                    deck: self.deck_name_of(target)?,
+                    deck: if matches!(target, EntityRef::Card(_)) { self.deck_shared(&cards)? } else { None },
                     decks: count(decks.len()),
                     cards: count(cards.len()),
                 });
@@ -504,13 +505,23 @@ impl Library {
         Ok(cards)
     }
 
-    /// The name of the deck a card is in, deleted or not.
-    fn deck_name_of(&self, target: EntityRef) -> Result<Option<String>> {
-        let EntityRef::Card(id) = target else { return Ok(None) };
+    /// The name of the deck, deleted or not, that all these cards are in;
+    /// `None` when they are in several, or it isn't known yet.
+    fn deck_shared(&self, cards: &[Uuid]) -> Result<Option<String>> {
+        let mut holder = self.conn.prepare_cached("SELECT deck FROM cards WHERE id = ?1")?;
+        let mut shared: Option<Uuid> = None;
+        for card in cards {
+            let deck: Option<Uuid> = holder.query_row(params![card], |r| r.get(0))?;
+            if deck.is_none() || shared.is_some_and(|s| Some(s) != deck) {
+                return Ok(None);
+            }
+            shared = deck;
+        }
+        let Some(deck) = shared else { return Ok(None) };
         Ok(self
             .conn
-            .prepare_cached("SELECT d.name FROM cards c JOIN decks d ON d.id = c.deck WHERE c.id = ?1")?
-            .query_row(params![id.as_uuid()], |r| r.get(0))
+            .prepare_cached("SELECT name FROM decks WHERE id = ?1")?
+            .query_row(params![deck], |r| r.get(0))
             .optional()?
             .flatten())
     }

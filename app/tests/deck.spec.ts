@@ -433,6 +433,61 @@ test("searching_a_deck_narrows_its_list_in_place", async ({ page }) => {
   await expect(top(page).getByRole("searchbox", { name: "Search cards" })).toHaveValue("");
 });
 
+test("a_search_keeps_to_the_cards_chosen", async ({ page }) => {
+  // A deck with two cards of its own, 30 in the deck inside it, and one that only holds it.
+  await page.goto("/?library=resting");
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    type Maker = { createDeck(n: string, c: null): Promise<string>; moveDeck(id: string, parent: string, c: null): Promise<void>; addCard(d: string, k: string, f: string, b: string): string };
+    const fake = (window as unknown as { kataFake: Maker }).kataFake;
+    const [shell, outer, inner] = [await fake.createDeck("Shell", null), await fake.createDeck("Outer", null), await fake.createDeck("Inner", null)];
+    for (const front of ["apple one", "pear one"]) fake.addCard(outer, "basic", front, "B");
+    for (let i = 0; i < 30; i += 1) fake.addCard(inner, "basic", `${i < 10 ? "apple" : "plum"} ${String(i)}`, "B");
+    await fake.moveDeck(inner, outer, null);
+    await fake.moveDeck(outer, shell, null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await homeDeck(page, "Shell").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  const shell = top(page);
+  const count = shell.locator("[data-cards-count]");
+  const field = shell.getByRole("searchbox", { name: "Search this deck" });
+  await field.fill("apple");
+  await expect(count).toHaveText("11 of 32");
+  // With no cards of its own there is nothing to search: no count of one scope beside the other's.
+  await shell.locator("[data-scope=own]").click();
+  await expect(count).toHaveText("32");
+  await shell.locator("[data-scope=all]").click();
+  await expect(count).toHaveText("11 of 32");
+
+  await field.fill("");
+  await expect(count).toHaveText("32");
+  await shell.locator("[data-decks-inside] [data-deck]").first().click();
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Outer");
+  const outer = top(page);
+  const list = outer.locator("[data-card-list]");
+  await outer.getByRole("searchbox", { name: "Search this deck" }).fill("apple");
+  await expect(outer.locator("[data-cards-count]")).toHaveText("11 of 32");
+  await outer.locator("[data-scope=own]").click();
+  await expect(outer.locator("[data-cards-count]")).toHaveText("1 of 2");
+  // The room kept for the longer list goes with it.
+  const room = await list.evaluate((el) => (el.parentElement?.getBoundingClientRect().height ?? 0) - el.getBoundingClientRect().height);
+  expect(room).toBeLessThanOrEqual(1);
+});
+
+test("a_search_that_fails_shows_no_count_from_the_last", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  const field = deck.getByRole("searchbox", { name: "Search this deck" });
+  await field.fill("neuron");
+  await expect(deck.locator("[data-cards-count]")).toContainText(" of ");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { browse(): Promise<never> } }).kataFake.browse = () => Promise.reject(new Error("no"));
+  });
+  await field.fill("verb");
+  await expect(deck.locator("[data-cards-failed]")).toBeVisible();
+  await expect(deck.locator("[data-cards-count]")).not.toContainText(" of ");
+});
+
 test("the_search_field_stays_put_as_its_list_shrinks", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const field = deck.getByRole("searchbox", { name: "Search this deck" });
@@ -443,10 +498,11 @@ test("the_search_field_stays_put_as_its_list_shrinks", async ({ page }) => {
   await field.focus();
   const at = async () => Math.round((await field.boundingBox())?.y ?? -1);
   const before = await at();
-  for (const text of ["zzqqxx", "neuron", ""]) {
+  // The count follows the list shown, so it says each search has landed.
+  const said = deck.locator("[data-cards-count]");
+  for (const [text, count] of [["zzqqxx", /^0 of /], ["neuron", /^[1-9]\d* of /], ["", /^[\d,]+$/]] as const) {
     await field.fill(text);
-    if (text === "zzqqxx") await expect(deck.locator("[data-no-matches]")).toBeVisible();
-    else await expect(deck.locator("[data-card-list] [data-card]").first()).toBeVisible();
+    await expect(said).toHaveText(count);
     expect(Math.abs((await at()) - before), text).toBeLessThanOrEqual(1);
   }
 });

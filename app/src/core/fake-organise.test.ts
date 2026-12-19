@@ -86,8 +86,8 @@ test("archived_lists_what_was_archived_and_how_much_it_holds", async () => {
 test("a_delete_leaves_the_list_after_30_days", () => {
   const day = 86_400_000;
   const now = 100 * day;
-  const binned = (at: number) => ({ what: { kind: "deck" as const, id: String(at) }, at, name: "D", deck: null, decks: [], cards: [], members: [] });
-  const listed = recent([binned(now - KEPT_DAYS * day), binned(now - KEPT_DAYS * day + 1), binned(now)], now);
+  const binned = (at: number) => ({ what: { kind: "deck" as const, id: String(at) }, at, name: "D", decks: [], cards: [], members: [] });
+  const listed = recent([binned(now - KEPT_DAYS * day), binned(now - KEPT_DAYS * day + 1), binned(now)], now, () => null);
   expect(listed.map((d) => d.at)).toEqual([now, now - KEPT_DAYS * day + 1]);
 });
 

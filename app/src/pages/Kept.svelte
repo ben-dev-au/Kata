@@ -58,10 +58,10 @@
       <li class="row" data-kept-row={row.key}>
         <span class="what">
           <span class="name" dir="auto" data-name>{row.name}</span>
-          <span class="detail">{row.detail}</span>
+          <span class="detail" id="kept-{row.key}">{row.detail}</span>
           {#if failed === row.key}<span class="problem" role="alert">Kata couldn't restore it. Try again.</span>{/if}
         </span>
-        <button class="restore" data-restore disabled={busy !== null} aria-label="Restore {row.name}" onclick={() => restore(row, i)}>Restore</button>
+        <button class="restore" data-restore disabled={busy !== null} aria-label="Restore {row.name}" aria-describedby="kept-{row.key}" onclick={() => restore(row, i)}>Restore</button>
       </li>
     {/each}
   </ul>

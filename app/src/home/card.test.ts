@@ -5,7 +5,7 @@ import type { Totals } from "./totals";
 
 const TOTALS: Totals = { dueCards: 0, due: 0, fresh: 0, started: 0, newCards: 0, newLeft: 0, reviewedToday: 0, total: 10, mastered: 4, learning: 2, unreviewed: 4, lastStudied: null, changed: 0, learnBy: null, nextDue: null };
 
-test("the_main_number_is_cards_left_or_about_how_many_minutes", () => {
+test("the_main_number_is_cards_due_or_about_how_many_minutes", () => {
   const totals = { ...TOTALS, dueCards: 4, due: 7, fresh: 2 };
   // Only what is due: new cards share the day's slots, so they are said apart (decision 161).
   expect(mainNumber(totals, "cards")).toBe(totals.dueCards);

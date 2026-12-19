@@ -1086,7 +1086,7 @@ export class FakeCore implements CoreApi {
   }
 
   recentlyDeleted(): Promise<Deleted[]> {
-    return this.#answer(() => recent(this.#bin, Date.now()));
+    return this.#answer(() => recent(this.#bin, Date.now(), (id) => this.#deckName(id)));
   }
 
   restoreDeleted(what: EntityRef): Promise<void> {
@@ -1146,7 +1146,7 @@ export class FakeCore implements CoreApi {
 
   /** Delete these decks (each before what it holds) and their cards, as one delete. */
   #take(decks: readonly string[], what: EntityRef, name: string): Binned<FakeDeck, FakeCard> {
-    const binned: Binned<FakeDeck, FakeCard> = { what, at: Date.now(), name, deck: null, decks: [], cards: [], members: [] };
+    const binned: Binned<FakeDeck, FakeCard> = { what, at: Date.now(), name, decks: [], cards: [], members: [] };
     for (const deckId of decks) {
       const at = this.#decks.findIndex((d) => d.id === deckId);
       const deck = this.#decks[at];
@@ -2020,15 +2020,16 @@ export class FakeCore implements CoreApi {
         counts.gone += 1;
       }
     }
-    const first = gone[0];
+    // Listed under the smallest id, as the core lists them.
+    const first = gone.sort((a, b) => (a.id < b.id ? -1 : 1))[0];
     if (first) {
-      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(listedFront(first)), deck: this.#deckName(first.deck), decks: [], cards: gone, members: [] });
+      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(listedFront(first)), decks: [], cards: gone, members: [] });
     }
     return counts;
   }
 
   #deckName(id: string): string | null {
-    return this.#decks.find((d) => d.id === id)?.name ?? null;
+    return [...this.#decks, ...this.#bin.flatMap((b) => b.decks)].find((d) => d.id === id)?.name ?? null;
   }
 
   #madeCard(deckId: string, kind: CardKind, front: string, back: string): FakeCard {
@@ -2515,7 +2516,7 @@ export class FakeCore implements CoreApi {
     this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
-    this.#bin.push({ what: { kind: "card", id: cardId }, at: Date.now(), name: firstLine(listedFront(card)), deck: this.#deckName(card.deck), decks: [], cards: [card], members: [] });
+    this.#bin.push({ what: { kind: "card", id: cardId }, at: Date.now(), name: firstLine(listedFront(card)), decks: [], cards: [card], members: [] });
   }
 
   /** For tests: a deck's id by its name. */
@@ -2548,7 +2549,7 @@ export class FakeCore implements CoreApi {
       }
     }
     if (at >= 0) {
-      this.#bin.push({ what: { kind: "collection", id: collectionId }, at: Date.now(), name, deck: null, decks: [], cards: [], members });
+      this.#bin.push({ what: { kind: "collection", id: collectionId }, at: Date.now(), name, decks: [], cards: [], members });
     }
   }
 

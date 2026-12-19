@@ -13,6 +13,9 @@ test("a_delete_says_what_it_took_and_where_a_card_was", () => {
   const card = { at: 0, what: { kind: "card" as const, id: "k" }, name: "[…]", decks: 0, cards: 1 };
   expect(deletedWhat({ ...card, deck: "Anatomy" })).toBe("Card in \u2068Anatomy\u2069");
   expect(deletedWhat({ ...card, deck: null })).toBe("Card");
+  // Deleted together, from one deck and from several.
+  expect(deletedWhat({ ...card, cards: 1200, deck: "Anatomy" })).toBe("1,200 cards in \u2068Anatomy\u2069");
+  expect(deletedWhat({ ...card, cards: 30, deck: null })).toBe("30 cards");
   expect(deletedWhat({ at: 0, what: { kind: "deck", id: "d" }, name: "D", deck: null, decks: 3, cards: 150 })).toBe("Deck. 2 decks inside, 150 cards");
 });
 
