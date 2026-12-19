@@ -34,6 +34,8 @@ pub(crate) const BREAK_MARK: char = '\u{1D003}';
 pub(crate) const BREAK: &str = "\t\u{1D003}";
 /// Characters only Kata may put in a field: a card's own become U+FFFD.
 const RESERVED: [char; 4] = [OPEN, HINT, CLOSE, BREAK_MARK];
+/// Stands for a hidden answer, as review shows one with no hint.
+const BLANK: &str = "[\u{2026}]";
 
 /// The cloze numbers a field asks, sorted and unique.
 #[must_use]
@@ -81,6 +83,35 @@ fn answers(text: &str, only: Option<NonZeroU16>) -> BTreeMap<NonZeroU16, Vec<&st
 fn kept_hints(text: &str) -> BTreeSet<u32> {
     let marked = mark(text);
     segment::kept_hints(&crate::marked_html(&marked.text), &marked.numbers)
+}
+
+/// `text` with each cloze as `[…]`, to list a card without its answers.
+/// Never the hint: only a render can tell one from the end of an answer
+/// (`std::io` in code), and a list can't wait for that. `cut`: the text is
+/// only the start of its field, so a cloze still open at its end is blanked
+/// too. In a whole field that is no cloze, and stays as text.
+#[must_use]
+pub fn blank_clozes(text: &str, cut: bool) -> Cow<'_, str> {
+    let (clozes, open) = scan_all(text);
+    let open = open.filter(|_| cut);
+    if clozes.is_empty() && open.is_none() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for c in &clozes {
+        out.push_str(&text[at..c.open_start]);
+        out.push_str(BLANK);
+        at = c.close_start + 2;
+    }
+    match open {
+        Some(start) => {
+            out.push_str(&text[at..start]);
+            out.push_str(BLANK);
+        }
+        None => out.push_str(&text[at..]),
+    }
+    Cow::Owned(out)
 }
 
 /// How many times each cloze number occurs in a field.
@@ -253,6 +284,11 @@ struct Found {
 /// of two or more `}`; a new opener before that abandons the earlier one,
 /// which stays as text (so nested clozes are never half-applied).
 fn scan(text: &str) -> Vec<Found> {
+    scan_all(text).0
+}
+
+/// [`scan`], and where the cloze still open at the end starts, if any.
+fn scan_all(text: &str) -> (Vec<Found>, Option<usize>) {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut open: Option<(usize, usize, NonZeroU16)> = None;
@@ -274,7 +310,7 @@ fn scan(text: &str) -> Vec<Found> {
             i += 1;
         }
     }
-    found
+    (found, open.map(|(start, ..)| start))
 }
 
 /// If an opener `{{c<n>::` with 1 <= n <= 65535 starts at `at`, where its
@@ -324,6 +360,16 @@ mod tests {
             format!("{OPEN}1{OPEN}fn f() {{ x }}{CLOSE}1{CLOSE}")
         );
         assert_eq!(numbers("{{c1::fn f() { x }}}"), [1]);
+    }
+
+    #[test]
+    fn blanking_leaves_no_answer() {
+        assert_eq!(blank_clozes("a {{c1::b}} c {{c2::d::e}}", false), "a [\u{2026}] c [\u{2026}]");
+        assert_eq!(blank_clozes("{{c1::f() { x }}} y", false), "[\u{2026}] y");
+        assert_eq!(blank_clozes("a {{c1::b}} {{c2::cut of", false), "a [\u{2026}] {{c2::cut of");
+        assert_eq!(blank_clozes("a {{c1::b}} {{c2::cut of", true), "a [\u{2026}] [\u{2026}]");
+        assert_eq!(blank_clozes("a {{c1::b}} c", true), "a [\u{2026}] c");
+        assert!(matches!(blank_clozes("no { cloze }}", true), Cow::Borrowed(_)));
     }
 
     #[test]

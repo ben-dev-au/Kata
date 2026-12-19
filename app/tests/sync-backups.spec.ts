@@ -112,7 +112,7 @@ test("choosing_a_folder_and_keeping_to_this_device", async ({ page }) => {
   await start(page, "stacks");
   await openSync(page);
   await page.getByRole("button", { name: "Choose a folder" }).click();
-  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Dropbox › Kata");
   await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
   await page.getByRole("button", { name: "Keep on this device only" }).click();
   await expect(page.locator("[data-sync-line]")).toHaveText("Not syncing. This library is on this device only.");
@@ -123,11 +123,11 @@ test("a_choice_that_cant_be_kept_says_so_and_sync_stays", async ({ page }) => {
   await start(page, "stacks");
   await openSync(page);
   await page.getByRole("button", { name: "Choose a folder" }).click();
-  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Dropbox › Kata");
   await fake(page, "choicesNotKept", true);
   await page.getByRole("button", { name: "Keep on this device only" }).click();
   await expect(page.locator("[data-sync-not-kept]")).toHaveText("Kata couldn't keep that choice, so sync is as it was. Try again.");
-  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Dropbox › Kata");
   // Still said after the next reads, until the next try.
   await page.waitForTimeout(2_500);
   await expect(page.locator("[data-sync-not-kept]")).toHaveCount(1);

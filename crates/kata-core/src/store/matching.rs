@@ -160,8 +160,8 @@ impl Library {
         Ok(found)
     }
 
-    /// The cards as Browse lists them, in the order given; cards not live
-    /// are left out.
+    /// The cards as Browse lists them, in the order given, but with clozes
+    /// as typed: other apps edit what they read. Cards not live are left out.
     ///
     /// # Errors
     /// SQLite's own.

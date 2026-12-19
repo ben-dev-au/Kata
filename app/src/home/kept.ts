@@ -2,7 +2,7 @@
 // What Archived and Recently deleted say about each thing kept
 // (decisions 113, 117 and 122): what it holds, and when it was deleted and how
 // long it stays.
-import type { EntityRef } from "../core/api";
+import type { Deleted, EntityRef } from "../core/api";
 import { daysAgo } from "./ago";
 
 const n = (count: number) => count.toLocaleString("en-AU");
@@ -16,6 +16,20 @@ export function holds(what: EntityRef, decks: number, cards: number): string {
   const inside = what.kind === "deck" ? decks - 1 : decks;
   const words = inside > 0 ? [`${plural(inside, "deck")} inside`, plural(cards, "card")] : [plural(cards, "card")];
   return words.join(", ").replace(/^./, (c) => c.toUpperCase());
+}
+
+/**
+ * What was deleted: "Card in Anatomy", "30 cards" deleted together from
+ * several decks, "Deck. 2 decks inside, 40 cards". The
+ * deck tells apart cloze cards listed by the same blank; its name is isolated,
+ * so one in a right-to-left script keeps the rest in order.
+ */
+export function deletedWhat({ what, deck, decks, cards }: Deleted): string {
+  if (what.kind === "card") {
+    const cardsSaid = cards > 1 ? plural(cards, "card") : "Card";
+    return deck === null ? cardsSaid : `${cardsSaid} in \u2068${deck}\u2069`;
+  }
+  return `${what.kind === "deck" ? "Deck" : "Collection"}. ${holds(what, decks, cards)}`;
 }
 
 /** When it was deleted, and how long Recently deleted keeps it: "Deleted today, kept 30 more days". */

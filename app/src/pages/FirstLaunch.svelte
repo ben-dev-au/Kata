@@ -18,8 +18,8 @@
   const { core, onchosen }: Props = $props();
 
   const CHOICES: readonly { choice: Choice; icon: IconName; label: string; says: string }[] = [
-    { choice: "icloud", icon: "cloud", label: "iCloud Drive", says: "Your Mac and iPhone keep the same cards, in a folder called Kata." },
-    { choice: "folder", icon: "folder", label: "Another folder…", says: "A folder your devices share, such as one in Dropbox." },
+    { choice: "icloud", icon: "cloud", label: "iCloud Drive", says: "Your Mac and iPhone keep the same cards. Kata makes its own folder there, or uses the one it finds." },
+    { choice: "folder", icon: "folder", label: "Another folder…", says: "Somewhere your devices share, such as Dropbox. Kata makes its own folder there, or uses the one it finds." },
     { choice: "device", icon: "device", label: "Only on this device for now", says: "You can turn on sync later, in You under Sync and backups." },
   ];
 

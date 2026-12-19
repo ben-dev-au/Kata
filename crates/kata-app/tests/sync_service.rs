@@ -866,7 +866,8 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     assert_eq!(handle.status().state, SyncState::Off);
     handle.choose(shared.path()).unwrap();
     let status = handle.status();
-    assert_eq!(status.folder.as_deref(), shared.path().file_name().and_then(|n| n.to_str()));
+    let name = shared.path().file_name().map(|n| format!("{} \u{203a} Kata", n.to_string_lossy()));
+    assert_eq!(status.folder, name);
     assert!(shared.path().join("Kata").is_dir(), "sync files go in a Kata folder inside");
     handle.stop();
     // Opened again: the choice is kept, and sync starts on it.

@@ -6,6 +6,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 interface Fake {
   deckNamed(name: string): string;
+  createDeck(name: string, collection: null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
   setDeckCourse(deck: string, change: { assessments?: string[] }): Promise<void>;
 }
 
@@ -108,6 +110,43 @@ test("the_ready_panel_shows_the_day_s_ring_and_its_key", async ({ page }) => {
   await expect(panel.getByRole("button", { name: "Review all" })).toBeVisible();
 });
 
+test("due_counts_add_up_and_new_cards_sit_beside_them", async ({ page }) => {
+  // Decision 161: the day's new cards are shared, so no deck counts them as its own.
+  await page.goto("/");
+  const due = Number((await home(page).locator("[data-ready-day] [data-key=due] b").innerText()).replace(/,/g, ""));
+  const shown = await home(page)
+    .locator("[data-deck]")
+    .evaluateAll((decks) => decks.map((d) => ({ id: d.getAttribute("data-deck") ?? "", ring: d.querySelector("[data-left]")?.textContent ?? "0", due: d.getAttribute("data-due") })));
+  expect(shown.length).toBeGreaterThan(3);
+  for (const d of shown) expect(d.ring.replace(/,/g, "")).toBe(d.due);
+  expect(shown.reduce((sum, d) => sum + Number(d.due), 0)).toBe(due);
+  if ((page.viewportSize()?.width ?? 0) >= 1000) {
+    const busy = shown.find((d) => d.due !== "0");
+    await expect(page.locator(`[data-sidebar-deck="${busy?.id ?? ""}"] .due`)).toHaveText(busy?.ring ?? "");
+  }
+  const fresh = home(page).locator("[data-deck] [data-new]").first();
+  await expect(fresh).toHaveText(/^up to \d+ new$/);
+});
+
+test("a_deck_with_only_new_cards_says_so_plainly", async ({ page }) => {
+  await page.goto("/");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const id = await fake.createDeck("Only new", null);
+    for (let i = 0; i < 4; i += 1) fake.addCard(id, "basic", `Front ${String(i)}`, "Back");
+    window.dispatchEvent(new Event("focus"));
+  });
+  const card = deck(page, "Only new");
+  await expect(card.locator("[data-left]")).toHaveText("0");
+  const fresh = card.locator("[data-new]");
+  await expect(fresh).toHaveText("up to 4 new");
+  // Where nothing is due the new cards lead, in ink rather than muted.
+  const ink = await card.locator("[data-name]").evaluate((el) => getComputedStyle(el).color);
+  await expect(fresh).toHaveCSS("color", ink);
+  await expect(card).toHaveAccessibleName(/^Only new, 0 due, up to 4 new, /);
+});
+
 test("the_minutes_setting_swaps_the_main_number", async ({ page }) => {
   await page.goto("/");
   const busy = home(page).locator("[data-deck]").filter({ has: page.locator("[data-time]") }).first();
@@ -121,7 +160,7 @@ test("the_minutes_setting_swaps_the_main_number", async ({ page }) => {
   const same = deck(page, name);
   await expect(same.locator("[data-left]")).toHaveText(minutes);
   // The line under the bar now says the cards instead.
-  await expect(same.locator("[data-cards]")).toHaveText(`${cards} to do`);
+  await expect(same.locator("[data-cards]")).toHaveText(`${cards} due`);
 });
 
 test("the_sort_choice_stays_after_a_restart", async ({ page }) => {

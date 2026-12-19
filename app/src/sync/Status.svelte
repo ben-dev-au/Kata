@@ -88,7 +88,7 @@
       </div>
     </div>
     {#if status.folder === null}
-      <p class="note">Sync through a folder your devices share, such as one in iCloud Drive. Kata keeps its files in a folder called Kata inside it.</p>
+      <p class="note">Sync through a folder your devices share, such as iCloud Drive. Kata makes its own folder there, called Kata, or uses the one already there.</p>
     {/if}
   {/if}
   {#if undone}<p class="note problem" role="alert" data-sync-not-kept>{undone}</p>{/if}

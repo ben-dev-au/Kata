@@ -879,3 +879,36 @@ test("an answer undone since on a card there at the point comes back with the re
   await core.rewind(point?.key ?? "");
   expect(core.answers().map((a) => a.card)).toEqual([card]);
 });
+
+test("a deleted cloze card, and a notice about one, are named without the answer", async () => {
+  const { core, cards } = await withCards(1);
+  const card = cards[0] ?? "";
+  await core.editCard(card, await seenOf(core, card), { kind: "cloze", front: "{{c1::Paris}} is a capital" });
+  await core.deleteCard(card);
+  expect(await core.recentlyDeleted()).toMatchObject([{ name: "[…] is a capital", deck: "Capitals" }]);
+  const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
+  const before = new FakeCore({ specs });
+  const [a = ""] = (await before.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const unsaved: KeptWrite[] = [{ batch: "kept", kind: "edit", card: a, seen: await seenOf(before, a), edit: { front: "Mine" } }];
+  const next = new FakeCore({ specs, unsaved, changedElsewhere: { [a]: "{{c1::Paris}} is a capital" } });
+  expect(await next.openingNotices()).toMatchObject([{ kind: "editNotApplied", front: "[…] is a capital" }]);
+});
+
+test("drafts discarded together name a deck only when they shared it", async () => {
+  const core = new FakeCore({ specs: [] });
+  const one = await core.createDeck("One", null);
+  const two = await core.createDeck("Two", null);
+  const note = { by: "Assistant", source: null, passage: null };
+  const add = (deck: string) => core.addDraftCard(deck, "basic", "Q", "A", note);
+  const [a, b, c, d] = [add(one), add(one), add(one), add(two)];
+  core.discardDrafts([a, b]);
+  core.discardDrafts([c, d]);
+  const said = (await core.recentlyDeleted()).map((x) => ({ cards: x.cards, deck: x.deck }));
+  expect(said).toHaveLength(2);
+  expect(said).toEqual(expect.arrayContaining([{ cards: 2, deck: "One" }, { cards: 2, deck: null }]));
+  // The deck's name as it is now, deleted or not, as the core gives it.
+  await core.renameDeck(one, "First");
+  expect((await core.recentlyDeleted()).map((x) => x.deck)).toContain("First");
+  await core.deleteTree(one);
+  expect((await core.recentlyDeleted()).filter((x) => x.what.kind === "card").map((x) => x.deck)).toContain("First");
+});

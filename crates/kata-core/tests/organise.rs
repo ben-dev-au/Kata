@@ -10,11 +10,12 @@ use common::{
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
-use kata_core::event::{CardField, EntityRef};
+use kata_core::event::{CardField, EntityRef, Op};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
 use kata_core::scheduler::DAY_MS;
 use kata_core::store::{DeleteCounts, Library};
+use kata_core::version_vector::VersionVector;
 
 fn listed(lib: &Library) -> Vec<String> {
     lib.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect()
@@ -126,6 +127,74 @@ fn restoring_a_delete_brings_back_all_it_took() {
     assert!(!lib.is_live(EntityRef::Card(gone)).unwrap(), "deleted apart, so not brought back");
     assert_eq!(summary(&lib, topic).parent, Some(course));
     assert_eq!(lib.recently_deleted(clock.now_ms()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_deleted_cloze_card_is_named_without_its_answers() {
+    let (mut lib, clock) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    for (kind, front, named) in [
+        (CardKind::Cloze, "{{c1::secret\nsecret}} over lines\nsecond", "[\u{2026}] over lines"),
+        (CardKind::Basic, "{{c1::plain}}", "{{c1::plain}}"),
+    ] {
+        let id = lib.add_card(deck, card(kind, front)).unwrap();
+        lib.delete(EntityRef::Card(id)).unwrap();
+        let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+        assert_eq!(deleted.iter().find(|d| d.what == EntityRef::Card(id)).unwrap().name, named);
+    }
+}
+
+#[test]
+fn a_deleted_card_says_which_deck_it_was_in() {
+    // Two cloze cards can both be listed as a blank alone: the deck tells them apart.
+    let (mut lib, clock) = device_at(T0);
+    let mut cards = Vec::new();
+    for name in ["One", "Two"] {
+        let deck = lib.create_deck(name, None).unwrap();
+        let id = lib.add_card(deck, card(CardKind::Cloze, "{{c1::secret}}")).unwrap();
+        lib.delete(EntityRef::Card(id)).unwrap();
+        cards.push((EntityRef::Card(id), name));
+        lib.delete_tree(deck).unwrap();
+    }
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    for (id, name) in cards {
+        let listed = deleted.iter().find(|d| d.what == id).unwrap();
+        assert_eq!((listed.name.as_str(), listed.deck.as_deref()), ("[\u{2026}]", Some(name)));
+    }
+    assert!(deleted.iter().filter(|d| matches!(d.what, EntityRef::Deck(_))).all(|d| d.deck.is_none()));
+}
+
+#[test]
+fn cards_deleted_together_name_a_deck_only_when_they_shared_it() {
+    let (mut lib, clock) = device_at(T0);
+    let one = lib.create_deck("One", None).unwrap();
+    let two = lib.create_deck("Two", None).unwrap();
+    let mut add = |deck, front: &str| lib.add_card(deck, card(CardKind::Basic, front)).unwrap();
+    let (a, b, c, d) = (add(one, "a"), add(one, "b"), add(one, "c"), add(two, "d"));
+    lib.delete_cards(&[a, b]).unwrap();
+    clock.advance(1);
+    lib.delete_cards(&[c, d]).unwrap();
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    let said: Vec<_> = deleted.iter().map(|d| (d.cards, d.deck.as_deref())).collect();
+    assert_eq!(said, [(2, None), (2, Some("One"))]);
+}
+
+#[test]
+fn a_deleted_card_known_only_in_part_is_named_without_its_answers() {
+    // Its kind hasn't synced yet, so it may be a cloze card.
+    let (mut from, clock) = device_at(T0);
+    let deck = from.create_deck("D", None).unwrap();
+    let id = from.add_card(deck, card(CardKind::Cloze, "{{c1::first}} answer")).unwrap();
+    clock.advance(1);
+    from.edit_card(id, vec![CardField::Front("{{c1::secret}} answer".into())]).unwrap();
+    from.delete(EntityRef::Card(id)).unwrap();
+    let mut events = from.events_since(&VersionVector::default()).unwrap();
+    events.retain(|e| !matches!(&e.op, Op::SetCard { fields, .. } if fields.iter().any(|f| matches!(f, CardField::Kind(_)))));
+    let (mut to, _) = device_at(T0 + 2);
+    to.apply_remote(&events).unwrap();
+    let deleted = to.recently_deleted(clock.now_ms()).unwrap();
+    let listed = deleted.iter().find(|d| d.what == EntityRef::Card(id)).unwrap();
+    assert_eq!((listed.name.as_str(), listed.deck.as_deref()), ("[\u{2026}] answer", None));
 }
 
 #[test]

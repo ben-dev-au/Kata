@@ -4,6 +4,7 @@
 // an edit half a second after its last change. A fault that will always
 // fail drops the item; a disk fault stops the queue until it is retried.
 import { CoreError, EDIT_DELAY_MS, isGone, type NotAppliedWhy, type CardEdit, type EditOutcome, type Grade, type OpeningNotice, type PromptRef, type SettledEdit, type StudyMode, type Unsaved, type WriteState } from "./api";
+import { blankClozes } from "./fake-fronts";
 
 /** How the queue writes each item; each throws a `CoreError` as the core would. */
 export interface Writer {
@@ -46,9 +47,9 @@ export type KeptWrite = { batch: string } & (
 /** Where an edit kept from quitting is kept aside when another change stood against it. */
 export const NOT_APPLIED_FILE = "unsaved-writes.not-applied.json";
 
-/** A card as a person knows it, as the core names it: its front's first line, cut short. */
+/** A card as a person knows it, as the core names it: its front's first line, cut short, clozes blanked. */
 function named(front: string): string {
-  const line = front.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
+  const line = blankClozes(front).split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
   const chars = [...line];
   return chars.length > 80 ? `${chars.slice(0, 80).join("")}…` : line;
 }

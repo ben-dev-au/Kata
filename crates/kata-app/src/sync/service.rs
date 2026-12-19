@@ -401,6 +401,7 @@ impl Worker {
             install: uuid::Uuid::now_v7(),
             choice: None,
             seen_format: false,
+            is_root: false,
         });
         let may_lag = parts.folder.as_ref().is_some_and(|picked| picked.may_lag);
         let back_up_here = parts.folder.as_ref().is_none_or(|picked| picked.unreachable);

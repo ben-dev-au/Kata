@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- The day's ring (decisions 129 and 131): done today green, new blue, due
-     red, clockwise from the top, with what is left in the middle; a closed
+     red, clockwise from the top, with a number in the middle; a closed
      green ring and the pen tick once done; a faint track and 0 at rest. -->
 <script lang="ts">
   import { ringArcs, ringParts } from "./ring";
@@ -9,9 +9,9 @@
     done: number;
     fresh: number;
     due: number;
-    /** The number in the middle: cards left, or minutes. */
+    /** The number in the middle: cards, or minutes. */
     left: number;
-    /** Under the ring: "to do" or "done"; none on the Ready panel's key side. */
+    /** Under the ring: "due", "to do", "min" or "done"; none on the Ready panel's key side. */
     under?: string | null;
     /** The Ready panel's large ring. */
     large?: boolean;

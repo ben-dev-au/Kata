@@ -14,10 +14,15 @@ export function readMain(text: string | null): MainNumber {
   return text === "minutes" ? "minutes" : DEFAULT_MAIN;
 }
 
-/** Today's part: the cards left, or about how many minutes they take (prompts, three a minute; 1 at least while any are left). */
+/**
+ * The ring's number: the cards due, or about how many minutes today's part
+ * takes, new cards included (prompts, three a minute; 1 at least while any
+ * are left). New cards aren't in the count: every deck offers the same day's
+ * slots, so the decks would add up to more than the library takes (decision 161).
+ */
 export function mainNumber(totals: Totals, main: MainNumber): number {
-  const cards = totals.dueCards + totals.fresh;
-  if (main === "cards" || cards === 0) return cards;
+  if (main === "cards") return totals.dueCards;
+  if (totals.dueCards + totals.fresh === 0) return 0;
   return Math.max(1, Math.round((totals.due + totals.fresh) / PER_MINUTE));
 }
 
@@ -48,13 +53,19 @@ export function comesRound(due: number, now: number): string {
 const n = (count: number) => count.toLocaleString("en-AU");
 const plural = (count: number, one: string, many = `${one}s`) => `${n(count)} ${count === 1 ? one : many}`;
 
+/** The new cards offered beside what is due: "up to" while they need the day's slots, which other decks share. */
+export function newWords(totals: Totals): string {
+  if (totals.fresh === 0) return "";
+  return `${totals.newCards > 0 ? "up to " : ""}${n(totals.fresh)} new`;
+}
+
 /** The whole card in words, for a screen reader: what the marks say. */
 export function cardWords(name: string, totals: Totals, inside: number, again: string | null): string {
   const left = totals.dueCards + totals.fresh;
   const minutes = mainNumber(totals, "minutes");
   let day = "";
   if (left > 0) {
-    day = `${n(totals.dueCards)} due${totals.fresh > 0 ? ` and ${n(totals.fresh)} new` : ""}, about ${n(minutes)} min${totals.reviewedToday > 0 ? `, ${n(totals.reviewedToday)} done today` : ""}`;
+    day = `${n(totals.dueCards)} due${totals.fresh > 0 ? `, ${newWords(totals)}` : ""}, about ${n(minutes)} min${totals.reviewedToday > 0 ? `, ${n(totals.reviewedToday)} done today` : ""}`;
   } else if (totals.reviewedToday > 0) {
     day = `done today${again === null ? "" : `, next review ${again}`}`;
   } else if (totals.total > 0) {
