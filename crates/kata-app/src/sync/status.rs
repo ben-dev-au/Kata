@@ -55,13 +55,13 @@ pub struct SyncStatus {
     /// The state in words, as of when it was asked for.
     pub line: String,
     pub last_ok_ms: Option<i64>,
-    /// Changes taken in by the last round.
-    pub changed: u64,
+    /// When a round last brought changes in, since sync started.
+    pub brought_ms: Option<i64>,
     pub waiting: u32,
     pub asking: u32,
-    /// Files and folders the last round couldn't use or list, so there may
-    /// be more there than has come in.
-    pub skipped: u32,
+    /// The last round couldn't read all of the folder, so it may hold more
+    /// than has come in.
+    pub unread: bool,
     /// A backup's date that says some device's clock looks wrong.
     pub clock_doubt: Option<String>,
     /// Changes from before the last rewind arrived after it (decision
@@ -79,10 +79,10 @@ impl SyncStatus {
             line: line(&SyncState::Off, None, 0),
             state: SyncState::Off,
             last_ok_ms: None,
-            changed: 0,
+            brought_ms: None,
             waiting: 0,
             asking: 0,
-            skipped: 0,
+            unread: false,
             clock_doubt: None,
             offline_note: false,
             clock_ahead: None,

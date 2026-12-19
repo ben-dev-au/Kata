@@ -140,7 +140,9 @@ pub async fn sync_now(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<(), Com
 pub async fn sync_use_folder(sync: tauri::State<'_, Arc<SyncHandle>>) -> Result<(), CommandError> {
     let sync = Arc::clone(&sync);
     let asked = sync.data_dir();
-    blocking(move || sync.use_folder_for(asked.as_deref())).await
+    blocking(move || sync.use_folder_for(asked.as_deref()))
+        .await?
+        .map_err(|e| CommandError::Failed { message: format!("the sync folder couldn't be used: {e}") })
 }
 
 /// The window coming to the front runs a round; going to the back slows

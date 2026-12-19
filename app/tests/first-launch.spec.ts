@@ -150,7 +150,7 @@ test("cards_still_being_read_in_are_never_said_to_be_missing", async ({ page }) 
   await holdDecks(page);
   const deck = await fake<string>(page, "createDeck", "Made-up arrivals", null);
   await fake(page, "addCard", deck, "basic", "Made-up question", "Made-up answer");
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, changed: 2 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, broughtMs: Date.now() + 1 });
   await expect(home(page).locator("[data-joining]")).toHaveText("Bringing in your cards…");
   await letDecksGo(page);
   await expect(home(page).locator("[data-deck] [data-name]", { hasText: "Made-up arrivals" })).toBeVisible();
@@ -165,7 +165,7 @@ test("cards_a_later_round_hides_are_still_waited_for", async ({ page }) => {
   await first(page).locator("[data-choice=icloud]").click();
   await expect(home(page).locator("[data-joining]")).toHaveText("Looking for your cards…");
   // It goes on saying so for as long as the library is being read.
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, changed: 0 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1 });
   await homeLooks(page);
   await expect(home(page).locator("[data-joining]")).toHaveText("Looking for your cards…");
   await letDecksGo(page);
@@ -181,10 +181,10 @@ test("cards_coming_in_are_waited_for_whatever_round_follows", async ({ page }) =
   const deck = await fake<string>(page, "createDeck", "Made-up arrivals", null);
   await fake(page, "addCard", deck, "basic", "Made-up question", "Made-up answer");
   const now = Date.now();
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 1, changed: 2 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 1, broughtMs: now + 1 });
   await expect(said).toHaveText("Bringing in your cards…");
   // A round that brought nothing, while they are still being read.
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 2, changed: 0 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 2 });
   await homeLooks(page);
   await expect(said).toHaveText("Bringing in your cards…");
   await letDecksGo(page);
@@ -199,9 +199,9 @@ test("a_round_s_cards_are_read_though_it_came_during_another_read", async ({ pag
   await expect(home(page).locator("[data-joining]")).toHaveText("Looking for your cards…");
   // Changes come, then a round with none, all during the first read.
   const now = Date.now();
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 1, changed: 2 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 1, broughtMs: now + 1 });
   await homeLooks(page);
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 2, changed: 0 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 2 });
   await homeLooks(page);
   const reads = page.evaluate(
     () =>
@@ -224,7 +224,7 @@ test("a_folder_that_couldnt_all_be_read_is_never_said_to_be_empty", async ({ pag
   await first(page).locator("[data-choice=icloud]").click();
   const said = home(page).locator("[data-joining]");
   await expect(said).toContainText("No cards there yet");
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { skipped: 1 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { unread: true });
   await expect(said).toContainText("Kata couldn't read everything there, so some cards may be missing.");
   await expect(said).not.toContainText("No cards there yet");
 });
@@ -246,13 +246,13 @@ test("an_empty_library_is_read_again_only_when_there_is_reason_to", async ({ pag
   const asked = () => page.evaluate(() => (window as unknown as { asked: number }).asked);
   // Rounds that bring nothing: the iPhone runs one every few seconds.
   for (let round = 1; round <= 2; round += 1) {
-    await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + round, changed: 0 });
+    await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + round });
     await homeLooks(page);
   }
   expect(await asked()).toBe(0);
   // A read that failed is tried again without waiting for another round.
   await page.evaluate(() => ((window as unknown as { fails: boolean }).fails = true));
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 10, changed: 1 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 10, broughtMs: Date.now() + 10 });
   await expect(home(page).locator("[data-joining]")).toHaveText("Bringing in your cards…");
   await expect.poll(asked).toBeGreaterThan(1);
   await page.evaluate(() => ((window as unknown as { fails: boolean }).fails = false));
@@ -264,7 +264,7 @@ test("archived_decks_are_said_to_be_archived_not_missing", async ({ page }) => {
   await first(page).locator("[data-choice=icloud]").click();
   const deck = await fake<string>(page, "createDeck", "Made-up deck", null);
   await fake(page, "setArchived", "deck", deck, true);
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, changed: 1 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, broughtMs: Date.now() + 1 });
   await expect(home(page).locator("[data-joining]")).toHaveText("All your decks are archived.");
 });
 
@@ -290,6 +290,6 @@ test("cards_that_come_in_show_on_home_without_leaving_it", async ({ page }) => {
   // A round brings in another device's deck, as the folder's changes would.
   const deck = await fake<string>(page, "createDeck", "Made-up arrivals", null);
   await fake(page, "addCard", deck, "basic", "Made-up question", "Made-up answer");
-  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, changed: 2 });
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, broughtMs: Date.now() + 1 });
   await expect(home(page).locator("[data-deck] [data-name]", { hasText: "Made-up arrivals" })).toBeVisible();
 });

@@ -105,10 +105,10 @@ struct Seen {
     folder: Option<String>,
     state: SyncState,
     last_ok_ms: Option<i64>,
-    changed: u64,
+    brought_ms: Option<i64>,
     waiting: u32,
     asking: u32,
-    skipped: u32,
+    unread: bool,
     clock_doubt: Option<String>,
     clock_ahead: Option<ClockAhead>,
     /// Decision 92: the latest rewind, by its first change, once changes
@@ -198,10 +198,10 @@ impl SyncService {
             folder: parts.folder.as_ref().map(|p| p.name.clone()),
             state: if parts.folder.is_some() { SyncState::Starting } else { SyncState::Off },
             last_ok_ms: None,
-            changed: 0,
+            brought_ms: None,
             waiting: 0,
             asking: 0,
-            skipped: 0,
+            unread: false,
             clock_doubt: None,
             clock_ahead: None,
             late_rewind: None,
@@ -310,10 +310,10 @@ impl SyncService {
             folder: seen.folder,
             state: seen.state,
             last_ok_ms: seen.last_ok_ms,
-            changed: seen.changed,
+            brought_ms: seen.brought_ms,
             waiting: seen.waiting,
             asking: seen.asking,
-            skipped: seen.skipped,
+            unread: seen.unread,
             clock_doubt: seen.clock_doubt,
             offline_note: seen.late_rewind.is_some(),
             clock_ahead: seen.clock_ahead,
@@ -566,10 +566,12 @@ impl Worker {
                         SyncState::Synced
                     };
                     s.last_ok_ms = Some(now);
-                    s.changed = report.applied;
+                    if report.applied > 0 {
+                        s.brought_ms = Some(now);
+                    }
                     s.waiting = report.waiting;
                     s.asking = report.asking;
-                    s.skipped = report.skipped;
+                    s.unread = report.unread;
                     if let Some(day) = report.clock_doubt {
                         s.clock_doubt = Some(day.to_string());
                     }

@@ -248,8 +248,9 @@ fn data_root<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, CommandEr
 }
 
 fn backup_folder(sync: &SyncHandle) -> Result<LocalFolder, CommandError> {
+    // One that is gone is missing, not empty: nothing here ever makes it.
     sync.backup_root()
-        .map(LocalFolder::new)
+        .map(LocalFolder::picked)
         .ok_or_else(|| CommandError::Failed { message: "the library isn't open yet".into() })
 }
 

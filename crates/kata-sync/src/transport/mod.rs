@@ -89,6 +89,9 @@ pub struct SyncReport {
     /// still not downloaded after waiting), and files that couldn't be
     /// written for good.
     pub skipped: u32,
+    /// Part of the folder couldn't be listed, or a newer Kata wrote it, so
+    /// it may hold events this round knows nothing of.
+    pub unread: bool,
     /// This device's requests for events no usable file holds, still
     /// unanswered. The app shows it is waiting for another device.
     pub asking: u32,
@@ -698,6 +701,7 @@ impl<F: Folder> FolderTransport<F> {
         // one whose `format.json` is damaged still takes files in.
         let format = self.check_format(&mut report, &mut round)?;
         let survey = self.survey(me, &mut report, &mut round);
+        report.unread |= !survey.whole;
         // Judgements of archives no longer in the folder are forgotten, so
         // a name freed is used again.
         if survey.whole {

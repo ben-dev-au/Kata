@@ -33,13 +33,20 @@
 
   /** Lists of backups asked for: an older one never shows over a newer. */
   let asked = 0;
+  /** The value of `folders` the backups shown were listed at. */
+  let listedAt = 0;
 
   async function listBackups() {
     const ask = ++asked;
+    const at = folders;
     const found = await library.core.backups().catch(() => null);
     if (ask !== asked) return;
     backupsUnread = found === null;
-    if (found !== null) backups = found;
+    // What is shown stays through a failed read, unless it may be another folder's.
+    if (found !== null || at !== listedAt) {
+      backups = found;
+      listedAt = at;
+    }
   }
 
   async function listLibraries() {
@@ -64,8 +71,9 @@
       const why = error instanceof CoreError ? error.detail.kind : null;
       if (why === "badId") {
         // Listed from a folder no longer in use, or gone since.
-        problem = "The backups have changed, so nothing was restored. Here they are now: choose again.";
+        backups = null;
         await listBackups();
+        problem = `The backups have changed, so nothing was restored.${(backups ?? []).length > 0 ? " Here they are now: choose again." : ""}`;
       } else {
         failed = { id: backup.id, unread: why === "unreadable" };
       }

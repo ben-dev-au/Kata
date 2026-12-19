@@ -156,7 +156,7 @@ impl SyncFolder {
 
     /// The `Kata` folder in `folder`, under the name it has now, or a new one.
     fn inside(folder: &Path) -> SyncFolder {
-        let root = kata_in(folder).unwrap_or_else(|| folder.join(ROOT));
+        let root = kata_in(folder).ok().flatten().unwrap_or_else(|| folder.join(ROOT));
         SyncFolder { root, is_picked: false, to_be_made: true }
     }
 
@@ -174,13 +174,21 @@ impl SyncFolder {
     }
 
     /// The same choice made afresh, the person having said to use a folder
-    /// that is gone: made again, or the `Kata` folder there now if it was
-    /// only renamed.
-    #[must_use]
-    pub fn again(&self) -> SyncFolder {
-        match self.root.parent() {
-            Some(folder) if !self.is_picked => SyncFolder::inside(folder),
-            _ => SyncFolder { to_be_made: true, ..self.clone() },
+    /// that is gone: the `Kata` folder there now if it was only renamed, or
+    /// made again under the name it had.
+    ///
+    /// # Errors
+    /// The folder it goes in can't be reached or written to now, so the
+    /// choice is to stay as it is.
+    pub fn made_again(&self) -> io::Result<SyncFolder> {
+        if let Some(folder) = self.root.parent().filter(|_| !self.is_picked)
+            && let Some(root) = kata_in(folder)?
+        {
+            return Ok(SyncFolder { root, ..self.clone() });
+        }
+        match fs::create_dir(&self.root) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+            _ => Ok(self.clone()),
         }
     }
 
@@ -201,8 +209,8 @@ impl SyncFolder {
     }
 
     /// Whether to make the sync folder before the first round: only a new
-    /// one, inside the folder picked, or one the person asked for again.
-    /// Any other that is gone is said to be missing.
+    /// one, inside the folder picked. Any other that is gone is said to be
+    /// missing.
     #[must_use]
     pub fn to_be_made(&self) -> bool {
         self.to_be_made
@@ -232,17 +240,18 @@ fn is_kata(name: &OsStr) -> bool {
 
 /// The `Kata` folder in `folder`, under the name it has: one made by hand
 /// as `kata` is used, so where names are told apart by case (an iPhone) no
-/// second one is made beside it. `None` when there is none, or the folder
-/// can't be listed now.
-fn kata_in(folder: &Path) -> Option<PathBuf> {
-    let found: Vec<PathBuf> = fs::read_dir(folder)
-        .ok()?
+/// second one is made beside it. `None` when there is none.
+///
+/// # Errors
+/// The folder can't be listed now, so nothing is known of what it holds.
+fn kata_in(folder: &Path) -> io::Result<Option<PathBuf>> {
+    let found: Vec<PathBuf> = fs::read_dir(folder)?
         .flatten()
         .filter(|entry| is_kata(&entry.file_name()) && entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
         .collect();
     let exact = found.iter().find(|path| path.file_name().is_some_and(|name| name == ROOT));
-    exact.or(found.first()).cloned()
+    Ok(exact.or(found.first()).cloned())
 }
 
 /// `folder`, or where it leads if it is a link: sync refuses a sync folder
@@ -422,10 +431,35 @@ mod tests {
         let folder = SyncFolder::picked(dir.path());
         assert_eq!(folder.root(), dir.path().join("Kata"));
         fs::create_dir(dir.path().join("kata")).unwrap();
-        assert_eq!(folder.again().root(), dir.path().join("kata"));
-        let itself = SyncFolder::picked(&dir.path().join("kata"));
-        assert_eq!(itself.again().root(), itself.root());
-        assert!(itself.again().to_be_made() && !itself.to_be_made());
+        assert_eq!(folder.made_again().unwrap().root(), dir.path().join("kata"));
+    }
+
+    #[test]
+    fn a_folder_whose_drive_is_away_isnt_chosen_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let away = dir.path().join("Drive");
+        for folder in [SyncFolder::picked(&away), SyncFolder::picked(&away.join("kata"))] {
+            assert_eq!(folder.made_again().unwrap_err().kind(), io::ErrorKind::NotFound);
+            assert!(!away.exists());
+            fs::create_dir(&away).unwrap();
+            assert_eq!(folder.made_again().unwrap(), folder, "made under the name it had");
+            assert!(folder.root().is_dir());
+            fs::remove_dir_all(&away).unwrap();
+        }
+    }
+
+    /// What it holds isn't known, so none is made that may sit beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_in_one_that_cant_be_listed_isnt_chosen_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = SyncFolder::picked(dir.path());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+        let again = folder.made_again();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(again.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!folder.root().exists());
     }
 
     #[test]

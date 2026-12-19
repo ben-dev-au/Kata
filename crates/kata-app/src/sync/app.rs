@@ -321,33 +321,36 @@ impl SyncHandle {
     /// library in `asked` (`None`: pressed while none was open, mid-switch):
     /// nothing unless that is the one open, checked in the turn a switch
     /// takes.
-    pub fn use_folder_for(&self, asked: Option<&Path>) {
-        self.use_folder_as(Asked::Page(asked));
+    ///
+    /// # Errors
+    /// The folder is gone and couldn't be made again: nothing has changed.
+    pub fn use_folder_for(&self, asked: Option<&Path>) -> std::io::Result<()> {
+        self.use_folder_as(Asked::Page(asked))
     }
 
     /// "Use this folder", though it looks new.
-    pub fn use_folder(&self) {
-        self.use_folder_as(Asked::Any);
+    ///
+    /// # Errors
+    /// The folder is gone and couldn't be made again: nothing has changed.
+    pub fn use_folder(&self) -> std::io::Result<()> {
+        self.use_folder_as(Asked::Any)
     }
 
-    fn use_folder_as(&self, asked: Asked<'_>) {
+    fn use_folder_as(&self, asked: Asked<'_>) -> std::io::Result<()> {
         let _turn = lock(&self.lifecycle);
         if !self.still_open(asked) {
-            return;
+            return Ok(());
         }
         // A kept bookmark that can't be reached isn't a folder that looks
         // new: try it again, keeping the guard for when it comes back.
         if self.take_retry() {
             self.resume_in_turn();
-            return;
-        }
-        if let Some(gone) = self.gone_folder() {
-            self.choose_again(&gone);
-            return;
-        }
-        if let Some(s) = self.service() {
+        } else if let Some(gone) = self.gone_folder() {
+            return self.choose_again(&gone);
+        } else if let Some(s) = self.service() {
             s.use_this_folder();
         }
+        Ok(())
     }
 
     /// The sync folder in use, while it is said to be missing and isn't there.
@@ -361,24 +364,21 @@ impl SyncHandle {
     }
 
     /// Choose `gone` afresh, as the person said to use it though it is
-    /// missing. `lifecycle` held.
-    fn choose_again(&self, gone: &SyncFolder) {
-        let Some(data_dir) = self.data_dir() else { return };
+    /// missing. `lifecycle` held. Nothing is kept until the folder is there:
+    /// one whose drive is away keeps its name and its guard for when it is
+    /// back.
+    fn choose_again(&self, gone: &SyncFolder) -> std::io::Result<()> {
+        let Some(data_dir) = self.data_dir() else { return Ok(()) };
+        let again = gone.made_again()?;
         // Stopped first, as its thread saves `sync.json` too.
         self.stop();
-        let again = gone.again();
         let kept = SyncSettings::load(&data_dir).and_then(|mut settings| {
             settings.seen_format = false;
             settings.within = again.within();
             settings.save(&data_dir)
         });
-        match kept {
-            Ok(()) => self.start(Some(again)),
-            Err(e) => {
-                eprintln!("kata: the sync folder couldn't be chosen again: {e}");
-                self.start(Some(gone.clone()));
-            }
-        }
+        self.start(Some(if kept.is_ok() { again } else { gone.clone() }));
+        kept
     }
 
     /// Whether the sync folder is watched for changes.

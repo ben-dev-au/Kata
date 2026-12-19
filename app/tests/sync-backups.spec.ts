@@ -392,6 +392,17 @@ test("changing_the_folder_lists_that_folder_s_backups", async ({ page }) => {
   await expect(page.getByText("Backups stay in the folder they were made in")).toBeVisible();
 });
 
+test("a_folder_that_cant_be_listed_never_shows_the_last_one_s_backups", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  await expect(page.locator("[data-backup]")).toHaveCount(2);
+  await fake(page, "syncListsFail", true);
+  await page.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(page.getByText("Kata couldn't list the backups.")).toBeVisible();
+  await expect(page.locator("[data-backup]")).toHaveCount(0);
+});
+
 test("a_backup_from_another_folder_is_never_restored_in_its_place", async ({ page }) => {
   await start(page, "stacks");
   await fake(page, "setBackups", BACKUPS);

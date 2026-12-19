@@ -775,12 +775,12 @@ export interface SyncStatus {
   /** The state in words, as of when it was asked for. */
   line: string;
   lastOkMs: number | null;
-  /** Changes taken in by the last round. */
-  changed: number;
+  /** When a round last brought changes in, since sync started. */
+  broughtMs: number | null;
   waiting: number;
   asking: number;
-  /** Files and folders the last round couldn't use or list: there may be more there than has come in. */
-  skipped: number;
+  /** The last round couldn't read all of the folder: it may hold more than has come in. */
+  unread: boolean;
   /** A backup's date that says some device's clock looks wrong. */
   clockDoubt: string | null;
   offlineNote: boolean;

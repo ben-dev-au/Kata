@@ -453,7 +453,7 @@ fn a_picked_kata_folder_gone_before_its_first_round_is_missing() {
     round(&sync);
     assert!(!chosen.exists(), "not made again");
     assert_eq!(sync.status().state, SyncState::FolderGone);
-    sync.use_folder();
+    sync.use_folder().unwrap();
     sync.settle();
     assert!(chosen.join("format.json").is_file(), "asked for, so made");
     assert!(!chosen.join("Kata").exists());
@@ -461,26 +461,67 @@ fn a_picked_kata_folder_gone_before_its_first_round_is_missing() {
     sync.stop();
 }
 
-/// A folder that can't be read is counted, so an empty library is never
-/// taken for an empty folder.
+/// Use this folder, pressed while the folder it goes in is away (a drive
+/// not mounted), changes nothing: the folder keeps its name and its guard,
+/// so it goes on as it was once it is back, and none is made beside it.
 #[test]
-fn what_a_round_couldnt_read_is_counted() {
+fn use_this_folder_with_its_drive_away_changes_nothing() {
+    let shared = tempfile::tempdir().unwrap();
+    let (drive, away) = (shared.path().join("Drive"), shared.path().join("away"));
+    std::fs::create_dir_all(drive.join("kata")).unwrap();
+    let (dir, _study, sync) = device();
+    let sync = Arc::new(sync);
+    let held = sync.pause();
+    sync.choose(&drive).unwrap();
+    std::fs::rename(&drive, &away).unwrap();
+    drop(held);
+    round(&sync);
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    let before = std::fs::read(dir.path().join("sync.json")).unwrap();
+    assert!(sync.use_folder().is_err(), "said to have failed");
+    assert_eq!(std::fs::read(dir.path().join("sync.json")).unwrap(), before);
+    assert!(!drive.exists());
+    std::fs::rename(&away, &drive).unwrap();
+    round(&sync);
+    assert_eq!(sync.backup_root(), Some(drive.join("kata")));
+    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+    sync.stop();
+}
+
+/// A folder that can't all be read is said to be so, so an empty library is
+/// never taken for an empty folder. What it can't write there is no such case.
+#[test]
+fn a_folder_that_cant_all_be_read_is_said_to_be_so() {
     use std::os::unix::fs::PermissionsExt as _;
     let shared = tempfile::tempdir().unwrap();
     let (_a_dir, mut a, a_sync) = device();
     a.create_deck("Made-up deck", None).unwrap();
     a_sync.choose(shared.path()).unwrap();
     a_sync.settle();
-    assert_eq!(a_sync.status().skipped, 0);
+    assert!(!a_sync.status().unread);
     a_sync.stop();
     let log = shared.path().join("Kata").join("log");
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (_b_dir, _b, b_sync) = device();
     b_sync.choose(shared.path()).unwrap();
     b_sync.settle();
-    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(b_sync.status().skipped > 0);
+    let unread = b_sync.status().unread;
     b_sync.stop();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(unread);
+    // A file where the backups go: none can be made, but every card is read.
+    let backups = shared.path().join("Kata").join("backups");
+    std::fs::remove_dir_all(&backups).unwrap();
+    std::fs::write(&backups, b"in the way").unwrap();
+    let (_c_dir, _c, c_sync) = device();
+    c_sync.choose(shared.path()).unwrap();
+    c_sync.settle();
+    assert!(!c_sync.status().unread);
+    assert!(c_sync.status().brought_ms.is_some(), "the deck came in");
+    let brought = c_sync.status().brought_ms;
+    round(&c_sync);
+    assert_eq!(c_sync.status().brought_ms, brought, "kept through a round that brought nothing");
+    c_sync.stop();
 }
 
 /// A choice kept before a `Kata` folder could be used as it is goes on in
