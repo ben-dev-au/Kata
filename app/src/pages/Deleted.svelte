@@ -3,7 +3,7 @@
      and Restore to bring back all it took. -->
 <script lang="ts">
   import { KEPT_DAYS, type Deleted } from "../core/api";
-  import { deletedWhen, holds } from "../home/kept";
+  import { deletedWhat, deletedWhen } from "../home/kept";
   import { useApp } from "../nav/context";
   import type { Params } from "../nav/router.svelte";
   import Kept, { type KeptRow } from "./Kept.svelte";
@@ -35,12 +35,11 @@
     );
   });
 
-  const KINDS = { deck: "Deck", collection: "Collection", card: "Card" } as const;
   const rows: KeptRow[] = $derived(
     (list ?? []).map((d) => ({
       key: `${d.what.kind}/${d.what.id}/${String(d.at)}`,
       name: d.name,
-      detail: `${KINDS[d.what.kind]}. ${d.what.kind === "card" ? "" : `${holds(d.what, d.decks, d.cards)}. `}${deletedWhen(d.at, now, KEPT_DAYS)}`,
+      detail: `${deletedWhat(d)}. ${deletedWhen(d.at, now, KEPT_DAYS)}`,
       restore: async () => {
         await library.core.restoreDeleted(d.what);
         await library.settle();

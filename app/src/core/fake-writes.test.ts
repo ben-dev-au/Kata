@@ -885,7 +885,7 @@ test("a deleted cloze card, and a notice about one, are named without the answer
   const card = cards[0] ?? "";
   await core.editCard(card, await seenOf(core, card), { kind: "cloze", front: "{{c1::Paris}} is a capital" });
   await core.deleteCard(card);
-  expect(await core.recentlyDeleted()).toMatchObject([{ name: "[…] is a capital" }]);
+  expect(await core.recentlyDeleted()).toMatchObject([{ name: "[…] is a capital", deck: "Capitals" }]);
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const before = new FakeCore({ specs });
   const [a = ""] = (await before.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);

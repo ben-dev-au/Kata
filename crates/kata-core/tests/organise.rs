@@ -10,11 +10,12 @@ use common::{
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
-use kata_core::event::{CardField, EntityRef};
+use kata_core::event::{CardField, EntityRef, Op};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
 use kata_core::scheduler::DAY_MS;
 use kata_core::store::{DeleteCounts, Library};
+use kata_core::version_vector::VersionVector;
 
 fn listed(lib: &Library) -> Vec<String> {
     lib.decks(&Day::utc(T0)).unwrap().into_iter().map(|d| d.name).collect()
@@ -141,6 +142,44 @@ fn a_deleted_cloze_card_is_named_without_its_answers() {
         let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
         assert_eq!(deleted.iter().find(|d| d.what == EntityRef::Card(id)).unwrap().name, named);
     }
+}
+
+#[test]
+fn a_deleted_card_says_which_deck_it_was_in() {
+    // Two cloze cards can both be listed as a blank alone: the deck tells them apart.
+    let (mut lib, clock) = device_at(T0);
+    let mut cards = Vec::new();
+    for name in ["One", "Two"] {
+        let deck = lib.create_deck(name, None).unwrap();
+        let id = lib.add_card(deck, card(CardKind::Cloze, "{{c1::secret}}")).unwrap();
+        lib.delete(EntityRef::Card(id)).unwrap();
+        cards.push((EntityRef::Card(id), name));
+        lib.delete_tree(deck).unwrap();
+    }
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    for (id, name) in cards {
+        let listed = deleted.iter().find(|d| d.what == id).unwrap();
+        assert_eq!((listed.name.as_str(), listed.deck.as_deref()), ("[\u{2026}]", Some(name)));
+    }
+    assert!(deleted.iter().filter(|d| matches!(d.what, EntityRef::Deck(_))).all(|d| d.deck.is_none()));
+}
+
+#[test]
+fn a_deleted_card_known_only_in_part_is_named_without_its_answers() {
+    // Its kind hasn't synced yet, so it may be a cloze card.
+    let (mut from, clock) = device_at(T0);
+    let deck = from.create_deck("D", None).unwrap();
+    let id = from.add_card(deck, card(CardKind::Cloze, "{{c1::first}} answer")).unwrap();
+    clock.advance(1);
+    from.edit_card(id, vec![CardField::Front("{{c1::secret}} answer".into())]).unwrap();
+    from.delete(EntityRef::Card(id)).unwrap();
+    let mut events = from.events_since(&VersionVector::default()).unwrap();
+    events.retain(|e| !matches!(&e.op, Op::SetCard { fields, .. } if fields.iter().any(|f| matches!(f, CardField::Kind(_)))));
+    let (mut to, _) = device_at(T0 + 2);
+    to.apply_remote(&events).unwrap();
+    let deleted = to.recently_deleted(clock.now_ms()).unwrap();
+    let listed = deleted.iter().find(|d| d.what == EntityRef::Card(id)).unwrap();
+    assert_eq!((listed.name.as_str(), listed.deck.as_deref()), ("[\u{2026}] answer", None));
 }
 
 #[test]

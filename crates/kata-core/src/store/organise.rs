@@ -42,6 +42,9 @@ pub struct Deleted {
     pub what: EntityRef,
     /// Its name, or a card's front's first line.
     pub name: String,
+    /// For a card, the name of the deck it was in, once both are known: two
+    /// cloze cards can be listed by the same blank.
+    pub deck: Option<String>,
     /// The decks it took, itself included for a deck.
     pub decks: u32,
     /// The cards it took.
@@ -214,6 +217,7 @@ impl Library {
                     at,
                     what: target,
                     name: self.name_of(target)?,
+                    deck: self.deck_name_of(target)?,
                     decks: count(decks.len()),
                     cards: count(cards.len()),
                 });
@@ -500,11 +504,24 @@ impl Library {
         Ok(cards)
     }
 
+    /// The name of the deck a card is in, deleted or not.
+    fn deck_name_of(&self, target: EntityRef) -> Result<Option<String>> {
+        let EntityRef::Card(id) = target else { return Ok(None) };
+        Ok(self
+            .conn
+            .prepare_cached("SELECT d.name FROM cards c JOIN decks d ON d.id = c.deck WHERE c.id = ?1")?
+            .query_row(params![id.as_uuid()], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
     /// A deck's or collection's name, or the first line of a card's front, a
-    /// cloze card's answers blanked: it can be restored and asked again.
+    /// cloze card's answers blanked: it can be restored and asked again. A
+    /// card whose kind hasn't synced yet may be one, so its are blanked too.
     pub(super) fn name_of(&self, target: EntityRef) -> Result<String> {
         let (table, id) = Table::of(target);
-        let columns = if matches!(target, EntityRef::Card(_)) { "front, kind" } else { "name, NULL" };
+        let is_card = matches!(target, EntityRef::Card(_));
+        let columns = if is_card { "front, kind" } else { "name, NULL" };
         let sql = format!("SELECT {columns} FROM {} WHERE id = ?1", table.name());
         let (text, kind): (Option<String>, Option<String>) = self
             .conn
@@ -513,9 +530,11 @@ impl Library {
             .optional()?
             .unwrap_or_default();
         let mut text = text.unwrap_or_default();
-        if let Some(kind) = kind
-            && kind_from_text(&kind)? == CardKind::Cloze
-        {
+        let blanked = match kind {
+            Some(kind) => kind_from_text(&kind)? == CardKind::Cloze,
+            None => is_card,
+        };
+        if blanked {
             text = blank_clozes(&text, false).into_owned();
         }
         Ok(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned())

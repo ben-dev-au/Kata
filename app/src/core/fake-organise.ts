@@ -51,6 +51,8 @@ export interface Binned<D, C> {
   what: EntityRef;
   at: number;
   name: string;
+  /** For a card, the name of the deck it was in. */
+  deck: string | null;
   /** The decks it took, each before what it holds. */
   decks: D[];
   cards: C[];
@@ -64,7 +66,7 @@ export function recent<D, C>(bin: readonly Binned<D, C>[], now: number): Deleted
   return bin
     .filter((b) => b.at > since)
     .sort((a, b) => b.at - a.at)
-    .map((b) => ({ at: b.at, what: { ...b.what }, name: b.name, decks: b.decks.length, cards: b.cards.length }));
+    .map((b) => ({ at: b.at, what: { ...b.what }, name: b.name, deck: b.deck, decks: b.decks.length, cards: b.cards.length }));
 }
 
 /** Whether two names point at the same deck, collection or card. */
