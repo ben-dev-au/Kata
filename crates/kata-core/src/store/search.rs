@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use kata_render::blank_clozes;
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension as _, Row, Statement, Transaction, params_from_iter};
 use serde::Serialize;
@@ -62,7 +63,9 @@ pub struct BrowseRow {
     pub deck: DeckId,
     pub kind: CardKind,
     /// The first non-empty line of the front, as typed (Markdown marks and
-    /// all), cut to 200 characters. Shown as text, never as HTML.
+    /// all), cut to 200 characters. [`Library::browse`] blanks a cloze
+    /// card's answers (`[…]`); [`Library::rows`] doesn't. Shown as text,
+    /// never as HTML.
     pub front: String,
     pub state: CardState,
     /// Who wrote it, while it is a draft.
@@ -439,7 +442,7 @@ fn page_rows(snapshot: &Transaction<'_>, filter: &Filter, sql: &str) -> Result<V
     stmt.query_map(params_from_iter(values), StoredRow::read)?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
-        .map(StoredRow::decode)
+        .map(|row| row.without_answers()?.decode())
         .collect()
 }
 
@@ -466,6 +469,16 @@ impl StoredRow {
             deck_path: r.get(5)?,
             draft: r.get(6)?,
         })
+    }
+
+    /// The row with a cloze card's answers blanked, before its first line
+    /// is taken: a cloze may run over lines, or past what was read.
+    fn without_answers(mut self) -> Result<Self> {
+        if kind_from_text(&self.kind)? == CardKind::Cloze {
+            let cut = self.front.chars().nth(ROW_READ_CHARS as usize - 1).is_some();
+            self.front = blank_clozes(&self.front, cut).into_owned();
+        }
+        Ok(self)
     }
 
     /// The row, and the deck's tree-order key.

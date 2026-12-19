@@ -78,6 +78,7 @@ import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
+import { listedFront } from "./fake-fronts";
 import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-organise";
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
@@ -908,7 +909,7 @@ export class FakeCore implements CoreApi {
           continue;
         }
         if (rows.length < limit) {
-          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card), draft: null });
+          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(listedFront(card)), state: this.#state(card), draft: null });
         } else {
           more = true;
           if (cursor !== null) {
@@ -2021,7 +2022,7 @@ export class FakeCore implements CoreApi {
     }
     const first = gone[0];
     if (first) {
-      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(first.front), decks: [], cards: gone, members: [] });
+      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(listedFront(first)), decks: [], cards: gone, members: [] });
     }
     return counts;
   }
@@ -2510,7 +2511,7 @@ export class FakeCore implements CoreApi {
     this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
-    this.#bin.push({ what: { kind: "card", id: cardId }, at: Date.now(), name: firstLine(card.front), decks: [], cards: [card], members: [] });
+    this.#bin.push({ what: { kind: "card", id: cardId }, at: Date.now(), name: firstLine(listedFront(card)), decks: [], cards: [card], members: [] });
   }
 
   /** For tests: a deck's id by its name. */

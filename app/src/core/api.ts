@@ -162,7 +162,7 @@ export interface BrowseRow {
   id: string;
   deck: string;
   kind: CardKind;
-  /** The first non-empty line of the front as typed, at most 200 characters. Show as text, never as HTML. */
+  /** The first non-empty line of the front as typed, a cloze card's answers blanked (`[…]`), at most 200 characters. Show as text, never as HTML. */
   front: string;
   state: CardState;
   /** Who wrote it, while it is a draft. */

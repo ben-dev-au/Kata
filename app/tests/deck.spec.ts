@@ -388,6 +388,13 @@ test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {
   await expect(deck.locator("[data-card-list]")).toHaveCount(0);
 });
 
+test("a_listed_cloze_card_hides_its_answers", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  const fronts = deck.locator("[data-card-list] [data-front]");
+  await expect(fronts.filter({ hasText: "What does […] mean in Anatomy?" }).first()).toBeVisible();
+  await expect(fronts.filter({ hasText: "{{c" })).toHaveCount(0);
+});
+
 test("a_card_opens_read_only", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const row = deck.locator("[data-card-list] [data-card]").first();
@@ -395,9 +402,10 @@ test("a_card_opens_read_only", async ({ page }) => {
   await row.click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   const card = top(page);
-  // A cloze shows its hidden text on the card, without its marks.
-  const shown = front.replace(/\{\{c\d+::(.*?)(?:::.*?)?\}\}/g, "$1");
-  await expect(card.locator("[data-side=front] .card-html")).toContainText(shown);
+  // The list blanks a cloze; the card shows its text.
+  for (const part of front.split("[…]")) {
+    await expect(card.locator("[data-side=front] .card-html")).toContainText(part);
+  }
   await expect(card.locator("[data-side=back] .card-html")).not.toBeEmpty();
   await expect(card.locator("[data-card-deck]")).toHaveText("Anatomy");
   await expect(card.locator("[data-card-state]")).not.toBeEmpty();

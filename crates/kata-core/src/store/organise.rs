@@ -9,16 +9,18 @@
 //! with the same device and wall time as the thing deleted, and inside it.
 //! Every device works that out the same way from the same rows.
 
+use kata_render::blank_clozes;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
 use super::apply::Table;
-use super::codec::hlc_from_key;
+use super::codec::{hlc_from_key, kind_from_text};
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op};
 use crate::ids::{CardId, CollectionId, DeckId};
+use crate::model::CardKind;
 use crate::scheduler::DAY_MS;
 
 /// How long Recently deleted keeps a delete (decision 122).
@@ -498,14 +500,25 @@ impl Library {
         Ok(cards)
     }
 
-    /// A deck's or collection's name, or a card's front's first line.
+    /// A deck's or collection's name, or the first line of a card's front, a
+    /// cloze card's answers blanked: it can be restored and asked again.
     pub(super) fn name_of(&self, target: EntityRef) -> Result<String> {
         let (table, id) = Table::of(target);
-        let column = if matches!(target, EntityRef::Card(_)) { "front" } else { "name" };
-        let sql = format!("SELECT {column} FROM {} WHERE id = ?1", table.name());
-        let text: Option<String> =
-            self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0)).optional()?.flatten();
-        Ok(text.unwrap_or_default().lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned())
+        let columns = if matches!(target, EntityRef::Card(_)) { "front, kind" } else { "name, NULL" };
+        let sql = format!("SELECT {columns} FROM {} WHERE id = ?1", table.name());
+        let (text, kind): (Option<String>, Option<String>) = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_default();
+        let mut text = text.unwrap_or_default();
+        if let Some(kind) = kind
+            && kind_from_text(&kind)? == CardKind::Cloze
+        {
+            text = blank_clozes(&text, false).into_owned();
+        }
+        Ok(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned())
     }
 
     /// The collection a deck's field names, as written.

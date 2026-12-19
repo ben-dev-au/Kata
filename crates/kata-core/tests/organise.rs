@@ -129,6 +129,21 @@ fn restoring_a_delete_brings_back_all_it_took() {
 }
 
 #[test]
+fn a_deleted_cloze_card_is_named_without_its_answers() {
+    let (mut lib, clock) = device_at(T0);
+    let deck = lib.create_deck("D", None).unwrap();
+    for (kind, front, named) in [
+        (CardKind::Cloze, "{{c1::secret\nsecret}} over lines\nsecond", "[\u{2026}] over lines"),
+        (CardKind::Basic, "{{c1::plain}}", "{{c1::plain}}"),
+    ] {
+        let id = lib.add_card(deck, card(kind, front)).unwrap();
+        lib.delete(EntityRef::Card(id)).unwrap();
+        let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+        assert_eq!(deleted.iter().find(|d| d.what == EntityRef::Card(id)).unwrap().name, named);
+    }
+}
+
+#[test]
 fn a_delete_leaves_the_list_after_30_days() {
     let (mut lib, clock) = device_at(T0);
     let deck = lib.create_deck("Old", None).unwrap();

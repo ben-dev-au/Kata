@@ -22,7 +22,7 @@ mod segment;
 mod timing;
 
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
-pub use cloze::{all_cloze_answers, cloze_answers, cloze_numbers};
+pub use cloze::{all_cloze_answers, blank_clozes, cloze_answers, cloze_numbers};
 pub use plain::{Plain, plain_text};
 
 use std::cell::Cell;

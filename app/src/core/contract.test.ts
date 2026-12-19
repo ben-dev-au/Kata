@@ -354,7 +354,10 @@ describe.each(implementations)("%s", (_, make) => {
     if (!row) throw new Error("no rows");
     const view = await core.card(row.id);
     expect(view).toMatchObject({ id: row.id, deck: row.deck, kind: row.kind, state: row.state });
-    expect(view?.frontHtml).toContain(row.front.slice(0, 20).replace(/&/g, "&amp;").replace(/</g, "&lt;"));
+    // A row blanks a cloze card's answers.
+    for (const part of row.front.slice(0, 20).split("[…]")) {
+      expect(view?.frontHtml).toContain(part.replace(/&/g, "&amp;").replace(/</g, "&lt;"));
+    }
     expect(await core.card("00000000-0000-7000-8000-000000000000")).toBeNull();
   });
 
