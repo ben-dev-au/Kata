@@ -22,6 +22,8 @@ use super::{
 /// make a read wait.
 pub struct PathFolder {
     root: PathBuf,
+    /// The root is the folder picked itself, so it is never made here.
+    picked: bool,
     /// Folders already cleared of stale temporary files.
     cleared: Mutex<HashSet<PathBuf>>,
     /// The root as the system names it, once it could be resolved.
@@ -29,16 +31,28 @@ pub struct PathFolder {
 }
 
 impl PathFolder {
-    /// The folder whose `Kata` root is `root`.
+    /// The folder whose `Kata` root is `root`, made when it isn't there but
+    /// the folder it is in is.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
+        Self::at(root, false)
+    }
+
+    /// The folder picked as `root` itself: once gone it is missing, never
+    /// empty, and is never made again.
+    #[must_use]
+    pub fn picked(root: PathBuf) -> Self {
+        Self::at(root, true)
+    }
+
+    fn at(root: PathBuf, picked: bool) -> Self {
         // Drop a trailing slash and any `.`: the system follows a link
         // spelled with either before looking at it, which would hide a
         // root that is a link from the check below. Paths compare by their
         // parts, so the spellings are compared as written.
         let plain: PathBuf = root.components().collect();
         let root = if plain.as_os_str() == root.as_os_str() { root } else { plain };
-        Self { root, cleared: Mutex::new(HashSet::new()), place: OnceLock::new() }
+        Self { root, picked, cleared: Mutex::new(HashSet::new()), place: OnceLock::new() }
     }
 
     /// The root, as given (made plain).
@@ -59,9 +73,17 @@ impl PathFolder {
         Ok(full)
     }
 
-    /// Whether the folder the root is in is there.
-    pub(crate) fn picked_is_there(&self) -> bool {
-        self.root.parent().is_some_and(Path::is_dir)
+    /// Whether a root that isn't there is only one not made yet: it goes
+    /// inside the folder picked, which is there.
+    pub(crate) fn is_to_be_made(&self) -> bool {
+        !self.picked && self.root.parent().is_some_and(Path::is_dir)
+    }
+
+    /// Make the root if it isn't there, only inside a picked folder still
+    /// there (one gone, a drive not mounted, must not become a copy on this
+    /// disk). A root picked itself is left to be found missing.
+    pub(crate) fn make_root(&self) -> io::Result<()> {
+        if self.picked { Ok(()) } else { make_dir(&self.root) }
     }
 
     /// Refuse a root that is itself a link: following it would reach
@@ -155,7 +177,9 @@ impl Folder for PathFolder {
             Ok(entries) => entries,
             // A folder not made yet lists as empty, but only inside a picked
             // folder still there: one gone fails the round at its first look.
-            Err(e) if e.kind() == ErrorKind::NotFound && self.picked_is_there() => return Ok(Vec::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound && (self.is_to_be_made() || self.root.is_dir()) => {
+                return Ok(Vec::new());
+            }
             Err(e) => return Err(e),
         };
         let mut listed = Vec::new();
@@ -228,10 +252,9 @@ impl Folder for PathFolder {
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let target = self.full(path)?;
         let dir = target.parent().unwrap_or(&self.root).to_path_buf();
-        // Make the root only inside a picked folder still there (one gone, a
-        // drive not mounted, must not become a copy on this disk), then each
-        // folder below it in turn, so none above the root is ever made.
-        make_dir(&self.root)?;
+        // The root, then each folder below it in turn, so none above the
+        // root is ever made.
+        self.make_root()?;
         let mut made = self.root.clone();
         for part in dir.strip_prefix(&self.root).map_err(io::Error::other)?.components() {
             made.push(part);

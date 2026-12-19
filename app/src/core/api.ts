@@ -779,6 +779,8 @@ export interface SyncStatus {
   changed: number;
   waiting: number;
   asking: number;
+  /** Files and folders the last round couldn't use or list: there may be more there than has come in. */
+  skipped: number;
   /** A backup's date that says some device's clock looks wrong. */
   clockDoubt: string | null;
   offlineNote: boolean;

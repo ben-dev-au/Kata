@@ -108,6 +108,7 @@ struct Seen {
     changed: u64,
     waiting: u32,
     asking: u32,
+    skipped: u32,
     clock_doubt: Option<String>,
     clock_ahead: Option<ClockAhead>,
     /// Decision 92: the latest rewind, by its first change, once changes
@@ -200,6 +201,7 @@ impl SyncService {
             changed: 0,
             waiting: 0,
             asking: 0,
+            skipped: 0,
             clock_doubt: None,
             clock_ahead: None,
             late_rewind: None,
@@ -311,6 +313,7 @@ impl SyncService {
             changed: seen.changed,
             waiting: seen.waiting,
             asking: seen.asking,
+            skipped: seen.skipped,
             clock_doubt: seen.clock_doubt,
             offline_note: seen.late_rewind.is_some(),
             clock_ahead: seen.clock_ahead,
@@ -397,12 +400,7 @@ impl Worker {
         let read = SyncSettings::load(&parts.data_dir)
             .map_err(|e| eprintln!("kata: sync settings couldn't be read: {e}"));
         let settings_read = read.is_ok();
-        let settings = read.unwrap_or_else(|()| SyncSettings {
-            install: uuid::Uuid::now_v7(),
-            choice: None,
-            seen_format: false,
-            is_root: false,
-        });
+        let settings = read.unwrap_or_else(|()| SyncSettings::fresh());
         let may_lag = parts.folder.as_ref().is_some_and(|picked| picked.may_lag);
         let back_up_here = parts.folder.as_ref().is_none_or(|picked| picked.unreachable);
         let transport = parts.folder.map(|picked| {
@@ -571,6 +569,7 @@ impl Worker {
                     s.changed = report.applied;
                     s.waiting = report.waiting;
                     s.asking = report.asking;
+                    s.skipped = report.skipped;
                     if let Some(day) = report.clock_doubt {
                         s.clock_doubt = Some(day.to_string());
                     }

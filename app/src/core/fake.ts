@@ -1816,6 +1816,7 @@ export class FakeCore implements CoreApi {
     changed: 0,
     waiting: 0,
     asking: 0,
+    skipped: 0,
     clockDoubt: null,
     offlineNote: false,
     clockAhead: null,

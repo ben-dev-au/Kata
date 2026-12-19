@@ -9,9 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kata_core::clock::SystemClock;
 use kata_core::ids::DeviceId;
 use kata_core::store::Library;
-use kata_sync::folder::LocalFolder;
 
-use super::folder_choice::{FolderChoice, SyncFolder, SyncSettings, followed};
+use super::folder_choice::{FolderChoice, SyncFolder, SyncSettings, Within, followed};
 use super::schedule::Timing;
 use super::service::{HeldPause, OnChanges, Parts, Picked, SharedClock, SyncService};
 use super::status::{SyncState, SyncStatus};
@@ -164,28 +163,6 @@ impl SyncHandle {
     fn take_retry(&self) -> bool {
         let unreachable = std::mem::take(&mut *lock(&self.unreachable));
         std::mem::take(&mut *lock(&self.unread)) || unreachable
-    }
-
-    /// Whether sync is without its folder, which is there under another
-    /// spelling: one not listed yet when sync started. Looked for only then,
-    /// as a cloud folder can be slow to list.
-    fn found_late(&self) -> bool {
-        if !matches!(self.status().state, SyncState::Waiting | SyncState::FolderGone) {
-            return false;
-        }
-        // Let go before the listing, which can be slow.
-        let folder = lock(&self.folder).clone();
-        folder.is_some_and(|folder| folder.spelled_otherwise())
-    }
-
-    /// Kata came to the front: start again on a folder that wasn't listed
-    /// when sync started and is now. Lists the folder picked and may open the
-    /// library, so never called on the window's own thread.
-    pub fn look_again(&self) {
-        let _turn = lock(&self.lifecycle);
-        if self.found_late() {
-            self.resume_in_turn();
-        }
     }
 
     /// The folder a kept bookmark leads to, keeping a fresh bookmark when
@@ -360,12 +337,47 @@ impl SyncHandle {
         }
         // A kept bookmark that can't be reached isn't a folder that looks
         // new: try it again, keeping the guard for when it comes back.
-        if self.take_retry() || self.found_late() {
+        if self.take_retry() {
             self.resume_in_turn();
+            return;
+        }
+        if let Some(gone) = self.gone_folder() {
+            self.choose_again(&gone);
             return;
         }
         if let Some(s) = self.service() {
             s.use_this_folder();
+        }
+    }
+
+    /// The sync folder in use, while it is said to be missing and isn't there.
+    fn gone_folder(&self) -> Option<SyncFolder> {
+        if self.status().state != SyncState::FolderGone {
+            return None;
+        }
+        // Let go before looking, which can be slow.
+        let folder = lock(&self.folder).clone();
+        folder.filter(|folder| !folder.root().is_dir())
+    }
+
+    /// Choose `gone` afresh, as the person said to use it though it is
+    /// missing. `lifecycle` held.
+    fn choose_again(&self, gone: &SyncFolder) {
+        let Some(data_dir) = self.data_dir() else { return };
+        // Stopped first, as its thread saves `sync.json` too.
+        self.stop();
+        let again = gone.again();
+        let kept = SyncSettings::load(&data_dir).and_then(|mut settings| {
+            settings.seen_format = false;
+            settings.within = again.within();
+            settings.save(&data_dir)
+        });
+        match kept {
+            Ok(()) => self.start(Some(again)),
+            Err(e) => {
+                eprintln!("kata: the sync folder couldn't be chosen again: {e}");
+                self.start(Some(gone.clone()));
+            }
         }
     }
 
@@ -396,8 +408,8 @@ impl SyncHandle {
             return;
         };
         let root = folder.as_ref().map(|folder| folder.root().to_path_buf());
-        // Only inside the chosen folder: one deleted meanwhile is reported
-        // missing, never made again.
+        // Only inside a folder that is there: the one it goes in, deleted
+        // meanwhile, is reported missing.
         if let Some(root) = &root
             && folder.as_ref().is_some_and(SyncFolder::to_be_made)
             && let Err(e) = std::fs::create_dir(root)
@@ -415,7 +427,7 @@ impl SyncHandle {
         let parts = Parts {
             library,
             folder: folder.map(|folder| Picked {
-                folder: Box::new(LocalFolder::new(folder.root().to_path_buf())),
+                folder: Box::new(folder.files()),
                 name: folder.name(),
                 may_lag: true,
                 unreachable: false,
@@ -619,7 +631,7 @@ fn keep_fresh(data_dir: &Path, fresh: Vec<u8>) -> std::io::Result<()> {
 fn save_choice(data_dir: &Path, choice: FolderChoice, folder: Option<&SyncFolder>) -> std::io::Result<()> {
     let mut settings = SyncSettings::load(data_dir)?;
     settings.choose(choice);
-    settings.is_root = folder.is_some_and(SyncFolder::is_root);
+    settings.within = folder.map_or_else(Within::default, SyncFolder::within);
     settings.save(data_dir)
 }
 

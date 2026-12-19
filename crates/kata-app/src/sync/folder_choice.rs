@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kata_core::store::Library;
+use kata_sync::folder::LocalFolder;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -35,11 +36,29 @@ pub struct SyncSettings {
     /// no longer does was emptied or swapped, and is never written to
     /// until the person says to use it.
     pub seen_format: bool,
-    /// The folder chosen is the sync folder itself (see
-    /// [`SyncFolder::picked`]). Absent from settings kept before one could
-    /// be: those devices go on in the `Kata` folder inside it.
+    /// Where in the folder chosen sync keeps its files, settled as it was
+    /// chosen. Absent from settings kept before there was a choice: those
+    /// devices go on in the folder called `Kata` inside it.
     #[serde(default)]
-    pub is_root: bool,
+    pub within: Within,
+}
+
+/// Where in the folder chosen sync keeps its files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Within {
+    /// In that folder itself.
+    Itself,
+    /// In the folder of this name inside it. Kept by its name, so another
+    /// that turns up later, spelled another way, is never taken for it: it
+    /// may hold other cards.
+    Child(String),
+}
+
+impl Default for Within {
+    fn default() -> Self {
+        Within::Child(ROOT.into())
+    }
 }
 
 const FILE: &str = "sync.json";
@@ -62,10 +81,15 @@ impl SyncSettings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let fresh =
-            SyncSettings { install: Uuid::now_v7(), choice: None, seen_format: false, is_root: false };
+        let fresh = SyncSettings::fresh();
         fresh.save(dir)?;
         Ok(fresh)
+    }
+
+    /// Settings with a new install id and no folder chosen.
+    #[must_use]
+    pub fn fresh() -> SyncSettings {
+        SyncSettings { install: Uuid::now_v7(), choice: None, seen_format: false, within: Within::default() }
     }
 
     /// The choice kept in `dir`, writing nothing: a check that reads it
@@ -99,20 +123,21 @@ impl SyncSettings {
     pub fn choose(&mut self, choice: FolderChoice) {
         self.choice = Some(choice);
         self.seen_format = false;
-        self.is_root = false;
+        self.within = Within::default();
     }
 }
 
 /// The sync folder's own name, inside the folder picked.
 const ROOT: &str = "Kata";
 
-/// The folder picked, and where in it sync keeps its files.
+/// The sync folder: the folder picked, or the one in it that sync keeps its
+/// files in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFolder {
     root: PathBuf,
-    is_root: bool,
-    /// It has held a `format.json` since it was chosen.
-    known: bool,
+    /// The folder picked is the sync folder itself.
+    is_picked: bool,
+    to_be_made: bool,
 }
 
 impl SyncFolder {
@@ -122,42 +147,65 @@ impl SyncFolder {
     /// the same place.
     #[must_use]
     pub fn picked(folder: &Path) -> SyncFolder {
-        SyncFolder::at(folder, folder.file_name().is_some_and(is_kata), false)
+        if folder.file_name().is_some_and(is_kata) {
+            SyncFolder { root: folder.to_path_buf(), is_picked: true, to_be_made: false }
+        } else {
+            SyncFolder::inside(folder)
+        }
     }
 
-    /// `folder`, as `settings` kept it.
+    /// The `Kata` folder in `folder`, under the name it has now, or a new one.
+    fn inside(folder: &Path) -> SyncFolder {
+        let root = kata_in(folder).unwrap_or_else(|| folder.join(ROOT));
+        SyncFolder { root, is_picked: false, to_be_made: true }
+    }
+
+    /// `folder`, as `settings` kept it: the same place in it, whatever else
+    /// is there now. One that has held a `format.json` isn't made again, as
+    /// it may only not be listed yet.
     #[must_use]
     pub fn kept(folder: &Path, settings: &SyncSettings) -> SyncFolder {
-        SyncFolder::at(folder, settings.is_root, settings.seen_format)
+        match &settings.within {
+            Within::Itself => SyncFolder { root: folder.to_path_buf(), is_picked: true, to_be_made: false },
+            Within::Child(name) => {
+                SyncFolder { root: folder.join(name), is_picked: false, to_be_made: !settings.seen_format }
+            }
+        }
     }
 
-    fn at(folder: &Path, is_root: bool, known: bool) -> SyncFolder {
-        let root =
-            if is_root { folder.to_path_buf() } else { kata_in(folder).unwrap_or_else(|| folder.join(ROOT)) };
-        SyncFolder { root, is_root, known }
-    }
-
-    /// Whether the `Kata` folder in the one picked is listed now under
-    /// another spelling than the one in use, which was taken when it wasn't.
+    /// The same choice made afresh, the person having said to use a folder
+    /// that is gone: made again, or the `Kata` folder there now if it was
+    /// only renamed.
     #[must_use]
-    pub fn spelled_otherwise(&self) -> bool {
-        !self.is_root
-            && self.root.ends_with(ROOT)
-            && self.root.parent().and_then(kata_in).is_some_and(|found| found != self.root)
+    pub fn again(&self) -> SyncFolder {
+        match self.root.parent() {
+            Some(folder) if !self.is_picked => SyncFolder::inside(folder),
+            _ => SyncFolder { to_be_made: true, ..self.clone() },
+        }
     }
 
-    /// Whether the folder picked is the sync folder itself.
+    /// Where it is in the folder picked, to keep.
     #[must_use]
-    pub fn is_root(&self) -> bool {
-        self.is_root
+    pub fn within(&self) -> Within {
+        match self.root.file_name() {
+            Some(name) if !self.is_picked => Within::Child(name.to_string_lossy().into_owned()),
+            _ => Within::Itself,
+        }
+    }
+
+    /// Its files, as sync reads and writes them.
+    #[must_use]
+    pub fn files(&self) -> LocalFolder {
+        let root = self.root.clone();
+        if self.is_picked { LocalFolder::picked(root) } else { LocalFolder::new(root) }
     }
 
     /// Whether to make the sync folder before the first round: only a new
-    /// one, inside the folder picked. A picked folder that is gone is said to
-    /// be missing, and so is a known one, which may only not be listed yet.
+    /// one, inside the folder picked, or one the person asked for again.
+    /// Any other that is gone is said to be missing.
     #[must_use]
     pub fn to_be_made(&self) -> bool {
-        !self.is_root && !self.known
+        self.to_be_made
     }
 
     /// The sync folder.
@@ -344,6 +392,40 @@ mod tests {
             assert_eq!(folder.root(), Path::new(root), "{picked}");
             assert_eq!(folder.name(), name, "{picked}");
         }
+    }
+
+    /// The name is kept, so the folder is the same one whatever is there
+    /// when Kata opens again; settings from before it was kept mean `Kata`.
+    #[test]
+    fn a_kept_folder_is_the_one_it_was_picked_as() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("kata")).unwrap();
+        let mut settings = SyncSettings::fresh();
+        for picked in [dir.path().to_path_buf(), dir.path().join("kata")] {
+            let picked_folder = SyncFolder::picked(&picked);
+            settings.within = picked_folder.within();
+            let written = serde_json::to_vec(&settings).unwrap();
+            let read: SyncSettings = serde_json::from_slice(&written).unwrap();
+            assert_eq!(read, settings);
+            assert_eq!(SyncFolder::kept(&picked, &read).root(), picked_folder.root());
+        }
+        let before = serde_json::json!({ "install": Uuid::nil(), "choice": null, "seenFormat": true });
+        let before: SyncSettings = serde_json::from_value(before).unwrap();
+        let kept = SyncFolder::kept(dir.path(), &before);
+        assert_eq!(kept.root(), dir.path().join("Kata"));
+        assert!(!kept.to_be_made(), "it has been used, so it is never made again");
+    }
+
+    #[test]
+    fn a_folder_chosen_again_is_found_under_its_new_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = SyncFolder::picked(dir.path());
+        assert_eq!(folder.root(), dir.path().join("Kata"));
+        fs::create_dir(dir.path().join("kata")).unwrap();
+        assert_eq!(folder.again().root(), dir.path().join("kata"));
+        let itself = SyncFolder::picked(&dir.path().join("kata"));
+        assert_eq!(itself.again().root(), itself.root());
+        assert!(itself.again().to_be_made() && !itself.to_be_made());
     }
 
     #[test]

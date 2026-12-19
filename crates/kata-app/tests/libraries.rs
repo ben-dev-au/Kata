@@ -90,6 +90,23 @@ fn backup_id(root: &Path) -> String {
     backups(&LocalFolder::new(root.to_path_buf())).unwrap().remove(0).id
 }
 
+/// Two folders' backups of one day share a name: one listed from a folder no
+/// longer in use is refused, never restored from the folder in use now.
+#[test]
+fn a_backup_listed_from_another_folder_is_refused() {
+    let clock = ManualClock::new(T0);
+    let (before, now) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    main_with_backup(before.path(), &clock);
+    let main = main_with_backup(now.path(), &clock);
+    assert_eq!(backup_names(before.path()), backup_names(now.path()), "the same name in both");
+    let libraries = Libraries::new(now.path());
+    let folder = LocalFolder::new(now.path().to_path_buf());
+    let refused = libraries.restore(&folder, &backup_id(before.path()), &main, Box::new(clock.clone()));
+    assert!(matches!(refused, Err(CommandError::BadId { .. })), "{refused:?}");
+    assert_eq!(libraries.list(None).len(), 1, "nothing restored");
+    libraries.restore(&folder, &backup_id(now.path()), &main, Box::new(clock.clone())).unwrap();
+}
+
 #[test]
 fn an_unknown_library_id_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,7 +239,7 @@ fn a_damaged_backup_is_unreadable() {
     let libraries = Libraries::new(dir.path());
     let folder = LocalFolder::new(dir.path().to_path_buf());
     let id = backup_id(dir.path());
-    let file = dir.path().join("backups").join(&id);
+    let file = dir.path().join("backups").join(&backup_names(dir.path())[0]);
     let whole = std::fs::read(&file).unwrap();
     // A gzip file ends with its checksum and length: change the checksum.
     let mut changed = whole.clone();
@@ -287,11 +304,12 @@ fn a_backup_not_downloaded_yet_is_unreadable() {
         Asking { inner: LocalFolder::new(dir.path().to_path_buf()), asked: std::sync::Mutex::default() };
     let id = backup_id(dir.path());
     let backups = dir.path().join("backups");
-    std::fs::rename(backups.join(&id), backups.join(format!(".{id}.icloud"))).unwrap();
+    let name = backup_names(dir.path()).remove(0);
+    std::fs::rename(backups.join(&name), backups.join(format!(".{name}.icloud"))).unwrap();
     assert_eq!(backup_id(dir.path()), id, "the placeholder is listed under the backup's own name");
     let refused = libraries.restore(&folder, &id, &main, Box::new(clock.clone()));
     assert!(matches!(refused, Err(CommandError::Unreadable { .. })), "{refused:?}");
-    assert_eq!(*folder.asked.lock().unwrap(), [format!("backups/{id}")], "and asked for");
+    assert_eq!(*folder.asked.lock().unwrap(), [format!("backups/{name}")], "and asked for");
 }
 
 #[test]

@@ -15,6 +15,8 @@
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the prop is declared, not used
   const { params: _params }: { params: Params } = $props();
   const { library } = useApp();
+  /** Counts the times the backups may be another folder's. */
+  let folders = $state(0);
   let saved = $state<string | null>(null);
   let exporting = $state(false);
   let problem = $state(false);
@@ -36,9 +38,9 @@
 
 <PageHead title="Sync and backups" back />
 <div class="sections">
-  <Status />
+  <Status onfolder={() => (folders += 1)} />
   <RewindList />
-  <Backups />
+  <Backups {folders} />
   <section aria-labelledby="export-heading">
     <h2 id="export-heading" class="section">Export</h2>
     <div class="row">

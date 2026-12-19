@@ -59,6 +59,9 @@ pub struct SyncStatus {
     pub changed: u64,
     pub waiting: u32,
     pub asking: u32,
+    /// Files and folders the last round couldn't use or list, so there may
+    /// be more there than has come in.
+    pub skipped: u32,
     /// A backup's date that says some device's clock looks wrong.
     pub clock_doubt: Option<String>,
     /// Changes from before the last rewind arrived after it (decision
@@ -79,6 +82,7 @@ impl SyncStatus {
             changed: 0,
             waiting: 0,
             asking: 0,
+            skipped: 0,
             clock_doubt: None,
             offline_note: false,
             clock_ahead: None,

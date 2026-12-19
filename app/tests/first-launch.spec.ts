@@ -28,6 +28,23 @@ async function holdDecks(page: Page): Promise<void> {
   });
 }
 
+/** Until Home has asked how sync stands and taken in the answer: whatever was set before this, it has seen. */
+async function homeLooks(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const k = (window as unknown as { kataFake: { syncStatus: () => Promise<unknown> } }).kataFake;
+    const ask = k.syncStatus.bind(k);
+    await new Promise<void>((done) => {
+      k.syncStatus = async () => {
+        k.syncStatus = ask;
+        const found = await ask();
+        // After those waiting for this answer have had it.
+        setTimeout(done);
+        return found;
+      };
+    });
+  });
+}
+
 const letDecksGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
 
 const first = (page: Page) => page.locator("[data-first-launch]");
@@ -149,10 +166,67 @@ test("cards_a_later_round_hides_are_still_waited_for", async ({ page }) => {
   await expect(home(page).locator("[data-joining]")).toHaveText("Looking for your cards…");
   // It goes on saying so for as long as the library is being read.
   await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + 1, changed: 0 });
-  await page.waitForTimeout(1_500);
+  await homeLooks(page);
   await expect(home(page).locator("[data-joining]")).toHaveText("Looking for your cards…");
   await letDecksGo(page);
   await expect(home(page).locator("[data-joining]")).toContainText("No cards there yet");
+});
+
+test("cards_coming_in_are_waited_for_whatever_round_follows", async ({ page }) => {
+  await page.goto("/?library=new");
+  await first(page).locator("[data-choice=icloud]").click();
+  const said = home(page).locator("[data-joining]");
+  await expect(said).toContainText("No cards there yet");
+  await holdDecks(page);
+  const deck = await fake<string>(page, "createDeck", "Made-up arrivals", null);
+  await fake(page, "addCard", deck, "basic", "Made-up question", "Made-up answer");
+  const now = Date.now();
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 1, changed: 2 });
+  await expect(said).toHaveText("Bringing in your cards…");
+  // A round that brought nothing, while they are still being read.
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 2, changed: 0 });
+  await homeLooks(page);
+  await expect(said).toHaveText("Bringing in your cards…");
+  await letDecksGo(page);
+  await expect(home(page).locator("[data-deck] [data-name]", { hasText: "Made-up arrivals" })).toBeVisible();
+});
+
+test("a_round_s_cards_are_read_though_it_came_during_another_read", async ({ page }) => {
+  await page.goto("/?library=new");
+  await first(page).waitFor();
+  await holdDecks(page);
+  await first(page).locator("[data-choice=icloud]").click();
+  await expect(home(page).locator("[data-joining]")).toHaveText("Looking for your cards…");
+  // Changes come, then a round with none, all during the first read.
+  const now = Date.now();
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 1, changed: 2 });
+  await homeLooks(page);
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: now + 2, changed: 0 });
+  await homeLooks(page);
+  const reads = page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        const k = (window as unknown as { kataFake: { decks: (day: unknown) => Promise<unknown> } }).kataFake;
+        const read = k.decks.bind(k);
+        k.decks = (day) => {
+          done(1);
+          return read(day);
+        };
+      }),
+  );
+  await letDecksGo(page);
+  expect(await reads, "the library is read again for them").toBe(1);
+  await expect(home(page).locator("[data-joining]")).toContainText("No cards there yet");
+});
+
+test("a_folder_that_couldnt_all_be_read_is_never_said_to_be_empty", async ({ page }) => {
+  await page.goto("/?library=new");
+  await first(page).locator("[data-choice=icloud]").click();
+  const said = home(page).locator("[data-joining]");
+  await expect(said).toContainText("No cards there yet");
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { skipped: 1 });
+  await expect(said).toContainText("Kata couldn't read everything there, so some cards may be missing.");
+  await expect(said).not.toContainText("No cards there yet");
 });
 
 test("an_empty_library_is_read_again_only_when_there_is_reason_to", async ({ page }) => {
@@ -173,7 +247,7 @@ test("an_empty_library_is_read_again_only_when_there_is_reason_to", async ({ pag
   // Rounds that bring nothing: the iPhone runs one every few seconds.
   for (let round = 1; round <= 2; round += 1) {
     await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() + round, changed: 0 });
-    await page.waitForTimeout(1_200);
+    await homeLooks(page);
   }
   expect(await asked()).toBe(0);
   // A read that failed is tried again without waiting for another round.

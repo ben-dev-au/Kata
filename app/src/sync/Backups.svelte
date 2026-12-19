@@ -10,6 +10,8 @@
   import { sizeWords } from "./words";
 
   const { library } = useApp();
+  /** Changes when the backups may be another folder's. */
+  const { folders }: { folders: number } = $props();
   let backups = $state.raw<BackupInfo[] | null>(null);
   let libraries = $state.raw<LibraryInfo[]>([]);
   // What restoring gave, shown in the row of the backup restored.
@@ -24,16 +26,21 @@
   let librariesUnread = $state(false);
 
   $effect(() => {
-    void library.changes;
-    library.core.backups().then(
-      (found) => {
-        backups = found;
-        backupsUnread = false;
-      },
-      () => (backupsUnread = true),
-    );
+    void [library.changes, folders];
+    void listBackups();
     void listLibraries();
   });
+
+  /** Lists of backups asked for: an older one never shows over a newer. */
+  let asked = 0;
+
+  async function listBackups() {
+    const ask = ++asked;
+    const found = await library.core.backups().catch(() => null);
+    if (ask !== asked) return;
+    backupsUnread = found === null;
+    if (found !== null) backups = found;
+  }
 
   async function listLibraries() {
     try {
@@ -54,7 +61,14 @@
       restored = { from: backup.id, library: await library.core.restoreBackup(backup.id) };
       await listLibraries();
     } catch (error) {
-      failed = { id: backup.id, unread: error instanceof CoreError && error.detail.kind === "unreadable" };
+      const why = error instanceof CoreError ? error.detail.kind : null;
+      if (why === "badId") {
+        // Listed from a folder no longer in use, or gone since.
+        problem = "The backups have changed, so nothing was restored. Here they are now: choose again.";
+        await listBackups();
+      } else {
+        failed = { id: backup.id, unread: why === "unreadable" };
+      }
     } finally {
       busy = false;
     }
@@ -118,6 +132,7 @@
       {/each}
     </ul>
     <p class="note">Restoring makes a new library on this device, with sync off. The library open now is left as it is.</p>
+    <p class="note">Backups stay in the folder they were made in, so changing the sync folder starts a new list.</p>
   {/if}
   {#if backupsUnread}<p class="note problem" role="alert">Kata couldn't list the backups.</p>{/if}
   {#if librariesUnread}<p class="note problem" role="alert">Kata couldn't list the libraries on this device.</p>{/if}

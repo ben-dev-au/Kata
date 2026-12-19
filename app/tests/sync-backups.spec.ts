@@ -374,6 +374,40 @@ test("a_restore_that_fails_says_why", async ({ page }) => {
   await expect(first.getByRole("alert")).toHaveText("Kata couldn't restore this backup. Try again.");
 });
 
+test("changing_the_folder_lists_that_folder_s_backups", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  await expect(page.locator("[data-backup]")).toHaveCount(2);
+  // The folder changed to holds one of its own, and gets today's with its first round.
+  const [own] = BACKUPS;
+  await fake(page, "setBackups", [{ ...own, id: "other 1" }]);
+  await page.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(page.locator("[data-backup]")).toHaveCount(1);
+  await fake(page, "setSync", { kind: "starting" } satisfies SyncState, { lastOkMs: null });
+  await expect(page.locator("[data-sync-line]")).toHaveText("Starting sync");
+  await fake(page, "setBackups", [{ ...own, id: "other 2" }, { ...own, id: "other 1" }]);
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() });
+  await expect(page.locator("[data-backup]")).toHaveCount(2);
+  await expect(page.getByText("Backups stay in the folder they were made in")).toBeVisible();
+});
+
+test("a_backup_from_another_folder_is_never_restored_in_its_place", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  const rows = page.locator("[data-backup]");
+  await expect(rows).toHaveCount(2);
+  const [own] = BACKUPS;
+  await fake(page, "setBackups", [{ ...own, id: "other 1" }]);
+  await rows.first().getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(page.getByRole("alert")).toHaveText("The backups have changed, so nothing was restored. Here they are now: choose again.");
+  await expect(rows).toHaveCount(1);
+  await rows.first().getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(page.locator("[data-restore-result]")).toContainText("Restored as Backup of 14 Dec 2026");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("backups_list_by_day_with_their_size", async ({ page }) => {
   await start(page, "stacks");
   await fake(page, "setBackups", BACKUPS);

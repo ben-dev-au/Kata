@@ -7,6 +7,7 @@ use std::sync::Arc;
 use kata_app::state::LIBRARY_FILE;
 use kata_app::sync::app::SyncHandle;
 use kata_app::sync::folder_choice::{FolderChoice, SyncSettings};
+use kata_app::sync::status::SyncState;
 use kata_core::clock::SystemClock;
 use kata_core::store::Library;
 
@@ -395,27 +396,91 @@ fn a_kata_folder_spelled_another_way_is_found_from_the_folder_it_is_in() {
 #[test]
 fn a_known_folder_not_listed_at_launch_has_no_kata_folder_made() {
     let shared = tempfile::tempdir().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
-    let mut settings = SyncSettings::load(dir.path()).unwrap();
-    settings.choose(FolderChoice::Path(shared.path().to_path_buf()));
-    settings.seen_format = true;
-    settings.save(dir.path()).unwrap();
-    let sync = SyncHandle::default();
+    let away = tempfile::tempdir().unwrap();
+    let used = shared.path().join("kata");
+    std::fs::create_dir(&used).unwrap();
+    let (dir, study, sync) = device();
+    sync.choose(shared.path()).unwrap();
+    sync.settle();
+    sync.stop();
+    std::fs::rename(&used, away.path().join("kata")).unwrap();
     sync.opened(dir.path(), study.device());
     sync.settle();
     assert_eq!(std::fs::read_dir(shared.path()).unwrap().count(), 0, "nothing made in it");
-    // Listed now, under its own spelling: used from the next look.
-    std::fs::create_dir(shared.path().join("kata")).unwrap();
-    std::fs::write(shared.path().join("kata").join("format.json"), b"{\"format\":1}").unwrap();
-    sync.look_again();
-    sync.settle();
-    assert_eq!(sync.backup_root(), Some(shared.path().join("kata")));
-    assert_eq!(sync.status().state, kata_app::sync::status::SyncState::Synced, "{}", sync.status().line);
-    let started = sync.services_started();
-    sync.look_again();
-    assert_eq!(sync.services_started(), started, "found once, not at every return");
+    // Listed now: it goes on there.
+    std::fs::rename(away.path().join("kata"), &used).unwrap();
+    round(&sync);
+    assert_eq!(sync.backup_root(), Some(used));
+    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
     sync.stop();
+}
+
+/// The `Kata` folder in the one picked is settled once, as it is picked: one
+/// that turns up later under another spelling may hold other cards, and is
+/// never moved to without being asked.
+#[test]
+fn a_kata_folder_that_turns_up_later_is_never_moved_to() {
+    let shared = tempfile::tempdir().unwrap();
+    let used = shared.path().join("kata");
+    std::fs::create_dir(&used).unwrap();
+    let (dir, study, sync) = device();
+    sync.choose(shared.path()).unwrap();
+    sync.settle();
+    sync.stop();
+    std::fs::remove_dir_all(&used).unwrap();
+    std::fs::create_dir(shared.path().join("Kata")).unwrap();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    sync.focus(true);
+    sync.settle();
+    assert_eq!(sync.backup_root(), Some(used), "still the one it used");
+    sync.stop();
+}
+
+/// A `Kata` folder picked itself that goes before its first round is said
+/// to be missing, not made again; made again once the person says to use it.
+#[test]
+fn a_picked_kata_folder_gone_before_its_first_round_is_missing() {
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata");
+    std::fs::create_dir(&chosen).unwrap();
+    let (_dir, _study, sync) = device();
+    let sync = Arc::new(sync);
+    let held = sync.pause();
+    sync.choose(&chosen).unwrap();
+    std::fs::remove_dir(&chosen).unwrap();
+    drop(held);
+    round(&sync);
+    assert!(!chosen.exists(), "not made again");
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    sync.use_folder();
+    sync.settle();
+    assert!(chosen.join("format.json").is_file(), "asked for, so made");
+    assert!(!chosen.join("Kata").exists());
+    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+    sync.stop();
+}
+
+/// A folder that can't be read is counted, so an empty library is never
+/// taken for an empty folder.
+#[test]
+fn what_a_round_couldnt_read_is_counted() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let shared = tempfile::tempdir().unwrap();
+    let (_a_dir, mut a, a_sync) = device();
+    a.create_deck("Made-up deck", None).unwrap();
+    a_sync.choose(shared.path()).unwrap();
+    a_sync.settle();
+    assert_eq!(a_sync.status().skipped, 0);
+    a_sync.stop();
+    let log = shared.path().join("Kata").join("log");
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (_b_dir, _b, b_sync) = device();
+    b_sync.choose(shared.path()).unwrap();
+    b_sync.settle();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(b_sync.status().skipped > 0);
+    b_sync.stop();
 }
 
 /// A choice kept before a `Kata` folder could be used as it is goes on in

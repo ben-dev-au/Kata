@@ -53,9 +53,10 @@ export function isTrouble(kind: SyncState["kind"]): boolean {
 }
 
 /**
- * A sync folder that holds no cards yet. Its name is isolated, so one in a
- * right-to-left script doesn't reorder the words around it.
+ * A sync folder no cards have come in from: it holds none yet, or some of it
+ * couldn't be read. Its name is isolated, so one in a right-to-left script
+ * doesn't reorder the words around it.
  */
-export function noCardsLine(folder: string): string {
-  return `Connected to \u2068${folder}\u2069. No cards there yet.`;
+export function noCardsLine(folder: string, unread: boolean): string {
+  return `Connected to \u2068${folder}\u2069. ${unread ? "Kata couldn't read everything there, so some cards may be missing." : "No cards there yet."}`;
 }

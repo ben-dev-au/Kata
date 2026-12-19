@@ -150,9 +150,5 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEven
         && let Some(sync) = window.try_state::<Arc<SyncHandle>>()
     {
         sync.focus(*front);
-        if *front {
-            let sync = Arc::clone(&sync);
-            tauri::async_runtime::spawn_blocking(move || sync.look_again());
-        }
     }
 }

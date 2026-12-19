@@ -104,14 +104,22 @@ fn write_new_at(dfd: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 impl AtFolder {
-    /// The folder whose `Kata` root is `root`.
+    /// The folder whose `Kata` root is `root`, made when it isn't there but
+    /// the folder it is in is.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
-        Self {
-            by_path: PathFolder::new(root),
-            cleared: Mutex::new(HashSet::new()),
-            round: Mutex::new(Round::default()),
-        }
+        Self::by(PathFolder::new(root))
+    }
+
+    /// The folder picked as `root` itself: once gone it is missing, never
+    /// empty, and is never made again.
+    #[must_use]
+    pub fn picked(root: PathBuf) -> Self {
+        Self::by(PathFolder::picked(root))
+    }
+
+    fn by(by_path: PathFolder) -> Self {
+        Self { by_path, cleared: Mutex::new(HashSet::new()), round: Mutex::new(Round::default()) }
     }
 
     /// The root this round reads and writes: opened at the round's first
@@ -221,7 +229,7 @@ impl Folder for AtFolder {
             Err(e)
                 if e.kind() == ErrorKind::NotFound
                     && !self.holds_root()
-                    && self.by_path.picked_is_there()
+                    && self.by_path.is_to_be_made()
                     && matches!(rustix::fs::lstat(self.by_path.root()), Err(rustix::io::Errno::NOENT)) =>
             {
                 return Ok(Vec::new());
@@ -303,9 +311,7 @@ impl Folder for AtFolder {
     fn create(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let path = checked(path)?;
         self.by_path.root_is_no_link()?;
-        // Make the root only inside a picked folder still there (one gone, a
-        // drive not mounted, must not become a copy on this disk).
-        super::make_dir(self.by_path.root())?;
+        self.by_path.make_root()?;
         let mut dfd = self.root()?;
         let (dir, name) = split(path);
         for part in dir.into_iter().flat_map(|dir| dir.split('/')) {
