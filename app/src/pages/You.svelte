@@ -234,11 +234,11 @@
   </div>
   <p class="label" id="main-number">Each deck's ring shows</p>
   <div class="choices" role="group" aria-labelledby="main-number">
-    {#each [["cards", "Cards to do"], ["minutes", "Minutes"]] as const as [value, label] (value)}
+    {#each [["cards", "Cards due"], ["minutes", "Minutes"]] as const as [value, label] (value)}
       <button aria-pressed={home.main === value} data-main-number={value} onclick={() => (home.main = value)}>{label}</button>
     {/each}
   </div>
-  <p class="note">What's left today, in the ring on Home.</p>
+  <p class="note">Minutes cover today's new cards too.</p>
 </section>
 <section aria-labelledby="motion">
   <h2 id="motion" class="section">Motion</h2>
