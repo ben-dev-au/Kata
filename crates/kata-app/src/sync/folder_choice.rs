@@ -174,12 +174,12 @@ impl SyncFolder {
     }
 
     /// The same choice made afresh, the person having said to use a folder
-    /// that is gone: the `Kata` folder there now if it was only renamed, or
-    /// made again under the name it had.
+    /// that is gone: made again under the name it had, or, for one inside
+    /// the folder picked, the `Kata` folder there now if it was only renamed.
     ///
     /// # Errors
-    /// The folder it goes in can't be reached or written to now, so the
-    /// choice is to stay as it is.
+    /// The folder it goes in can't be reached or written to now, or holds
+    /// something else in its place, so the choice is to stay as it is.
     pub fn made_again(&self) -> io::Result<SyncFolder> {
         if let Some(folder) = self.root.parent().filter(|_| !self.is_picked)
             && let Some(root) = kata_in(folder)?
@@ -187,7 +187,7 @@ impl SyncFolder {
             return Ok(SyncFolder { root, ..self.clone() });
         }
         match fs::create_dir(&self.root) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+            Err(e) if !self.root.symlink_metadata().is_ok_and(|there| there.is_dir()) => Err(e),
             _ => Ok(self.clone()),
         }
     }
@@ -446,6 +446,16 @@ mod tests {
             assert!(folder.root().is_dir());
             fs::remove_dir_all(&away).unwrap();
         }
+    }
+
+    /// A link whose target is away is in the way, not the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_something_else_in_its_place_isnt_chosen_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = SyncFolder::picked(dir.path());
+        std::os::unix::fs::symlink(dir.path().join("away"), folder.root()).unwrap();
+        assert_eq!(folder.made_again().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     }
 
     /// What it holds isn't known, so none is made that may sit beside it.

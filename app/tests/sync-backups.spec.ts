@@ -108,6 +108,19 @@ test("folder_trouble_shows_a_plain_line", async ({ page }) => {
   }
 });
 
+test("a_missing_folder_that_cant_be_used_says_what_to_check", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await fake(page, "setSync", { kind: "folderGone" });
+  await fake(page, "choicesNotKept", true);
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.getByText("Kata couldn't use that folder. Check its drive or cloud folder is there, then try again.")).toBeVisible();
+  await fake(page, "choicesNotKept", false);
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
+  await expect(page.getByText("Kata couldn't use that folder.")).toHaveCount(0);
+});
+
 test("choosing_a_folder_and_keeping_to_this_device", async ({ page }) => {
   await start(page, "stacks");
   await openSync(page);

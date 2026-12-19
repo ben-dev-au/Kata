@@ -89,8 +89,8 @@ pub struct SyncReport {
     /// still not downloaded after waiting), and files that couldn't be
     /// written for good.
     pub skipped: u32,
-    /// Part of the folder couldn't be listed, or a newer Kata wrote it, so
-    /// it may hold events this round knows nothing of.
+    /// Part of the folder couldn't be listed or read, or a newer Kata wrote
+    /// it, so it may hold events this library lacks.
     pub unread: bool,
     /// This device's requests for events no usable file holds, still
     /// unanswered. The app shows it is waiting for another device.
@@ -131,6 +131,17 @@ pub enum SyncError {
     Folder(#[from] io::Error),
     #[error(transparent)]
     Core(#[from] CoreError),
+}
+
+impl SyncError {
+    /// What the round did before it stopped, for one that took files in.
+    #[must_use]
+    pub fn report(&self) -> Option<&SyncReport> {
+        match self {
+            SyncError::Damaged { report, .. } | SyncError::NotDownloaded { report, .. } => Some(report),
+            _ => None,
+        }
+    }
 }
 
 /// What a transport remembers between rounds about one library's folder.
@@ -510,6 +521,7 @@ impl<F: Folder> FolderTransport<F> {
                 }
             };
             if !wait_on {
+                report.unread = true;
                 wants.extend(
                     file.ranges
                         .iter()

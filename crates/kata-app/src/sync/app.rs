@@ -323,7 +323,8 @@ impl SyncHandle {
     /// takes.
     ///
     /// # Errors
-    /// The folder is gone and couldn't be made again: nothing has changed.
+    /// The folder couldn't be reached or made again, so nothing has changed;
+    /// or it was, but the choice couldn't be kept.
     pub fn use_folder_for(&self, asked: Option<&Path>) -> std::io::Result<()> {
         self.use_folder_as(Asked::Page(asked))
     }
@@ -331,7 +332,8 @@ impl SyncHandle {
     /// "Use this folder", though it looks new.
     ///
     /// # Errors
-    /// The folder is gone and couldn't be made again: nothing has changed.
+    /// The folder couldn't be reached or made again, so nothing has changed;
+    /// or it was, but the choice couldn't be kept.
     pub fn use_folder(&self) -> std::io::Result<()> {
         self.use_folder_as(Asked::Any)
     }
@@ -345,6 +347,9 @@ impl SyncHandle {
         // new: try it again, keeping the guard for when it comes back.
         if self.take_retry() {
             self.resume_in_turn();
+            if *lock(&self.unreachable) || *lock(&self.unread) {
+                return Err(std::io::Error::other("the sync folder still can't be reached"));
+            }
         } else if let Some(gone) = self.gone_folder() {
             return self.choose_again(&gone);
         } else if let Some(s) = self.service() {
@@ -366,7 +371,7 @@ impl SyncHandle {
     /// Choose `gone` afresh, as the person said to use it though it is
     /// missing. `lifecycle` held. Nothing is kept until the folder is there:
     /// one whose drive is away keeps its name and its guard for when it is
-    /// back.
+    /// back. One that is there is used even if that can't be kept.
     fn choose_again(&self, gone: &SyncFolder) -> std::io::Result<()> {
         let Some(data_dir) = self.data_dir() else { return Ok(()) };
         let again = gone.made_again()?;
@@ -377,7 +382,7 @@ impl SyncHandle {
             settings.within = again.within();
             settings.save(&data_dir)
         });
-        self.start(Some(if kept.is_ok() { again } else { gone.clone() }));
+        self.start(Some(again));
         kept
     }
 

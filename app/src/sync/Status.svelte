@@ -19,6 +19,7 @@
   let busy = $state(false);
   const CHOICE_NOT_KEPT = "Kata couldn't keep that choice, so sync is as it was. Try again.";
   const NOT_DONE = "Kata couldn't do that just now. Try again.";
+  const NOT_USED = "Kata couldn't use that folder. Check its drive or cloud folder is there, then try again.";
   let reads = 0;
 
   async function read() {
@@ -88,7 +89,7 @@
           <button class="pill go" disabled={busy} onclick={() => choose(() => library.core.syncChoose(), CHOICE_NOT_KEPT)}>Choose a folder</button>
         {:else}
           {#if status.state.kind === "folderGone"}
-            <button class="pill go" disabled={busy} onclick={() => choose(() => library.core.syncUseFolder(), NOT_DONE)}>Use this folder</button>
+            <button class="pill go" disabled={busy} onclick={() => choose(() => library.core.syncUseFolder(), NOT_USED)}>Use this folder</button>
           {:else}
             <button class="pill" disabled={busy} onclick={() => act(() => library.core.syncNow(), NOT_DONE)}>Sync now</button>
           {/if}

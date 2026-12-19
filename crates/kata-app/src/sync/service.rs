@@ -17,7 +17,7 @@ use kata_core::ids::DeviceId;
 use kata_core::store::Library;
 use kata_sync::backup::DeviceBackups;
 use kata_sync::folder::{Folder, Listed, LocalFolder};
-use kata_sync::{FolderTransport, RoundProgress, SyncError, Transport};
+use kata_sync::{FolderTransport, RoundProgress, SyncError, SyncReport, Transport};
 
 use super::folder_choice::SyncSettings;
 use super::schedule::{Nudge, Schedule, Timing};
@@ -114,6 +114,17 @@ struct Seen {
     /// Decision 92: the latest rewind, by its first change, once changes
     /// from before it came in on top of it.
     late_rewind: Option<String>,
+}
+
+impl Seen {
+    /// What a round took in at `now`, and whether it read everything, even
+    /// one that then stopped.
+    fn took_in(&mut self, report: &SyncReport, now: i64) {
+        if report.applied > 0 {
+            self.brought_ms = Some(now);
+        }
+        self.unread = report.unread;
+    }
 }
 
 /// What other threads ask of the service.
@@ -566,12 +577,9 @@ impl Worker {
                         SyncState::Synced
                     };
                     s.last_ok_ms = Some(now);
-                    if report.applied > 0 {
-                        s.brought_ms = Some(now);
-                    }
+                    s.took_in(&report, now);
                     s.waiting = report.waiting;
                     s.asking = report.asking;
-                    s.unread = report.unread;
                     if let Some(day) = report.clock_doubt {
                         s.clock_doubt = Some(day.to_string());
                     }
@@ -584,7 +592,12 @@ impl Worker {
                 if state == SyncState::Failed || state == SyncState::DiskFull {
                     eprintln!("kata: a sync round stopped: {e}");
                 }
-                self.set(|s| s.state = state);
+                self.set(|s| {
+                    s.state = state;
+                    if let Some(report) = e.report() {
+                        s.took_in(report, now);
+                    }
+                });
             }
         }
     }

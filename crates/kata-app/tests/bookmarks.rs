@@ -188,7 +188,7 @@ fn use_this_folder_on_an_unreachable_bookmark_keeps_the_guard() {
     sync.settle();
     let asked = || fake.asked.lock().unwrap().len();
     assert_eq!(asked(), 1, "tried at launch");
-    sync.use_folder().unwrap();
+    assert!(sync.use_folder().is_err(), "said to have failed");
     sync.settle();
     assert_eq!(asked(), 2, "tried again on the press");
     assert!(SyncSettings::load(dir.path()).unwrap().seen_format, "still guarded");
@@ -310,7 +310,7 @@ fn use_this_folder_for_a_library_switched_away_from_does_nothing() {
     sync.use_folder_for(page.as_deref()).unwrap();
     sync.settle();
     assert_eq!(asked(), 2, "not tried for the library open now");
-    sync.use_folder_for(sync.data_dir().as_deref()).unwrap();
+    assert!(sync.use_folder_for(sync.data_dir().as_deref()).is_err(), "still unreachable");
     sync.settle();
     assert_eq!(asked(), 3, "pressed for the library open: tried again");
     sync.stop();

@@ -462,8 +462,8 @@ fn a_picked_kata_folder_gone_before_its_first_round_is_missing() {
 }
 
 /// Use this folder, pressed while the folder it goes in is away (a drive
-/// not mounted), changes nothing: the folder keeps its name and its guard,
-/// so it goes on as it was once it is back, and none is made beside it.
+/// not mounted), changes nothing it keeps, so sync goes on in the same
+/// folder once it is back, and none is made beside it.
 #[test]
 fn use_this_folder_with_its_drive_away_changes_nothing() {
     let shared = tempfile::tempdir().unwrap();
@@ -486,6 +486,87 @@ fn use_this_folder_with_its_drive_away_changes_nothing() {
     assert_eq!(sync.backup_root(), Some(drive.join("kata")));
     assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
     sync.stop();
+}
+
+/// The folder made again, but the choice not kept: said to have failed, and
+/// sync goes on in it all the same.
+#[test]
+fn use_this_folder_says_when_the_choice_wasnt_kept() {
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata");
+    std::fs::create_dir(&chosen).unwrap();
+    let (dir, _study, sync) = device();
+    let sync = Arc::new(sync);
+    let held = sync.pause();
+    sync.choose(&chosen).unwrap();
+    std::fs::remove_dir(&chosen).unwrap();
+    drop(held);
+    round(&sync);
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    // Where the settings are written first: in the way, so none are kept.
+    std::fs::create_dir(dir.path().join(".sync.json.new")).unwrap();
+    assert!(sync.use_folder().is_err());
+    sync.settle();
+    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+    assert!(chosen.join("format.json").is_file());
+    sync.stop();
+}
+
+/// Cards that come in a round stopped by a damaged `format.json` came in.
+#[test]
+fn a_round_that_stops_after_bringing_cards_in_says_it_brought_them() {
+    let shared = tempfile::tempdir().unwrap();
+    let (root, aside) = (shared.path().join("Kata"), shared.path().join("aside"));
+    let (_a_dir, mut a, a_sync) = device();
+    a.create_deck("Made-up deck", None).unwrap();
+    a_sync.choose(shared.path()).unwrap();
+    a_sync.settle();
+    a_sync.stop();
+    std::fs::rename(root.join("log"), &aside).unwrap();
+    std::fs::write(root.join("format.json"), b"damaged").unwrap();
+    let (_b_dir, _b, b_sync) = device();
+    b_sync.choose(shared.path()).unwrap();
+    b_sync.settle();
+    for _ in 0..3 {
+        round(&b_sync);
+    }
+    let status = b_sync.status();
+    assert!(matches!(status.state, SyncState::Damaged { .. }), "{:?}", status.state);
+    assert_eq!(status.brought_ms, None);
+    std::fs::rename(&aside, root.join("log")).unwrap();
+    round(&b_sync);
+    assert!(b_sync.status().brought_ms.is_some());
+    b_sync.stop();
+}
+
+/// A file given up on that no other device can be asked for (the folder
+/// can't be written to) may hold cards, so the folder isn't said to be empty.
+#[test]
+fn a_file_given_up_on_leaves_the_folder_not_all_read() {
+    let shared = tempfile::tempdir().unwrap();
+    let root = shared.path().join("Kata");
+    let (_a_dir, mut a, a_sync) = device();
+    a.create_deck("Made-up deck", None).unwrap();
+    a_sync.choose(shared.path()).unwrap();
+    a_sync.settle();
+    a_sync.stop();
+    let writer = std::fs::read_dir(root.join("log")).unwrap().next().unwrap().unwrap().path();
+    for segment in std::fs::read_dir(writer).unwrap() {
+        let segment = segment.unwrap().path();
+        let damaged = vec![b'x'; usize::try_from(segment.metadata().unwrap().len()).unwrap()];
+        std::fs::write(segment, damaged).unwrap();
+    }
+    std::fs::write(root.join("wanted"), b"in the way").unwrap();
+    let (_b_dir, _b, b_sync) = device();
+    b_sync.choose(shared.path()).unwrap();
+    b_sync.settle();
+    for _ in 0..3 {
+        round(&b_sync);
+    }
+    let status = b_sync.status();
+    assert_eq!(status.state, SyncState::Synced, "{}", status.line);
+    assert!(status.unread);
+    b_sync.stop();
 }
 
 /// A folder that can't all be read is said to be so, so an empty library is
