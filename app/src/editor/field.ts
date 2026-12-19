@@ -15,6 +15,7 @@ import { fieldKeys } from "./keys";
 import { livePreview, setLive } from "./live-preview";
 import { mathExtension } from "./maths";
 import { codeInput, roomForToolRow } from "./phone-input";
+import { places } from "./place";
 import { tokenColours } from "./tokens";
 
 export interface FieldOptions {
@@ -134,6 +135,7 @@ export function createField(options: FieldOptions): FieldHandle {
         codeInput,
         roomForToolRow,
         sizeField,
+        places,
         limit,
         history(),
         drawSelection(),

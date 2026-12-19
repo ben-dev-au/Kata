@@ -300,7 +300,8 @@
     cursor: pointer;
   }
 
-  :global(.wide) .bar {
+  /* Not the day's layout, whose halves carry their own padding. */
+  :global(.wide) .bar:not(.day) {
     padding: 1rem 1rem 1rem 1.25rem;
   }
 
