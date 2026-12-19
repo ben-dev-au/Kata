@@ -8,7 +8,7 @@ Kata is under the GNU Affero General Public License, version 3 or later. Anythin
 
 ## Before a pull request
 
-- Run `scripts/check.sh`. It formats, lints and tests everything, checks the text rules below, and stops at the first failure. The README's Building section lists what it needs.
+- Run `scripts/check.sh`. It formats, lints and tests everything, checks the text rules below, and stops at the first failure. The README lists what it needs, under [Build it](README.md#build-it) and [Work on the code](README.md#work-on-the-code).
 - Every change to behaviour comes with a test that fails without it.
 - Tests use made-up data only: no real names, addresses, decks or file paths.
 
