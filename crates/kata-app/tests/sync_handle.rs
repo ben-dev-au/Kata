@@ -488,10 +488,10 @@ fn use_this_folder_with_its_drive_away_changes_nothing() {
     sync.stop();
 }
 
-/// The folder made again, but the choice not kept: said to have failed, and
-/// sync goes on in it all the same.
+/// The folder made again, but the choice not kept: it was used as asked, so
+/// nothing is said to have failed.
 #[test]
-fn use_this_folder_says_when_the_choice_wasnt_kept() {
+fn use_this_folder_goes_on_though_the_choice_isnt_kept() {
     let shared = tempfile::tempdir().unwrap();
     let chosen = shared.path().join("Kata");
     std::fs::create_dir(&chosen).unwrap();
@@ -505,7 +505,7 @@ fn use_this_folder_says_when_the_choice_wasnt_kept() {
     assert_eq!(sync.status().state, SyncState::FolderGone);
     // Where the settings are written first: in the way, so none are kept.
     std::fs::create_dir(dir.path().join(".sync.json.new")).unwrap();
-    assert!(sync.use_folder().is_err());
+    sync.use_folder().unwrap();
     sync.settle();
     assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
     assert!(chosen.join("format.json").is_file());

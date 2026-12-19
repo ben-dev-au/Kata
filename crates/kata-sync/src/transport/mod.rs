@@ -521,7 +521,6 @@ impl<F: Folder> FolderTransport<F> {
                 }
             };
             if !wait_on {
-                report.unread = true;
                 wants.extend(
                     file.ranges
                         .iter()
@@ -530,6 +529,8 @@ impl<F: Folder> FolderTransport<F> {
                 );
             }
         }
+        // Another file may have held them after all.
+        report.unread |= wants.iter().any(|r: &Range| r.last > known.get(r.writer));
         Ok((known, wants))
     }
 

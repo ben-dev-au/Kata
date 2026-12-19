@@ -492,6 +492,40 @@ fn a_file_damaged_at_its_length_is_published_again() {
     same(&a, &c);
 }
 
+/// A round that gives up on a file, but takes its events in from another
+/// after it, read everything.
+#[test]
+fn a_file_given_up_on_is_no_loss_once_another_holds_its_events() {
+    let sim = Sim::new(11, Faults::NONE);
+    let mut a = Device::new(&sim);
+    a.add(3);
+    a.round();
+    sim.step();
+    let path = sim.paths().into_iter().find(|p| p.starts_with("log/")).unwrap();
+    let whole = a.sync.folder().read(&path, u64::MAX).unwrap();
+    a.sync.folder().remove(&path).unwrap();
+    // Damaged, named for the same events, and listed before the whole file.
+    let (events, len) = path.rsplit_once('-').unwrap();
+    let junk = format!("{events}-1{len}");
+    assert!(junk < path);
+    sim.put(&junk, &vec![b'x'; format!("1{}", whole.len()).parse().unwrap()]);
+    let mut b = Device::new(&sim);
+    let mut given_up = b.round();
+    for _ in 0..5 {
+        sim.step();
+        given_up = b.round();
+    }
+    assert!(given_up.unread, "{given_up:?}");
+    sim.put(&path, &whole);
+    let took = (0..10).find_map(|_| {
+        sim.step();
+        Some(b.round()).filter(|report| report.applied > 0)
+    });
+    let took = took.expect("the whole file reaches it");
+    assert!(!took.unread, "{took:?}");
+    same(&a, &b);
+}
+
 /// A letter swapped inside a card's text, the file's length unchanged, is
 /// caught: a new device ends with the card as written (owner decision 17).
 #[test]

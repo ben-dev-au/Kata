@@ -323,8 +323,7 @@ impl SyncHandle {
     /// takes.
     ///
     /// # Errors
-    /// The folder couldn't be reached or made again, so nothing has changed;
-    /// or it was, but the choice couldn't be kept.
+    /// The folder couldn't be reached or made again: nothing has changed.
     pub fn use_folder_for(&self, asked: Option<&Path>) -> std::io::Result<()> {
         self.use_folder_as(Asked::Page(asked))
     }
@@ -332,8 +331,7 @@ impl SyncHandle {
     /// "Use this folder", though it looks new.
     ///
     /// # Errors
-    /// The folder couldn't be reached or made again, so nothing has changed;
-    /// or it was, but the choice couldn't be kept.
+    /// The folder couldn't be reached or made again: nothing has changed.
     pub fn use_folder(&self) -> std::io::Result<()> {
         self.use_folder_as(Asked::Any)
     }
@@ -371,7 +369,8 @@ impl SyncHandle {
     /// Choose `gone` afresh, as the person said to use it though it is
     /// missing. `lifecycle` held. Nothing is kept until the folder is there:
     /// one whose drive is away keeps its name and its guard for when it is
-    /// back. One that is there is used even if that can't be kept.
+    /// back. One that is there is used even if that can't be kept: the
+    /// guard, if still up, then asks once more.
     fn choose_again(&self, gone: &SyncFolder) -> std::io::Result<()> {
         let Some(data_dir) = self.data_dir() else { return Ok(()) };
         let again = gone.made_again()?;
@@ -382,8 +381,11 @@ impl SyncHandle {
             settings.within = again.within();
             settings.save(&data_dir)
         });
+        if let Err(e) = kept {
+            eprintln!("kata: the sync folder's new choice couldn't be kept: {e}");
+        }
         self.start(Some(again));
-        kept
+        Ok(())
     }
 
     /// Whether the sync folder is watched for changes.
