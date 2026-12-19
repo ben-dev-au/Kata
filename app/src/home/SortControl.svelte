@@ -72,6 +72,16 @@
   .field {
     display: inline-flex;
     min-height: 2.125rem;
+    border-radius: 999px 0 0 999px;
+  }
+
+  /* The key's button fills its half, so the words sit level with the way's
+     and a press anywhere in it opens the menu. */
+  .field :global(.wrap) {
+    display: flex;
+  }
+
+  .field :global(.plain) {
     padding: 0 0.625rem 0 0.75rem;
     border-radius: 999px 0 0 999px;
   }

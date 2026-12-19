@@ -151,3 +151,39 @@ test("new_is_the_same_blue_on_the_card_and_the_deck_page", async ({ page }) => {
   await expect(deckPage.locator(".bar .new")).toHaveCSS("background-color", blue);
   await expect(deckPage.locator(".key.new")).toHaveCSS("background-color", blue);
 });
+
+/** How far apart the middles of two boxes are, up and down. */
+async function offMiddle(a: Locator, b: Locator): Promise<number> {
+  const [one, two] = [await a.boundingBox(), await b.boundingBox()];
+  if (!one || !two) throw new Error("not drawn");
+  return Math.abs(one.y + one.height / 2 - (two.y + two.height / 2));
+}
+
+test("the_sort_key_sits_level_with_its_way_and_the_view_toggle", async ({ page }) => {
+  await page.goto("/");
+  const key = home(page).locator("[data-sort-key]");
+  expect(await offMiddle(key, home(page).locator("[data-sort-way]"))).toBeLessThanOrEqual(1);
+  expect(await offMiddle(key, home(page).locator("[data-layout=table]"))).toBeLessThanOrEqual(1);
+});
+
+test("the_sort_key_is_pressed_anywhere_in_its_half", async ({ page }) => {
+  await page.goto("/");
+  const half = await home(page).locator("[data-sort-key]").locator("xpath=ancestor::*[contains(@class, 'field')]").boundingBox();
+  if (!half) throw new Error("not drawn");
+  const middle = half.x + half.width / 2;
+  for (const [x, y] of [[middle, half.y + 2], [middle, half.y + half.height - 2], [half.x + half.width - 2, half.y + half.height / 2]] as const) {
+    await page.mouse.click(x, y);
+    await expect(page.getByRole("menuitemradio", { name: "Name" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+  }
+});
+
+test("the_ready_panel_is_padded_once", async ({ page }) => {
+  await page.goto("/");
+  const panel = home(page).locator("[data-ready]");
+  await expect(panel.locator("[data-ready-day]")).toBeVisible();
+  // Its two halves carry the padding and meet its edges, so the line
+  // between them runs the panel's whole height (or width, on a phone).
+  expect(await panel.evaluate((el) => getComputedStyle(el).padding)).toBe("0px");
+});
