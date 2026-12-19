@@ -132,12 +132,18 @@
   function typed() {
     kept = Math.max(kept, results?.offsetHeight ?? 0);
   }
+  // Measured again just before the list changes: it may have grown since the key was pressed.
+  $effect.pre(() => {
+    void searched.text;
+    untrack(typed);
+  });
 
   /** Show every card inside, or only the deck's own: a new list, so the room kept for the last one goes. */
   function choose(only: boolean) {
     if (only === own) return;
     own = only;
     kept = 0;
+    failed = false;
   }
 
   /** The deck's own cards, as its own counts give them. */
@@ -145,8 +151,12 @@
   /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
   const browsed = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node.totals.total ?? held.total);
   const listed = $derived(own ? ownTotal : browsed);
-  /** "3 of 120" while searching: the total is the deck's now, of the cards that search looked through. */
-  const matched = $derived(lastFound === null ? null : `${n(lastFound.matches)} of ${n(lastFound.own ? ownTotal : browsed)}`);
+  /** "3 of 120" while searching: the total is the deck's now, of the cards that search looked through, and never fewer than it found. */
+  const matched = $derived.by(() => {
+    if (lastFound === null) return null;
+    const among = lastFound.own ? ownTotal : browsed;
+    return `${n(Math.min(lastFound.matches, among))} of ${n(among)}`;
+  });
 
   /** Restore from the banner: busy while it saves, and saying so if it can't. */
   let restoring = $state(false);

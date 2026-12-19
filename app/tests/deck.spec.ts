@@ -513,6 +513,82 @@ test("a_search_that_fails_shows_no_count_from_the_last", async ({ page }) => {
   await expect(deck.locator("[data-cards-count]")).not.toContainText(" of ");
 });
 
+/** Every read of a list of cards fails, waits until `go`, or answers again. */
+async function listReads(page: Page, how: "fail" | "wait" | "go"): Promise<void> {
+  await page.evaluate((how) => {
+    type Read = (...a: unknown[]) => Promise<unknown>;
+    const w = window as unknown as { kataFake: Record<"browse" | "browseAt", Read>; own?: Record<"browse" | "browseAt", Read>; letGo?: () => void };
+    w.own ??= { browse: w.kataFake.browse.bind(w.kataFake), browseAt: w.kataFake.browseAt.bind(w.kataFake) };
+    const held = new Promise<void>((done) => {
+      if (how === "wait") w.letGo = done;
+    });
+    for (const name of ["browse", "browseAt"] as const) {
+      const own = w.own[name];
+      w.kataFake[name] = how === "fail" ? () => Promise.reject(new Error("no")) : how === "wait" ? (...a) => held.then(() => own(...a)) : own;
+    }
+    if (how === "go") w.letGo?.();
+  }, how);
+}
+
+test("a_failed_list_s_problem_goes_with_it", async ({ page }) => {
+  // A deck with no cards of its own around one with two.
+  await page.goto("/?library=resting");
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    type Maker = { createDeck(n: string, c: null): Promise<string>; moveDeck(id: string, parent: string, c: null): Promise<void>; addCard(d: string, k: string, f: string, b: string): string };
+    const fake = (window as unknown as { kataFake: Maker }).kataFake;
+    const [shell, inner] = [await fake.createDeck("Shell", null), await fake.createDeck("Inner", null)];
+    for (const front of ["apple one", "pear one"]) fake.addCard(inner, "basic", front, "B");
+    await fake.moveDeck(inner, shell, null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await homeDeck(page, "Shell").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  const shell = top(page);
+  const problem = shell.locator("[data-cards-failed]");
+  await expect(shell.locator("[data-card-list] [data-card]")).toHaveCount(2);
+  await listReads(page, "fail");
+  await shell.getByRole("searchbox", { name: "Search this deck" }).fill("apple");
+  await expect(problem).toBeVisible();
+  // With no cards of its own there is no list to have failed.
+  await shell.locator("[data-scope=own]").click();
+  await expect(problem).toHaveCount(0);
+  // Back to every card: read again, so nothing has failed yet.
+  await listReads(page, "wait");
+  await shell.locator("[data-scope=all]").click();
+  await expect(shell.locator("[data-card-list]")).toHaveAttribute("aria-busy", "true");
+  await expect(problem).toHaveCount(0);
+  await listReads(page, "go");
+  await expect(shell.locator("[data-cards-count]")).toHaveText("1 of 2");
+});
+
+test("a_search_never_counts_more_than_the_deck_holds", async ({ page }) => {
+  await page.goto("/?library=resting");
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const deck = await fake.createDeck("Made-up fruit", null);
+    const w = window as unknown as { gone: string };
+    for (const front of ["apple one", "apple two"]) w.gone = fake.addCard(deck, "basic", front, "B");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await homeDeck(page, "Made-up fruit").click();
+  const deck = top(page);
+  const count = deck.locator("[data-cards-count]");
+  await deck.getByRole("searchbox", { name: "Search this deck" }).fill("apple");
+  await expect(count).toHaveText("2 of 2");
+  // One is deleted elsewhere: the deck knows before its list is read again.
+  await listReads(page, "wait");
+  await page.evaluate(() => {
+    const w = window as unknown as { gone: string; kataFake: { deleteCard(id: string): void } };
+    w.kataFake.deleteCard(w.gone);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(count).toHaveText("1 of 1");
+  await listReads(page, "go");
+  await expect(count).toHaveText("1 of 1");
+});
+
 test("the_search_field_stays_put_as_its_list_shrinks", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const field = deck.getByRole("searchbox", { name: "Search this deck" });

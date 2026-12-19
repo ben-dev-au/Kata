@@ -39,7 +39,13 @@ const INDEXED_WORDS: usize = 4;
 const ROW_CHARS: usize = 200;
 
 /// How much of the front a row reads to find its first line.
-pub(super) const ROW_READ_CHARS: u32 = 2_000;
+const ROW_READ_CHARS: u32 = 2_000;
+
+/// The start of card `k`'s front, as a row reads it: one character past
+/// [`ROW_READ_CHARS`], which tells a front cut there from one that ends there.
+pub(super) fn front_of_k() -> String {
+    format!("substr(k.front, 1, {})", ROW_READ_CHARS + 1)
+}
 
 /// What to list: cards holding every word of `text` (case and accents
 /// ignored), in `state`, in `deck` or a deck inside it (in `deck` alone
@@ -350,10 +356,11 @@ fn rest_of_deck(
     let card = filter.value(Value::Blob(cursor.card.as_bytes().to_vec()));
     let fetch = filter.value(Value::Integer(fetch.into()));
     let sql = format!(
-        "SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, {name}, k.draft
+        "SELECT k.id, k.deck, k.kind, {front}, {STATE_OF_K}, {name}, k.draft
          FROM cards k INDEXED BY cards_by_deck
          WHERE k.live = 1 AND k.deck = {deck} AND k.id > {card} {filter}
          ORDER BY k.id LIMIT {fetch}",
+        front = front_of_k(),
         filter = filter.sql,
     );
     page_rows(snapshot, &filter, &sql)
@@ -394,9 +401,10 @@ fn later_decks(
            WHERE k.live = 1 {filter}
            ORDER BY dk.fname, dk.id, k.id LIMIT {fetch}
          )
-         SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, page.fname, k.draft
+         SELECT k.id, k.deck, k.kind, {front}, {STATE_OF_K}, page.fname, k.draft
          FROM page CROSS JOIN cards k ON k.id = page.card
          ORDER BY page.fname, page.deck, page.card",
+        front = front_of_k(),
         filter = filter.sql,
     );
     page_rows(snapshot, &filter, &sql)
@@ -475,7 +483,7 @@ impl StoredRow {
     /// is taken: a cloze may run over lines, or past what was read.
     fn without_answers(mut self) -> Result<Self> {
         if kind_from_text(&self.kind)? == CardKind::Cloze {
-            let cut = self.front.chars().nth(ROW_READ_CHARS as usize - 1).is_some();
+            let cut = self.front.chars().nth(ROW_READ_CHARS as usize).is_some();
             self.front = blank_clozes(&self.front, cut).into_owned();
         }
         Ok(self)

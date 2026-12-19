@@ -31,9 +31,8 @@ function opener(text: string, at: number): { contentFrom: number; number: number
   while (end < text.length && text.charCodeAt(end) >= 48 && text.charCodeAt(end) <= 57) {
     end += 1;
   }
-  const digits = text.slice(at + 3, end);
-  // A number past the top reads as none, however many digits it has.
-  const number = digits.length > 0 && digits.length <= 6 ? Number(digits) : 0;
+  // Zeros in front don't count; no digits read as 0, and any number of them past the top as past it.
+  const number = Number(text.slice(at + 3, end));
   if (number < 1 || number > MAX_NUMBER || !text.startsWith("::", end)) {
     return null;
   }

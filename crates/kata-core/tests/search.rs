@@ -496,6 +496,9 @@ fn a_listed_cloze_card_never_shows_an_answer() {
     let long = format!("Say {{{{c1::{}}}}} twice", "secret ".repeat(40));
     // Closes past what a row reads of the front.
     let endless = format!("Say {{{{c1::{}}}}} twice", "secret ".repeat(400));
+    // Read whole, to its last character: an opener with no close is no cloze.
+    let opener = "No close {{c1::";
+    let exact = format!("{opener}{}", "x".repeat(2_000 - opener.len()));
     let cases = [
         ("{{c1::secret}} is in {{c2::secret}}", "[\u{2026}] is in [\u{2026}]"),
         // Never the hint: in code, what follows the last `::` is answer.
@@ -506,6 +509,7 @@ fn a_listed_cloze_card_never_shows_an_answer() {
         // Not a cloze, so review shows it as typed too.
         ("{{c1::open and {{c2::secret}}", "{{c1::open and [\u{2026}]"),
         ("No close {{c1::here", "No close {{c1::here"),
+        (&exact, &exact[..200]),
     ];
     let cards = cases.iter().map(|(f, _)| NewCard { kind: CardKind::Cloze, ..note(f, "", "") }).collect();
     let ids = lib.add_cards(deck, cards).unwrap();
