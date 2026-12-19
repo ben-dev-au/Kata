@@ -14,7 +14,7 @@ use kata_sync::folder::LocalFolder;
 use super::folder_choice::{FolderChoice, SyncFolder, SyncSettings, followed};
 use super::schedule::Timing;
 use super::service::{HeldPause, OnChanges, Parts, Picked, SharedClock, SyncService};
-use super::status::SyncStatus;
+use super::status::{SyncState, SyncStatus};
 
 /// What runs while a folder is chosen.
 struct Running {
@@ -164,6 +164,28 @@ impl SyncHandle {
     fn take_retry(&self) -> bool {
         let unreachable = std::mem::take(&mut *lock(&self.unreachable));
         std::mem::take(&mut *lock(&self.unread)) || unreachable
+    }
+
+    /// Whether sync is without its folder, which is there under another
+    /// spelling: one not listed yet when sync started. Looked for only then,
+    /// as a cloud folder can be slow to list.
+    fn found_late(&self) -> bool {
+        if !matches!(self.status().state, SyncState::Waiting | SyncState::FolderGone) {
+            return false;
+        }
+        // Let go before the listing, which can be slow.
+        let folder = lock(&self.folder).clone();
+        folder.is_some_and(|folder| folder.spelled_otherwise())
+    }
+
+    /// Kata came to the front: start again on a folder that wasn't listed
+    /// when sync started and is now. Lists the folder picked and may open the
+    /// library, so never called on the window's own thread.
+    pub fn look_again(&self) {
+        let _turn = lock(&self.lifecycle);
+        if self.found_late() {
+            self.resume_in_turn();
+        }
     }
 
     /// The folder a kept bookmark leads to, keeping a fresh bookmark when
@@ -338,7 +360,7 @@ impl SyncHandle {
         }
         // A kept bookmark that can't be reached isn't a folder that looks
         // new: try it again, keeping the guard for when it comes back.
-        if self.take_retry() {
+        if self.take_retry() || self.found_late() {
             self.resume_in_turn();
             return;
         }

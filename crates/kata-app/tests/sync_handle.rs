@@ -405,6 +405,16 @@ fn a_known_folder_not_listed_at_launch_has_no_kata_folder_made() {
     sync.opened(dir.path(), study.device());
     sync.settle();
     assert_eq!(std::fs::read_dir(shared.path()).unwrap().count(), 0, "nothing made in it");
+    // Listed now, under its own spelling: used from the next look.
+    std::fs::create_dir(shared.path().join("kata")).unwrap();
+    std::fs::write(shared.path().join("kata").join("format.json"), b"{\"format\":1}").unwrap();
+    sync.look_again();
+    sync.settle();
+    assert_eq!(sync.backup_root(), Some(shared.path().join("kata")));
+    assert_eq!(sync.status().state, kata_app::sync::status::SyncState::Synced, "{}", sync.status().line);
+    let started = sync.services_started();
+    sync.look_again();
+    assert_eq!(sync.services_started(), started, "found once, not at every return");
     sync.stop();
 }
 

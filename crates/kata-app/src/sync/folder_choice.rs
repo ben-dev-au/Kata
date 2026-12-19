@@ -132,7 +132,18 @@ impl SyncFolder {
     }
 
     fn at(folder: &Path, is_root: bool, known: bool) -> SyncFolder {
-        SyncFolder { root: if is_root { folder.to_path_buf() } else { kata_in(folder) }, is_root, known }
+        let root =
+            if is_root { folder.to_path_buf() } else { kata_in(folder).unwrap_or_else(|| folder.join(ROOT)) };
+        SyncFolder { root, is_root, known }
+    }
+
+    /// Whether the `Kata` folder in the one picked is listed now under
+    /// another spelling than the one in use, which was taken when it wasn't.
+    #[must_use]
+    pub fn spelled_otherwise(&self) -> bool {
+        !self.is_root
+            && self.root.ends_with(ROOT)
+            && self.root.parent().and_then(kata_in).is_some_and(|found| found != self.root)
     }
 
     /// Whether the folder picked is the sync folder itself.
@@ -173,17 +184,17 @@ fn is_kata(name: &OsStr) -> bool {
 
 /// The `Kata` folder in `folder`, under the name it has: one made by hand
 /// as `kata` is used, so where names are told apart by case (an iPhone) no
-/// second one is made beside it. `Kata` when there is none, or the folder
+/// second one is made beside it. `None` when there is none, or the folder
 /// can't be listed now.
-fn kata_in(folder: &Path) -> PathBuf {
-    let plain = folder.join(ROOT);
-    let entries = || fs::read_dir(folder).into_iter().flatten().flatten();
-    if entries().any(|entry| entry.file_name() == ROOT) {
-        return plain;
-    }
-    entries()
-        .find(|entry| is_kata(&entry.file_name()) && entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map_or(plain, |entry| entry.path())
+fn kata_in(folder: &Path) -> Option<PathBuf> {
+    let found: Vec<PathBuf> = fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .filter(|entry| is_kata(&entry.file_name()) && entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    let exact = found.iter().find(|path| path.file_name().is_some_and(|name| name == ROOT));
+    exact.or(found.first()).cloned()
 }
 
 /// `folder`, or where it leads if it is a link: sync refuses a sync folder
