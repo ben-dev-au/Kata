@@ -589,6 +589,27 @@ test("a_search_never_counts_more_than_the_deck_holds", async ({ page }) => {
   await expect(count).toHaveText("1 of 1");
 });
 
+test("a_list_that_lands_as_a_search_begins_keeps_its_room", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await listReads(page, "wait");
+  await homeDeck(page, "Anatomy").click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  const deck = top(page);
+  const field = deck.getByRole("searchbox", { name: "Search this deck" });
+  await expect(deck.locator("[data-card-list]")).toHaveAttribute("aria-busy", "true");
+  // Typed while the list is still empty; it lands before the search starts.
+  await field.evaluate((el: HTMLInputElement) => {
+    el.value = "zzqqxx";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    (window as unknown as { letGo: () => void }).letGo();
+  });
+  await expect(deck.locator("[data-no-matches]")).toBeVisible();
+  const room = (await deck.locator("[data-card-list]").locator("xpath=..").boundingBox())?.height ?? 0;
+  const screen = page.viewportSize()?.height ?? 0;
+  expect(room).toBeGreaterThanOrEqual(screen - 1);
+});
+
 test("the_search_field_stays_put_as_its_list_shrinks", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const field = deck.getByRole("searchbox", { name: "Search this deck" });
