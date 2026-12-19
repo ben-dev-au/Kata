@@ -1846,7 +1846,7 @@ export class FakeCore implements CoreApi {
     if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
     if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
-    this.#sync = { ...this.#sync, folder: "Kata sync" };
+    this.#sync = { ...this.#sync, folder: "Dropbox › Kata" };
     this.#synced();
     return this.syncStatus();
   }
@@ -1857,7 +1857,7 @@ export class FakeCore implements CoreApi {
     // On the iPhone, iCloud Drive is chosen in Files' picker too.
     if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
-    this.#sync = { ...this.#sync, folder: "iCloud Drive" };
+    this.#sync = { ...this.#sync, folder: "iCloud Drive › Kata" };
     this.#synced();
     return this.syncStatus();
   }
@@ -2414,7 +2414,7 @@ export class FakeCore implements CoreApi {
 
   /** Tests: sync in `state`, with any more of its status, in words as the app gives them. */
   setSync(state: SyncState, more: Partial<SyncStatus> = {}): void {
-    const next = { ...this.#sync, folder: this.#sync.folder ?? "Kata sync", ...more, state };
+    const next = { ...this.#sync, folder: this.#sync.folder ?? "Dropbox › Kata", ...more, state };
     this.#sync = { ...next, line: syncLine(state, next.lastOkMs, Date.now()) };
   }
 

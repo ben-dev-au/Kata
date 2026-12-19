@@ -112,8 +112,8 @@ fn a_choice_that_cant_be_kept_changes_nothing() {
     assert!(kept.is_err(), "the page hears it wasn't kept");
     sync.settle();
     assert_eq!(
-        sync.status().folder.as_deref(),
-        first.path().file_name().and_then(|n| n.to_str()),
+        sync.status().folder,
+        first.path().file_name().map(|n| format!("{} \u{203a} Kata", n.to_string_lossy())),
         "still the first"
     );
     assert!(!second.path().join("Kata").exists(), "nothing written to the second");
@@ -309,5 +309,196 @@ fn a_choice_asked_for_mid_switch_isnt_kept_for_the_library_opened() {
     assert!(sync.device_only_for(asked.as_deref()).is_err());
     assert_eq!(SyncSettings::load(second.path()).unwrap().choice, Some(FolderChoice::DeviceOnly));
     assert_eq!(sync.status().folder, None);
+    sync.stop();
+}
+
+/// A library of its own in a new data folder, with its handle on sync.
+fn device() -> (tempfile::TempDir, Library, SyncHandle) {
+    let dir = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    (dir, study, sync)
+}
+
+fn round(sync: &SyncHandle) {
+    sync.now();
+    sync.settle();
+}
+
+/// One device picks the shared folder, and another the `Kata` folder Kata
+/// made in it: both sync in that one folder.
+#[test]
+fn picking_the_kata_folder_or_the_one_it_is_in_meets_in_one_place() {
+    let shared = tempfile::tempdir().unwrap();
+    let drive = shared.path().join("Drive");
+    std::fs::create_dir(&drive).unwrap();
+    let (_a_dir, mut a, a_sync) = device();
+    let (_b_dir, b, b_sync) = device();
+    a.create_deck("Made-up deck", None).unwrap();
+    a_sync.choose(&drive).unwrap();
+    a_sync.settle();
+    b_sync.choose(&drive.join("Kata")).unwrap();
+    b_sync.settle();
+    round(&b_sync);
+    assert!(!drive.join("Kata").join("Kata").exists(), "no Kata folder inside the Kata folder");
+    assert_eq!(b.decks(&kata_core::day::Day::utc(0)).unwrap().len(), 1, "the deck came in");
+    assert_eq!(a_sync.status().folder.as_deref(), Some("Drive \u{203a} Kata"));
+    assert_eq!(b_sync.status().folder, a_sync.status().folder, "both name the one folder");
+    assert_eq!(b_sync.backup_root(), Some(drive.join("Kata")));
+    a_sync.stop();
+    b_sync.stop();
+}
+
+/// A `Kata` folder made by hand, spelled another way and holding other
+/// things, is used as it is, and what else it holds is left alone.
+#[test]
+fn a_kata_folder_made_by_hand_is_used_and_its_other_files_stay() {
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("kata");
+    std::fs::create_dir_all(chosen.join("Kata")).unwrap();
+    std::fs::write(chosen.join("Made-up notes.txt"), b"mine").unwrap();
+    std::fs::write(chosen.join("Kata").join("kept.txt"), b"also mine").unwrap();
+    let (dir, study, sync) = device();
+    sync.choose(&chosen).unwrap();
+    sync.settle();
+    round(&sync);
+    assert!(chosen.join("format.json").is_file(), "synced in the folder itself");
+    sync.stop();
+    // The same folder after Kata is closed and opened.
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert_eq!(sync.backup_root(), Some(chosen.clone()));
+    sync.stop();
+    assert_eq!(std::fs::read(chosen.join("Made-up notes.txt")).unwrap(), b"mine");
+    assert_eq!(files_in(&chosen.join("Kata")), 1, "nothing written one folder down");
+}
+
+/// A choice kept before a `Kata` folder could be used as it is goes on in
+/// the folder it has been syncing in, so no device moves on its own.
+#[test]
+fn a_kata_folder_chosen_before_goes_on_where_it_was() {
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata");
+    std::fs::create_dir(&chosen).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let study = Library::open(&dir.path().join(LIBRARY_FILE), Box::new(SystemClock)).unwrap();
+    let kept = serde_json::json!({
+        "install": "0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b",
+        "choice": { "path": chosen },
+        "seenFormat": false,
+    });
+    std::fs::write(dir.path().join("sync.json"), kept.to_string()).unwrap();
+    let sync = SyncHandle::default();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert!(chosen.join("Kata").join("format.json").is_file(), "still one folder down");
+    assert!(!chosen.join("format.json").exists());
+    assert_eq!(sync.backup_root(), Some(chosen.join("Kata")));
+    // Chosen again, it is used as it is.
+    sync.choose(&chosen).unwrap();
+    sync.settle();
+    assert!(chosen.join("format.json").is_file());
+    sync.stop();
+}
+
+/// Two devices syncing one `Kata` folder too deep choose again, each its
+/// own way: every deck is in the one folder, whichever moves first, and the
+/// old folder is left as it was.
+#[test]
+fn devices_one_kata_folder_too_deep_move_up_with_their_cards() {
+    let shared = tempfile::tempdir().unwrap();
+    let drive = shared.path().join("Drive");
+    let outer = drive.join("Kata");
+    let inner = outer.join("Kata");
+    std::fs::create_dir_all(&inner).unwrap();
+    let decks = |lib: &Library| lib.decks(&kata_core::day::Day::utc(0)).unwrap().len();
+    let (_a_dir, mut a, a_sync) = device();
+    let (_b_dir, mut b, b_sync) = device();
+    a.create_deck("Made on one", None).unwrap();
+    b.create_deck("Made on the other", None).unwrap();
+    for sync in [&a_sync, &b_sync] {
+        sync.choose(&inner).unwrap();
+        sync.settle();
+    }
+    round(&a_sync);
+    assert_eq!((decks(&a), decks(&b)), (2, 2), "both in step in the inner folder");
+    let left = files_in(&inner);
+    a_sync.choose(&drive).unwrap();
+    a_sync.settle();
+    // Made while the two sync in different folders.
+    b.create_deck("Made in between", None).unwrap();
+    b_sync.choose(&outer).unwrap();
+    b_sync.settle();
+    round(&b_sync);
+    round(&a_sync);
+    assert_eq!((decks(&a), decks(&b)), (3, 3));
+    assert_eq!(a_sync.backup_root(), b_sync.backup_root());
+    assert!(files_in(&inner) >= left, "nothing in the old folder is removed");
+    a_sync.stop();
+    b_sync.stop();
+    // A device new to the folder finds them all in it.
+    let (_c_dir, c, c_sync) = device();
+    c_sync.choose(&drive).unwrap();
+    c_sync.settle();
+    round(&c_sync);
+    assert_eq!(decks(&c), 3, "the one folder holds every deck");
+    c_sync.stop();
+}
+
+/// A choice that can't be kept goes back to the folder before it, in the
+/// same place.
+#[test]
+fn a_kata_folder_stays_in_use_when_another_choice_cant_be_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata");
+    std::fs::create_dir(&chosen).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (dir, _study, sync) = device();
+    sync.choose(&chosen).unwrap();
+    sync.settle();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let kept = sync.choose(other.path());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(kept.is_err());
+    sync.settle();
+    assert_eq!(sync.backup_root(), Some(chosen.clone()));
+    assert!(!chosen.join("Kata").exists());
+    sync.stop();
+}
+
+#[test]
+fn a_kata_folder_deleted_meanwhile_isnt_made_again_at_launch() {
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata");
+    std::fs::create_dir(&chosen).unwrap();
+    let (dir, study, sync) = device();
+    sync.choose(&chosen).unwrap();
+    sync.settle();
+    sync.stop();
+    assert!(chosen.join("format.json").is_file());
+    std::fs::remove_dir_all(&chosen).unwrap();
+    sync.opened(dir.path(), study.device());
+    sync.settle();
+    assert!(!chosen.exists(), "the chosen folder isn't made again");
+    sync.stop();
+}
+
+/// A link picked is followed once, as it is picked: the folder it leads to
+/// is the one kept, so a link called Kata isn't refused as a sync folder.
+#[test]
+fn a_picked_link_is_kept_as_the_folder_it_leads_to() {
+    let shared = tempfile::tempdir().unwrap();
+    let real = shared.path().join("Drive").join("Kata");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = shared.path().join("Kata");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (_dir, _study, sync) = device();
+    sync.choose(&link).unwrap();
+    sync.settle();
+    assert!(real.join("format.json").is_file(), "{}", sync.status().line);
+    assert!(!real.join("Kata").exists());
     sync.stop();
 }

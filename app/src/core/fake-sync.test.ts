@@ -10,7 +10,7 @@ test("sync is off until a folder is chosen, and off again on this device only", 
   expect((await core.syncStatus()).state).toEqual({ kind: "off" });
   const chosen = await core.syncChoose();
   expect(chosen.state).toEqual({ kind: "synced" });
-  expect(chosen.folder).toBe("Kata sync");
+  expect(chosen.folder).toBe("Dropbox › Kata");
   expect(chosen.line).toBe("Synced just now");
   const off = await core.syncDeviceOnly();
   expect(off.state).toEqual({ kind: "off" });

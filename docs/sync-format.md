@@ -14,7 +14,7 @@ How Kata keeps devices in step through a folder that a cloud provider syncs (iCl
 
 ## Layout
 
-Everything lives in a `Kata` folder inside the folder the user picks. A `Kata` folder that is missing is made again, and fills itself from the devices' events; a picked folder that is missing (a drive not mounted, a cloud folder switched off) is never made, and sync fails until it is back (a round it goes during ends as best it can, and the next fails). A `Kata` folder that is a link is refused the same way, so nothing outside the picked folder is reached.
+Everything lives in a `Kata` folder inside the folder the user picks. A picked folder that is itself called `Kata` (in any case) is that folder, so a device given the shared folder and one given the `Kata` folder in it meet in one place. A device that picked a `Kata` folder before Kata did this keeps syncing in the `Kata` folder inside it until a folder is picked again. A `Kata` folder that is missing is made again, and fills itself from the devices' events; a picked folder that is missing (a drive not mounted, a cloud folder switched off) is never made, and sync fails until it is back (a round it goes during ends as best it can, and the next fails). A `Kata` folder that is a link is refused the same way, so nothing outside the picked folder is reached.
 
 How the folder is reached decides how far a link can mislead it:
 

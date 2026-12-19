@@ -34,6 +34,11 @@ pub struct SyncSettings {
     /// no longer does was emptied or swapped, and is never written to
     /// until the person says to use it.
     pub seen_format: bool,
+    /// The folder chosen is the sync folder itself (see
+    /// [`SyncFolder::picked`]). Absent from settings kept before one could
+    /// be: those devices go on in the `Kata` folder inside it.
+    #[serde(default)]
+    pub is_root: bool,
 }
 
 const FILE: &str = "sync.json";
@@ -56,7 +61,8 @@ impl SyncSettings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let fresh = SyncSettings { install: Uuid::now_v7(), choice: None, seen_format: false };
+        let fresh =
+            SyncSettings { install: Uuid::now_v7(), choice: None, seen_format: false, is_root: false };
         fresh.save(dir)?;
         Ok(fresh)
     }
@@ -87,10 +93,76 @@ impl SyncSettings {
         fs::rename(&temp, dir.join(FILE))
     }
 
-    /// A new folder chosen: it has never been seen holding a format.
+    /// A new folder chosen: it has never been seen holding a format, and
+    /// the sync folder is the `Kata` folder inside it.
     pub fn choose(&mut self, choice: FolderChoice) {
         self.choice = Some(choice);
         self.seen_format = false;
+        self.is_root = false;
+    }
+}
+
+/// The sync folder's own name, inside the folder picked.
+const ROOT: &str = "Kata";
+
+/// The folder picked, and where in it sync keeps its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncFolder {
+    picked: PathBuf,
+    is_root: bool,
+}
+
+impl SyncFolder {
+    /// `folder`, as picked now. One called `Kata` (however it is cased) is
+    /// the sync folder itself; any other holds a `Kata` folder. So a device
+    /// given the shared folder and one given the `Kata` folder in it sync in
+    /// the same place.
+    #[must_use]
+    pub fn picked(folder: &Path) -> SyncFolder {
+        let is_root = folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case(ROOT));
+        SyncFolder { picked: folder.to_path_buf(), is_root }
+    }
+
+    /// `folder`, as `settings` kept it.
+    #[must_use]
+    pub fn kept(folder: PathBuf, settings: &SyncSettings) -> SyncFolder {
+        SyncFolder { picked: folder, is_root: settings.is_root }
+    }
+
+    /// Whether the folder picked is the sync folder itself.
+    #[must_use]
+    pub fn is_root(&self) -> bool {
+        self.is_root
+    }
+
+    /// The sync folder.
+    #[must_use]
+    pub fn root(&self) -> PathBuf {
+        if self.is_root { self.picked.clone() } else { self.picked.join(ROOT) }
+    }
+
+    /// The sync folder's display name, never its path: its own name after
+    /// the folder it is in, the same whichever of the two was picked.
+    #[must_use]
+    pub fn name(&self) -> String {
+        let root = self.root();
+        match root.parent() {
+            Some(parent) => format!("{} \u{203a} {}", display_name(parent), display_name(&root)),
+            None => display_name(&root),
+        }
+    }
+}
+
+/// `folder`, or where it leads if it is a link: sync refuses a sync folder
+/// that is a link, so one picked is followed once, here.
+///
+/// # Errors
+/// A link that leads nowhere.
+pub fn followed(folder: &Path) -> io::Result<PathBuf> {
+    if fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        fs::canonicalize(folder)
+    } else {
+        Ok(folder.to_path_buf())
     }
 }
 
@@ -209,6 +281,25 @@ mod tests {
     #[test]
     fn only_the_folders_name_is_shown() {
         assert_eq!(display_name(Path::new("/Users/someone/Library/Kata sync")), "Kata sync");
+    }
+
+    #[test]
+    fn a_folder_called_kata_is_the_sync_folder_itself() {
+        for (picked, root, name) in [
+            ("/made/up/Drive", "/made/up/Drive/Kata", "Drive \u{203a} Kata"),
+            ("/made/up/Drive/Kata", "/made/up/Drive/Kata", "Drive \u{203a} Kata"),
+            ("/made/up/Drive/kata", "/made/up/Drive/kata", "Drive \u{203a} kata"),
+            ("/made/up/Kata sync", "/made/up/Kata sync/Kata", "Kata sync \u{203a} Kata"),
+            (
+                "/made/up/Library/Mobile Documents/com~apple~CloudDocs/Kata",
+                "/made/up/Library/Mobile Documents/com~apple~CloudDocs/Kata",
+                "iCloud Drive \u{203a} Kata",
+            ),
+        ] {
+            let folder = SyncFolder::picked(Path::new(picked));
+            assert_eq!(folder.root(), Path::new(root), "{picked}");
+            assert_eq!(folder.name(), name, "{picked}");
+        }
     }
 
     #[test]
