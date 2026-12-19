@@ -6,6 +6,8 @@
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
+  import { searchedText } from "../list/searched.svelte";
+  import SearchField from "../list/SearchField.svelte";
   import Icon from "../nav/Icon.svelte";
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
@@ -22,7 +24,7 @@
   import { dayStamp } from "../home/stamp";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
-  const { library, router, review, motion, browse, home } = useApp();
+  const { library, router, review, motion, home } = useApp();
 
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
@@ -108,7 +110,25 @@
   const n = (count: number) => count.toLocaleString("en-AU");
   /** Whether the card list shows the deck's own cards, not everything inside it (decision 126). */
   let own = $state(false);
-  const source = $derived(listOf(library.core, { text: "", state: null, deck: id, own }));
+  /** What its list is searched for (decision 162). */
+  let text = $state("");
+  const searched = searchedText(() => text);
+  const source = $derived(listOf(library.core, { text: searched.text, state: null, deck: id, own }));
+  /** How many cards its list shows: `null` while a search is on its way. */
+  let count = $state<number | null>(null);
+  /** The last count answered, kept until the next. */
+  let shown = $state<number | null>(null);
+  $effect(() => {
+    if (count !== null) shown = count;
+  });
+  let results = $state<HTMLElement>();
+  /** How tall the list was when the search began. The page keeps that, up to a screen, so the field stays put as the list shrinks. */
+  let kept = $state(0);
+
+  function typed() {
+    if (kept === 0) kept = results?.offsetHeight ?? 0;
+  }
+
   /** The deck's own cards, as its own counts give them. */
   const ownTotal = $derived(deck?.total ?? 0);
   /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
@@ -307,11 +327,6 @@
     study(mode, from);
   }
 
-  function searchDeck() {
-    browse.onlyDeck(id);
-    router.go("browse");
-  }
-
   function openCard(row: BrowseRow, from: HTMLElement) {
     router.push("card", { id: row.id }, from);
   }
@@ -456,11 +471,11 @@
     {/if}
 
     <section class="cards" aria-labelledby="cards-{id}">
-      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{browsed === 0 ? "none yet" : n(browsed)}</span></div>
+      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span data-cards-count aria-live="polite">{browsed === 0 ? "none yet" : searched.text.trim() !== "" && shown !== null ? `${n(shown)} of ${n(listed)}` : n(browsed)}</span></div>
       <div class="tools">
         <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
         {#if browsed > 0}
-          <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
+          <SearchField label="Search this deck" bind:text oninput={typed} />
         {/if}
       </div>
       {#if browsed > 0}
@@ -480,7 +495,12 @@
           </div>
         {/if}
         {#if listed > 0}
-          <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
+          <div bind:this={results} style:min-height={kept > 0 ? `min(${String(kept)}px, 100dvh)` : undefined}>
+            {#if count === 0 && !failed && searched.text.trim() !== ""}
+              <p class="empty" data-no-matches>No cards match. Try fewer words.</p>
+            {/if}
+            <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:count bind:failed />
+          </div>
         {:else}
           <p class="empty">{deck.name} holds no cards of its own; they're in the decks inside it.</p>
         {/if}
@@ -933,23 +953,6 @@
     font: inherit;
     font-size: 0.9375rem;
     font-weight: 600;
-    cursor: pointer;
-  }
-
-  .search {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex: 1;
-    min-width: 0;
-    min-height: 2.75rem;
-    padding: 0 0.875rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--sunk);
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.9375rem;
     cursor: pointer;
   }
 

@@ -388,6 +388,69 @@ test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {
   await expect(deck.locator("[data-card-list]")).toHaveCount(0);
 });
 
+/** Cards in the deck named `name` holding `text`, as the library counts them. */
+async function holding(page: Page, name: string, text: string): Promise<number> {
+  return page.evaluate(
+    async ([n, t]) => {
+      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; browse(q: { text: string; state: null; deck: string }, after: null, limit: number): Promise<{ total: number | null }> } }).kataFake;
+      return (await fake.browse({ text: t ?? "", state: null, deck: fake.deckNamed(n ?? "") }, null, 1)).total ?? -1;
+    },
+    [name, text],
+  );
+}
+
+test("searching_a_deck_narrows_its_list_in_place", async ({ page }) => {
+  // Decision 162.
+  const deck = await openDeck(page, "/", "Anatomy");
+  const field = deck.getByRole("searchbox", { name: "Search this deck" });
+  const count = deck.locator("[data-cards-count]");
+  const rows = deck.locator("[data-card-list] [data-card]");
+  await expect(rows.first()).toBeVisible();
+  const all = await holding(page, "Anatomy", "");
+  const some = await holding(page, "Anatomy", "neuron");
+  expect(some).toBeGreaterThan(0);
+  expect(some).toBeLessThan(all);
+  await expect(count).toHaveText(all.toLocaleString("en-AU"));
+  await field.fill("neuron");
+  await expect(count).toHaveText(`${some.toLocaleString("en-AU")} of ${all.toLocaleString("en-AU")}`);
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  // A card opened from the search comes back to it.
+  await rows.first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "card");
+  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await expect(field).toHaveValue("neuron");
+  await expect(count).toHaveText(`${some.toLocaleString("en-AU")} of ${all.toLocaleString("en-AU")}`);
+  // Nothing found says so, and clearing brings every card back.
+  await field.fill("zzqqxx");
+  await expect(deck.locator("[data-no-matches]")).toHaveText("No cards match. Try fewer words.");
+  await expect(rows).toHaveCount(0);
+  await field.fill("");
+  await expect(count).toHaveText(all.toLocaleString("en-AU"));
+  await expect(rows.first()).toBeVisible();
+  // Browse is left as it was.
+  await page.locator("[data-place=browse]").first().click();
+  await expect(top(page).getByRole("searchbox", { name: "Search cards" })).toHaveValue("");
+});
+
+test("the_search_field_stays_put_as_its_list_shrinks", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  const field = deck.getByRole("searchbox", { name: "Search this deck" });
+  await expect(deck.locator("[data-card-list] [data-card]").first()).toBeVisible();
+  await field.evaluate((el) => {
+    el.scrollIntoView({ block: "start" });
+  });
+  await field.focus();
+  const at = async () => Math.round((await field.boundingBox())?.y ?? -1);
+  const before = await at();
+  for (const text of ["zzqqxx", "neuron", ""]) {
+    await field.fill(text);
+    if (text === "zzqqxx") await expect(deck.locator("[data-no-matches]")).toBeVisible();
+    else await expect(deck.locator("[data-card-list] [data-card]").first()).toBeVisible();
+    expect(Math.abs((await at()) - before), text).toBeLessThanOrEqual(1);
+  }
+});
+
 test("a_listed_cloze_card_hides_its_answers", async ({ page }) => {
   const deck = await openDeck(page, "/", "Anatomy");
   const fronts = deck.locator("[data-card-list] [data-front]");
