@@ -116,25 +116,26 @@
   const source = $derived(listOf(library.core, { text: searched.text, state: null, deck: id, own }));
   /** How many cards its list shows: `null` while a search is on its way. */
   let count = $state<number | null>(null);
-  /** What the last search answered found, "3 of 120", kept until the next one answers; `null` with nothing searched. */
-  let matched = $state<string | null>(null);
+  /** What the last search to answer found, and among which cards, kept until the next one answers; `null` with nothing searched. */
+  let lastFound = $state.raw<{ matches: number; own: boolean } | null>(null);
   $effect(() => {
     const matches = count;
     if (matches === null) return;
     untrack(() => {
-      matched = searched.text.trim() === "" ? null : `${n(matches)} of ${n(listed)}`;
+      lastFound = searched.text.trim() === "" ? null : { matches, own };
     });
   });
   let results = $state<HTMLElement>();
-  /** How tall the list was when the search began. The page keeps that, up to a screen, so the field stays put as the list shrinks. */
+  /** The tallest the list has been as it was searched. The page keeps that, up to a screen, so the field stays put as the list shrinks. */
   let kept = $state(0);
 
   function typed() {
-    if (kept === 0) kept = results?.offsetHeight ?? 0;
+    kept = Math.max(kept, results?.offsetHeight ?? 0);
   }
 
   /** Show every card inside, or only the deck's own: a new list, so the room kept for the last one goes. */
   function choose(only: boolean) {
+    if (only === own) return;
     own = only;
     kept = 0;
   }
@@ -144,6 +145,8 @@
   /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
   const browsed = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node.totals.total ?? held.total);
   const listed = $derived(own ? ownTotal : browsed);
+  /** "3 of 120" while searching: the total is the deck's now, of the cards that search looked through. */
+  const matched = $derived(lastFound === null ? null : `${n(lastFound.matches)} of ${n(lastFound.own ? ownTotal : browsed)}`);
 
   /** Restore from the banner: busy while it saves, and saying so if it can't. */
   let restoring = $state(false);
@@ -498,7 +501,7 @@
             >
           </div>
         {/if}
-        {#if failed}
+        {#if failed && listed > 0}
           <div class="failed">
             <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
             <button class="again" onclick={retry}>Try again</button>

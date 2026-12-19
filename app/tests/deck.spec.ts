@@ -473,6 +473,31 @@ test("a_search_keeps_to_the_cards_chosen", async ({ page }) => {
   // The room kept for the longer list goes with it.
   const room = await list.evaluate((el) => (el.parentElement?.getBoundingClientRect().height ?? 0) - el.getBoundingClientRect().height);
   expect(room).toBeLessThanOrEqual(1);
+  // Cleared, then narrowed again: room is kept for the whole list, not the one row it was measured at.
+  const box = list.locator("xpath=..");
+  const search = outer.getByRole("searchbox", { name: "Search this deck" });
+  await search.fill("");
+  await expect(outer.locator("[data-cards-count]")).toHaveText("32");
+  await expect(list.locator("[data-card]")).toHaveCount(2);
+  const whole = (await box.boundingBox())?.height ?? 0;
+  await search.fill("zzqqxx");
+  await expect(outer.locator("[data-no-matches]")).toBeVisible();
+  expect((await box.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(whole - 1);
+});
+
+test("a_search_s_total_follows_the_deck", async ({ page }) => {
+  const deck = await openDeck(page, "/", "Anatomy");
+  const count = deck.locator("[data-cards-count]");
+  const [all, some] = [await holding(page, "Anatomy", ""), await holding(page, "Anatomy", "neuron")];
+  await deck.getByRole("searchbox", { name: "Search this deck" }).fill("neuron");
+  await expect(count).toHaveText(`${String(some)} of ${String(all)}`);
+  // A card that doesn't match comes in: as many found, of one more.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    fake.addCard(fake.deckNamed("Anatomy"), "basic", "Unrelated", "B");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(count).toHaveText(`${String(some)} of ${String(all + 1)}`);
 });
 
 test("a_search_that_fails_shows_no_count_from_the_last", async ({ page }) => {
@@ -779,8 +804,12 @@ test("a_mode_waits_for_its_check_before_it_opens", async ({ page }) => {
   await expect(page.locator("[data-review]")).toHaveCount(0);
 });
 
-/** Make a check under way slow, and start one, on the deck page of "Words". */
+/**
+ * Make a check under way slow, and start one, on the deck page of "Words".
+ * Once the page is still: on a phone it slides in, and a press as it lands can miss.
+ */
 async function slowCheck(page: Page, ids: string[]): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
   await page.evaluate((all) => {
     const made = (window as unknown as { kataFake: Made }).kataFake;
     made.slowStudies(1_500);
