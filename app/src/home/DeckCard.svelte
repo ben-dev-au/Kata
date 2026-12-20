@@ -1,13 +1,14 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck on Home (decisions 124 to 133): its pile, its name, how far along
-     it is as a bar with the learn-by date at the bar's end, about how long
-     today's part takes or when it comes round again, and the day's ring. -->
+     it is as a bar with the learn-by date at the bar's end, its new cards and
+     about how long today's part takes or when it comes round again, and the
+     day's ring. -->
 <script lang="ts">
   import type { DeckSummary } from "../core/api";
   import Icon from "../nav/Icon.svelte";
   import DayRing from "./DayRing.svelte";
   import ProgressBar from "./ProgressBar.svelte";
-  import { cardWords, comesRound, mainNumber, type MainNumber } from "./card";
+  import { cardWords, comesRound, mainNumber, newWords, type MainNumber } from "./card";
   import Stack from "./Stack.svelte";
   import { stackOf } from "./stack";
   import type { Totals } from "./totals";
@@ -76,8 +77,12 @@
             {/if}
           </span>
           <span class="meta" aria-hidden="true">
+            {#if totals.fresh > 0}
+              <!-- Beside the count, not in it (decision 161); it leads where nothing is due. -->
+              <span class="new" class:lead={totals.dueCards === 0} data-new><i></i>{newWords(totals)}</span>
+            {/if}
             {#if left > 0 && main === "minutes"}
-              <span data-cards>{n(left)} to do</span>
+              {#if totals.dueCards > 0}<span data-cards>{n(totals.dueCards)} due</span>{/if}
             {:else if left > 0}
               <span data-time><Icon name="clock" />{n(minutes)} min</span>
             {:else if again !== null}
@@ -88,7 +93,7 @@
           <span class="sub">No cards yet</span>
         {/if}
       </span>
-      <DayRing done={totals.reviewedToday} fresh={totals.fresh} due={totals.dueCards} left={shown} under={finished ? "done" : main === "minutes" ? "min" : "to do"} />
+      <DayRing done={totals.reviewedToday} fresh={totals.fresh} due={totals.dueCards} left={shown} under={finished ? "done" : main === "minutes" ? "min" : "due"} />
     </button>
   </div>
 </div>
@@ -235,6 +240,19 @@
     align-items: center;
     gap: 0.25rem;
     white-space: nowrap;
+  }
+
+  /* The ring's blue, as the Ready panel's key has it. */
+  .new i {
+    width: 0.625rem;
+    height: 0.25rem;
+    border-radius: 999px;
+    background: var(--fresh);
+  }
+
+  .new.lead {
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .meta :global(svg) {

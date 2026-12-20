@@ -3,7 +3,7 @@
 
 use std::io::ErrorKind;
 
-use kata_sync::folder::{Folder, LocalFolder, valid_path};
+use kata_sync::folder::{Folder, LocalFolder, PathFolder, valid_path};
 
 fn folder() -> (tempfile::TempDir, LocalFolder) {
     let dir = tempfile::tempdir().unwrap();
@@ -272,6 +272,33 @@ fn listing_with_the_picked_folder_gone_fails() {
     let fresh = LocalFolder::new(dir.path().join("Kata"));
     assert_eq!(fresh.list("log").unwrap().len(), 0);
     assert_eq!(fresh.list("").unwrap().len(), 0);
+}
+
+/// A folder picked as the sync folder itself is missing once it is gone,
+/// though the folder it was in is there: nothing lists it as empty or makes
+/// it again.
+#[test]
+fn a_picked_root_that_is_gone_is_missing_and_never_made() {
+    fn check(gone: &impl Folder, root: &std::path::Path) {
+        assert_eq!(gone.list("").unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(gone.list("log").unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(gone.create("format.json", b"{}").unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(gone.create("log/w/1-1.jsonl", b"x").unwrap_err().kind(), ErrorKind::NotFound);
+        assert!(!root.exists());
+        std::fs::create_dir(root).unwrap();
+        assert_eq!(gone.list("log").unwrap().len(), 0, "a folder inside it not made yet is empty");
+        gone.create("log/w/1-1.jsonl", b"x").unwrap();
+        assert_eq!(gone.read("log/w/1-1.jsonl", 10).unwrap(), b"x");
+    }
+    for picked_by_path in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Kata");
+        if picked_by_path {
+            check(&PathFolder::picked(root.clone()), &root);
+        } else {
+            check(&LocalFolder::picked(root.clone()), &root);
+        }
+    }
 }
 
 /// A `Kata` folder that is a link to nowhere is reported as missing, and

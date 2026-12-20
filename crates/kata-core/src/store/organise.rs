@@ -9,16 +9,18 @@
 //! with the same device and wall time as the thing deleted, and inside it.
 //! Every device works that out the same way from the same rows.
 
+use kata_render::blank_clozes;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::Library;
 use super::apply::Table;
-use super::codec::hlc_from_key;
+use super::codec::{hlc_from_key, kind_from_text};
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op};
 use crate::ids::{CardId, CollectionId, DeckId};
+use crate::model::CardKind;
 use crate::scheduler::DAY_MS;
 
 /// How long Recently deleted keeps a delete (decision 122).
@@ -40,6 +42,10 @@ pub struct Deleted {
     pub what: EntityRef,
     /// Its name, or a card's front's first line.
     pub name: String,
+    /// For a card, the name of the deck it was in, once both are known: two
+    /// cloze cards can be listed by the same blank. `None` when cards deleted
+    /// together came from several decks.
+    pub deck: Option<String>,
     /// The decks it took, itself included for a deck.
     pub decks: u32,
     /// The cards it took.
@@ -212,6 +218,7 @@ impl Library {
                     at,
                     what: target,
                     name: self.name_of(target)?,
+                    deck: if matches!(target, EntityRef::Card(_)) { self.deck_shared(&cards)? } else { None },
                     decks: count(decks.len()),
                     cards: count(cards.len()),
                 });
@@ -498,14 +505,50 @@ impl Library {
         Ok(cards)
     }
 
-    /// A deck's or collection's name, or a card's front's first line.
+    /// The name of the deck, deleted or not, that all these cards are in;
+    /// `None` when they are in several, or it isn't known yet.
+    fn deck_shared(&self, cards: &[Uuid]) -> Result<Option<String>> {
+        let mut holder = self.conn.prepare_cached("SELECT deck FROM cards WHERE id = ?1")?;
+        let mut shared: Option<Uuid> = None;
+        for card in cards {
+            let deck: Option<Uuid> = holder.query_row(params![card], |r| r.get(0))?;
+            if deck.is_none() || shared.is_some_and(|s| Some(s) != deck) {
+                return Ok(None);
+            }
+            shared = deck;
+        }
+        let Some(deck) = shared else { return Ok(None) };
+        Ok(self
+            .conn
+            .prepare_cached("SELECT name FROM decks WHERE id = ?1")?
+            .query_row(params![deck], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    /// A deck's or collection's name, or the first line of a card's front, a
+    /// cloze card's answers blanked: it can be restored and asked again. A
+    /// card whose kind hasn't synced yet may be one, so its are blanked too.
     pub(super) fn name_of(&self, target: EntityRef) -> Result<String> {
         let (table, id) = Table::of(target);
-        let column = if matches!(target, EntityRef::Card(_)) { "front" } else { "name" };
-        let sql = format!("SELECT {column} FROM {} WHERE id = ?1", table.name());
-        let text: Option<String> =
-            self.conn.prepare_cached(&sql)?.query_row(params![id], |r| r.get(0)).optional()?.flatten();
-        Ok(text.unwrap_or_default().lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned())
+        let is_card = matches!(target, EntityRef::Card(_));
+        let columns = if is_card { "front, kind" } else { "name, NULL" };
+        let sql = format!("SELECT {columns} FROM {} WHERE id = ?1", table.name());
+        let (text, kind): (Option<String>, Option<String>) = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_default();
+        let mut text = text.unwrap_or_default();
+        let blanked = match kind {
+            Some(kind) => kind_from_text(&kind)? == CardKind::Cloze,
+            None => is_card,
+        };
+        if blanked {
+            text = blank_clozes(&text, false).into_owned();
+        }
+        Ok(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned())
     }
 
     /// The collection a deck's field names, as written.

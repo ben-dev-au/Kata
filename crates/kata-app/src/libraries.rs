@@ -4,6 +4,7 @@
 //! kept on this device only. The page knows them by ids handed out here
 //! and looked up in this list; an id is never joined to a path.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,7 +57,7 @@ pub struct LibraryInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInfo {
-    /// Handed back to restore it.
+    /// Handed back to restore it: the folder it is in, hashed, and its name.
     pub id: String,
     /// Its UTC date, `yyyy-mm-dd`.
     pub day: String,
@@ -75,6 +76,15 @@ pub struct RestoredLibrary {
     pub missing_images: u32,
 }
 
+/// The id of `folder`'s backup called `name`. Every folder names a day's
+/// backup alike, so the id says which folder too: one listed before the sync
+/// folder changed is never taken for the new folder's of that day.
+fn backup_id(folder: &dyn Folder, name: &str) -> String {
+    let mut hash = DefaultHasher::new();
+    folder.place().hash(&mut hash);
+    format!("{:016x} {name}", hash.finish())
+}
+
 /// The backups in `folder`'s `backups/`, newest first.
 ///
 /// # Errors
@@ -84,7 +94,7 @@ pub fn backups(folder: &dyn Folder) -> Result<Vec<BackupInfo>, CommandError> {
         .map_err(failed)?
         .into_iter()
         .map(|b| BackupInfo {
-            id: b.name,
+            id: backup_id(folder, &b.name),
             day: b.day.to_string(),
             size: b.len,
             partial: b.kind == BackupKind::Partial,
@@ -201,7 +211,7 @@ impl Libraries {
     /// there leaves `from`'s; any it lacks are counted.
     ///
     /// # Errors
-    /// `BadId` for a backup that isn't listed; `Unreadable` for one that
+    /// `BadId` for a backup that isn't listed there now; `Unreadable` for one that
     /// can't be read yet or doesn't read whole; `Failed` for this device's
     /// own faults (the list, the disk) and when the library can't be made.
     pub fn restore(
@@ -217,7 +227,7 @@ impl Libraries {
         let found = list_backups(folder).map_err(failed).and_then(|listed| {
             let backup = listed
                 .into_iter()
-                .find(|b| b.name == id)
+                .find(|b| backup_id(folder, &b.name) == id)
                 .ok_or_else(|| CommandError::BadId { id: id.into() })?;
             let path = format!("backups/{}", backup.name);
             if !backup.ready {

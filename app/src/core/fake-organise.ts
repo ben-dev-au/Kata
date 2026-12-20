@@ -58,13 +58,17 @@ export interface Binned<D, C> {
   members: string[];
 }
 
-/** The deletes of the last 30 days before `now`, newest first. */
-export function recent<D, C>(bin: readonly Binned<D, C>[], now: number): Deleted[] {
+/** The deletes of the last 30 days before `now`, newest first; `deckName` gives a deck's name now, deleted or not. */
+export function recent<D, C extends { deck: string }>(bin: readonly Binned<D, C>[], now: number, deckName: (id: string) => string | null): Deleted[] {
+  const shared = ({ what, cards }: Binned<D, C>) => {
+    const [deck, ...others] = new Set(cards.map((c) => c.deck));
+    return what.kind === "card" && deck !== undefined && others.length === 0 ? deckName(deck) : null;
+  };
   const since = now - KEPT_DAYS * DAY_MS;
   return bin
     .filter((b) => b.at > since)
     .sort((a, b) => b.at - a.at)
-    .map((b) => ({ at: b.at, what: { ...b.what }, name: b.name, decks: b.decks.length, cards: b.cards.length }));
+    .map((b) => ({ at: b.at, what: { ...b.what }, name: b.name, deck: shared(b), decks: b.decks.length, cards: b.cards.length }));
 }
 
 /** Whether two names point at the same deck, collection or card. */

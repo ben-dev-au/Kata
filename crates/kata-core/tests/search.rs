@@ -490,6 +490,54 @@ fn a_row_shows_the_first_line_of_the_front() {
 }
 
 #[test]
+fn a_listed_cloze_card_never_shows_an_answer() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let long = format!("Say {{{{c1::{}}}}} twice", "secret ".repeat(40));
+    // Closes past what a row reads of the front.
+    let endless = format!("Say {{{{c1::{}}}}} twice", "secret ".repeat(400));
+    // Read whole, to its last character: an opener with no close is no cloze.
+    let opener = "No close {{c1::";
+    let exact = format!("{opener}{}", "x".repeat(2_000 - opener.len()));
+    let cases = [
+        ("{{c1::secret}} is in {{c2::secret}}", "[\u{2026}] is in [\u{2026}]"),
+        // Never the hint: in code, what follows the last `::` is answer.
+        ("The {{c1::secret::a hint}} and `{{c2::std::secret}}`", "The [\u{2026}] and `[\u{2026}]`"),
+        ("{{c1::secret\nsecret\n}} over lines\nsecond", "[\u{2026}] over lines"),
+        (&long, "Say [\u{2026}] twice"),
+        (&endless, "Say [\u{2026}]"),
+        // Not a cloze, so review shows it as typed too.
+        ("{{c1::open and {{c2::secret}}", "{{c1::open and [\u{2026}]"),
+        ("No close {{c1::here", "No close {{c1::here"),
+        (&exact, &exact[..200]),
+    ];
+    let cards = cases.iter().map(|(f, _)| NewCard { kind: CardKind::Cloze, ..note(f, "", "") }).collect();
+    let ids = lib.add_cards(deck, cards).unwrap();
+    // On any other kind the marks are only text, and review shows them.
+    let basic = lib.add_card(deck, note("{{c1::plain}}", "", "")).unwrap();
+
+    let rows = lib.browse(&text(""), None, 50).unwrap().rows;
+    let front = |id| rows.iter().find(|r| r.id == id).unwrap().front.clone();
+    for (&id, (typed, shown)) in ids.iter().zip(cases) {
+        assert_eq!(front(id), shown, "{}", typed.chars().take(60).collect::<String>());
+    }
+    assert_eq!(front(basic), "{{c1::plain}}");
+    // A jump down the list reads its rows another way.
+    assert_eq!(lib.browse_at(&text(""), 0, 50).unwrap().rows, rows);
+    // The answer still finds its card.
+    assert!(found(&lib, "secret").contains(&ids[0]));
+}
+
+#[test]
+fn rows_for_other_apps_keep_a_cloze_as_typed() {
+    let (mut lib, _) = library();
+    let deck = lib.create_deck("D", None).unwrap();
+    let cloze = NewCard { kind: CardKind::Cloze, ..note("{{c1::Paris::city}} is a capital", "", "") };
+    let id = lib.add_card(deck, cloze).unwrap();
+    assert_eq!(lib.rows(&[id]).unwrap()[0].front, "{{c1::Paris::city}} is a capital");
+}
+
+#[test]
 fn long_search_text_is_refused() {
     let (lib, _) = library();
     let result = lib.browse(&text(&"ab ".repeat(200)), None, 10);

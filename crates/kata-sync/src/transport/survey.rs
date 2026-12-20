@@ -241,7 +241,10 @@ impl<F: Folder> FolderTransport<F> {
                     let path = format::archive_path(id);
                     found.push(Found { path, listed: archive, len: cover.len, cover: Some(cover), ranges });
                 }
-                Some(CoverState::Newer) => report.skipped += 1,
+                Some(CoverState::Newer) => {
+                    report.skipped += 1;
+                    report.unread = true;
+                }
                 // Perhaps still arriving: waited on, then passed over.
                 Some(CoverState::Damaged(_)) => {
                     pending |= count_wait(round.strike(&self.memory.strikes, &path) < PATIENCE, report);

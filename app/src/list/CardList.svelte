@@ -116,6 +116,8 @@
     resized.observe(scroller);
     scroller.addEventListener("scroll", place, { passive: true });
     return () => {
+      // A read still to answer says nothing of the list that takes this one's place.
+      reads += 1;
       resized.disconnect();
       scroller.removeEventListener("scroll", place);
     };

@@ -10,7 +10,7 @@ use rusqlite::types::Value;
 
 use super::Library;
 use super::fold::fold;
-use super::search::{BrowseRow, ROW_READ_CHARS, StoredRow};
+use super::search::{BrowseRow, StoredRow, front_of_k};
 use super::state::{DUE_CARDS, STATE_OF_K};
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId};
@@ -160,15 +160,16 @@ impl Library {
         Ok(found)
     }
 
-    /// The cards as Browse lists them, in the order given; cards not live
-    /// are left out.
+    /// The cards as Browse lists them, in the order given, but with clozes
+    /// as typed: other apps edit what they read. Cards not live are left out.
     ///
     /// # Errors
     /// SQLite's own.
     pub fn rows(&self, ids: &[CardId]) -> Result<Vec<BrowseRow>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT k.id, k.deck, k.kind, substr(k.front, 1, {ROW_READ_CHARS}), {STATE_OF_K}, x'', k.draft
-             FROM cards k WHERE k.id = ?2 AND k.live = 1"
+            "SELECT k.id, k.deck, k.kind, {front}, {STATE_OF_K}, x'', k.draft
+             FROM cards k WHERE k.id = ?2 AND k.live = 1",
+            front = front_of_k(),
         ))?;
         let now = self.now_ms();
         let mut rows = Vec::with_capacity(ids.len());

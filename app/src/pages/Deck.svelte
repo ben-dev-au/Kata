@@ -1,11 +1,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { listOf } from "../list/pages";
+  import { searchedText } from "../list/searched.svelte";
+  import SearchField from "../list/SearchField.svelte";
   import Icon from "../nav/Icon.svelte";
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
@@ -22,7 +24,7 @@
   import { dayStamp } from "../home/stamp";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
-  const { library, router, review, motion, browse, home } = useApp();
+  const { library, router, review, motion, home } = useApp();
 
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
@@ -108,12 +110,53 @@
   const n = (count: number) => count.toLocaleString("en-AU");
   /** Whether the card list shows the deck's own cards, not everything inside it (decision 126). */
   let own = $state(false);
-  const source = $derived(listOf(library.core, { text: "", state: null, deck: id, own }));
+  /** What its list is searched for (decision 162). */
+  let text = $state("");
+  const searched = searchedText(() => text);
+  const source = $derived(listOf(library.core, { text: searched.text, state: null, deck: id, own }));
+  /** How many cards its list shows: `null` while a search is on its way. */
+  let count = $state<number | null>(null);
+  /** What the last search to answer found, and among which cards, kept until the next one answers; `null` with nothing searched. */
+  let lastFound = $state.raw<{ matches: number; own: boolean } | null>(null);
+  $effect(() => {
+    const matches = count;
+    if (matches === null) return;
+    untrack(() => {
+      lastFound = searched.text.trim() === "" ? null : { matches, own };
+    });
+  });
+  let results = $state<HTMLElement>();
+  /** The tallest the list has been as it was searched. The page keeps that, up to a screen, so the field stays put as the list shrinks. */
+  let kept = $state(0);
+
+  function typed() {
+    kept = Math.max(kept, results?.offsetHeight ?? 0);
+  }
+  // Measured again just before the list changes: it may have grown since the key was pressed.
+  $effect.pre(() => {
+    void searched.text;
+    untrack(typed);
+  });
+
+  /** Show every card inside, or only the deck's own: a new list, so the room kept for the last one goes. */
+  function choose(only: boolean) {
+    if (only === own) return;
+    own = only;
+    kept = 0;
+    failed = false;
+  }
+
   /** The deck's own cards, as its own counts give them. */
   const ownTotal = $derived(deck?.total ?? 0);
   /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
   const browsed = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node.totals.total ?? held.total);
   const listed = $derived(own ? ownTotal : browsed);
+  /** "3 of 120" while searching: the total is the deck's now, of the cards that search looked through, and never fewer than it found. */
+  const matched = $derived.by(() => {
+    if (lastFound === null) return null;
+    const among = lastFound.own ? ownTotal : browsed;
+    return `${n(Math.min(lastFound.matches, among))} of ${n(among)}`;
+  });
 
   /** Restore from the banner: busy while it saves, and saying so if it can't. */
   let restoring = $state(false);
@@ -307,11 +350,6 @@
     study(mode, from);
   }
 
-  function searchDeck() {
-    browse.onlyDeck(id);
-    router.go("browse");
-  }
-
   function openCard(row: BrowseRow, from: HTMLElement) {
     router.push("card", { id: row.id }, from);
   }
@@ -456,31 +494,36 @@
     {/if}
 
     <section class="cards" aria-labelledby="cards-{id}">
-      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span>{browsed === 0 ? "none yet" : n(browsed)}</span></div>
+      <div class="head row-head"><h2 id="cards-{id}">Cards</h2><span data-cards-count aria-live="polite">{browsed === 0 ? "none yet" : listed > 0 && !failed && matched !== null ? matched : n(browsed)}</span></div>
       <div class="tools">
         <button class="add" data-add-card onclick={(e) => router.push("editor", { deck: id }, e.currentTarget)}><Icon name="plus" />Add card</button>
         {#if browsed > 0}
-          <button class="search" onclick={searchDeck}><Icon name="search" />Search this deck</button>
+          <SearchField label="Search this deck" bind:text oninput={typed} />
         {/if}
       </div>
       {#if browsed > 0}
         {#if inside.length > 0}
           <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
           <div class="scope" role="group" aria-label="Which cards">
-            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => (own = false)}><Icon name="stack" />All {n(browsed)}</button>
-            <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => (own = true)}
+            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
+            <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => choose(true)}
               ><Icon name="one" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
             >
           </div>
         {/if}
-        {#if failed}
+        {#if failed && listed > 0}
           <div class="failed">
             <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
             <button class="again" onclick={retry}>Try again</button>
           </div>
         {/if}
         {#if listed > 0}
-          <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:failed />
+          <div bind:this={results} style:min-height={kept > 0 ? `min(${String(kept)}px, 100dvh)` : undefined}>
+            {#if count === 0 && !failed && searched.text.trim() !== ""}
+              <p class="empty" data-no-matches>No cards match. Try fewer words.</p>
+            {/if}
+            <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:count bind:failed />
+          </div>
         {:else}
           <p class="empty">{deck.name} holds no cards of its own; they're in the decks inside it.</p>
         {/if}
@@ -933,23 +976,6 @@
     font: inherit;
     font-size: 0.9375rem;
     font-weight: 600;
-    cursor: pointer;
-  }
-
-  .search {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex: 1;
-    min-width: 0;
-    min-height: 2.75rem;
-    padding: 0 0.875rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--sunk);
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.9375rem;
     cursor: pointer;
   }
 

@@ -9,15 +9,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kata_core::clock::SystemClock;
 use kata_core::ids::DeviceId;
 use kata_core::store::Library;
-use kata_sync::folder::LocalFolder;
 
-use super::folder_choice::{FolderChoice, SyncSettings, display_name};
+use super::folder_choice::{FolderChoice, SyncFolder, SyncSettings, Within, followed};
 use super::schedule::Timing;
 use super::service::{HeldPause, OnChanges, Parts, Picked, SharedClock, SyncService};
-use super::status::SyncStatus;
-
-/// The sync folder's own top folder, inside the one chosen.
-const ROOT: &str = "Kata";
+use super::status::{SyncState, SyncStatus};
 
 /// What runs while a folder is chosen.
 struct Running {
@@ -55,8 +51,8 @@ pub struct SyncHandle {
     /// The app's data folder, holding the library file and `sync.json`.
     data_dir: Mutex<Option<PathBuf>>,
     study_writer: Mutex<Option<DeviceId>>,
-    /// Where a kept bookmark leads, once resolved this run.
-    folder: Mutex<Option<PathBuf>>,
+    /// The folder sync uses, with a kept bookmark's resolved this run.
+    folder: Mutex<Option<SyncFolder>>,
     bookmarks: Mutex<Option<Arc<dyn Bookmarks>>>,
     /// Told when a round brings changes in.
     on_changes: Mutex<Option<OnChanges>>,
@@ -128,10 +124,12 @@ impl SyncHandle {
         *lock(&self.data_dir) = Some(data_dir.to_path_buf());
         *lock(&self.study_writer) = Some(study_writer);
         match SyncSettings::load(data_dir) {
-            Ok(settings) => match settings.choice {
-                Some(FolderChoice::Path(path)) => self.start(Some(&path)),
-                Some(FolderChoice::Bookmark(bookmark)) => match self.resolve(data_dir, &bookmark) {
-                    Some(path) => self.start(Some(&path)),
+            Ok(settings) => match &settings.choice {
+                Some(FolderChoice::Path(path)) => {
+                    self.start(Some(SyncFolder::kept(path, &settings)));
+                }
+                Some(FolderChoice::Bookmark(bookmark)) => match self.resolve(data_dir, bookmark) {
+                    Some(path) => self.start(Some(SyncFolder::kept(&path, &settings))),
                     None => self.start_unreachable(),
                 },
                 // No folder: the day's backup still runs, in the library's own folder.
@@ -202,7 +200,7 @@ impl SyncHandle {
         let data_dir = self.data_dir()?;
         // The folder sync uses now: with none (on this device only, or one
         // that can't be reached or read), the library's own.
-        Some(lock(&self.folder).clone().map_or(data_dir, |f| f.join(ROOT)))
+        Some(lock(&self.folder).as_ref().map_or(data_dir, |f| f.root().to_path_buf()))
     }
 
     /// Until a round has run. For tests, which must not guess at timing.
@@ -323,29 +321,72 @@ impl SyncHandle {
     /// library in `asked` (`None`: pressed while none was open, mid-switch):
     /// nothing unless that is the one open, checked in the turn a switch
     /// takes.
-    pub fn use_folder_for(&self, asked: Option<&Path>) {
-        self.use_folder_as(Asked::Page(asked));
+    ///
+    /// # Errors
+    /// The folder couldn't be reached or made again: nothing has changed.
+    pub fn use_folder_for(&self, asked: Option<&Path>) -> std::io::Result<()> {
+        self.use_folder_as(Asked::Page(asked))
     }
 
     /// "Use this folder", though it looks new.
-    pub fn use_folder(&self) {
-        self.use_folder_as(Asked::Any);
+    ///
+    /// # Errors
+    /// The folder couldn't be reached or made again: nothing has changed.
+    pub fn use_folder(&self) -> std::io::Result<()> {
+        self.use_folder_as(Asked::Any)
     }
 
-    fn use_folder_as(&self, asked: Asked<'_>) {
+    fn use_folder_as(&self, asked: Asked<'_>) -> std::io::Result<()> {
         let _turn = lock(&self.lifecycle);
         if !self.still_open(asked) {
-            return;
+            return Ok(());
         }
         // A kept bookmark that can't be reached isn't a folder that looks
         // new: try it again, keeping the guard for when it comes back.
         if self.take_retry() {
             self.resume_in_turn();
-            return;
-        }
-        if let Some(s) = self.service() {
+            if *lock(&self.unreachable) || *lock(&self.unread) {
+                return Err(std::io::Error::other("the sync folder still can't be reached"));
+            }
+        } else if let Some(gone) = self.gone_folder() {
+            return self.choose_again(&gone);
+        } else if let Some(s) = self.service() {
             s.use_this_folder();
         }
+        Ok(())
+    }
+
+    /// The sync folder in use, while it is said to be missing and isn't there.
+    fn gone_folder(&self) -> Option<SyncFolder> {
+        if self.status().state != SyncState::FolderGone {
+            return None;
+        }
+        // Let go before looking, which can be slow.
+        let folder = lock(&self.folder).clone();
+        folder.filter(|folder| !folder.root().is_dir())
+    }
+
+    /// Choose `gone` afresh, as the person said to use it though it is
+    /// missing. `lifecycle` held. Nothing is kept until the folder is there:
+    /// one whose drive is away keeps its name and its guard for when it is
+    /// back. One that is there is used even if that can't be kept, which the
+    /// service then tries again.
+    fn choose_again(&self, gone: &SyncFolder) -> std::io::Result<()> {
+        let Some(data_dir) = self.data_dir() else { return Ok(()) };
+        let again = gone.made_again()?;
+        // Stopped first, as its thread saves `sync.json` too.
+        self.stop();
+        let mut unsaved = None;
+        let kept = SyncSettings::load(&data_dir).and_then(|mut settings| {
+            settings.seen_format = false;
+            settings.within = again.within();
+            settings.save(&data_dir).inspect_err(|_| unsaved = Some(settings))
+        });
+        if let Err(e) = kept {
+            eprintln!("kata: the sync folder's new choice couldn't be kept: {e}");
+        }
+        self.start_with(Some(again), unsaved);
+        Ok(())
     }
 
     /// Whether the sync folder is watched for changes.
@@ -363,22 +404,28 @@ impl SyncHandle {
         }
     }
 
-    /// Start syncing through `folder` (the one chosen; its `Kata` folder
-    /// inside is the sync folder), or with none only backing up each day
+    /// Start syncing through `folder`, or with none only backing up each day
     /// into the data folder, stopping any earlier service first.
-    fn start(&self, folder: Option<&Path>) {
+    fn start(&self, folder: Option<SyncFolder>) {
+        self.start_with(folder, None);
+    }
+
+    /// As [`SyncHandle::start`], by settings that couldn't be saved, if any,
+    /// rather than the older ones kept.
+    fn start_with(&self, folder: Option<SyncFolder>, unsaved: Option<SyncSettings>) {
         self.stop();
         // Started as the choice says: nothing left to try again.
         *lock(&self.unreachable) = false;
         *lock(&self.unread) = false;
-        *lock(&self.folder) = folder.map(Path::to_path_buf);
+        (*lock(&self.folder)).clone_from(&folder);
         let (Some(data_dir), Some(writer)) = (lock(&self.data_dir).clone(), *lock(&self.study_writer)) else {
             return;
         };
-        let root = folder.map(|folder| folder.join(ROOT));
-        // Only inside the chosen folder: one deleted meanwhile is reported
-        // missing, never made again.
+        let root = folder.as_ref().map(|folder| folder.root().to_path_buf());
+        // Only inside a folder that is there: the one it goes in, deleted
+        // meanwhile, is reported missing.
         if let Some(root) = &root
+            && folder.as_ref().is_some_and(SyncFolder::to_be_made)
             && let Err(e) = std::fs::create_dir(root)
             && !matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound)
         {
@@ -393,13 +440,14 @@ impl SyncHandle {
         };
         let parts = Parts {
             library,
-            folder: root.as_ref().zip(folder).map(|(root, folder)| Picked {
-                folder: Box::new(LocalFolder::new(root.clone())),
-                name: display_name(folder),
+            folder: folder.map(|folder| Picked {
+                folder: Box::new(folder.files()),
+                name: folder.name(),
                 may_lag: true,
                 unreachable: false,
             }),
             data_dir,
+            unsaved,
             study_writer: Some(writer),
             timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
@@ -440,6 +488,7 @@ impl SyncHandle {
                 unreachable: true,
             }),
             data_dir,
+            unsaved: None,
             study_writer: Some(writer),
             timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
@@ -473,10 +522,14 @@ impl SyncHandle {
     /// Stops the service: the round in hand finishes first. Never holds the
     /// lock while waiting, so a write telling sync never waits on a round.
     pub fn stop(&self) {
-        let running = lock(&self.running).take();
-        if let Some(running) = running {
-            running.service.stop();
-        }
+        self.stop_unsaved();
+    }
+
+    /// As [`SyncHandle::stop`], giving back settings the service used but
+    /// couldn't save.
+    fn stop_unsaved(&self) -> Option<SyncSettings> {
+        let running = lock(&self.running).take()?;
+        running.service.stop_unsaved()
     }
 
     /// Stops the service on quitting: a write still waiting goes out in
@@ -494,7 +547,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose_for(&self, asked: Option<&Path>, folder: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), Asked::Page(asked))
+        self.keep_path(folder, Asked::Page(asked))
     }
 
     /// As [`SyncHandle::choose_bookmark`], for a page that asked about the
@@ -508,7 +561,7 @@ impl SyncHandle {
         bookmark: Vec<u8>,
         path: &Path,
     ) -> std::io::Result<()> {
-        self.keep(FolderChoice::Bookmark(bookmark), Some(path), Asked::Page(asked))
+        self.keep(FolderChoice::Bookmark(bookmark), Some(SyncFolder::picked(path)), Asked::Page(asked))
     }
 
     /// As [`SyncHandle::device_only`], for a page that asked about the
@@ -525,7 +578,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose(&self, folder: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Path(folder.to_path_buf()), Some(folder), Asked::Any)
+        self.keep_path(folder, Asked::Any)
     }
 
     /// Sync through the folder the iPhone's picker gave, kept as its
@@ -534,7 +587,7 @@ impl SyncHandle {
     /// # Errors
     /// The choice couldn't be kept.
     pub fn choose_bookmark(&self, bookmark: Vec<u8>, path: &Path) -> std::io::Result<()> {
-        self.keep(FolderChoice::Bookmark(bookmark), Some(path), Asked::Any)
+        self.keep(FolderChoice::Bookmark(bookmark), Some(SyncFolder::picked(path)), Asked::Any)
     }
 
     /// Keep the library on this device only.
@@ -545,11 +598,23 @@ impl SyncHandle {
         self.keep(FolderChoice::DeviceOnly, None, Asked::Any)
     }
 
+    /// As [`SyncHandle::keep`], for a folder on the Mac's own file system.
+    fn keep_path(&self, folder: &Path, asked: Asked<'_>) -> std::io::Result<()> {
+        let folder = followed(folder)?;
+        let picked = SyncFolder::picked(&folder);
+        self.keep(FolderChoice::Path(folder), Some(picked), asked)
+    }
+
     /// Keep `choice`, then sync through `folder`. A choice that can't be
     /// kept changes nothing: sync goes on as it was. One a page asked for
     /// is refused unless the library it named is the one open (a switch
     /// while the picker was up), in the turn a switch takes.
-    fn keep(&self, choice: FolderChoice, folder: Option<&Path>, asked: Asked<'_>) -> std::io::Result<()> {
+    fn keep(
+        &self,
+        choice: FolderChoice,
+        folder: Option<SyncFolder>,
+        asked: Asked<'_>,
+    ) -> std::io::Result<()> {
         let _turn = lock(&self.lifecycle);
         if !self.still_open(asked) {
             return Err(another_opened());
@@ -560,12 +625,12 @@ impl SyncHandle {
         let unread = *lock(&self.unread);
         // Stopped first: its thread saves `sync.json` too, and must not
         // write the old folder back over the new choice.
-        self.stop();
-        if let Err(e) = save_choice(&data_dir, choice) {
+        let unsaved = self.stop_unsaved();
+        if let Err(e) = save_choice(&data_dir, choice, folder.as_ref()) {
             if unreachable {
                 self.start_unreachable();
             } else {
-                self.start(before.as_deref());
+                self.start_with(before, unsaved);
             }
             // Still to be read again, as before.
             *lock(&self.unread) = unread;
@@ -583,9 +648,10 @@ fn keep_fresh(data_dir: &Path, fresh: Vec<u8>) -> std::io::Result<()> {
     settings.save(data_dir)
 }
 
-fn save_choice(data_dir: &Path, choice: FolderChoice) -> std::io::Result<()> {
+fn save_choice(data_dir: &Path, choice: FolderChoice, folder: Option<&SyncFolder>) -> std::io::Result<()> {
     let mut settings = SyncSettings::load(data_dir)?;
     settings.choose(choice);
+    settings.within = folder.map_or_else(Within::default, SyncFolder::within);
     settings.save(data_dir)
 }
 
@@ -665,7 +731,7 @@ mod macos {
         panel.setCanCreateDirectories(true);
         panel.setAllowsMultipleSelection(false);
         panel.setMessage(Some(&NSString::from_str(
-            "Choose a folder your devices share, such as one in iCloud Drive. Kata keeps its sync files in a folder called Kata inside it.",
+            "Choose a folder your devices share, such as iCloud Drive. Kata makes its own folder there, called Kata, or uses the one already there.",
         )));
         panel.setPrompt(Some(&NSString::from_str("Sync here")));
         if panel.runModal() != NSModalResponseOK {

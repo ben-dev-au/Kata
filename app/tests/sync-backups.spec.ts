@@ -108,11 +108,24 @@ test("folder_trouble_shows_a_plain_line", async ({ page }) => {
   }
 });
 
+test("a_missing_folder_that_cant_be_used_says_what_to_check", async ({ page }) => {
+  await start(page, "stacks");
+  await openSync(page);
+  await fake(page, "setSync", { kind: "folderGone" });
+  await fake(page, "choicesNotKept", true);
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.getByText("Kata couldn't use that folder. Check its drive or cloud folder is there, then try again.")).toBeVisible();
+  await fake(page, "choicesNotKept", false);
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
+  await expect(page.getByText("Kata couldn't use that folder.")).toHaveCount(0);
+});
+
 test("choosing_a_folder_and_keeping_to_this_device", async ({ page }) => {
   await start(page, "stacks");
   await openSync(page);
   await page.getByRole("button", { name: "Choose a folder" }).click();
-  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Dropbox › Kata");
   await expect(page.locator("[data-sync-line]")).toHaveText("Synced just now");
   await page.getByRole("button", { name: "Keep on this device only" }).click();
   await expect(page.locator("[data-sync-line]")).toHaveText("Not syncing. This library is on this device only.");
@@ -123,11 +136,11 @@ test("a_choice_that_cant_be_kept_says_so_and_sync_stays", async ({ page }) => {
   await start(page, "stacks");
   await openSync(page);
   await page.getByRole("button", { name: "Choose a folder" }).click();
-  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Dropbox › Kata");
   await fake(page, "choicesNotKept", true);
   await page.getByRole("button", { name: "Keep on this device only" }).click();
   await expect(page.locator("[data-sync-not-kept]")).toHaveText("Kata couldn't keep that choice, so sync is as it was. Try again.");
-  await expect(page.locator("[data-sync-folder]")).toHaveText("Kata sync");
+  await expect(page.locator("[data-sync-folder]")).toHaveText("Dropbox › Kata");
   // Still said after the next reads, until the next try.
   await page.waitForTimeout(2_500);
   await expect(page.locator("[data-sync-not-kept]")).toHaveCount(1);
@@ -372,6 +385,51 @@ test("a_restore_that_fails_says_why", async ({ page }) => {
   await fake(page, "restoresFail", "failed");
   await first.getByRole("button", { name: "Restore to a new library" }).click();
   await expect(first.getByRole("alert")).toHaveText("Kata couldn't restore this backup. Try again.");
+});
+
+test("changing_the_folder_lists_that_folder_s_backups", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  await expect(page.locator("[data-backup]")).toHaveCount(2);
+  // The folder changed to holds one of its own, and gets today's with its first round.
+  const [own] = BACKUPS;
+  await fake(page, "setBackups", [{ ...own, id: "other 1" }]);
+  await page.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(page.locator("[data-backup]")).toHaveCount(1);
+  await fake(page, "setSync", { kind: "starting" } satisfies SyncState, { lastOkMs: null });
+  await expect(page.locator("[data-sync-line]")).toHaveText("Starting sync");
+  await fake(page, "setBackups", [{ ...own, id: "other 2" }, { ...own, id: "other 1" }]);
+  await fake(page, "setSync", { kind: "synced" } satisfies SyncState, { lastOkMs: Date.now() });
+  await expect(page.locator("[data-backup]")).toHaveCount(2);
+  await expect(page.getByText("Backups stay in the folder they were made in")).toBeVisible();
+});
+
+test("a_folder_that_cant_be_listed_never_shows_the_last_one_s_backups", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  await expect(page.locator("[data-backup]")).toHaveCount(2);
+  await fake(page, "syncListsFail", true);
+  await page.getByRole("button", { name: "Choose a folder" }).click();
+  await expect(page.getByText("Kata couldn't list the backups.")).toBeVisible();
+  await expect(page.locator("[data-backup]")).toHaveCount(0);
+});
+
+test("a_backup_from_another_folder_is_never_restored_in_its_place", async ({ page }) => {
+  await start(page, "stacks");
+  await fake(page, "setBackups", BACKUPS);
+  await openSync(page);
+  const rows = page.locator("[data-backup]");
+  await expect(rows).toHaveCount(2);
+  const [own] = BACKUPS;
+  await fake(page, "setBackups", [{ ...own, id: "other 1" }]);
+  await rows.first().getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(page.getByRole("alert")).toHaveText("The backups have changed, so nothing was restored. Here they are now: choose again.");
+  await expect(rows).toHaveCount(1);
+  await rows.first().getByRole("button", { name: "Restore to a new library" }).click();
+  await expect(page.locator("[data-restore-result]")).toContainText("Restored as Backup of 14 Dec 2026");
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("backups_list_by_day_with_their_size", async ({ page }) => {

@@ -591,8 +591,11 @@ struct NotAppliedFile {
     rest: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The card as a person knows it: its front's first line, cut short.
+/// The card as a person knows it: its front's first line, cut short, with
+/// clozes blanked so a notice never gives an answer away. Whatever the card's
+/// kind, as a deleted card's isn't read.
 fn named(front: &str) -> String {
+    let front = kata_render::blank_clozes(front, false);
     let line = front.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let mut name: String = line.chars().take(80).collect();
     if line.chars().count() > 80 {
@@ -1487,6 +1490,12 @@ mod tests {
         write_whole(&held, &path, b"second").unwrap();
         assert_eq!(*synced.lock().unwrap(), [(dir.path().to_path_buf(), b"second".to_vec())]);
         assert_eq!(fs::read(&path).unwrap(), b"second");
+    }
+
+    #[test]
+    fn a_notice_names_a_cloze_card_without_its_answers() {
+        assert_eq!(named("{{c1::secret\nsecret}} over lines\nsecond"), "[\u{2026}] over lines");
+        assert_eq!(named(&format!("{{{{c1::{}}}}} end", "secret ".repeat(20))), "[\u{2026}] end");
     }
 
     #[test]

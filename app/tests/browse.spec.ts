@@ -20,11 +20,6 @@ function top(page: Page): Locator {
   return page.locator("[data-page][data-top]");
 }
 
-/** Until nothing on the page is moving: on the phone a page opened slides in, and a tap as it lands can miss. */
-async function still(page: Page): Promise<void> {
-  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
-}
-
 function field(page: Page): Locator {
   return page.locator("[data-page=browse]").getByRole("searchbox", { name: "Search cards" });
 }
@@ -107,24 +102,6 @@ test("each_chip_filters_by_state", async ({ page }) => {
     expect(states).toEqual([state]);
   }
   await top(page).getByRole("radio", { name: "All" }).check();
-  await expect(heading(page)).toHaveText(cards(await expected(page, {})));
-});
-
-test("the_deck_chip_filters_and_clears", async ({ page }) => {
-  await page.goto("/");
-  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) }).click();
-  await expect(top(page)).toHaveAttribute("data-page", "deck");
-  await still(page);
-  await top(page).getByRole("button", { name: "Search this deck" }).click();
-  await expect(top(page)).toHaveAttribute("data-page", "browse");
-  const chip = top(page).locator("[data-deck-chip]");
-  await expect(chip).toContainText("Anatomy");
-  const id = await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.deckNamed("Anatomy"));
-  await expect(heading(page)).toHaveText(cards(await expected(page, { deck: id ?? "" })));
-  const decks = await top(page).locator("[data-card-list] [data-row-deck]").allTextContents();
-  expect(new Set(decks)).toEqual(new Set(["Anatomy"]));
-  await chip.getByRole("button", { name: "Stop filtering by Anatomy" }).click();
-  await expect(chip).toHaveCount(0);
   await expect(heading(page)).toHaveText(cards(await expected(page, {})));
 });
 

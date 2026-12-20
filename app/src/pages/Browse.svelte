@@ -1,21 +1,20 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Every card: search as you type, filter by state or deck. With nothing
+<!-- Every card: search as you type, filter by state. With nothing
      searched, the collections come first. While drafts or suggested
      changes wait, a Drafts chip shows them in place of the cards. -->
 <script lang="ts">
-  import { MAX_SEARCH, type BrowseRow, type CardState } from "../core/api";
+  import type { BrowseRow, CardState } from "../core/api";
   import CardList from "../list/CardList.svelte";
   import Drafts from "../list/Drafts.svelte";
   import { listOf } from "../list/pages";
-  import Icon from "../nav/Icon.svelte";
+  import { searchedText } from "../list/searched.svelte";
+  import SearchField from "../list/SearchField.svelte";
   import { useApp } from "../nav/context";
   import PageHead from "./PageHead.svelte";
   import Rows, { type Row } from "./Rows.svelte";
 
   const { router, library, browse } = useApp();
 
-  /** Quiet after typing before searching, so each key isn't a search. */
-  const QUIET_MS = 120;
   const CHIPS: readonly [CardState | null, string][] = [
     [null, "All"],
     ["due", "Due"],
@@ -45,20 +44,10 @@
   let failed = $state(false);
   /** The last count answered, kept while the next search is on its way. */
   let shown = $state<number | null>(null);
-  // The text searched trails the text typed by the quiet time.
-  let searched = $state(browse.text.slice(0, MAX_SEARCH));
-
-  $effect(() => {
-    const text = browse.text.slice(0, MAX_SEARCH);
-    if (text === searched) {
-      return;
-    }
-    const timer = setTimeout(() => (searched = text), QUIET_MS);
-    return () => clearTimeout(timer);
-  });
+  const searched = searchedText(() => browse.text);
 
   // Each new query is a new list; answers to an older one are never shown.
-  const source = $derived(listOf(library.core, { text: searched, state: browse.state, deck: browse.deck }));
+  const source = $derived(listOf(library.core, { text: searched.text, state: browse.state, deck: null }));
 
   $effect(() => {
     if (count !== null) {
@@ -74,15 +63,14 @@
     }
   });
 
-  const searching = $derived(browse.text.trim() !== "" || browse.state !== null || browse.deck !== null);
+  const searching = $derived(browse.text.trim() !== "" || browse.state !== null);
   // The note describes the list shown, so it follows the search, not the typing.
-  const filtered = $derived(browse.state !== null || browse.deck !== null);
+  const filtered = $derived(browse.state !== null);
   /** A row's deck by name; an archived one (or one inside it) says so, as Home doesn't show it. */
   const deckName = (id: string) => {
     const deck = library.deck(id);
     return deck === undefined ? "" : deck.hidden ? `${deck.name} (archived)` : deck.name;
   };
-  const filterDeck = $derived(browse.deck === null ? null : (library.deck(browse.deck)?.name ?? "Deleted deck"));
 
   /** `none` stands for the decks in no collection. */
   const rows: Row[] = $derived([
@@ -105,10 +93,9 @@
 </script>
 
 <PageHead title="Browse" />
-<label class="search">
-  <Icon name="search" />
-  <input type="search" placeholder="Search cards" aria-label="Search cards" maxlength={MAX_SEARCH} bind:value={browse.text} bind:this={field} oninput={() => (browse.drafts = false)} />
-</label>
+<div class="search">
+  <SearchField label="Search cards" bind:text={browse.text} bind:field oninput={() => (browse.drafts = false)} />
+</div>
 <div class="chips">
   <fieldset>
     <legend class="hidden">Show</legend>
@@ -118,12 +105,6 @@
   </fieldset>
   {#if waiting > 0}
     <button class="chip waiting" aria-pressed={showingDrafts} data-drafts-chip onclick={() => (browse.drafts = !showingDrafts)}>Drafts <b>{waiting.toLocaleString("en-AU")}</b></button>
-  {/if}
-  {#if browse.deck !== null}
-    <span class="chip deck" data-deck-chip>
-      <span dir="auto">{filterDeck}</span>
-      <button aria-label="Stop filtering by {filterDeck}" onclick={() => (browse.deck = null)}><Icon name="close" /></button>
-    </span>
   {/if}
 </div>
 
@@ -139,7 +120,7 @@
   {#if failed}
     <p class="note" data-search-failed role="alert">Kata couldn't search. Try again.</p>
   {:else if count === 0}
-    <p class="note" data-no-matches>{searched.trim() !== "" ? "No cards match. Try fewer words." : filtered ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
+    <p class="note" data-no-matches>{searched.text.trim() !== "" ? "No cards match. Try fewer words." : filtered ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
   {/if}
   <CardList {source} changes={library.changes} label="Cards" {deckName} onopen={openCard} bind:count bind:failed />
 {/if}
@@ -147,35 +128,7 @@
 <style>
   .search {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-height: 2.625rem;
     margin-bottom: 0.75rem;
-    padding: 0 0.875rem;
-    border-radius: 999px;
-    background: var(--sunk);
-    color: var(--muted);
-  }
-
-  /* The pill shows the field's focus, as the base style shows every control's. */
-  .search:focus-within {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
-  }
-
-  input[type="search"] {
-    flex: 1;
-    min-width: 0;
-    min-height: 2.625rem;
-    border: 0;
-    background: none;
-    color: var(--ink);
-    font: inherit;
-    font-size: 1rem;
-  }
-
-  input[type="search"]:focus-visible {
-    outline: none;
   }
 
   .chips {
@@ -256,33 +209,6 @@
   .chip:has(input:focus-visible) {
     outline: 2px solid var(--ink);
     outline-offset: 2px;
-  }
-
-  .deck {
-    max-width: 100%;
-    padding-inline-end: 0.25rem;
-    background: var(--sunk);
-    cursor: default;
-  }
-
-  .deck span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .deck button {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 2rem;
-    height: 2rem;
-    border: 0;
-    border-radius: 999px;
-    background: none;
-    color: var(--muted);
-    cursor: pointer;
   }
 
   .section {

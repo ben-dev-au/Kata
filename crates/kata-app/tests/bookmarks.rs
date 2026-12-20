@@ -61,7 +61,7 @@ fn a_kept_bookmark_syncs_through_its_folder_at_launch() {
     sync.settle();
     assert_eq!(*fake.asked.lock().unwrap(), [b"kept".to_vec()]);
     let status = sync.status();
-    assert_eq!(status.folder.as_deref(), Some("Shared"), "only the folder's name");
+    assert_eq!(status.folder.as_deref(), Some("Shared \u{203a} Kata"), "its name, never its path");
     assert_eq!(status.state, SyncState::Synced, "{}", status.line);
     assert!(folder.join("Kata").join("format.json").is_file(), "synced into its Kata folder");
     assert_eq!(sync.backup_root(), Some(folder.join("Kata")));
@@ -188,7 +188,7 @@ fn use_this_folder_on_an_unreachable_bookmark_keeps_the_guard() {
     sync.settle();
     let asked = || fake.asked.lock().unwrap().len();
     assert_eq!(asked(), 1, "tried at launch");
-    sync.use_folder();
+    assert!(sync.use_folder().is_err(), "said to have failed");
     sync.settle();
     assert_eq!(asked(), 2, "tried again on the press");
     assert!(SyncSettings::load(dir.path()).unwrap().seen_format, "still guarded");
@@ -262,7 +262,7 @@ fn a_choice_made_while_an_old_bookmark_is_retried_wins() {
     sync.settle();
     let status = sync.status();
     assert_eq!(status.state, SyncState::Synced, "{}", status.line);
-    assert_eq!(status.folder.as_deref(), Some("Shared"));
+    assert_eq!(status.folder.as_deref(), Some("Shared \u{203a} Kata"));
     sync.stop();
 }
 
@@ -307,10 +307,10 @@ fn use_this_folder_for_a_library_switched_away_from_does_nothing() {
     sync.settle();
     let asked = || fake.asked.lock().unwrap().len();
     assert_eq!(asked(), 2);
-    sync.use_folder_for(page.as_deref());
+    sync.use_folder_for(page.as_deref()).unwrap();
     sync.settle();
     assert_eq!(asked(), 2, "not tried for the library open now");
-    sync.use_folder_for(sync.data_dir().as_deref());
+    assert!(sync.use_folder_for(sync.data_dir().as_deref()).is_err(), "still unreachable");
     sync.settle();
     assert_eq!(asked(), 3, "pressed for the library open: tried again");
     sync.stop();
@@ -336,8 +336,35 @@ fn use_this_folder_pressed_mid_switch_does_nothing_for_the_next_library() {
     sync.settle();
     let asked = || fake.asked.lock().unwrap().len();
     assert_eq!(asked(), 2);
-    sync.use_folder_for(page.as_deref());
+    sync.use_folder_for(page.as_deref()).unwrap();
     sync.settle();
     assert_eq!(asked(), 2, "not tried for the library opened since");
     sync.stop();
+}
+
+/// The iPhone's `Kata` folder, picked in Files, is the sync folder itself:
+/// when picked, after a relaunch, and once its bookmark is made afresh.
+#[test]
+fn a_picked_kata_folder_is_the_sync_folder_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let folder = shared.path().join("Kata");
+    std::fs::create_dir(&folder).unwrap();
+    let writer = data_folder(dir.path());
+    let fake = Fake { folder: folder.clone(), fresh: Some(b"fresh".to_vec()), asked: Mutex::default() };
+    let sync = SyncHandle::default();
+    sync.bookmarks(Arc::new(fake));
+    sync.opened(dir.path(), writer);
+    sync.choose_bookmark(b"picked".to_vec(), &folder).unwrap();
+    sync.settle();
+    assert!(folder.join("format.json").is_file());
+    sync.stop();
+    for _ in 0..2 {
+        sync.opened(dir.path(), writer);
+        sync.settle();
+        assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+        assert_eq!(sync.backup_root(), Some(folder.clone()));
+        sync.stop();
+    }
+    assert!(!folder.join("Kata").exists(), "no Kata folder inside it");
 }

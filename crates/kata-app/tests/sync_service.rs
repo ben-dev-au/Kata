@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kata_app::sync::folder_choice::{FolderChoice, SyncSettings, first_launch};
+use kata_app::sync::folder_choice::{FolderChoice, SyncSettings, Within, first_launch};
 use kata_app::sync::schedule::Timing;
 
 const WATCHING: Timing = Timing::WATCHING;
@@ -159,6 +159,7 @@ fn start_in(
             unreachable: false,
         }),
         data_dir: dir.path().to_path_buf(),
+        unsaved: None,
         study_writer: Some(study.device()),
         timing,
         clock: SharedClock(Arc::new(clock.clone())),
@@ -866,7 +867,8 @@ fn the_folder_chosen_is_kept_and_resumed_on_opening() {
     assert_eq!(handle.status().state, SyncState::Off);
     handle.choose(shared.path()).unwrap();
     let status = handle.status();
-    assert_eq!(status.folder.as_deref(), shared.path().file_name().and_then(|n| n.to_str()));
+    let name = shared.path().file_name().map(|n| format!("{} \u{203a} Kata", n.to_string_lossy()));
+    assert_eq!(status.folder, name);
     assert!(shared.path().join("Kata").is_dir(), "sync files go in a Kata folder inside");
     handle.stop();
     // Opened again: the choice is kept, and sync starts on it.
@@ -1026,6 +1028,7 @@ fn a_paused_worker_with_a_write_owed_waits_rather_than_spins() {
             unreachable: false,
         }),
         data_dir: dir.path().to_path_buf(),
+        unsaved: None,
         study_writer: Some(study.device()),
         timing: WATCHING,
         clock: SharedClock(Arc::new(Counting { inner: clock.clone(), reads: Arc::clone(&reads) })),
@@ -1059,6 +1062,7 @@ fn a_device_only_worker_with_a_write_owed_waits_rather_than_spins() {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
         folder: None,
         data_dir: dir.path().to_path_buf(),
+        unsaved: None,
         study_writer: Some(study.device()),
         timing: WATCHING,
         clock: SharedClock(Arc::new(Counting { inner: clock.clone(), reads: Arc::clone(&reads) })),
@@ -1074,4 +1078,55 @@ fn a_device_only_worker_with_a_write_owed_waits_rather_than_spins() {
     let during = reads.load(Ordering::SeqCst) - before;
     sync.stop();
     assert!(during < 20, "the clock was read {during} times in half a second");
+}
+
+/// Settings just chosen that couldn't be saved are the ones used, not the
+/// file's older ones, and are saved once they can be: by the next round, or
+/// on quitting if none comes first.
+#[test]
+fn settings_that_couldnt_be_saved_are_used_and_saved_later() {
+    for quits_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_keep, root) = shared_root("unsaved");
+        let clock = ManualClock::new(T0);
+        let file = dir.path().join("library.kata");
+        let study = Library::open(&file, Box::new(clock.clone())).unwrap();
+        let mut older = SyncSettings::load(dir.path()).unwrap();
+        older.choose(FolderChoice::Path(root.parent().unwrap().to_path_buf()));
+        older.seen_format = true;
+        older.save(dir.path()).unwrap();
+        let chosen =
+            SyncSettings { seen_format: false, within: Within::Child("kata".into()), ..older.clone() };
+        // Where the settings are written first: in the way, so none are saved.
+        let in_the_way = dir.path().join(".sync.json.new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        let sync = SyncService::start(Parts {
+            library: Library::open(&file, Box::new(clock.clone())).unwrap(),
+            folder: Some(Picked {
+                folder: Box::new(LocalFolder::new(root.clone())),
+                name: "Kata sync".into(),
+                may_lag: true,
+                unreachable: false,
+            }),
+            data_dir: dir.path().to_path_buf(),
+            unsaved: Some(chosen.clone()),
+            study_writer: Some(study.device()),
+            timing: WATCHING,
+            clock: SharedClock(Arc::new(clock.clone())),
+            on_changes: None,
+        });
+        sync.settle();
+        assert_eq!(sync.status().state, SyncState::Synced, "the guard is down, as chosen");
+        assert_eq!(SyncSettings::load(dir.path()).unwrap(), older);
+        std::fs::remove_dir(&in_the_way).unwrap();
+        if !quits_first {
+            sync.now();
+            sync.settle();
+            let saved = SyncSettings::load(dir.path()).unwrap();
+            assert_eq!(saved, SyncSettings { seen_format: true, ..chosen.clone() });
+        }
+        sync.stop();
+        let saved = SyncSettings::load(dir.path()).unwrap();
+        assert_eq!(saved, SyncSettings { seen_format: true, ..chosen }, "quits first: {quits_first}");
+    }
 }

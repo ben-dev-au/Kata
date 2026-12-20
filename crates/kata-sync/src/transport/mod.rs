@@ -89,6 +89,9 @@ pub struct SyncReport {
     /// still not downloaded after waiting), and files that couldn't be
     /// written for good.
     pub skipped: u32,
+    /// Part of the folder couldn't be listed or read, or a newer Kata wrote
+    /// it, so it may hold events this library lacks.
+    pub unread: bool,
     /// This device's requests for events no usable file holds, still
     /// unanswered. The app shows it is waiting for another device.
     pub asking: u32,
@@ -128,6 +131,17 @@ pub enum SyncError {
     Folder(#[from] io::Error),
     #[error(transparent)]
     Core(#[from] CoreError),
+}
+
+impl SyncError {
+    /// What the round did before it stopped, for one that took files in.
+    #[must_use]
+    pub fn report(&self) -> Option<&SyncReport> {
+        match self {
+            SyncError::Damaged { report, .. } | SyncError::NotDownloaded { report, .. } => Some(report),
+            _ => None,
+        }
+    }
 }
 
 /// What a transport remembers between rounds about one library's folder.
@@ -515,6 +529,8 @@ impl<F: Folder> FolderTransport<F> {
                 );
             }
         }
+        // Another file may have held them after all.
+        report.unread |= wants.iter().any(|r: &Range| r.last > known.get(r.writer));
         Ok((known, wants))
     }
 
@@ -698,6 +714,7 @@ impl<F: Folder> FolderTransport<F> {
         // one whose `format.json` is damaged still takes files in.
         let format = self.check_format(&mut report, &mut round)?;
         let survey = self.survey(me, &mut report, &mut round);
+        report.unread |= !survey.whole;
         // Judgements of archives no longer in the folder are forgotten, so
         // a name freed is used again.
         if survey.whole {

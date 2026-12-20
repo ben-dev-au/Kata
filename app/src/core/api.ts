@@ -162,7 +162,7 @@ export interface BrowseRow {
   id: string;
   deck: string;
   kind: CardKind;
-  /** The first non-empty line of the front as typed, at most 200 characters. Show as text, never as HTML. */
+  /** The first non-empty line of the front as typed, a cloze card's answers blanked (`[…]`), at most 200 characters. Show as text, never as HTML. */
   front: string;
   state: CardState;
   /** Who wrote it, while it is a draft. */
@@ -561,6 +561,8 @@ export interface Deleted {
   what: EntityRef;
   /** Its name, or a card's front's first line. */
   name: string;
+  /** For a card, the name of the deck it was in, once known; `null` for cards deleted together from several, and for anything else. */
+  deck: string | null;
   /** The decks it took, itself included for a deck. */
   decks: number;
   cards: number;
@@ -773,10 +775,12 @@ export interface SyncStatus {
   /** The state in words, as of when it was asked for. */
   line: string;
   lastOkMs: number | null;
-  /** Changes taken in by the last round. */
-  changed: number;
+  /** When a round last brought changes in, since sync started. */
+  broughtMs: number | null;
   waiting: number;
   asking: number;
+  /** The last round couldn't read all of the folder: it may hold more than has come in. */
+  unread: boolean;
   /** A backup's date that says some device's clock looks wrong. */
   clockDoubt: string | null;
   offlineNote: boolean;

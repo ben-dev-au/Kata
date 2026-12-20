@@ -78,6 +78,7 @@ import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
+import { listedFront } from "./fake-fronts";
 import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-organise";
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
@@ -908,7 +909,7 @@ export class FakeCore implements CoreApi {
           continue;
         }
         if (rows.length < limit) {
-          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(card.front), state: this.#state(card), draft: null });
+          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(listedFront(card)), state: this.#state(card), draft: null });
         } else {
           more = true;
           if (cursor !== null) {
@@ -1085,7 +1086,7 @@ export class FakeCore implements CoreApi {
   }
 
   recentlyDeleted(): Promise<Deleted[]> {
-    return this.#answer(() => recent(this.#bin, Date.now()));
+    return this.#answer(() => recent(this.#bin, Date.now(), (id) => this.#deckName(id)));
   }
 
   restoreDeleted(what: EntityRef): Promise<void> {
@@ -1812,9 +1813,10 @@ export class FakeCore implements CoreApi {
     state: { kind: "off" },
     line: SYNC_OFF,
     lastOkMs: null,
-    changed: 0,
+    broughtMs: null,
     waiting: 0,
     asking: 0,
+    unread: false,
     clockDoubt: null,
     offlineNote: false,
     clockAhead: null,
@@ -1846,7 +1848,7 @@ export class FakeCore implements CoreApi {
     if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
     if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
-    this.#sync = { ...this.#sync, folder: "Kata sync" };
+    this.#sync = { ...this.#sync, folder: "Dropbox › Kata", broughtMs: null, unread: false };
     this.#synced();
     return this.syncStatus();
   }
@@ -1857,7 +1859,7 @@ export class FakeCore implements CoreApi {
     // On the iPhone, iCloud Drive is chosen in Files' picker too.
     if (this.#pickerCancels) return this.syncStatus();
     this.#syncChosen = true;
-    this.#sync = { ...this.#sync, folder: "iCloud Drive" };
+    this.#sync = { ...this.#sync, folder: "iCloud Drive › Kata", broughtMs: null, unread: false };
     this.#synced();
     return this.syncStatus();
   }
@@ -1869,7 +1871,7 @@ export class FakeCore implements CoreApi {
   syncDeviceOnly(): Promise<SyncStatus> {
     if (this.#choicesNotKept) return Promise.reject(new Error("the sync choice couldn't be kept"));
     this.#syncChosen = true;
-    this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null };
+    this.#sync = { ...this.#sync, folder: null, state: { kind: "off" }, line: SYNC_OFF, lastOkMs: null, broughtMs: null, unread: false };
     return this.syncStatus();
   }
 
@@ -1894,6 +1896,7 @@ export class FakeCore implements CoreApi {
   }
 
   syncUseFolder(): Promise<void> {
+    if (this.#choicesNotKept) return Promise.reject(new Error("the sync folder couldn't be used"));
     return this.syncNow();
   }
 
@@ -2019,11 +2022,16 @@ export class FakeCore implements CoreApi {
         counts.gone += 1;
       }
     }
-    const first = gone[0];
+    // Listed under the smallest id, as the core lists them.
+    const first = gone.sort((a, b) => (a.id < b.id ? -1 : 1))[0];
     if (first) {
-      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(first.front), decks: [], cards: gone, members: [] });
+      this.#bin.push({ what: { kind: "card", id: first.id }, at: Date.now(), name: firstLine(listedFront(first)), decks: [], cards: gone, members: [] });
     }
     return counts;
+  }
+
+  #deckName(id: string): string | null {
+    return [...this.#decks, ...this.#bin.flatMap((b) => b.decks)].find((d) => d.id === id)?.name ?? null;
   }
 
   #madeCard(deckId: string, kind: CardKind, front: string, back: string): FakeCard {
@@ -2414,7 +2422,7 @@ export class FakeCore implements CoreApi {
 
   /** Tests: sync in `state`, with any more of its status, in words as the app gives them. */
   setSync(state: SyncState, more: Partial<SyncStatus> = {}): void {
-    const next = { ...this.#sync, folder: this.#sync.folder ?? "Kata sync", ...more, state };
+    const next = { ...this.#sync, folder: this.#sync.folder ?? "Dropbox › Kata", ...more, state };
     this.#sync = { ...next, line: syncLine(state, next.lastOkMs, Date.now()) };
   }
 
@@ -2510,7 +2518,7 @@ export class FakeCore implements CoreApi {
     this.#lastDecks.set(cardId, card.deck);
     const list = this.#cards.get(card.deck) ?? [];
     list.splice(list.indexOf(card), 1);
-    this.#bin.push({ what: { kind: "card", id: cardId }, at: Date.now(), name: firstLine(card.front), decks: [], cards: [card], members: [] });
+    this.#bin.push({ what: { kind: "card", id: cardId }, at: Date.now(), name: firstLine(listedFront(card)), decks: [], cards: [card], members: [] });
   }
 
   /** For tests: a deck's id by its name. */

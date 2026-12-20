@@ -10,6 +10,8 @@
 
   const POLL_MS = 2_000;
   const { library } = useApp();
+  /** Told when the folder may have changed, and when its first round is done. */
+  const { onfolder }: { onfolder: () => void } = $props();
   let status = $state.raw<SyncStatus | null>(null);
   let failed = $state(false);
   /** What a press couldn't do, said until the next press (reads don't clear it). */
@@ -17,6 +19,7 @@
   let busy = $state(false);
   const CHOICE_NOT_KEPT = "Kata couldn't keep that choice, so sync is as it was. Try again.";
   const NOT_DONE = "Kata couldn't do that just now. Try again.";
+  const NOT_USED = "Kata couldn't use that folder. Check its drive or cloud folder is there, then try again.";
   let reads = 0;
 
   async function read() {
@@ -24,8 +27,10 @@
     try {
       const found = await library.core.syncStatus();
       if (asked === reads) {
+        const firstRound = status !== null && status.lastOkMs === null && found.lastOkMs !== null;
         status = found;
         failed = false;
+        if (firstRound) onfolder();
       }
     } catch {
       if (asked === reads) failed = true;
@@ -37,6 +42,12 @@
     const timer = setInterval(() => void read(), POLL_MS);
     return () => clearInterval(timer);
   });
+
+  /** As `act`, for what may change the folder. */
+  async function choose(action: () => Promise<unknown>, problem: string) {
+    await act(action, problem);
+    onfolder();
+  }
 
   async function act(action: () => Promise<unknown>, problem: string) {
     if (busy) return;
@@ -75,20 +86,20 @@
       {/if}
       <div class="actions">
         {#if status.folder === null}
-          <button class="pill go" disabled={busy} onclick={() => act(() => library.core.syncChoose(), CHOICE_NOT_KEPT)}>Choose a folder</button>
+          <button class="pill go" disabled={busy} onclick={() => choose(() => library.core.syncChoose(), CHOICE_NOT_KEPT)}>Choose a folder</button>
         {:else}
           {#if status.state.kind === "folderGone"}
-            <button class="pill go" disabled={busy} onclick={() => act(() => library.core.syncUseFolder(), NOT_DONE)}>Use this folder</button>
+            <button class="pill go" disabled={busy} onclick={() => choose(() => library.core.syncUseFolder(), NOT_USED)}>Use this folder</button>
           {:else}
             <button class="pill" disabled={busy} onclick={() => act(() => library.core.syncNow(), NOT_DONE)}>Sync now</button>
           {/if}
-          <button class="pill" disabled={busy} onclick={() => act(() => library.core.syncChoose(), CHOICE_NOT_KEPT)}>Change folder</button>
-          <button class="pill" disabled={busy} onclick={() => act(() => library.core.syncDeviceOnly(), CHOICE_NOT_KEPT)}>Keep on this device only</button>
+          <button class="pill" disabled={busy} onclick={() => choose(() => library.core.syncChoose(), CHOICE_NOT_KEPT)}>Change folder</button>
+          <button class="pill" disabled={busy} onclick={() => choose(() => library.core.syncDeviceOnly(), CHOICE_NOT_KEPT)}>Keep on this device only</button>
         {/if}
       </div>
     </div>
     {#if status.folder === null}
-      <p class="note">Sync through a folder your devices share, such as one in iCloud Drive. Kata keeps its files in a folder called Kata inside it.</p>
+      <p class="note">Sync through a folder your devices share, such as iCloud Drive. Kata makes its own folder there, called Kata, or uses the one already there.</p>
     {/if}
   {/if}
   {#if undone}<p class="note problem" role="alert" data-sync-not-kept>{undone}</p>{/if}

@@ -477,6 +477,7 @@ test("recently_deleted_lists_a_delete_and_restore_brings_it_all_back", async ({ 
   await openKept(page, "deleted");
   const row = top(page).locator("[data-kept-row]").filter({ hasText: "None due" });
   await expect(row).toContainText("Deck. 2 decks inside, 150 cards. Deleted today, kept 30 more days");
+  await expect(row.getByRole("button", { name: "Restore None due" })).toHaveAccessibleDescription(/^Deck\. 2 decks inside, 150 cards\. /);
   await row.getByRole("button", { name: "Restore None due" }).click();
   await expect(row).toHaveCount(0);
   await page.locator("[data-place=home]").first().click();
