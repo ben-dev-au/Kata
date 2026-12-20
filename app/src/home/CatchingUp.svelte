@@ -40,8 +40,8 @@
   .panel {
     display: grid;
     gap: 0.375rem;
-    margin-top: 0.75rem;
-    padding: 0.75rem 1rem;
+    margin-top: var(--space-head);
+    padding: 0.75rem var(--space-pad);
     border-radius: var(--radius);
     background: var(--sunk);
   }

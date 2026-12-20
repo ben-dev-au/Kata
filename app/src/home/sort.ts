@@ -6,7 +6,7 @@ import type { DeckSummary } from "../core/api";
 import { compareNames } from "../core/sort-key";
 import type { Totals } from "./totals";
 
-export type SortKey = "due" | "cards" | "mastered" | "studied" | "changed" | "learnBy" | "name";
+export type SortKey = "due" | "new" | "cards" | "mastered" | "studied" | "changed" | "learnBy" | "name";
 /** The key's usual way round, or the other. */
 export type SortWay = "usual" | "reversed";
 
@@ -37,6 +37,7 @@ interface KeyInfo {
 
 export const SORT_KEYS: Readonly<Record<SortKey, KeyInfo>> = {
   due: { label: "Cards due", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.dueCards },
+  new: { label: "New cards", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.fresh },
   cards: { label: "Cards", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.total },
   mastered: { label: "Mastered", kind: "share", rising: true, ways: ["Least first", "Most first"], value: (s) => (s.totals.total > 0 ? s.totals.mastered / s.totals.total : null) },
   studied: { label: "Last studied", kind: "date", rising: false, ways: ["Newest first", "Oldest first"], value: (s) => (s.totals.lastStudied === null ? null : -s.totals.lastStudied) },

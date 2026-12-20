@@ -154,6 +154,72 @@ test("the_table_moves_and_opens_rows_with_arrow_keys", async ({ page }) => {
   await expect(table.locator("[data-row]").first().locator("button[data-deck]")).toBeFocused();
 });
 
+/** The table's heads in sight, in order. */
+function heads(page: Page): Locator {
+  return home(page).locator("[data-deck-table]").first().locator("[data-sort-column]:visible");
+}
+
+test("the_table_shows_new_cards_beside_due", async ({ page }) => {
+  // Decision 168: a deck with only new cards no longer reads as empty.
+  await page.goto("/");
+  await home(page).locator("[data-layout=table]").click();
+  await expect(heads(page)).toHaveText(wide(page) ? ["Deck", "Due", "New", "Mastered"] : ["Deck", "Due", "New"]);
+  const row = home(page).locator("[data-row]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) });
+  await expect(row.locator("[data-cell=new]")).toHaveText("20");
+  // Its head sorts by it, as the sort bar says.
+  await home(page).locator("[data-sort-column=new]").first().click();
+  await expect(home(page).locator("[data-sort-key]")).toHaveText("New cards");
+  await expect(heads(page)).toHaveText(wide(page) ? ["Deck", "Due", "New", "Mastered"] : ["Deck", "Due", "New"]);
+  // On a phone another sort's column takes New's place.
+  await home(page).getByRole("button", { name: /^Sort by / }).first().click();
+  await page.getByRole("menuitemradio", { name: "Mastered" }).click();
+  await expect(heads(page)).toHaveText(wide(page) ? ["Deck", "Due", "New", "Mastered"] : ["Deck", "Due", "Mastered"]);
+});
+
+test("learn_by_shows_only_once_a_deck_has_a_date", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await home(page).locator("[data-layout=table]").click();
+  await expect(heads(page).first()).toBeVisible();
+  await expect(home(page).locator("[data-sort-column=learnBy]")).toHaveCount(0);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake & { setDeckCourse(deck: string | undefined, change: { assessments: string[] }): Promise<void> } }).kataFake;
+    await fake.setDeckCourse(fake.deckNamed("Five due"), { assessments: [`${String(new Date().getFullYear() + 1)}-02-10`] });
+    window.dispatchEvent(new Event("focus"));
+  });
+  // In every table, so their columns stay in line.
+  const tables = await home(page).locator("[data-deck-table]").count();
+  expect(tables).toBeGreaterThan(1);
+  await expect(home(page).locator("[data-sort-column=learnBy]")).toHaveCount(tables);
+});
+
+test("the_table_s_heads_are_one_size_and_in_line", async ({ page }) => {
+  await page.goto("/");
+  await home(page).locator("[data-layout=table]").click();
+  const table = home(page).locator("[data-deck-table]").first();
+  await expect(table).toBeVisible();
+  const drawn = await table.evaluate((el) => {
+    const words = (at: Element): DOMRect => {
+      const range = document.createRange();
+      const walk = document.createTreeWalker(at, NodeFilter.SHOW_TEXT);
+      const texts: Node[] = [];
+      while (walk.nextNode()) if (walk.currentNode.textContent?.trim()) texts.push(walk.currentNode);
+      range.setStart(texts[0] as Node, 0);
+      range.setEndAfter(texts.at(-1) as Node);
+      return range.getBoundingClientRect();
+    };
+    const heads = [...el.querySelectorAll("[data-sort-column]")].filter((h) => h.getClientRects().length > 0);
+    const row = el.querySelector("[data-row]") as Element;
+    return heads.map((h) => {
+      const key = h.getAttribute("data-sort-column") ?? "";
+      const cell = key === "name" ? row.querySelector("[data-name]") : row.querySelector(`[data-cell=${key}]`);
+      const [a, b] = [words(h), words(cell as Element)];
+      return { key, size: getComputedStyle(h).fontSize, off: key === "name" ? a.left - b.left : a.right - b.right };
+    });
+  });
+  expect(new Set(drawn.map((d) => d.size)).size).toBe(1);
+  for (const d of drawn) expect(Math.abs(d.off), d.key).toBeLessThanOrEqual(1);
+});
+
 test("the_view_choice_stays_after_a_restart", async ({ page }) => {
   await page.goto("/?library=stacks");
   await home(page).locator("[data-layout=table]").click();

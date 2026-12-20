@@ -21,6 +21,14 @@ test("cards_due_puts_the_most_first_or_the_fewest", () => {
   ]);
 });
 
+test("new_cards_puts_the_most_offered_first_or_the_fewest", () => {
+  const nodes = [node("A", { fresh: 2 }), node("B", { fresh: 20 }), node("C", { fresh: 5 })];
+  expect(both(nodes, "new")).toEqual([
+    ["B", "C", "A"],
+    ["A", "C", "B"],
+  ]);
+});
+
 test("cards_puts_the_biggest_deck_first_or_the_smallest", () => {
   const nodes = [node("A", { total: 3 }), node("B", { total: 30 }), node("C", { total: 12 })];
   expect(both(nodes, "cards")).toEqual([

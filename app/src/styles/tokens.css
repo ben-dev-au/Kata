@@ -41,8 +41,10 @@
   --danger: light-dark(#DD5470, #E7798D);
   /* New cards, everywhere (decisions 132 and 133). */
   --fresh: light-dark(#2F8CE6, #79B4F0);
-  /* Due in the day's ring: the danger red, softened by the card under it. */
-  --due-soft: color-mix(in srgb, var(--danger) 60%, var(--surface));
+  /* Due in the day's ring (decision 163): muted by being deep, not pale. */
+  --due: light-dark(#B8433F, #D4645C);
+  /* Done today in the day's ring (decision 170): colour is for what's left. */
+  --spent: light-dark(#7D838C, #8A9099);
   /* A resting deck's 0, fainter than muted text. */
   --new-faint: light-dark(rgba(28,31,36,.32), rgba(255,255,255,.32));
 
@@ -58,6 +60,11 @@
   --code-string: light-dark(#98480F, #F2B37E);
   --code-function: light-dark(#0D6670, #7FD4DA);
   --code-type: light-dark(#875700, #E8C36A);
+
+  /* Spacing between a page's parts, inside a panel, and from a heading to what it heads. */
+  --space-part: 1.5rem;
+  --space-pad: 1rem;
+  --space-head: 0.75rem;
 
   /* Shape. */
   --radius: 8px;

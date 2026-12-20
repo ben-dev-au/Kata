@@ -22,12 +22,14 @@
 </div>
 
 <style>
+  /* Raised, as the sort bar beside it is, with the chosen half shaded (decision 164). */
   .seg {
     display: inline-flex;
     flex: none;
-    padding: 2px;
     border-radius: 999px;
-    background: var(--sunk);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    font-size: 0.8125rem;
   }
 
   button {
@@ -35,27 +37,30 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    min-height: 1.875rem;
-    padding: 0 0.625rem;
+    min-height: 2.125rem;
+    padding: 0 0.75rem;
     border: 0;
-    border-radius: 999px;
+    border-radius: 999px 0 0 999px;
     background: none;
     color: var(--muted);
     font: inherit;
-    font-size: 0.8125rem;
     cursor: pointer;
+  }
+
+  button:last-child {
+    border-radius: 0 999px 999px 0;
   }
 
   /* A taller target than it looks. */
   button::after {
     content: "";
     position: absolute;
-    inset: -0.4375rem 0;
+    inset: -0.3125rem 0;
   }
 
   button[aria-pressed="true"] {
-    background: var(--surface);
-    box-shadow: var(--shadow);
+    background: var(--select);
+    box-shadow: inset 0 0 0 1px var(--rule);
     color: var(--ink);
     font-weight: 500;
   }
@@ -79,8 +84,8 @@
     white-space: nowrap;
   }
 
-  :global(.wide) button {
-    padding: 0 0.7rem;
+  button:hover {
+    color: var(--ink);
   }
 
   :global(.wide) .word {

@@ -71,9 +71,8 @@ test("the_progress_key_has_a_dot_in_each_colour", async ({ page }) => {
 
 test("dates_carry_no_colour", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   const muted = await token(page, "--muted");
-  expect(await colourOf(page.locator("[data-page=home] [data-date-stamp]"))).toBe(muted);
-
   // The plan line: minutes a day, and its date as a stamp in muted ink.
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; name: string }[] }>; setDeckCourse(d: string, c: { assessments: string[] }): Promise<void>; setSetting(n: string, v: string): Promise<void> } }).kataFake;
@@ -129,7 +128,28 @@ test("the_ready_panel_has_no_red_underline", async ({ page }) => {
   await page.goto("/");
   const ready = page.locator("[data-page=home] [data-review-open]");
   await expect(ready).toBeVisible();
-  const danger = await token(page, "--danger");
+  const reds = [await token(page, "--danger"), await token(page, "--due")];
   const shadows = await page.locator("[data-page=home] [data-ready] *").evaluateAll((els) => els.map((el) => getComputedStyle(el).boxShadow));
-  expect(shadows.some((s) => s.includes(danger))).toBe(false);
+  expect(shadows.some((s) => reds.some((red) => s.includes(red)))).toBe(false);
+});
+
+test("green_on_home_is_mastered_and_never_done_today", async ({ page }) => {
+  // One colour, one meaning (decision 170): what's done today steps back in grey.
+  await page.goto("/");
+  const panel = page.locator("[data-page=home] [data-ready]");
+  await expect(panel.locator("[data-ready-day]")).toBeVisible();
+  const [green, spent, red] = [await token(page, "--done"), await token(page, "--spent"), await token(page, "--due")];
+  const stroke = (at: Locator) => at.evaluate((el) => getComputedStyle(el).stroke);
+  const ground = (at: Locator) => at.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(await stroke(panel.locator("[data-arc=done]"))).toBe(spent);
+  expect(await ground(panel.locator("[data-key=done] i"))).toBe(spent);
+  expect(await stroke(panel.locator("[data-arc=due]"))).toBe(red);
+  expect(await ground(panel.locator("[data-key=due] i"))).toBe(red);
+  expect(await ground(page.locator("[data-page=home] [data-deck] [data-bar] .m").first())).toBe(green);
+
+  // A deck finished today: its ring and the table's tick.
+  await page.goto("/?library=resting");
+  expect(await stroke(page.locator("[data-page=home] [data-finished] [data-arc=done]"))).toBe(spent);
+  await page.locator("[data-page=home] [data-layout=table]").click();
+  expect(await colourOf(page.getByRole("img", { name: "Done today" }))).toBe(spent);
 });

@@ -2,7 +2,8 @@
 <!-- What's ready now: everything due, or with a daily time today's part of
      it, or that nothing is, or a holiday, or how to start. Ready work shows
      the day's ring for the whole library with its key (decisions 131 and
-     135), in a tray sunk into the page (decision 134). -->
+     167), and under it how far every card has got, the key to the decks'
+     bars (decision 169), in a tray sunk into the page (decision 134). -->
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { DeckSummary, Today, Waiting } from "../core/api";
@@ -11,6 +12,7 @@
   import Icon from "../nav/Icon.svelte";
   import type { MainNumber } from "./card";
   import DayRing from "./DayRing.svelte";
+  import LibraryProgress from "./LibraryProgress.svelte";
   import { holidayLine, PER_MINUTE, readyAll, todayMinutes, todayReady } from "./ready";
 
   interface Props {
@@ -39,7 +41,6 @@
   const ready = $derived(readyAll(decks));
   const due = $derived(ready.cards);
   const prompts = $derived(ready.prompts);
-  const mastered = $derived(decks.reduce((sum, d) => sum + d.mastered, 0));
   const minutes = $derived(Math.max(1, Math.round(prompts / PER_MINUTE)));
   /** With a daily time (and not on a holiday): today's part of what's due. */
   const limited = $derived(today !== null && today.budgetMs !== null && today.holidayUntil === null ? today : null);
@@ -71,9 +72,9 @@
       </ul>
       <span class="sumline"></span>
       {#if main === "minutes"}
-        <span class="time" data-ready-time>{n(day.cards)} {day.cards === 1 ? "card" : "cards"}</span>
+        <span class="time" data-ready-time><b>{n(day.cards)}</b> <span>{day.cards === 1 ? "card" : "cards"}</span></span>
       {:else}
-        <span class="time" data-ready-time><Icon name="clock" />{day.minutes} min</span>
+        <span class="time" data-ready-time><Icon name="clock" /><b>{day.minutes}</b> <span>min</span></span>
       {/if}
     </div>
   </div>
@@ -82,60 +83,69 @@
   </div>
 {/snippet}
 
-<section class="bar" class:day={showDay} data-ready aria-label={showDay ? words : undefined}>
-  {#if decks.length === 0 && joining !== null}
-    <p class="big" data-joining>{joining}</p>
-    {@render children?.()}
-  {:else if decks.length === 0}
-    <p class="big">No decks yet. Add one to start.</p>
-    {@render children?.()}
-  {:else if waiting !== null}
-    <div data-answers-waiting>
-      <span class="big">{SAVING_FIRST}</span>
-      <span class="more">{notSavedYet(waiting)}</span>
-    </div>
-    <button class="go quiet" onclick={() => onretry?.()}>Try again</button>
-  {:else if today !== null && today.holidayUntil !== null}
-    <div data-holiday>
-      <span class="big">{holidayLine(today.holidayUntil, today.day.localDay)}</span>
-      <span class="more">Nothing is asked until you're back.</span>
-    </div>
-  {:else if limited && offer && offer.cards > 0}
-    {@render readyDay(true)}
-  {:else if limited && limited.minutesLeft === 0 && due > 0}
-    <div data-time-used>
-      <span class="big">That's today's time</span>
-      <span class="more">Your {Math.round((limited.budgetMs ?? 0) / 60_000)} minutes are done. Keep going if you like.</span>
-    </div>
-    <button class="go quiet" data-keep-going onclick={(e) => review.open(e.currentTarget, "flip", { kind: "all" }, "allDue")}>Keep going</button>
-  {:else if due > 0 && !limited}
-    {@render readyDay(false)}
-  {:else}
-    <div>
-      <span class="big">Nothing due</span>
-      <span class="more">Your decks are resting. {n(mastered)} mastered so far.</span>
-    </div>
-  {/if}
+<section class="tray" data-ready aria-label={showDay ? words : undefined}>
+  <div class="bar" class:day={showDay}>
+    {#if decks.length === 0 && joining !== null}
+      <p class="big" data-joining>{joining}</p>
+      {@render children?.()}
+    {:else if decks.length === 0}
+      <p class="big">No decks yet. Add one to start.</p>
+      {@render children?.()}
+    {:else if waiting !== null}
+      <div data-answers-waiting>
+        <span class="big">{SAVING_FIRST}</span>
+        <span class="more">{notSavedYet(waiting)}</span>
+      </div>
+      <button class="go quiet" onclick={() => onretry?.()}>Try again</button>
+    {:else if today !== null && today.holidayUntil !== null}
+      <div data-holiday>
+        <span class="big">{holidayLine(today.holidayUntil, today.day.localDay)}</span>
+        <span class="more">Nothing is asked until you're back.</span>
+      </div>
+    {:else if limited && offer && offer.cards > 0}
+      {@render readyDay(true)}
+    {:else if limited && limited.minutesLeft === 0 && due > 0}
+      <div data-time-used>
+        <span class="big">That's today's time</span>
+        <span class="more">Your {Math.round((limited.budgetMs ?? 0) / 60_000)} minutes are done. Keep going if you like.</span>
+      </div>
+      <button class="go quiet" data-keep-going onclick={(e) => review.open(e.currentTarget, "flip", { kind: "all" }, "allDue")}>Keep going</button>
+    {:else if due > 0 && !limited}
+      {@render readyDay(false)}
+    {:else}
+      <div>
+        <span class="big">Nothing due</span>
+        <span class="more">Your decks are resting.</span>
+      </div>
+    {/if}
+  </div>
+  <!-- Not while answers wait: its counts would leave them out. -->
+  {#if waiting === null}<LibraryProgress {decks} />{/if}
 </section>
 
 <style>
   /* A tray sunk into the page, not one more pile (decision 134). */
-  .bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0.75rem;
-    margin-top: 1.125rem;
-    padding: 0.875rem 0.875rem 0.875rem 1rem;
+  .tray {
+    container-type: inline-size;
+    margin-top: var(--space-part);
     border-radius: 12px;
     background: var(--sunk);
     box-shadow: inset 0 0 0 1px var(--rule);
   }
 
-  /* Layout D (decision 135): the ring and its key centred in their side,
-     the time under a sum line, and Review all alone past a line. On a
-     phone the key stacks as a ledger and Review all sits under its own
-     line; wider, the key runs across and Review all sits to the side. */
+  .bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: var(--space-pad);
+  }
+
+  /* The day starts from the left, as the rest of Home does (decision 167),
+     laid out by the room the tray has at the text size in use. Narrow, the
+     key stacks beside the ring and Review all fills the foot; wider, Review
+     all sits past a line; with room for it all, each number stands over its
+     word and the four run across. */
   .bar.day {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
@@ -148,10 +158,9 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: center;
     gap: 1.25rem;
     min-width: 0;
-    padding: 1.125rem;
+    padding: var(--space-pad);
   }
 
   .sum {
@@ -159,6 +168,8 @@
     justify-content: start;
     gap: 0.5rem;
     min-width: 0;
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
   }
 
   .keys {
@@ -169,7 +180,6 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 0.9375rem;
   }
 
   .keys li {
@@ -185,7 +195,7 @@
   }
 
   .keys i.done {
-    background: var(--done);
+    background: var(--spent);
   }
 
   .keys i.fresh {
@@ -193,16 +203,15 @@
   }
 
   .keys i.due {
-    background: var(--due-soft);
+    background: var(--due);
   }
 
   .keys b {
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
     text-align: end;
   }
 
-  .keys span {
+  .sum span {
     color: var(--muted);
   }
 
@@ -213,12 +222,13 @@
 
   .time {
     display: inline-flex;
-    justify-self: center;
     align-items: center;
     gap: 0.3125rem;
     color: var(--muted);
-    font-size: 0.9375rem;
-    font-variant-numeric: tabular-nums;
+  }
+
+  .time b {
+    font-weight: inherit;
   }
 
   .time :global(svg) {
@@ -228,43 +238,62 @@
 
   .act {
     display: grid;
-    place-items: center;
-    padding: 0.875rem 1.125rem;
-    border-top: 1px solid var(--rule);
-  }
-
-  .act .go {
-    min-width: min(12rem, 100%);
-  }
-
-  :global(.wide) .bar.day {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  :global(.wide) .what {
-    gap: 1.5rem;
-    padding: 1.25rem 1.5rem;
-  }
-
-  :global(.wide) .keys {
-    display: flex;
-    gap: 0.375rem 1.375rem;
-  }
-
-  :global(.wide) .keys li {
-    display: inline-flex;
     align-items: center;
-    gap: 0.4375rem;
+    padding: 0 var(--space-pad) var(--space-pad);
   }
 
-  :global(.wide) .act {
-    padding: 1.25rem 1.75rem;
-    border-top: 0;
-    border-inline-start: 1px solid var(--rule);
+  @container (min-width: 32rem) {
+    .bar.day {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .act {
+      padding: var(--space-pad) 1.5rem;
+      border-inline-start: 1px solid var(--rule);
+    }
   }
 
-  :global(.wide) .act .go {
-    min-width: min(9rem, 100%);
+  @container (min-width: 50rem) {
+    .what {
+      flex-wrap: nowrap;
+      gap: 1.5rem;
+    }
+
+    .sum {
+      flex: 1;
+      grid-template-columns: 3fr 1px 1fr;
+      justify-content: stretch;
+      align-items: center;
+      gap: 1.5rem;
+    }
+
+    .keys {
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.5rem;
+    }
+
+    .keys li,
+    .time {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      align-items: center;
+      gap: 0.125rem 0.4375rem;
+    }
+
+    .sum b {
+      grid-row: 1;
+      grid-column: 1 / -1;
+      color: var(--ink);
+      font-size: 1.375rem;
+      font-weight: 700;
+      line-height: 1.2;
+      text-align: start;
+    }
+
+    .sumline {
+      width: 1px;
+      height: 2.75rem;
+    }
   }
 
   .big {
@@ -299,11 +328,6 @@
     font-size: 0.9375rem;
     white-space: nowrap;
     cursor: pointer;
-  }
-
-  /* Not the day's layout, whose halves carry their own padding. */
-  :global(.wide) .bar:not(.day) {
-    padding: 1rem 1rem 1rem 1.25rem;
   }
 
   :global(.wide) .big {

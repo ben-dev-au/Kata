@@ -226,3 +226,178 @@ test("the_ready_panel_is_padded_once", async ({ page }) => {
   // between them runs the panel's whole height (or width, on a phone).
   expect(await panel.evaluate((el) => getComputedStyle(el).padding)).toBe("0px");
 });
+
+test("the_ready_panel_starts_from_the_left", async ({ page }) => {
+  // Decision 167: in line with the rest of Home, not centred.
+  await page.goto("/");
+  const panel = home(page).locator("[data-ready]");
+  await expect(panel.locator("[data-ready-day]")).toBeVisible();
+  const box = async (at: Locator) => {
+    const found = await at.boundingBox();
+    if (!found) throw new Error("not drawn");
+    return found;
+  };
+  const tray = await box(panel);
+  expect((await box(panel.locator("[data-ring]"))).x - tray.x).toBeLessThanOrEqual(24);
+  const numbers = await Promise.all(["[data-key=done] b", "[data-key=new] b", "[data-key=due] b", "[data-ready-time] b"].map((at) => box(panel.locator(at))));
+  const go = await box(panel.locator("[data-review-open]"));
+  if ((page.viewportSize()?.width ?? 0) >= 1000) {
+    // The counts and the time run across, level with each other.
+    for (const at of numbers) expect(Math.abs(at.y - (numbers[0]?.y ?? 0))).toBeLessThanOrEqual(1);
+    expect(go.x).toBeGreaterThan((numbers[3]?.x ?? 0) + (numbers[3]?.width ?? 0));
+  } else {
+    // The key stacks as a ledger, and the button fills the panel.
+    expect((numbers[3]?.y ?? 0)).toBeGreaterThan((numbers[0]?.y ?? 0) + 20);
+    expect(tray.width - go.width).toBeLessThanOrEqual(40);
+  }
+});
+
+test("the_ready_panel_fits_at_every_width_and_text_size", async ({ page }) => {
+  await page.goto("/");
+  const panel = home(page).locator("[data-ready]");
+  await expect(panel.locator("[data-ready-day]")).toBeVisible();
+  for (const [width, size] of [[320, "100%"], [390, "200%"], [760, "100%"], [900, "100%"], [1024, "100%"], [1180, "100%"], [1280, "200%"], [1920, "100%"]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate((s) => {
+      document.documentElement.style.fontSize = s;
+      window.dispatchEvent(new Event("resize"));
+    }, size);
+    await expect
+      .poll(async () =>
+        panel.evaluate((el) => {
+          const tray = el.getBoundingClientRect();
+          const parts = [...el.querySelectorAll("b, i, li span, button, [data-ring], [data-ready-time], [data-bar]")].map((p) => p.getBoundingClientRect());
+          return parts.filter((p) => p.left < tray.left - 0.5 || p.right > tray.right + 0.5).length;
+        }),
+        { message: `${String(width)} px at ${size}` },
+      )
+      .toBe(0);
+    // No part of the key runs into the next.
+    const clash = await panel.locator("[data-ready-day] li, [data-ready-time]").evaluateAll((els) => {
+      const boxes = els.map((el) => {
+        const all = [...el.children].map((c) => c.getBoundingClientRect());
+        return { l: Math.min(...all.map((b) => b.left)), r: Math.max(...all.map((b) => b.right)), t: Math.min(...all.map((b) => b.top)), b: Math.max(...all.map((b) => b.bottom)) };
+      });
+      return boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.l < b.r && b.l < a.r && a.t < b.b - 1 && b.t < a.b - 1));
+    });
+    expect(clash, `${String(width)} px at ${size}`).toBe(false);
+  }
+});
+
+test("the_top_panel_says_what_the_bar_s_colours_mean", async ({ page }) => {
+  // Decision 169: one bar for the whole library is the key to every small one.
+  await page.goto("/");
+  const whole = home(page).locator("[data-ready] [data-library-progress]");
+  await expect(whole).toBeVisible();
+  const held = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ decks: { total: number; mastered: number; learning: number; unreviewed: number }[] }> } }).kataFake;
+    const { decks } = await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() });
+    const sum = (key: "total" | "mastered" | "learning" | "unreviewed") => decks.reduce((all, d) => all + d[key], 0);
+    return { total: sum("total"), mastered: sum("mastered"), learning: sum("learning"), unreviewed: sum("unreviewed") };
+  });
+  const n = (count: number) => count.toLocaleString("en-AU");
+  await expect(whole.locator("[data-total]")).toHaveText(`${n(held.total)} cards in all`);
+  const small = home(page).locator("[data-deck] [data-bar]").first();
+  const ground = (at: Locator) => at.evaluate((el) => getComputedStyle(el).backgroundColor);
+  for (const [part, word, count, mark] of [["mastered", "mastered", held.mastered, ".m"], ["learning", "learning", held.learning, ".l"], ["new", "new", held.unreviewed, ".n"]] as const) {
+    const key = whole.locator(`[data-part=${part}]`);
+    await expect(key).toHaveText(`${n(count)} ${word}`);
+    expect(await ground(key.locator("i"))).toBe(await ground(small.locator(mark)));
+  }
+  // None suspended: nothing said of it.
+  await expect(whole.locator("[data-part]")).toHaveCount(3);
+});
+
+test("suspended_cards_are_not_shown_as_new", async ({ page }) => {
+  await page.goto("/");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake & { suspendCard(card: string): void } }).kataFake;
+    const id = await fake.createDeck("Half asleep", null);
+    const cards = Array.from({ length: 4 }, (_, i) => fake.addCard(id, "basic", `Front ${String(i)}`, "Back"));
+    for (const card of cards.slice(0, 3)) fake.suspendCard(card);
+    window.dispatchEvent(new Event("focus"));
+  });
+  const bar = deck(page, "Half asleep").locator("[data-bar]");
+  await expect(bar).toBeVisible();
+  const share = await bar.evaluate((el) => (el.querySelector(".n")?.getBoundingClientRect().width ?? 0) / el.getBoundingClientRect().width);
+  expect(share).toBeGreaterThan(0.2);
+  expect(share).toBeLessThan(0.3);
+  // The panel counts them apart, so its numbers add up to the total.
+  const whole = home(page).locator("[data-library-progress]");
+  await expect(whole.locator("[data-part=suspended]")).toHaveText("3 suspended");
+  const parts = (await whole.locator("[data-part] b").allInnerTexts()).map((t) => Number(t.replace(/,/g, "")));
+  const total = Number((await whole.locator("[data-total] b").innerText()).replace(/,/g, ""));
+  expect(parts.reduce((a, b) => a + b, 0)).toBe(total);
+});
+
+test("the_sort_bar_and_the_view_toggle_share_one_style", async ({ page }) => {
+  // Decision 164: both raised and white, the chosen half shaded.
+  await page.goto("/");
+  const look = (at: Locator) =>
+    at.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { ground: s.backgroundColor, shadow: s.boxShadow, size: s.fontSize, height: Math.round(el.getBoundingClientRect().height) };
+    });
+  const sort = home(page).getByRole("group", { name: "Sort decks" });
+  const view = home(page).getByRole("group", { name: "Show decks as" });
+  expect(await look(view)).toEqual(await look(sort));
+  const ground = (at: Locator) => at.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const select = await page.evaluate(() => {
+    const probe = document.createElement("i");
+    probe.style.backgroundColor = "var(--select)";
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return colour;
+  });
+  expect(await ground(view.locator("[aria-pressed=true]"))).toBe(select);
+  expect(await ground(view.locator("[aria-pressed=false]"))).not.toBe(select);
+});
+
+test("a_learn_by_date_makes_its_card_no_taller", async ({ page }) => {
+  await page.goto("/");
+  const card = deck(page, "Anatomy");
+  await expect(card).toBeVisible();
+  const height = () => card.evaluate((el) => (el as HTMLElement).offsetHeight);
+  const before = await height();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setDeckCourse(fake.deckNamed("Anatomy"), { assessments: [`${String(new Date().getFullYear() + 1)}-02-10`] });
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(card.locator("[data-learn-by]")).toHaveText("10 Feb");
+  expect(await height()).toBe(before);
+});
+
+test("a_card_s_words_keep_clear_of_its_ring_at_large_text", async ({ page }) => {
+  await page.goto("/");
+  await expect(deck(page, "Anatomy")).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setDeckCourse(fake.deckNamed("Anatomy"), { assessments: [`${String(new Date().getFullYear() + 1)}-02-10`] });
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(deck(page, "Anatomy").locator("[data-learn-by]")).toBeVisible();
+  for (const size of ["100%", "200%"]) {
+    await page.evaluate((s) => {
+      document.documentElement.style.fontSize = s;
+      window.dispatchEvent(new Event("resize"));
+    }, size);
+    const over = await deck(page, "Anatomy").evaluate((card) => {
+      const ring = card.querySelector("[data-ring]")?.getBoundingClientRect().left ?? 0;
+      const words = document.createRange();
+      const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      let most = -Infinity;
+      while (walk.nextNode()) {
+        const at = walk.currentNode;
+        if (at.parentElement?.closest("[data-ring], .sr-only") || !at.textContent?.trim()) continue;
+        words.selectNodeContents(at);
+        const box = words.getBoundingClientRect();
+        if (box.width > 1 && box.left < ring) most = Math.max(most, box.right);
+      }
+      return most - ring;
+    });
+    expect(over, size).toBeLessThanOrEqual(0);
+  }
+});

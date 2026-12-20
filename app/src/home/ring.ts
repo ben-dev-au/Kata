@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The day's ring (decisions 129 and 131): done today green, then new blue,
+// The day's ring (decisions 129, 131 and 170): done today grey, then new blue,
 // then due red, clockwise from the top, each its share of the whole.
 
 export type RingKind = "done" | "fresh" | "due";

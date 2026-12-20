@@ -30,7 +30,7 @@ test("no_screen_breaks_the_content_policy", async ({ page }) => {
   await watch(page);
   for (const url of ["/", "/?library=resting", "/?library=empty"]) {
     await page.goto(url);
-    await expect(page.locator("[data-date-stamp]")).toBeVisible();
+    await expect(page.locator("[data-page=home] [data-ready]")).toBeVisible();
     expect(await refused(page), url).toEqual([]);
   }
   await page.goto("/");
