@@ -182,7 +182,8 @@ const DAY_MS: i64 = 86_400_000;
 /// The background sync service.
 pub struct SyncService {
     shared: Arc<Shared>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    /// Ends with the settings it couldn't save, if any.
+    thread: Mutex<Option<JoinHandle<Option<SyncSettings>>>>,
 }
 
 impl SyncService {
@@ -342,16 +343,21 @@ impl SyncService {
 
     /// Finishes the round in hand, then stops the thread.
     pub fn stop(&self) {
-        self.end(Stop::Now);
+        self.stop_unsaved();
     }
 
-    fn end(&self, how: Stop) {
+    /// As [`SyncService::stop`], giving back settings that still couldn't
+    /// be saved.
+    pub(super) fn stop_unsaved(&self) -> Option<SyncSettings> {
+        self.end(Stop::Now)
+    }
+
+    fn end(&self, how: Stop) -> Option<SyncSettings> {
         self.tell(|i| {
             i.stop.get_or_insert(how);
         });
-        if let Some(thread) = lock(&self.thread).take() {
-            let _ = thread.join();
-        }
+        let thread = lock(&self.thread).take()?;
+        thread.join().ok().flatten()
     }
 }
 
@@ -456,7 +462,7 @@ impl Worker {
         }
     }
 
-    fn run(mut self) {
+    fn run(mut self) -> Option<SyncSettings> {
         // Its own hold on it, so the settings can be saved with the inbox held.
         let shared = Arc::clone(&self.shared);
         loop {
@@ -492,7 +498,7 @@ impl Worker {
                 shared.idle.notify_all();
                 drop(inbox);
                 self.save_unsaved();
-                return;
+                return self.unsaved.then_some(self.settings);
             }
             if inbox.paused == 0 && self.device_backup_due(now) {
                 inbox.in_round = true;

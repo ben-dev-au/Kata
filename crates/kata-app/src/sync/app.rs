@@ -522,10 +522,14 @@ impl SyncHandle {
     /// Stops the service: the round in hand finishes first. Never holds the
     /// lock while waiting, so a write telling sync never waits on a round.
     pub fn stop(&self) {
-        let running = lock(&self.running).take();
-        if let Some(running) = running {
-            running.service.stop();
-        }
+        self.stop_unsaved();
+    }
+
+    /// As [`SyncHandle::stop`], giving back settings the service used but
+    /// couldn't save.
+    fn stop_unsaved(&self) -> Option<SyncSettings> {
+        let running = lock(&self.running).take()?;
+        running.service.stop_unsaved()
     }
 
     /// Stops the service on quitting: a write still waiting goes out in
@@ -621,12 +625,12 @@ impl SyncHandle {
         let unread = *lock(&self.unread);
         // Stopped first: its thread saves `sync.json` too, and must not
         // write the old folder back over the new choice.
-        self.stop();
+        let unsaved = self.stop_unsaved();
         if let Err(e) = save_choice(&data_dir, choice, folder.as_ref()) {
             if unreachable {
                 self.start_unreachable();
             } else {
-                self.start(before);
+                self.start_with(before, unsaved);
             }
             // Still to be read again, as before.
             *lock(&self.unread) = unread;

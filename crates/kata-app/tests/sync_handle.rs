@@ -522,6 +522,37 @@ fn use_this_folder_goes_on_though_the_choice_isnt_kept() {
     }
 }
 
+/// A choice used but not saved yet is gone on with when the next one can't
+/// be saved either, rather than the older one in the file.
+#[test]
+fn a_choice_that_isnt_kept_leaves_an_unsaved_one_as_it_was() {
+    let shared = tempfile::tempdir().unwrap();
+    let chosen = shared.path().join("Kata");
+    std::fs::create_dir(&chosen).unwrap();
+    let (dir, _study, sync) = device();
+    let sync = Arc::new(sync);
+    let held = sync.pause();
+    sync.choose(&chosen).unwrap();
+    std::fs::remove_dir(&chosen).unwrap();
+    drop(held);
+    round(&sync);
+    assert_eq!(sync.status().state, SyncState::FolderGone);
+    // The guard as an earlier run that had synced would leave it.
+    let mut kept = SyncSettings::load(dir.path()).unwrap();
+    kept.seen_format = true;
+    kept.save(dir.path()).unwrap();
+    // Where the settings are written first: in the way, so none are kept.
+    std::fs::create_dir(dir.path().join(".sync.json.new")).unwrap();
+    let held = sync.pause();
+    sync.use_folder().unwrap();
+    assert!(sync.device_only().is_err());
+    drop(held);
+    round(&sync);
+    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+    assert!(chosen.join("format.json").is_file());
+    sync.stop();
+}
+
 /// Cards that come in a round stopped by a damaged `format.json` came in.
 #[test]
 fn a_round_that_stops_after_bringing_cards_in_says_it_brought_them() {
