@@ -325,8 +325,23 @@ test("suspended_cards_are_not_shown_as_new", async ({ page }) => {
   expect(share).toBeLessThan(0.3);
   // The panel counts them apart, so its numbers add up to the total.
   const whole = home(page).locator("[data-library-progress]");
-  // Hollow, not a fourth colour, and drawn to be seen: the edge is the app's line colour.
-  expect(await whole.locator("[data-part=suspended] i").evaluate((el) => getComputedStyle(el).boxShadow)).toContain("inset");
+  // Hollow in the key and in the bar, not a fourth colour, and drawn to be seen.
+  const line = await page.evaluate(() => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--line)";
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  });
+  for (const mark of [whole.locator("[data-part=suspended] i"), whole.locator("[data-bar] .s"), bar.locator(".s")]) {
+    const drawn = await mark.evaluate((el) => ({ shadow: getComputedStyle(el).boxShadow, ground: getComputedStyle(el).backgroundColor, width: el.getBoundingClientRect().width }));
+    expect(drawn.shadow).toContain("inset");
+    expect(drawn.shadow).toContain(line);
+    expect(drawn.ground).toBe("rgba(0, 0, 0, 0)");
+    // Wide enough to see through, however few they are.
+    expect(drawn.width).toBeGreaterThanOrEqual(5);
+  }
   await expect(whole.locator("[data-part=suspended]")).toHaveText("3 suspended");
   const parts = (await whole.locator("[data-part] b").allInnerTexts()).map((t) => Number(t.replace(/,/g, "")));
   const total = Number((await whole.locator("[data-total] b").innerText()).replace(/,/g, ""));

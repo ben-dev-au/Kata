@@ -53,8 +53,10 @@
     background: var(--fresh);
   }
 
+  /* Its own pill, whole when it stands alone, and never too thin to see through. */
   .s {
-    border-radius: 0 999px 999px 0;
+    min-width: 0.375rem;
+    border-radius: 999px;
     box-shadow: inset 0 0 0 1px var(--line);
   }
 </style>

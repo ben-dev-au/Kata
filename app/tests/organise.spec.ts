@@ -202,9 +202,16 @@ test("the_table_s_heads_are_one_size_and_in_line", async ({ page }) => {
   const table = home(page).locator("[data-deck-table]").first();
   await expect(table).toBeVisible();
   // Sorted by each in turn: the arrow takes room beside the word.
-  for (const key of ["due", "new", "cards", "mastered", "studied", "changed", "name"]) {
+  for (const key of ["due", "new", "cards", "mastered", "studied", "changed", "learnBy", "name"]) {
     await page.evaluate((k) => { localStorage.setItem("kata.home.sort", k); }, key);
     await page.reload();
+    await expect(table).toBeVisible();
+    await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: Fake & { setDeckCourse(deck: string | undefined, change: { assessments: string[] }): Promise<void> } }).kataFake;
+      const first = document.querySelector("[data-page=home] [data-deck-table] [data-row]")?.getAttribute("data-row") ?? "";
+      await fake.setDeckCourse(first, { assessments: [`${String(new Date().getFullYear() + 1)}-02-10`] });
+      window.dispatchEvent(new Event("focus"));
+    });
     await expect(table.locator(`[data-sort-column=${key}]`)).toBeVisible();
     const drawn = await table.evaluate((el) => {
       const words = (at: Element): DOMRect => {
@@ -240,18 +247,43 @@ test("the_table_leaves_names_their_room", async ({ page }) => {
     window.dispatchEvent(new Event("focus"));
   });
   await home(page).locator("[data-layout=table]").click();
-  const name = home(page).locator("[data-row] [data-name]").first();
-  for (const [width, size, least] of [[390, "100%", 6], [390, "150%", 4], [390, "200%", 2], [760, "100%", 6], [850, "100%", 6], [1280, "100%", 12]] as const) {
+  const table = home(page).locator("[data-deck-table]").first();
+  await expect(table.locator("[data-sort-column]").first()).toBeVisible();
+  // 106.25% is an iPhone's own 17 px.
+  for (const [width, size, shown, least] of [
+    [390, "106.25%", ["Deck", "Due", "New"], 6],
+    [390, "150%", ["Deck", "Due"], 6],
+    [390, "200%", ["Deck", "Due"], 2],
+    [760, "100%", ["Deck", "Due", "New", "Mastered"], 6],
+    [1280, "100%", ["Deck", "Due", "New", "Mastered", "Learn by"], 12],
+  ] as const) {
     await page.setViewportSize({ width, height: 800 });
     await page.evaluate((s) => {
       document.documentElement.style.fontSize = s;
       window.dispatchEvent(new Event("resize"));
     }, size);
-    const room = () => name.evaluate((el) => (el.parentElement?.getBoundingClientRect().width ?? 0) / parseFloat(getComputedStyle(document.documentElement).fontSize));
-    await expect.poll(room, { message: `${String(width)} px at ${size}` }).toBeGreaterThanOrEqual(least);
-    // Nothing is cut off at the table's edge.
-    const cut = await home(page).locator("[data-deck-table]").first().evaluate((el) => el.scrollWidth - el.clientWidth);
-    expect(cut, `${String(width)} px at ${size}`).toBeLessThanOrEqual(0);
+    const at = `${String(width)} px at ${size}`;
+    await expect(table.locator("[data-sort-column]"), at).toHaveText([...shown]);
+    const drawn = await table.evaluate((el) => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return { name: (el.querySelector("button[data-deck]")?.getBoundingClientRect().width ?? 0) / rem, cut: el.scrollWidth - el.clientWidth };
+    });
+    expect(drawn.name, at).toBeGreaterThanOrEqual(least);
+    expect(drawn.cut, at).toBeLessThanOrEqual(0);
+  }
+});
+
+test("a_phone_at_its_own_text_size_keeps_due_beside_the_sorted_column", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [key, head] of [["mastered", "Mastered"], ["studied", "Last studied"], ["changed", "Last changed"]] as const) {
+    await page.goto("/");
+    await page.evaluate((k) => {
+      localStorage.setItem("kata.home.sort", k);
+      localStorage.setItem("kata.home.layout", "table");
+    }, key);
+    await page.reload();
+    await page.evaluate(() => (document.documentElement.style.fontSize = "17px"));
+    await expect(heads(page)).toHaveText(["Deck", "Due", head]);
   }
 });
 

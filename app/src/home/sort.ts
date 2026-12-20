@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Sorting decks on Home (decision 120). Each key has a usual way round, said
 // in its own words; a deck with no value (no cards, no date) goes last
-// either way, and ties go by name.
+// either way, and ties go by the key's own tie-break, if any, then by name.
 import type { DeckSummary } from "../core/api";
 import { compareNames } from "../core/sort-key";
 import type { Totals } from "./totals";
