@@ -325,6 +325,8 @@ test("suspended_cards_are_not_shown_as_new", async ({ page }) => {
   expect(share).toBeLessThan(0.3);
   // The panel counts them apart, so its numbers add up to the total.
   const whole = home(page).locator("[data-library-progress]");
+  // Hollow, not a fourth colour, and drawn to be seen: the edge is the app's line colour.
+  expect(await whole.locator("[data-part=suspended] i").evaluate((el) => getComputedStyle(el).boxShadow)).toContain("inset");
   await expect(whole.locator("[data-part=suspended]")).toHaveText("3 suspended");
   const parts = (await whole.locator("[data-part] b").allInnerTexts()).map((t) => Number(t.replace(/,/g, "")));
   const total = Number((await whole.locator("[data-total] b").innerText()).replace(/,/g, ""));
@@ -388,16 +390,34 @@ test("a_card_s_words_keep_clear_of_its_ring_at_large_text", async ({ page }) => 
       const ring = card.querySelector("[data-ring]")?.getBoundingClientRect().left ?? 0;
       const words = document.createRange();
       const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      const under = card.querySelector("[data-ring]")?.parentElement ?? null;
       let most = -Infinity;
       while (walk.nextNode()) {
         const at = walk.currentNode;
-        if (at.parentElement?.closest("[data-ring], .sr-only") || !at.textContent?.trim()) continue;
+        if (under?.contains(at) || at.parentElement?.closest(".sr-only") || !at.textContent?.trim()) continue;
         words.selectNodeContents(at);
         const box = words.getBoundingClientRect();
-        if (box.width > 1 && box.left < ring) most = Math.max(most, box.right);
+        if (box.width > 1) most = Math.max(most, box.right);
       }
       return most - ring;
     });
     expect(over, size).toBeLessThanOrEqual(0);
   }
+});
+
+test("the_library_s_counts_stay_in_the_panel_at_the_largest_text", async ({ page }) => {
+  await page.goto("/");
+  const whole = home(page).locator("[data-library-progress]");
+  await expect(whole).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The largest iOS Dynamic Type size.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "331%";
+    window.dispatchEvent(new Event("resize"));
+  });
+  const over = await whole.evaluate((el) => {
+    const edge = el.getBoundingClientRect().right;
+    return Math.max(...[...el.querySelectorAll("p, li, span, b, [data-bar]")].map((p) => p.getBoundingClientRect().right)) - edge;
+  });
+  expect(over).toBeLessThanOrEqual(0);
 });

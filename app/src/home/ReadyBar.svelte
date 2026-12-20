@@ -312,7 +312,8 @@
   }
 
   .go.quiet {
-    background: var(--sunk);
+    background: var(--surface);
+    box-shadow: var(--shadow);
     color: var(--ink);
   }
 

@@ -33,11 +33,13 @@ interface KeyInfo {
   ways: [string, string];
   /** The value the usual way sorts low to high; `null` goes last. */
   value: (s: Sortable) => number | string | null;
+  /** What parts decks whose values are the same, low to high, before their names do. */
+  tie?: (s: Sortable) => number;
 }
 
 export const SORT_KEYS: Readonly<Record<SortKey, KeyInfo>> = {
   due: { label: "Cards due", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.dueCards },
-  new: { label: "New cards", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.fresh },
+  new: { label: "New cards", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.fresh, tie: (s) => -s.totals.unreviewed },
   cards: { label: "Cards", kind: "count", rising: false, ways: ["Most first", "Fewest first"], value: (s) => -s.totals.total },
   mastered: { label: "Mastered", kind: "share", rising: true, ways: ["Least first", "Most first"], value: (s) => (s.totals.total > 0 ? s.totals.mastered / s.totals.total : null) },
   studied: { label: "Last studied", kind: "date", rising: false, ways: ["Newest first", "Oldest first"], value: (s) => (s.totals.lastStudied === null ? null : -s.totals.lastStudied) },
@@ -57,7 +59,7 @@ function byName(a: Sortable, b: Sortable): number {
 export function sortDecks<T extends Sortable>(nodes: readonly T[], choice: SortChoice): T[] {
   const flip = choice.way === "usual" ? 1 : -1;
   if (choice.key === "name") return [...nodes].sort((a, b) => flip * byName(a, b));
-  const value = SORT_KEYS[choice.key].value;
+  const { value, tie = () => 0 } = SORT_KEYS[choice.key];
   const values = new Map(nodes.map((n) => [n, value(n)]));
   return [...nodes].sort((a, b) => {
     const x = values.get(a) ?? null;
@@ -65,7 +67,7 @@ export function sortDecks<T extends Sortable>(nodes: readonly T[], choice: SortC
     if (x === null || y === null) return Number(x === null) - Number(y === null) || byName(a, b);
     // Dates are `YYYY-MM-DD`, so text order is date order.
     const order = typeof x === "string" && typeof y === "string" ? (x < y ? -1 : x > y ? 1 : 0) : Number(x) - Number(y);
-    return flip * order || byName(a, b);
+    return flip * (order || tie(a) - tie(b)) || byName(a, b);
   });
 }
 

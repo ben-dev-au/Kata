@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- How far a deck has got: mastered, learning and new, in the bar's three
-     colours (decision 132); suspended cards leave the rest of it plain.
+     colours (decision 132); suspended cards are the hollow rest of it.
      Words for it live with its owner. -->
 <script lang="ts">
   interface Props {
@@ -54,6 +54,7 @@
   }
 
   .s {
-    background: var(--rule);
+    border-radius: 0 999px 999px 0;
+    box-shadow: inset 0 0 0 1px var(--line);
   }
 </style>

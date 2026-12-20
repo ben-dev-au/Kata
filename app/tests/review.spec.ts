@@ -1349,7 +1349,11 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
   await layer(page).locator("[data-review-close]").click();
   await expect(layer(page)).toHaveCount(0);
   await expect(page.locator("[data-page=home] [data-time-used]")).toContainText("That's today's time");
-  await expect(page.locator("[data-page=home] [data-keep-going]")).toBeVisible();
+  const keepGoing = page.locator("[data-page=home] [data-keep-going]");
+  await expect(keepGoing).toBeVisible();
+  // Raised off the panel it sits in, so it reads as a button.
+  const ground = (el: Element) => getComputedStyle(el).backgroundColor;
+  expect(await keepGoing.evaluate(ground)).not.toBe(await page.locator("[data-page=home] [data-ready]").evaluate(ground));
 });
 
 test("with_minutes_left_the_session_carries_on_and_ends_done_for_today", async ({ page }) => {

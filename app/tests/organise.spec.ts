@@ -181,6 +181,10 @@ test("learn_by_shows_only_once_a_deck_has_a_date", async ({ page }) => {
   await home(page).locator("[data-layout=table]").click();
   await expect(heads(page).first()).toBeVisible();
   await expect(home(page).locator("[data-sort-column=learnBy]")).toHaveCount(0);
+  // Sorted by it with no dates, it stays away too.
+  await page.evaluate(() => { localStorage.setItem("kata.home.sort", "learnBy"); });
+  await page.reload();
+  await expect(heads(page)).toHaveText(wide(page) ? ["Deck", "Due", "New", "Mastered"] : ["Deck", "Due", "New"]);
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake & { setDeckCourse(deck: string | undefined, change: { assessments: string[] }): Promise<void> } }).kataFake;
     await fake.setDeckCourse(fake.deckNamed("Five due"), { assessments: [`${String(new Date().getFullYear() + 1)}-02-10`] });
@@ -197,27 +201,58 @@ test("the_table_s_heads_are_one_size_and_in_line", async ({ page }) => {
   await home(page).locator("[data-layout=table]").click();
   const table = home(page).locator("[data-deck-table]").first();
   await expect(table).toBeVisible();
-  const drawn = await table.evaluate((el) => {
-    const words = (at: Element): DOMRect => {
-      const range = document.createRange();
-      const walk = document.createTreeWalker(at, NodeFilter.SHOW_TEXT);
-      const texts: Node[] = [];
-      while (walk.nextNode()) if (walk.currentNode.textContent?.trim()) texts.push(walk.currentNode);
-      range.setStart(texts[0] as Node, 0);
-      range.setEndAfter(texts.at(-1) as Node);
-      return range.getBoundingClientRect();
-    };
-    const heads = [...el.querySelectorAll("[data-sort-column]")].filter((h) => h.getClientRects().length > 0);
-    const row = el.querySelector("[data-row]") as Element;
-    return heads.map((h) => {
-      const key = h.getAttribute("data-sort-column") ?? "";
-      const cell = key === "name" ? row.querySelector("[data-name]") : row.querySelector(`[data-cell=${key}]`);
-      const [a, b] = [words(h), words(cell as Element)];
-      return { key, size: getComputedStyle(h).fontSize, off: key === "name" ? a.left - b.left : a.right - b.right };
+  // Sorted by each in turn: the arrow takes room beside the word.
+  for (const key of ["due", "new", "cards", "mastered", "studied", "changed", "name"]) {
+    await page.evaluate((k) => { localStorage.setItem("kata.home.sort", k); }, key);
+    await page.reload();
+    await expect(table.locator(`[data-sort-column=${key}]`)).toBeVisible();
+    const drawn = await table.evaluate((el) => {
+      const words = (at: Element): DOMRect => {
+        const range = document.createRange();
+        const walk = document.createTreeWalker(at, NodeFilter.SHOW_TEXT);
+        const texts: Node[] = [];
+        while (walk.nextNode()) if (walk.currentNode.textContent?.trim()) texts.push(walk.currentNode);
+        range.setStart(texts[0] as Node, 0);
+        range.setEndAfter(texts.at(-1) as Node);
+        return range.getBoundingClientRect();
+      };
+      const heads = [...el.querySelectorAll("[data-sort-column]")].filter((h) => h.getClientRects().length > 0);
+      const row = el.querySelector("[data-row]") as Element;
+      return heads.map((h) => {
+        const key = h.getAttribute("data-sort-column") ?? "";
+        const cell = key === "name" ? row.querySelector("[data-name]") : row.querySelector(`[data-cell=${key}]`);
+        const [a, b] = [words(h), words(cell as Element)];
+        return { key, size: getComputedStyle(h).fontSize, off: key === "name" ? a.left - b.left : a.right - b.right };
+      });
     });
+    expect(new Set(drawn.map((d) => d.size)).size).toBe(1);
+    for (const d of drawn) expect(Math.abs(d.off), `${d.key}, sorted by ${key}`).toBeLessThanOrEqual(1);
+  }
+});
+
+test("the_table_leaves_names_their_room", async ({ page }) => {
+  // As many columns as fit beside the names, at the text size in use.
+  await page.goto("/");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake & { setDeckCourse(deck: string | undefined, change: { assessments: string[] }): Promise<void> } }).kataFake;
+    await fake.setDeckCourse(fake.deckNamed("Anatomy"), { assessments: [`${String(new Date().getFullYear() + 1)}-02-10`] });
+    window.dispatchEvent(new Event("focus"));
   });
-  expect(new Set(drawn.map((d) => d.size)).size).toBe(1);
-  for (const d of drawn) expect(Math.abs(d.off), d.key).toBeLessThanOrEqual(1);
+  await home(page).locator("[data-layout=table]").click();
+  const name = home(page).locator("[data-row] [data-name]").first();
+  for (const [width, size, least] of [[390, "100%", 6], [390, "150%", 4], [390, "200%", 2], [760, "100%", 6], [850, "100%", 6], [1280, "100%", 12]] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate((s) => {
+      document.documentElement.style.fontSize = s;
+      window.dispatchEvent(new Event("resize"));
+    }, size);
+    const room = () => name.evaluate((el) => (el.parentElement?.getBoundingClientRect().width ?? 0) / parseFloat(getComputedStyle(document.documentElement).fontSize));
+    await expect.poll(room, { message: `${String(width)} px at ${size}` }).toBeGreaterThanOrEqual(least);
+    // Nothing is cut off at the table's edge.
+    const cut = await home(page).locator("[data-deck-table]").first().evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(cut, `${String(width)} px at ${size}`).toBeLessThanOrEqual(0);
+  }
 });
 
 test("the_view_choice_stays_after_a_restart", async ({ page }) => {

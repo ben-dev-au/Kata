@@ -37,8 +37,11 @@
 {/if}
 
 <style>
+  /* At the largest text sizes a word may break, but never runs out of the panel. */
   .library {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
     gap: 0.75rem;
     padding: var(--space-pad);
     border-top: 1px solid var(--rule);
@@ -73,7 +76,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
-    white-space: nowrap;
+    min-width: 0;
   }
 
   b {
@@ -101,7 +104,7 @@
   }
 
   .suspended {
-    background: var(--rule);
+    box-shadow: inset 0 0 0 1px var(--line);
   }
 
   @container (min-width: 32rem) {
