@@ -87,6 +87,9 @@ pub struct Parts {
     pub folder: Option<Picked>,
     /// Where `sync.json` is kept.
     pub data_dir: PathBuf,
+    /// Settings just chosen that couldn't be saved: used in place of the
+    /// file's, and saved as soon as they can be.
+    pub unsaved: Option<SyncSettings>,
     /// The handle study writes through, answered for as this device.
     pub study_writer: Option<DeviceId>,
     pub timing: Timing,
@@ -403,12 +406,17 @@ struct Worker {
     /// Whether `settings` came from the file: ones made up because it
     /// couldn't be read are never saved over it.
     settings_read: bool,
+    /// `settings` couldn't be saved, so saving them is tried again.
+    unsaved: bool,
 }
 
 impl Worker {
     fn new(parts: Parts, shared: Arc<Shared>) -> Worker {
         let now = parts.clock.now_ms();
-        let read = SyncSettings::load(&parts.data_dir)
+        let unsaved = parts.unsaved.is_some();
+        let read = parts
+            .unsaved
+            .map_or_else(|| SyncSettings::load(&parts.data_dir), Ok)
             .map_err(|e| eprintln!("kata: sync settings couldn't be read: {e}"));
         let settings_read = read.is_ok();
         let settings = read.unwrap_or_else(|()| SyncSettings::fresh());
@@ -443,16 +451,19 @@ impl Worker {
             shared,
             on_changes: parts.on_changes,
             settings_read,
+            unsaved,
             grace_until: if may_lag { now.saturating_add(START_GRACE_MS) } else { now },
         }
     }
 
     fn run(mut self) {
+        // Its own hold on it, so the settings can be saved with the inbox held.
+        let shared = Arc::clone(&self.shared);
         loop {
             // The time is read holding the inbox, so whoever asks to settle
             // after moving a clock is answered from the time as moved.
-            let mut inbox = lock(&self.shared.inbox);
-            let now = self.shared.clock.now_ms();
+            let mut inbox = lock(&shared.inbox);
+            let now = shared.clock.now_ms();
             for nudge in inbox.nudges.drain(..) {
                 self.schedule.nudge(nudge, now);
             }
@@ -461,8 +472,7 @@ impl Worker {
             }
             // Only an answer to the folder waiting for the person: a press
             // that finds nothing waiting leaves the guard as it is.
-            if std::mem::take(&mut inbox.use_folder) && lock(&self.shared.seen).state == SyncState::FolderGone
-            {
+            if std::mem::take(&mut inbox.use_folder) && lock(&shared.seen).state == SyncState::FolderGone {
                 self.settings.seen_format = false;
                 self.save_settings();
                 self.schedule.nudge(Nudge::Now, now);
@@ -474,28 +484,30 @@ impl Worker {
                     inbox.in_round = true;
                     drop(inbox);
                     self.round(now);
-                    inbox = lock(&self.shared.inbox);
+                    inbox = lock(&shared.inbox);
                     inbox.in_round = false;
                     inbox.rounds += 1;
                 }
                 inbox.settled = inbox.asked;
-                self.shared.idle.notify_all();
+                shared.idle.notify_all();
+                drop(inbox);
+                self.save_unsaved();
                 return;
             }
             if inbox.paused == 0 && self.device_backup_due(now) {
                 inbox.in_round = true;
                 drop(inbox);
                 self.device_backup(now);
-                lock(&self.shared.inbox).in_round = false;
-                self.shared.idle.notify_all();
+                lock(&shared.inbox).in_round = false;
+                shared.idle.notify_all();
                 continue;
             }
             if self.transport.is_none() || inbox.paused > 0 || !self.schedule.due(now) {
                 inbox.settled = inbox.asked;
-                self.shared.idle.notify_all();
+                shared.idle.notify_all();
                 let wait = idle_wait(&self.schedule, now, self.transport.is_some() && inbox.paused == 0);
                 let (inbox, _) =
-                    self.shared.wake.wait_timeout(inbox, wait).unwrap_or_else(PoisonError::into_inner);
+                    shared.wake.wait_timeout(inbox, wait).unwrap_or_else(PoisonError::into_inner);
                 drop(inbox);
                 continue;
             }
@@ -503,19 +515,31 @@ impl Worker {
             drop(inbox);
             self.round(now);
             self.schedule.ran(now);
-            let mut inbox = lock(&self.shared.inbox);
+            let mut inbox = lock(&shared.inbox);
             inbox.rounds += 1;
             inbox.in_round = false;
-            self.shared.idle.notify_all();
+            shared.idle.notify_all();
         }
     }
 
-    fn save_settings(&self) {
+    fn save_settings(&mut self) {
         if !self.settings_read {
             return;
         }
-        if let Err(e) = self.settings.save(&self.data_dir) {
+        let saved = self.settings.save(&self.data_dir);
+        // Said once, not at every try.
+        if let Err(e) = &saved
+            && !self.unsaved
+        {
             eprintln!("kata: sync settings couldn't be saved: {e}");
+        }
+        self.unsaved = saved.is_err();
+    }
+
+    /// Try again to save settings that couldn't be.
+    fn save_unsaved(&mut self) {
+        if self.unsaved {
+            self.save_settings();
         }
     }
 
@@ -527,6 +551,7 @@ impl Worker {
     /// names now (one replaced since the last round is used, not refused),
     /// and nothing of the folder is held once it ends.
     fn round(&mut self, now: i64) {
+        self.save_unsaved();
         let Some(transport) = self.transport.as_ref() else { return };
         transport.folder().round_begins();
         self.round_in(now);

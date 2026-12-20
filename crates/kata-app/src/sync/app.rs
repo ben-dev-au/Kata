@@ -369,22 +369,23 @@ impl SyncHandle {
     /// Choose `gone` afresh, as the person said to use it though it is
     /// missing. `lifecycle` held. Nothing is kept until the folder is there:
     /// one whose drive is away keeps its name and its guard for when it is
-    /// back. One that is there is used even if that can't be kept: the
-    /// guard, if still up, then asks once more.
+    /// back. One that is there is used even if that can't be kept, which the
+    /// service then tries again.
     fn choose_again(&self, gone: &SyncFolder) -> std::io::Result<()> {
         let Some(data_dir) = self.data_dir() else { return Ok(()) };
         let again = gone.made_again()?;
         // Stopped first, as its thread saves `sync.json` too.
         self.stop();
+        let mut unsaved = None;
         let kept = SyncSettings::load(&data_dir).and_then(|mut settings| {
             settings.seen_format = false;
             settings.within = again.within();
-            settings.save(&data_dir)
+            settings.save(&data_dir).inspect_err(|_| unsaved = Some(settings))
         });
         if let Err(e) = kept {
             eprintln!("kata: the sync folder's new choice couldn't be kept: {e}");
         }
-        self.start(Some(again));
+        self.start_with(Some(again), unsaved);
         Ok(())
     }
 
@@ -406,6 +407,12 @@ impl SyncHandle {
     /// Start syncing through `folder`, or with none only backing up each day
     /// into the data folder, stopping any earlier service first.
     fn start(&self, folder: Option<SyncFolder>) {
+        self.start_with(folder, None);
+    }
+
+    /// As [`SyncHandle::start`], by settings that couldn't be saved, if any,
+    /// rather than the older ones kept.
+    fn start_with(&self, folder: Option<SyncFolder>, unsaved: Option<SyncSettings>) {
         self.stop();
         // Started as the choice says: nothing left to try again.
         *lock(&self.unreachable) = false;
@@ -440,6 +447,7 @@ impl SyncHandle {
                 unreachable: false,
             }),
             data_dir,
+            unsaved,
             study_writer: Some(writer),
             timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),
@@ -480,6 +488,7 @@ impl SyncHandle {
                 unreachable: true,
             }),
             data_dir,
+            unsaved: None,
             study_writer: Some(writer),
             timing: timing_for(CAN_WATCH),
             clock: SharedClock(Arc::new(SystemClock)),

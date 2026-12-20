@@ -43,6 +43,7 @@ fn device_only_still_backs_up_daily() {
         library: Library::open(&file, Box::new(clock.clone())).unwrap(),
         folder: None,
         data_dir: dir.path().to_path_buf(),
+        unsaved: None,
         study_writer: Some(study.device()),
         timing: Timing::WATCHING,
         clock: SharedClock(Arc::new(clock.clone())),

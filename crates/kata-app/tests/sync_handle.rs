@@ -489,27 +489,37 @@ fn use_this_folder_with_its_drive_away_changes_nothing() {
 }
 
 /// The folder made again, but the choice not kept: it was used as asked, so
-/// nothing is said to have failed.
+/// nothing is said to have failed, and it is kept once it can be.
 #[test]
 fn use_this_folder_goes_on_though_the_choice_isnt_kept() {
-    let shared = tempfile::tempdir().unwrap();
-    let chosen = shared.path().join("Kata");
-    std::fs::create_dir(&chosen).unwrap();
-    let (dir, _study, sync) = device();
-    let sync = Arc::new(sync);
-    let held = sync.pause();
-    sync.choose(&chosen).unwrap();
-    std::fs::remove_dir(&chosen).unwrap();
-    drop(held);
-    round(&sync);
-    assert_eq!(sync.status().state, SyncState::FolderGone);
-    // Where the settings are written first: in the way, so none are kept.
-    std::fs::create_dir(dir.path().join(".sync.json.new")).unwrap();
-    sync.use_folder().unwrap();
-    sync.settle();
-    assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
-    assert!(chosen.join("format.json").is_file());
-    sync.stop();
+    for guard_up in [false, true] {
+        let shared = tempfile::tempdir().unwrap();
+        let chosen = shared.path().join("Kata");
+        std::fs::create_dir(&chosen).unwrap();
+        let (dir, _study, sync) = device();
+        let sync = Arc::new(sync);
+        let held = sync.pause();
+        sync.choose(&chosen).unwrap();
+        std::fs::remove_dir(&chosen).unwrap();
+        drop(held);
+        round(&sync);
+        assert_eq!(sync.status().state, SyncState::FolderGone);
+        // The guard as the file has it, and up if an earlier run had synced.
+        let mut kept = SyncSettings::load(dir.path()).unwrap();
+        kept.seen_format = guard_up;
+        kept.save(dir.path()).unwrap();
+        // Where the settings are written first: in the way, so none are kept.
+        let in_the_way = dir.path().join(".sync.json.new");
+        std::fs::create_dir(&in_the_way).unwrap();
+        sync.use_folder().unwrap();
+        sync.settle();
+        assert_eq!(sync.status().state, SyncState::Synced, "{}", sync.status().line);
+        assert!(chosen.join("format.json").is_file());
+        std::fs::remove_dir(&in_the_way).unwrap();
+        round(&sync);
+        assert!(SyncSettings::load(dir.path()).unwrap().seen_format, "the guard is up for the next launch");
+        sync.stop();
+    }
 }
 
 /// Cards that come in a round stopped by a damaged `format.json` came in.
