@@ -109,7 +109,7 @@ describe.each([
       ["--highlight-ink", "--highlight", 4.5],
       // Marks and control edges: 3 to 1 (WCAG 1.4.11).
       ["--danger", "--surface", 3],
-      // Due and done today in the ring, on a card and in the Ready panel's tray.
+      // Due on every page, and done today in the ring, on a card and in the Ready panel's tray.
       ...["--due", "--spent"].flatMap((fg) => ["--surface", "--sunk"].map((bg): [string, string, number] => [fg, bg, 3])),
       ...GROUNDS.map((bg): [string, string, number] => ["--line", bg, 3]),
     ];

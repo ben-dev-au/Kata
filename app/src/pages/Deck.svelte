@@ -647,7 +647,7 @@
   }
 
   .figures .due {
-    color: var(--danger);
+    color: var(--due);
   }
 
   .problem {
@@ -769,7 +769,7 @@
   }
 
   .head {
-    margin: 1.625rem 0 0.75rem;
+    margin: var(--space-part) 0 var(--space-head);
     padding-bottom: 0.5rem;
     box-shadow: inset 0 -1px 0 var(--rule);
     font-size: 1.0625rem;
@@ -863,7 +863,7 @@
   }
 
   .panel {
-    padding: 0.875rem 1rem;
+    padding: var(--space-pad);
   }
 
   .bar {
@@ -981,7 +981,7 @@
 
   .empty {
     margin: 0;
-    padding: 0.875rem 1rem;
+    padding: var(--space-pad);
     border-radius: var(--radius);
     box-shadow: inset 0 0 0 1.5px var(--rule);
     color: var(--muted);

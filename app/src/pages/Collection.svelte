@@ -105,7 +105,7 @@
 
   .empty {
     margin: 0;
-    padding: 0.875rem 1rem;
+    padding: var(--space-pad);
     border-radius: var(--radius);
     box-shadow: inset 0 0 0 1.5px var(--rule);
     color: var(--muted);

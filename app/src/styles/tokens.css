@@ -38,10 +38,11 @@
   --done: light-dark(#237349, #5DC690);
   --stamp: light-dark(#4A46A6, #ABA8F2);
   --pen: light-dark(#26314D, #DCE3F4);
+  /* Problems, deleting, wrong answers and the index card's red rule; never due. */
   --danger: light-dark(#DD5470, #E7798D);
   /* New cards, everywhere (decisions 132 and 133). */
   --fresh: light-dark(#2F8CE6, #79B4F0);
-  /* Due in the day's ring (decision 163): muted by being deep, not pale. */
+  /* Due, on every page (decisions 163 and 171): muted by being deep, not pale. */
   --due: light-dark(#B8433F, #D4645C);
   /* Done today in the day's ring (decision 170): colour is for what's left. */
   --spent: light-dark(#7D838C, #8A9099);

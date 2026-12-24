@@ -315,7 +315,7 @@
   .head {
     display: block;
     width: 100%;
-    margin: 1.25rem 0 0.75rem;
+    margin: var(--space-part) 0 var(--space-head);
     padding: 0 0 0.5rem;
     box-shadow: inset 0 -1px 0 var(--rule);
     font-size: 1.0625rem;

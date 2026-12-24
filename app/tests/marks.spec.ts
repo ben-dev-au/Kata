@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Marks and colour (decisions 125 and 126): colour at the summary, one
 // meaning per colour, marks for card states, and dates without colour.
+// Due is the same brick on every page (decision 171).
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 function top(page: Page): Locator {
@@ -39,7 +40,7 @@ test("due_in_the_figures_strip_is_red_and_mastered_green", async ({ page }) => {
   const deck = await openDeck(page, "Anatomy");
   const due = deck.locator("[data-figure=due] b");
   expect(Number((await due.textContent())?.replace(/,/g, ""))).toBeGreaterThan(0);
-  expect(await colourOf(due)).toBe(await token(page, "--danger"));
+  expect(await colourOf(due)).toBe(await token(page, "--due"));
   expect(await colourOf(deck.locator("[data-figure=mastered] b"))).toBe(await token(page, "--done"));
   // Only the summary carries colour: the card count stays ink.
   expect(await colourOf(deck.locator("[data-figure=cards] b"))).toBe(await token(page, "--ink"));
@@ -96,7 +97,7 @@ test("card_rows_show_a_mark_not_a_state_word", async ({ page }) => {
   const rows = deck.locator("[data-card-list] [data-card]");
   await expect(rows.first()).toBeVisible();
   const colours: Record<string, string> = {
-    due: await token(page, "--danger"),
+    due: await token(page, "--due"),
     learning: await token(page, "--learn"),
     new: await token(page, "--muted"),
     mastered: await token(page, "--done"),
@@ -119,7 +120,7 @@ test("a_due_card_s_mark_is_red", async ({ page }) => {
   await top(page).getByRole("radio", { name: "Due" }).check();
   const row = top(page).locator("[data-card-list] [data-card][data-state=due]").first();
   await expect(row).toBeVisible();
-  expect(await row.locator("svg.mark").evaluate((el) => getComputedStyle(el).color)).toBe(await token(page, "--danger"));
+  expect(await row.locator("svg.mark").evaluate((el) => getComputedStyle(el).color)).toBe(await token(page, "--due"));
   // In Browse the detail is the deck alone.
   await expect(row.locator("[data-row-detail]")).toHaveText(/^[^,]+$/);
 });
