@@ -56,6 +56,8 @@
     portInUse: (p: number) =>
       `Port ${String(p)} is in use by another app${p === 8765 ? ", perhaps Anki with AnkiConnect" : ""}. Quit it, or choose another port below.`,
     failed: () => "Kata couldn't start listening. Turn it off and on again.",
+    // On, but only the main library answers, from the copy of Kata that has it.
+    off: () => "Paused while another library, or another copy of Kata, is open.",
   } as const;
 
   function words(error: unknown): string {
@@ -69,9 +71,11 @@
     pending = true;
     problem = "";
     addressProblem = "";
+    const before = now?.port;
     try {
       now = await library.core.setConnections(on, nextPort, allowed);
-      port = now.port;
+      // Unless another port is half typed.
+      if (port === before || port === nextPort) port = now.port;
       // Settings' list says how Connections are, and may be on screen by now.
       void library.settle();
       return true;
@@ -87,7 +91,7 @@
   async function addAddress(c: Connections): Promise<void> {
     const text = address.trim();
     if (text === "") return;
-    if (await change(c.on, c.port, [...c.allowed, text], true)) address = "";
+    if (await change(c.on, c.port, [...c.allowed, text], true) && address.trim() === text) address = "";
   }
 
   async function newKey(): Promise<void> {
@@ -150,7 +154,7 @@
       </Setting>
     </div>
     <!-- Off is said by the switch. -->
-    {#if c.state !== "off"}
+    {#if c.on}
       <p class="state" data-state={c.state}>
         <span class="mark" aria-hidden="true"></span>
         <span data-connections-state>{STATES[c.state](c.port)}</span>

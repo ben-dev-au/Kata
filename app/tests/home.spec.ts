@@ -157,6 +157,37 @@ test("a_deck_put_in_a_folded_collection_from_its_settings_is_shown_there", async
   await expect(medicine.locator("[data-deck]")).toHaveCount(4);
 });
 
+test("only_the_collection_a_deck_ends_in_is_opened", async ({ page }) => {
+  await page.goto("/");
+  const folded = () => page.evaluate(() => (JSON.parse(localStorage.getItem("kata.home.folded") ?? "[]") as string[]).length);
+  for (const name of ["Medicine", "Languages"]) {
+    await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) }).locator("[data-fold]").click();
+  }
+  await page.evaluate(() => {
+    const w = window as unknown as { landed: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
+    const move = w.kataFake.moveDeck.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.landed = 0;
+    w.kataFake.moveDeck = async (...args) => {
+      w.landed += 1;
+      await held;
+      return move(...args);
+    };
+  });
+  await deck(page, "German").click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  // Another choice is made while the first is still being saved.
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { landed: number }).landed)).toBe(1);
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  await expect.poll(folded).toBe(1);
+  await page.locator("[data-place=home]").first().click();
+  const section = (name: string) => home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) });
+  await expect(section("Languages").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
+  await expect(section("Medicine").locator("[data-deck]")).toHaveCount(0);
+});
+
 test("collections_sit_level_with_the_sort_bar", async ({ page }) => {
   await page.goto("/");
   const heading = await home(page).getByRole("heading", { level: 2, name: "Collections" }).boundingBox();

@@ -17,13 +17,13 @@
       problem = "Choose the first and last day.";
       return;
     }
-    const added = { from, to };
-    if (!(await time.addHoliday(added.from, added.to))) {
+    if (to < from) {
       problem = "A holiday ends on or after the day it starts.";
       return;
     }
-    // Unless the next holiday's dates were typed meanwhile.
-    if (from === added.from && to === added.to) {
+    const added = { from, to };
+    // Kept if it couldn't be saved, or the next holiday's dates were typed meanwhile.
+    if ((await time.addHoliday(added.from, added.to)) && from === added.from && to === added.to) {
       from = "";
       to = "";
     }

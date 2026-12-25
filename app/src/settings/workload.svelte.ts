@@ -28,7 +28,7 @@ export class WorkloadSettings {
   /** The settings as last saved or chosen; `null` until read. */
   workload = $state<Workload | null>(null);
   problem = $state("");
-  #saves: Promise<void> = Promise.resolve();
+  #saves: Promise<unknown> = Promise.resolve();
   /** Saves chosen and not yet finished. */
   #waiting = 0;
   /** A save among those waiting failed. */
@@ -49,28 +49,28 @@ export class WorkloadSettings {
     this.workload = this.#unsaved.reduce<Workload>((shown, change) => ({ ...shown, ...change }), read);
   }
 
-  setDailyMinutes(minutes: number | null): Promise<void> {
+  setDailyMinutes(minutes: number | null): Promise<boolean> {
     return this.#save({ dailyMinutes: minutes }, "daily_minutes", JSON.stringify(minutes));
   }
 
-  setFinalCards(cards: FinalCards): Promise<void> {
+  setFinalCards(cards: FinalCards): Promise<boolean> {
     return this.#save({ finalCards: cards }, "final_cards", JSON.stringify(cards));
   }
 
   /** How cards from assistants, or from other apps, arrive. */
-  setArrival(from: "assistants" | "tools", arrival: Arrival): Promise<void> {
+  setArrival(from: "assistants" | "tools", arrival: Arrival): Promise<boolean> {
     return from === "assistants"
       ? this.#save({ assistantCards: arrival }, "assistant_cards", JSON.stringify(arrival))
       : this.#save({ toolCards: arrival }, "tool_cards", JSON.stringify(arrival));
   }
 
-  toggleEasyDay(day: number): Promise<void> {
+  toggleEasyDay(day: number): Promise<boolean> {
     const days = this.workload?.easyDays ?? [];
     const next = days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b);
     return this.#save({ easyDays: next }, "easy_days", JSON.stringify(next));
   }
 
-  /** Add days off, `from` to `to` (`YYYY-MM-DD`); `false`, and nothing saved, when they end before they start. */
+  /** Add days off, `from` to `to` (`YYYY-MM-DD`); `false` when they weren't saved, as when they end before they start. */
   async addHoliday(from: string, to: string): Promise<boolean> {
     if (to < from) {
       return false;
@@ -78,16 +78,15 @@ export class WorkloadSettings {
     const holidays = this.workload?.holidays ?? [];
     const added = { from, to };
     const next = holidays.some((h) => sameHoliday(h, added)) ? holidays : [...holidays, added].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
-    await this.#save({ holidays: next }, "holidays", JSON.stringify(next));
-    return true;
+    return this.#save({ holidays: next }, "holidays", JSON.stringify(next));
   }
 
   /** Set one of the study settings that are a whole number. */
-  setNumber(key: NumberSetting, value: number): Promise<void> {
+  setNumber(key: NumberSetting, value: number): Promise<boolean> {
     return this.#save({ [key]: value }, NUMBER_SETTINGS[key], JSON.stringify(value));
   }
 
-  removeHoliday(holiday: Holiday): Promise<void> {
+  removeHoliday(holiday: Holiday): Promise<boolean> {
     const next = (this.workload?.holidays ?? []).filter((h) => !sameHoliday(h, holiday));
     return this.#save({ holidays: next }, "holidays", JSON.stringify(next));
   }
@@ -97,34 +96,39 @@ export class WorkloadSettings {
    * fails, the library is read again once no save is left waiting, so what
    * is shown ends as what is saved, choices made meanwhile included; one
    * made while that read runs is shown over what it finds, and saved after.
+   * Resolves to whether `change` itself was saved.
    */
-  #save(change: Partial<Workload>, name: string, value: string): Promise<void> {
+  #save(change: Partial<Workload>, name: string, value: string): Promise<boolean> {
     if (this.workload) {
       this.workload = { ...this.workload, ...change };
     }
     this.#waiting += 1;
     this.#unsaved.push(change);
-    this.#saves = this.#saves.then(async () => {
+    const saved = this.#saves.then(async () => {
+      let kept = true;
       try {
         await this.#core.setSetting(name, value);
         if (!this.#failed) {
           this.problem = "";
         }
       } catch {
+        kept = false;
         this.problem = COULD_NOT_SAVE;
         this.#failed = true;
       }
       this.#unsaved = this.#unsaved.filter((c) => c !== change);
       this.#waiting -= 1;
       if (this.#waiting > 0) {
-        return;
+        return kept;
       }
       if (this.#failed) {
         this.#failed = false;
         await this.load().catch(() => undefined);
       }
       await this.#saved();
+      return kept;
     });
-    return this.#saves;
+    this.#saves = saved;
+    return saved;
   }
 }

@@ -26,7 +26,7 @@ The first time Kata opens, it asks where to keep your cards:
 
 - **iCloud Drive:** your Mac and iPhone keep the same cards, in a folder called `Kata` at the top of iCloud Drive. Kata makes it, or uses the one already there.
 - **Another folder…:** any folder your devices share, such as one in Dropbox. Kata makes a `Kata` folder inside it, unless the folder you choose is already called `Kata`.
-- **Only on this device for now:** you can turn on sync later, in **You**, under **Sync and backups**.
+- **Only on this device for now:** you can turn on sync later, in **Settings**, under **Sync and backups**.
 
 Your library itself stays in Kata's own folder on the Mac; the sync folder holds the changes your devices share, and daily backups.
 

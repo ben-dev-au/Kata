@@ -42,6 +42,13 @@ test("a_holiday_ending_before_it_starts_is_refused_without_a_save", async () => 
   expect(set).not.toHaveBeenCalled();
 });
 
+test("a_holiday_that_couldnt_be_saved_says_it_wasnt", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  expect(await settings.addHoliday("2027-01-04", "2027-01-08")).toBe(false);
+  expect(await settings.addHoliday("2027-01-04", "2027-01-08")).toBe(true);
+});
+
 test("a_failed_save_says_so_and_shows_what_is_saved", async () => {
   const { core, settings } = await loaded();
   vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("disk full"));

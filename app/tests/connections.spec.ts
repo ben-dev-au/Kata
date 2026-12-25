@@ -151,3 +151,41 @@ test("new_cards_settings_that_cant_be_read_say_so_and_try_again", async ({ page 
   await screen.getByRole("button", { name: "Try again" }).click();
   await expect(screen.getByRole("group", { name: "Cards from assistants" }).getByRole("button", { name: "As drafts" })).toHaveAttribute("aria-pressed", "true");
 });
+
+test("connections_paused_by_another_library_say_so", async ({ page }) => {
+  const pause = () =>
+    page.evaluate(() => {
+      const { kataFake } = window as unknown as { kataFake: { connections(): Promise<object | null> } };
+      const read = kataFake.connections.bind(kataFake);
+      kataFake.connections = async () => ({ ...(await read()), on: true, state: "off" });
+    });
+  const connections = await openConnections(page, pause);
+  await expect(connections.getByRole("switch", { name: "Let other apps use Kata" })).toHaveAttribute("aria-checked", "true");
+  await expect(connections.locator("[data-connections-state]")).toHaveText("Paused while another library, or another copy of Kata, is open.");
+  if ((page.viewportSize()?.width ?? 0) < 760) {
+    await top(page).getByRole("button", { name: "Back to Settings" }).click();
+    await expect(top(page).locator("[data-page-link=connections] [data-topic-now]")).toHaveText("On, but not working");
+  }
+});
+
+test("an_address_or_port_typed_while_a_change_saves_is_kept", async ({ page }) => {
+  const connections = await openConnections(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { letGo: () => void; kataFake: { setConnections(...args: unknown[]): Promise<unknown> } };
+    const save = w.kataFake.setConnections.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setConnections = async (...args) => {
+      await held;
+      return save(...args);
+    };
+  });
+  const [address, port] = [connections.getByLabel("Web address"), connections.getByLabel("Port")];
+  await address.fill("https://one.example");
+  await connections.getByRole("button", { name: "Add address" }).click();
+  await address.fill("https://two.example");
+  await port.fill("9100");
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  await expect(connections.locator("[data-allowed] li")).toHaveCount(1);
+  await expect(address).toHaveValue("https://two.example");
+  await expect(port).toHaveValue("9100");
+});

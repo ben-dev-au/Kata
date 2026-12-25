@@ -195,16 +195,20 @@
   function move(collection: string | null) {
     const asked = shown;
     moves = moves.then(async () => {
-      await moveNow(collection);
+      const from = library.deck(id)?.collection ?? null;
+      const landed = await moveNow(collection);
       // Landed or refused: from now the library says where the deck is,
       // unless another choice came meanwhile.
       if (shown === asked) {
         shown = null;
+        // Home shows it where it went, as Move to does.
+        if (landed && collection !== from) home.reveal([], id, collection ?? "none");
       }
     });
   }
 
-  async function moveNow(collection: string | null) {
+  /** Whether the deck was moved; if not, `problem` says why. */
+  async function moveNow(collection: string | null): Promise<boolean> {
     problem = "";
     try {
       await library.core.moveDeck(id, null, collection);
@@ -215,14 +219,14 @@
         await library.settle();
         problem = goneSays(collection);
         attempt += 1;
-        return;
+        return false;
       }
       problem = "Kata couldn't move the deck. Try again.";
       attempt += 1;
-      return;
+      return false;
     }
     await library.settle();
-    home.reveal([], id, collection ?? "none");
+    return true;
   }
 </script>
 

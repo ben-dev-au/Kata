@@ -210,10 +210,11 @@ test("a_change_still_saving_when_the_page_closes_shows_in_the_list", async ({ pa
   test.skip(wide(page), "the Mac's list has no summaries");
   await openSettings(page);
   await page.evaluate(() => {
-    const { kataFake } = window as unknown as { kataFake: { setConnections(...args: unknown[]): Promise<unknown> } };
-    const save = kataFake.setConnections.bind(kataFake);
-    kataFake.setConnections = async (...args) => {
-      await new Promise((done) => setTimeout(done, 400));
+    const w = window as unknown as { letGo: () => void; kataFake: { setConnections(...args: unknown[]): Promise<unknown> } };
+    const save = w.kataFake.setConnections.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setConnections = async (...args) => {
+      await held;
       return save(...args);
     };
   });
@@ -221,6 +222,7 @@ test("a_change_still_saving_when_the_page_closes_shows_in_the_list", async ({ pa
   await top(page).getByRole("switch", { name: "Let other apps use Kata" }).click();
   await top(page).getByRole("button", { name: "Back to Settings" }).click();
   await expect(says(page, "connections")).toHaveText("Off");
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
   await expect(says(page, "connections")).toHaveText("On");
 });
 
@@ -260,6 +262,22 @@ test("dates_typed_while_a_holiday_saves_are_kept", async ({ page }) => {
     await new Promise((done) => setTimeout(done, 100));
   });
   await expect(from).toHaveValue("2027-04-02");
+});
+
+test("a_holiday_that_cant_be_saved_keeps_its_dates", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=daily-time]").click();
+  const [from, to] = [top(page).getByLabel("From", { exact: true }), top(page).getByLabel("To", { exact: true })];
+  await from.fill("2027-01-04");
+  await to.fill("2027-01-08");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { setSetting: () => Promise<never> } }).kataFake.setSetting = () => Promise.reject(new Error("locked"));
+  });
+  await top(page).getByRole("button", { name: "Add holiday" }).click();
+  await expect(top(page).locator("[data-setting-problem]")).toBeVisible();
+  await expect(top(page).locator("[data-holiday]")).toHaveCount(0);
+  await expect(from).toHaveValue("2027-01-04");
+  await expect(to).toHaveValue("2027-01-08");
 });
 
 test("about_says_the_version_and_the_licence", async ({ page }) => {

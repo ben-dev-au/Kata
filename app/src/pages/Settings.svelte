@@ -20,7 +20,8 @@
 
   function connections(now: Connections | null): string {
     if (now === null) return "On a Mac";
-    return now.state === "off" ? "Off" : now.state === "listening" ? "On" : "On, but not working";
+    if (!now.on) return "Off";
+    return now.state === "listening" ? "On" : "On, but not working";
   }
 
   function archived(count: number): string {

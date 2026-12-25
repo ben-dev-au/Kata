@@ -63,7 +63,7 @@
   /* Stays in view: the setting it is about may be far down the page. */
   .problem {
     position: sticky;
-    top: 0.5rem;
+    top: calc(env(safe-area-inset-top) + 0.5rem);
     z-index: 1;
     margin: 0 0 var(--space-head);
     padding: 0.75rem var(--space-pad);

@@ -29,6 +29,6 @@ The first time Kata opens, it asks where to keep your cards:
 
 - **iCloud Drive:** Files opens. It may open wherever Files last was: go to **iCloud Drive** itself (under **Browse**), and choose **Open** there. Kata makes its own `Kata` folder at the top of iCloud Drive, so you don't need to make one. If a Mac has made it already, you can open either iCloud Drive or that `Kata` folder: both lead to the same place.
 - **Another folder…:** choose a folder another app shares, such as one in Dropbox (it appears in Files once that app is installed). Kata makes a `Kata` folder inside it, unless the folder you choose is already called `Kata`.
-- **Only on this device for now:** you can turn on sync later, in **You**, under **Sync and backups**.
+- **Only on this device for now:** you can turn on sync later, in **Settings**, under **Sync and backups**.
 
 Kata doesn't open straight at iCloud Drive because that needs a paid developer membership.

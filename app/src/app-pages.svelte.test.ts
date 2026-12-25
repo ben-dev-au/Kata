@@ -644,14 +644,10 @@ describe("Back and the controls that open pages", () => {
       params: [],
       press: async (app: Mounted) => {
         const list = await openSettingsList(app);
-        // The first topic may be open already, beside the list.
+        // The first topic is open already, beside the list.
         if (page === FIRST_PAGE) {
           click(list.querySelector("[data-page-link=about]"));
           await onTop(app, "about");
-          if (app.top().querySelector(`[data-page-link=${page}]`) === null) {
-            app.back();
-            await onTop(app, "settings");
-          }
         }
         click(app.top().querySelector(`[data-page-link=${page}]`));
       },
