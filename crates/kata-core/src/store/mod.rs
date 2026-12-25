@@ -16,6 +16,7 @@ pub(crate) mod fold;
 mod import;
 mod matching;
 pub mod media;
+mod order;
 mod organise;
 mod queries;
 mod render;
@@ -33,6 +34,7 @@ mod today;
 mod tree;
 mod unused_media;
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -62,12 +64,13 @@ pub use self::import::{
 };
 pub use self::matching::{CardMatch, MatchField};
 pub use self::media::{ImageKind, MEDIA_BYTES};
+pub use self::order::{CardSort, SortKey};
 pub use self::organise::{Archived, DeleteCounts, Deleted, KEPT_DAYS};
 pub use self::queries::{CardDetail, CardRow, CollectionSummary, DeckSummary, PromptView, Scope};
 pub use self::render::{FieldReport, RenderLog, RenderedField};
 pub use self::rewind::{REWINDS, RewindPoint, RewindPreview, RewindRecord, RewindReport};
 pub use self::schema::SCHEMA_VERSION;
-pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_CHARS};
+pub use self::search::{BrowsePage, BrowseQuery, BrowseRow, MAX_PAGE, MAX_SEARCH_CHARS, OFTEN_FORGOTTEN};
 use self::snapshot::SHARED_TABLES;
 pub use self::snapshot::{Cell, LibrarySnapshot, TableSnapshot};
 pub use self::state::{CardState, MASTERED_DAYS};
@@ -123,6 +126,8 @@ pub struct Library {
     /// Cards changed inside `in_write`, rendered once it commits: rendering
     /// writes in its own transaction, which can't open inside that one.
     render_after_write: BTreeSet<uuid::Uuid>,
+    /// The latest sorted list of cards, kept so its pages needn't sort again.
+    order: RefCell<Option<order::KeptOrder>>,
 }
 
 /// Where `commit` writes: its own transaction, a savepoint inside the one
@@ -192,6 +197,7 @@ impl Library {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         schema::prepare(&mut conn)?;
         fold::register(&conn)?;
+        order::register(&conn)?;
         // A new writer id every time the library is opened, never stored in
         // the file. A copied, restored or rewound file then can't number its
         // changes the same as the original, so no copy goes unnoticed. The
@@ -210,6 +216,7 @@ impl Library {
             render_later: HashSet::new(),
             media_dir: None,
             render_after_write: BTreeSet::new(),
+            order: RefCell::new(None),
         })
     }
 

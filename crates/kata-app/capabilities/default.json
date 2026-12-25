@@ -12,6 +12,7 @@
     "allow-collections",
     "allow-browse",
     "allow-browse-at",
+    "allow-tags-used",
     "allow-card",
     "allow-create-deck",
     "allow-create-collection",

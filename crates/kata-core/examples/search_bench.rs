@@ -16,24 +16,22 @@ use kata_core::clock::ManualClock;
 use kata_core::ids::{DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::scheduler::DAY_MS;
-use kata_core::store::{BrowseQuery, CardState, Library};
+use kata_core::store::{BrowseQuery, CardSort, CardState, Library, SortKey};
 use rusqlite::Connection;
 
 const CARDS: usize = 35_000;
 const DECKS: usize = 40;
 const RUNS: usize = 50;
+/// Picking a sort may take this long: it is worked out once, as it is picked.
+const SORT_MS: f64 = 50.0;
 const T0: i64 = 1_764_800_000_000;
 const PAGE: u32 = 100;
 const GRADES: [Grade; 4] = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy];
 
-/// Everything schema version 4 added, so the file can be put back to
-/// version 3 and the upgrade timed.
-const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert; DROP TRIGGER card_text_on_update;
-    DROP TRIGGER card_text_on_delete; DROP TABLE card_text;
-    DROP TRIGGER progress_on_prompt_insert; DROP TRIGGER progress_on_prompt_update;
-    DROP TRIGGER progress_on_prompt_delete; DROP INDEX cards_by_progress; DROP INDEX cards_by_state; DROP INDEX reviews_by_time;
-    ALTER TABLE cards DROP COLUMN progress; ALTER TABLE cards DROP COLUMN asked;
-    ALTER TABLE cards DROP COLUMN reviewed; ALTER TABLE cards DROP COLUMN strong;";
+/// The tests' SQL for putting a file back a schema version at a time, so
+/// the upgrade can be timed.
+#[path = "../tests/common/mod.rs"]
+mod common;
 
 struct Gate {
     missed: bool,
@@ -110,7 +108,13 @@ fn made_up(seq: &mut Seq, words: &[String], n: usize) -> NewCard {
     let length = 10 + seq.next(30);
     let back = sentence(seq, words, length);
     let extra = if n.is_multiple_of(3) { sentence(seq, words, 20) } else { String::new() };
-    NewCard { kind: CardKind::Basic, front, back, extra, tags: vec![] }
+    // One card in five is tagged, some twice, as an imported deck's are.
+    let tags = if n.is_multiple_of(5) {
+        vec![format!("topic::{}", n % 40), format!("week{}", n % 12)]
+    } else {
+        vec![]
+    };
+    NewCard { kind: CardKind::Basic, front, back, extra, tags }
 }
 
 fn build(path: &Path, clock: &ManualClock) -> Vec<String> {
@@ -147,7 +151,7 @@ fn size(path: &Path) -> u64 {
 }
 
 fn query(text: &str, state: Option<CardState>) -> BrowseQuery {
-    BrowseQuery { text: text.into(), state, deck: None, own: false, drafts: false }
+    BrowseQuery { text: text.into(), states: state.map(|s| vec![s]), ..BrowseQuery::default() }
 }
 
 /// Each state's list: its first page (which counts), its last page by
@@ -191,6 +195,42 @@ fn lists(lib: &Library, gate: &mut Gate) {
             30.0,
         );
     }
+}
+
+/// Every card sorted each way a list can be, and each filter: a first page
+/// (which sorts, or counts), then a page scrolled to near the end.
+fn sorts_and_filters(lib: &Library, gate: &mut Gate) {
+    for key in [SortKey::Added, SortKey::Due, SortKey::Studied, SortKey::Known, SortKey::Question] {
+        let q = BrowseQuery { sort: Some(CardSort { key, reversed: false }), ..BrowseQuery::default() };
+        gate.check(
+            &format!("sorted: {key:?}, first"),
+            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
+            SORT_MS,
+        );
+        let near_end = u32::try_from(CARDS).unwrap() - 2 * PAGE;
+        let next = lib.browse_at(&q, near_end, PAGE).unwrap().next;
+        gate.check(
+            &format!("sorted: {key:?}, last"),
+            median(|| drop(lib.browse(&q, next.as_deref(), PAGE).unwrap())),
+            3.0,
+        );
+    }
+    let all = BrowseQuery::default;
+    let but_mastered = vec![CardState::Due, CardState::Learning, CardState::New];
+    for (what, q) in [
+        ("all but mastered", BrowseQuery { states: Some(but_mastered), ..all() }),
+        ("one type", BrowseQuery { kinds: Some(vec![CardKind::Basic]), ..all() }),
+        ("one tag", BrowseQuery { tags: Some(vec!["week3".into()]), ..all() }),
+        ("often forgotten", BrowseQuery { forgotten: true, ..all() }),
+        ("none suspended", BrowseQuery { suspended: Some(false), ..all() }),
+    ] {
+        gate.check(
+            &format!("filtered: {what}, first"),
+            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
+            30.0,
+        );
+    }
+    gate.check("tags in use", median(|| drop(lib.tags_used(None).unwrap())), 30.0);
 }
 
 /// Short words over 35,000 cards of Japanese, where every field needs
@@ -242,21 +282,27 @@ fn main() -> ExitCode {
     std::fs::copy(&path, &bare).unwrap();
     {
         let conn = Connection::open(&bare).unwrap();
-        // Back to version 3: undo version 6's column, version 5's table and
-        // version 4's index, so the upgrade below runs each step again.
-        conn.execute_batch(&format!(
-            "DROP INDEX first_answers; ALTER TABLE reviews DROP COLUMN first; DROP TABLE settings;
-             DROP INDEX prompts_for_today; ALTER TABLE prompts DROP COLUMN nice; ALTER TABLE prompts DROP COLUMN added;
-             ALTER TABLE cards DROP COLUMN nice; ALTER TABLE cards DROP COLUMN added;
-             ALTER TABLE decks DROP COLUMN assessments; ALTER TABLE decks DROP COLUMN nice;
-             ALTER TABLE decks DROP COLUMN code_language; DROP TABLE retracted; {UNDO_V4} PRAGMA user_version = 3; VACUUM;"
-        ))
-            .unwrap();
+        // Back to version 3, so the upgrade below runs every step since.
+        let undo = [
+            common::UNDO_V14,
+            common::UNDO_V13,
+            common::UNDO_V12,
+            common::UNDO_V11,
+            common::UNDO_V10,
+            common::UNDO_V9,
+            common::UNDO_V8,
+            common::UNDO_V7,
+            common::UNDO_V6,
+            common::UNDO_V5,
+            common::UNDO_V4,
+        ]
+        .join(" ");
+        conn.execute_batch(&format!("{undo} PRAGMA user_version = 3; VACUUM;")).unwrap();
     }
     let without = size(&bare);
     let mb = |b: u64| b as f64 / 1_048_576.0;
     println!(
-        "{:<40} {:>9.1} MB   ({:.1} MB without version 4, x{:.2})",
+        "{:<40} {:>9.1} MB   ({:.1} MB without the versions since 3, x{:.2})",
         "library file",
         mb(with),
         mb(without),
@@ -266,7 +312,7 @@ fn main() -> ExitCode {
     drop(Library::open(&bare, Box::new(clock.clone())).unwrap());
     println!(
         "{:<40} {:>9.0} ms   (once, not budgeted)",
-        "upgrading version 3 to 4",
+        "upgrading from version 3",
         start.elapsed().as_secs_f64() * 1e3
     );
 
@@ -295,6 +341,7 @@ fn main() -> ExitCode {
     }
 
     lists(&lib, &mut gate);
+    sorts_and_filters(&lib, &mut gate);
     let q = query(&common, None);
     let total = lib.browse(&q, None, PAGE).unwrap().total.unwrap();
     gate.check(

@@ -76,6 +76,7 @@ pub const AFTER_WRITES: &[&str] = &[
     "decks",
     "browse",
     "browse_at",
+    "tags_used",
     "draft_counts",
     "draft_ids",
     "draft_cards",
@@ -348,6 +349,7 @@ fn on_library(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comm
             let (query, index, limit) = take!(value, { query: BrowseInput, index: u32, limit: u32 });
             answer(crate::browse_at(lib, query, index, limit)?)
         }
+        "tags_used" => answer(crate::tags_used(lib, take!(value, { deck: Option<String> }).as_deref())?),
         "card" => answer(crate::card(lib, &take!(value, { id: String }))?),
         "create_deck" => {
             let (name, collection) = take!(value, { name: String, collection: Option<String> });

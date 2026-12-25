@@ -23,8 +23,8 @@ use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::{FinalCards, Holiday, Setting};
 use kata_core::store::{
-    Archived, Ask, BrowsePage, BrowseQuery, CardState, CollectionSummary, DeckSummary, DeleteCounts, Deleted,
-    Library, Scope, StudyPage, StudyQuery, Today, UnusedMedia,
+    Archived, Ask, BrowsePage, BrowseQuery, CardSort, CardState, CollectionSummary, DeckSummary,
+    DeleteCounts, Deleted, Library, Scope, StudyPage, StudyQuery, Today, UnusedMedia,
 };
 use serde::{Deserialize, Serialize};
 
@@ -140,11 +140,10 @@ impl From<NameProblem> for CommandError {
 }
 
 /// What the webview asks a list for; the deck's id as text.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseInput {
     pub text: String,
-    pub state: Option<CardState>,
     pub deck: Option<String>,
     /// Only the deck's own cards; left out, everything inside it too.
     #[serde(default)]
@@ -153,6 +152,52 @@ pub struct BrowseInput {
     /// left out of the list.
     #[serde(default)]
     pub drafts: bool,
+    /// Only cards in one of these states; a filter left out lets every card
+    /// through, and one with nothing chosen lets none.
+    #[serde(default)]
+    pub states: Option<Vec<CardState>>,
+    /// Only cards in one of these decks themselves, by id.
+    #[serde(default)]
+    pub decks: Option<Vec<String>>,
+    #[serde(default)]
+    pub kinds: Option<Vec<CardKind>>,
+    /// Only cards with one of these tags, or one under it.
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// Only cards often forgotten.
+    #[serde(default)]
+    pub forgotten: bool,
+    /// Only suspended cards, or none of them; left out, both.
+    #[serde(default)]
+    pub suspended: Option<bool>,
+    /// The order; left out, deck by deck.
+    #[serde(default)]
+    pub sort: Option<CardSort>,
+}
+
+impl BrowseInput {
+    /// What the library is asked, its ids read.
+    ///
+    /// # Errors
+    /// `BadId` for a deck that isn't an id.
+    fn query(self) -> Result<BrowseQuery, CommandError> {
+        let deck = self.deck.as_deref().map(deck_id).transpose()?;
+        let decks =
+            self.decks.map(|ids| ids.iter().map(|id| deck_id(id)).collect::<Result<_, _>>()).transpose()?;
+        Ok(BrowseQuery {
+            text: self.text,
+            deck,
+            own: self.own,
+            states: self.states,
+            decks,
+            kinds: self.kinds,
+            tags: self.tags,
+            forgotten: self.forgotten,
+            suspended: self.suspended,
+            sort: self.sort,
+            drafts: self.drafts,
+        })
+    }
 }
 
 /// Where to study, as the webview sends it; a deck's id as text.
@@ -293,10 +338,7 @@ pub fn browse(
     after: Option<&str>,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    let deck = query.deck.as_deref().map(deck_id).transpose()?;
-    let query =
-        BrowseQuery { text: query.text, state: query.state, deck, own: query.own, drafts: query.drafts };
-    Ok(lib.browse(&query, after, limit)?)
+    Ok(lib.browse(&query.query()?, after, limit)?)
 }
 
 /// The page of the same list starting at row `index`, with the count: for a
@@ -311,10 +353,16 @@ pub fn browse_at(
     index: u32,
     limit: u32,
 ) -> Result<BrowsePage, CommandError> {
-    let deck = query.deck.as_deref().map(deck_id).transpose()?;
-    let query =
-        BrowseQuery { text: query.text, state: query.state, deck, own: query.own, drafts: query.drafts };
-    Ok(lib.browse_at(&query, index, limit)?)
+    Ok(lib.browse_at(&query.query()?, index, limit)?)
+}
+
+/// The tags on the cards in `deck` and the decks inside it, or on every
+/// card for none, A to Z: what a list can be filtered by.
+///
+/// # Errors
+/// `BadId`; the library's own errors.
+pub fn tags_used(lib: &Library, deck: Option<&str>) -> Result<Vec<String>, CommandError> {
+    Ok(lib.tags_used(deck.map(deck_id).transpose()?)?)
 }
 
 /// The card, to show; `None` when it is missing or deleted.

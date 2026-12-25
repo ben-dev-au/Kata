@@ -12,6 +12,7 @@ pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool +
         collections,
         browse,
         browse_at,
+        tags_used,
         card,
         create_deck,
         create_collection,
