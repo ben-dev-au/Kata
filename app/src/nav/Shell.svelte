@@ -14,10 +14,11 @@
   import LibraryUnread from "./LibraryUnread.svelte";
   import OpeningNotice from "./OpeningNotice.svelte";
   import ZoneNotice from "./ZoneNotice.svelte";
-  import { OPENED_PAGES, PLACE_PAGES, isOpened } from "./pages";
   import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
+  import { isSettingsPage } from "./settings-pages";
   import Sidebar from "./Sidebar.svelte";
+  import StackPage from "./StackPage.svelte";
   import { onBackSwipe } from "./swipe";
   import Tabs from "./Tabs.svelte";
   import { roomForSidebar } from "./wide";
@@ -25,8 +26,10 @@
   const { library }: { library: Library } = $props();
 
   const router = new Router();
-  /** Back: close the top page, or from Settings' own page, go back to where it was chosen from. */
-  const back = (): boolean => router.back() || (router.place === "you" && router.depth === 0 && router.returnToPrevious());
+  /** Whether back leaves Settings: from its list, and on a Mac from any topic, as the list stays beside them. */
+  const leavesSettings = () => router.place === "settings" && (router.depth === 0 || (wide && isSettingsPage(router.current.page)));
+  /** Back: close the top page, or go back to where Settings was chosen from. */
+  const back = (): boolean => (leavesSettings() ? router.returnToPrevious() : router.back());
   const motion = new Motion();
   const review = new ReviewLayer();
   const browse = new BrowseFilter();
@@ -82,7 +85,8 @@
         animation.cancel();
       }
       if (wide) {
-        rise(top);
+        // Only the topic, where Settings' list stays beside it.
+        rise(top.querySelector<HTMLElement>(".framed > [data-shown-page]") ?? top);
       } else if (move === "push") {
         slideIn(top);
         const beneath = section(entries.at(-2)?.key);
@@ -173,22 +177,15 @@
   <main class="pages" class:noticed={noticesPx > 0} style:--notices="{noticesPx}px" data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
       {@const top = entry === router.current}
-      {@const page = entry.page}
       <section
         class="page"
-        data-page={page}
+        data-page={entry.page}
         data-key={entry.key}
         data-top={top ? "" : undefined}
         data-leaving={router.leaving.includes(entry) ? "" : undefined}
         inert={!top}
       >
-        {#if isOpened(page)}
-          {@const Opened = OPENED_PAGES[page]}
-          <Opened params={entry.params} entryKey={entry.key} />
-        {:else}
-          {@const Place = PLACE_PAGES[page]}
-          <Place />
-        {/if}
+        <StackPage {entry} {wide} />
       </section>
     {/each}
     <!-- One column at the page's foot, so a notice never covers another; measured as it changes. -->

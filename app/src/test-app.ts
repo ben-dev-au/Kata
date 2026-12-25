@@ -27,6 +27,8 @@ export interface Mounted {
   top(): HTMLElement;
   /** The button in `within` whose words are `text`. */
   button(within: HTMLElement, text: string): HTMLButtonElement;
+  /** Press the page's way back, whatever it is named after. */
+  back(): void;
   close(): void;
 }
 
@@ -47,6 +49,11 @@ export async function mountApp(core: FakeCore): Promise<Mounted> {
       const found = [...within.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
       if (!found) throw new Error(`no ${text} button`);
       return found;
+    },
+    back() {
+      const way = target.querySelector<HTMLElement>("[data-top] button[aria-label^='Back to ']");
+      if (!way) throw new Error("no way back");
+      way.click();
     },
     close() {
       void unmount(app);

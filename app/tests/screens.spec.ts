@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Screenshots of each screen (Home with some due, nothing due and empty; a
 // deck; Browse with everything, a search and no matches; a card; Stats,
-// You and the error screen; review before and after the answer shows, a
+// Settings and the error screen; review before and after the answer shows, a
 // drag past the line, typed answer wrong and right, multiple choice after
 // a pick, match, and the done card after review and after practice; the
 // card editor: basic, cloze in code, maths, multiple choice, preview, the
@@ -15,6 +15,7 @@
 //   KATA_SCREENS=/some/folder pnpm exec playwright test screens
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import path from "node:path";
+import { openTopic } from "./open-settings";
 
 const folder = process.env["KATA_SCREENS"];
 const BREAKPOINT = 760;
@@ -213,10 +214,10 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
     },
   },
   {
-    name: "you",
+    name: "settings",
     show: async (page) => {
       await home(page);
-      await place(page, "you");
+      await place(page, "settings");
     },
   },
   { name: "review-front", show: (page) => study(page, "review") },
@@ -362,8 +363,8 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
     name: "you-time",
     show: async (page) => {
       await workload(page, { daily_minutes: "15", easy_days: "[6,7]", holidays: holiday(30, 37) });
-      await place(page, "you");
-      await expect(top(page).locator("section[aria-labelledby=your-time] [data-holiday]")).toHaveCount(1);
+      await openTopic(page, "daily-time");
+      await expect(top(page).locator("[data-holiday]")).toHaveCount(1);
     },
   },
   {
@@ -451,8 +452,7 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
     name: "sync-backups",
     show: async (page) => {
       await home(page);
-      await place(page, "you");
-      await page.locator("[data-page-link=sync]").click();
+      await openTopic(page, "sync");
       await expect(top(page)).toHaveAttribute("data-page", "sync");
       await still(page);
     },
@@ -479,8 +479,7 @@ const SCREENS: readonly { name: string; moving?: boolean; show: (page: Page) => 
           [front, back] as const,
         );
       }
-      await place(page, "you");
-      await page.locator("[data-page-link=sync]").click();
+      await openTopic(page, "sync");
       const point = page.locator("[data-rewind-point]").first();
       await point.click();
       await expect(page.locator("[data-rewind-preview]")).toBeVisible();

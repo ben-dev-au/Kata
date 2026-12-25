@@ -2,6 +2,7 @@
 // Typed answer and multiple choice over decks made for each test: each
 // verdict, and the one review it sends to the core with its mode.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 interface Answer {
   card: string;
@@ -127,9 +128,9 @@ test("wrong_then_right_counts_as_again", async ({ page }) => {
 
 test("retry_off_shows_the_answer_at_once", async ({ page }) => {
   await page.goto("/");
-  await page.locator("[data-place=you]").first().click();
+  await openTopic(page, "study-sessions");
   await top(page).locator("[data-retry]").click();
-  await expect(top(page).locator("[data-retry]")).toHaveAttribute("aria-pressed", "false");
+  await expect(top(page).locator("[data-retry]")).toHaveAttribute("aria-checked", "false");
   const deck = await decks(page, { Words: WORDS });
   await practise(page, deck, "typed");
   await type(page, "zzz");
@@ -152,8 +153,8 @@ test("accents_off_takes_cafe_for_café", async ({ page }) => {
   await expect(verdict(page)).toHaveText(/^Correct/);
   await page.keyboard.press("Escape");
   await expect(layer(page)).toHaveCount(0);
-  await page.locator("[data-place=you]").first().click();
-  await expect(top(page).locator("[data-accents]")).toHaveAttribute("aria-pressed", "false");
+  await openTopic(page, "study-sessions");
+  await expect(top(page).locator("[data-accents]")).toHaveAttribute("aria-checked", "false");
 });
 
 test("an_empty_answer_is_not_checked", async ({ page }) => {
@@ -208,7 +209,7 @@ test("a_deck_that_suits_no_mode_says_why", async ({ page }) => {
     await expect(deck.locator(`[data-mode=${mode}]`)).toContainText("No cards with short answers yet.");
     await expect(deck.locator(`[data-mode=${mode}]`)).toBeDisabled();
   }
-  await deck.getByRole("button", { name: "Back", exact: true }).click();
+  await deck.getByRole("button", { name: /^Back to / }).click();
   const pair = await openDeck(page, "Pair");
   await expect(pair.locator("[data-mode=multiple_choice]")).toContainText("Needs 4 different answers.");
   await expect(pair.locator("[data-mode=multiple_choice]")).toBeDisabled();

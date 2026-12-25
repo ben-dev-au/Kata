@@ -38,6 +38,8 @@
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
   import { longDate } from "../settings/time";
+  import Setting from "../settings/Setting.svelte";
+  import Switch from "../settings/Switch.svelte";
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
@@ -286,10 +288,11 @@
         <label>Learn by <input type="date" bind:value={newDate} /></label>
         <button class="btn small" type="submit">Add date</button>
       </form>
-      <div class="nice">
-        <button class="btn toggle" aria-pressed={nice} onclick={() => saveCourse({ nice: !nice })}>Nice to learn</button>
-        <p class="note">Cards in this deck can wait when your day is full.</p>
-      </div>
+    </div>
+    <div class="panel nice">
+      <Setting name="Nice to learn" note="Cards in this deck can wait when your day is full.">
+        {#snippet children(named)}<Switch {...named} on={nice} onswitch={(on) => saveCourse({ nice: on })} />{/snippet}
+      </Setting>
     </div>
     {#if courseProblem}<p class="problem" role="alert">{courseProblem}</p>{/if}
   </section>
@@ -366,11 +369,16 @@
     cursor: pointer;
   }
 
+  /* The space above is the fieldset's: only some engines give a legend its own. */
   fieldset {
     min-width: 0;
-    margin: 0;
+    margin: var(--space-part) 0 0;
     padding: 0;
     border: 0;
+  }
+
+  legend.head {
+    margin-top: 0;
   }
 
   .pick {
@@ -451,17 +459,8 @@
   }
 
   .nice {
-    display: grid;
-    justify-items: start;
-    gap: 0.25rem;
-    padding-top: 0.5rem;
-    box-shadow: inset 0 1px 0 var(--rule);
-  }
-
-  .toggle[aria-pressed="true"] {
-    background: var(--action);
-    box-shadow: none;
-    color: var(--action-ink);
+    margin-top: 0.5rem;
+    padding: 0;
   }
 
   .note {

@@ -3,12 +3,13 @@
 // opening something pushes a page on top, and back pops it. Choosing a
 // place starts its stack again.
 import { tick } from "svelte";
+import type { SettingsPageName } from "./settings-pages";
 
-export const PLACES = ["home", "browse", "stats", "you"] as const;
+export const PLACES = ["home", "browse", "stats", "settings"] as const;
 export type Place = (typeof PLACES)[number];
 
 /** Every page the stack can hold: the four places, and what they open. */
-export type PageName = Place | "deck" | "collection" | "deck-settings" | "card" | "editor" | "archived" | "deleted" | "import" | "connections" | "sync";
+export type PageName = Place | SettingsPageName | "deck" | "collection" | "deck-settings" | "card" | "editor";
 
 export type Params = Readonly<Record<string, string>>;
 
@@ -133,9 +134,15 @@ export class Router {
     return this.#lastMove;
   }
 
-  /** The place last left for this one, or null: Settings offers to go back to it. */
-  get previous(): Place | null {
-    return this.#previous?.place ?? null;
+  /** The page last on screen in the place left for this one, or null: Settings offers to go back to it. */
+  get previous(): Entry | null {
+    return this.#previous?.entries.at(-1) ?? null;
+  }
+
+  /** The page `key` was opened over, which back returns to; null for a place's own. */
+  beneath(key: number): Entry | null {
+    const drawn = this.rendered;
+    return drawn[drawn.findIndex((e) => e.key === key) - 1] ?? null;
   }
 
   /** Show the place last left for this one again, with the pages it had open. */

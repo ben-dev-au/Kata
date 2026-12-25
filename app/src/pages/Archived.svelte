@@ -5,13 +5,9 @@
   import type { Archived } from "../core/api";
   import { holds } from "../home/kept";
   import { useApp } from "../nav/context";
-  import type { Params } from "../nav/router.svelte";
   import Kept, { type KeptRow } from "./Kept.svelte";
   import PageHead from "./PageHead.svelte";
 
-  // Every opened page is given its params; this one needs none.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the prop is declared, not used
-  const { params: _params }: { params: Params } = $props();
   const { library } = useApp();
   let list = $state.raw<readonly Archived[] | null>(null);
   let failed = $state(false);

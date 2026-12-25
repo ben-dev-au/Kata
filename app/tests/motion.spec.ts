@@ -90,7 +90,7 @@ test("pages_slide_from_the_right", async ({ page }) => {
   await expect(home).toHaveCSS("visibility", "hidden");
 
   // Back: it leaves the same way.
-  await opened.getByRole("button", { name: "Back", exact: true }).click();
+  await opened.getByRole("button", { name: /^Back to / }).click();
   if (!wide(page)) {
     const width = await page.evaluate(() => window.innerWidth);
     await at(page, 120, async () => {
@@ -148,7 +148,7 @@ test("escape closes review, and the place keys wait until it has", async ({ page
 
 async function moveAround(page: Page): Promise<void> {
   await page.locator("[data-deck]").first().click();
-  await page.locator("[data-page=deck]").getByRole("button", { name: "Back", exact: true }).click();
+  await page.locator("[data-page=deck]").getByRole("button", { name: /^Back to / }).click();
   await expect(page.locator("[data-page=deck]")).toHaveCount(0);
   await page.locator("[data-review-open]").click();
   await page.locator("[data-review-close]").click();
@@ -199,7 +199,7 @@ test("changing_motion_or_scheme_mid_slide_settles", async ({ page }) => {
     expect(await opacity(opened), change).toBe(1);
     await expect(opened).toHaveCSS("visibility", "visible");
     await expect(home).toHaveCSS("visibility", "hidden");
-    await opened.getByRole("button", { name: "Back", exact: true }).click();
+    await opened.getByRole("button", { name: /^Back to / }).click();
     await expect(opened).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
     expect(await left(home), change).toBeCloseTo(homeLeft, 0);
@@ -214,7 +214,7 @@ test("motion switched off while a page slides out still closes it", async ({ pag
   await deck.click();
   const opened = page.locator("[data-page=deck]");
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
-  await opened.getByRole("button", { name: "Back", exact: true }).click();
+  await opened.getByRole("button", { name: /^Back to / }).click();
   await page.evaluate(() => {
     for (const a of document.getAnimations()) a.pause();
   });

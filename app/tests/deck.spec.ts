@@ -69,7 +69,7 @@ test("the_deck_shows_its_modes_cards_and_progress", async ({ page }) => {
   const due = Number(await item.getAttribute("data-due"));
   const mastered = Number(await item.getAttribute("data-mastered"));
   const deck = await openDeck(page, "/", "Anatomy");
-  await expect(deck.locator("[data-deck-collection]")).toHaveText("Medicine");
+  await expect(deck.locator("[data-deck-collection]")).toHaveText("Deck in Medicine");
   await expect(deck.locator("[data-figure=due]")).toContainText(String(due));
   await expect(deck.locator("[data-figure=mastered]")).toContainText(String(mastered));
   const cards = Number((await deck.locator("[data-figure=cards] b").textContent())?.replace(/,/g, ""));
@@ -156,9 +156,9 @@ test("rename_and_move_show_everywhere", async ({ page }) => {
   await top(page).getByRole("radio", { name: "Programming" }).check();
   await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
 
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Gross anatomy");
-  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
+  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Deck in Programming");
   if (wide(page)) {
     const sidebar = page.locator("[data-sidebar]");
     await expect(sidebar.getByRole("button", { name: /Gross anatomy/ })).toBeVisible();
@@ -166,8 +166,8 @@ test("rename_and_move_show_everywhere", async ({ page }) => {
   }
   // The deck slides back in under the settings; Back is still moving until then.
   await expect(page.locator("[data-leaving]")).toHaveCount(0);
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
-  const programming = page.locator("[data-page=home] [data-collection-section]").filter({ has: page.locator("h2", { hasText: "Programming" }) });
+  await top(page).getByRole("button", { name: /^Back to / }).click();
+  const programming = page.locator("[data-page=home] [data-collection-section]").filter({ has: page.locator("h3", { hasText: "Programming" }) });
   await expect(programming.locator("[data-name]", { hasText: "Gross anatomy" })).toBeVisible();
 });
 
@@ -202,8 +202,8 @@ test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
     await page.keyboard.press(key);
   }
   await expect(top(page).getByRole("radio", { name: "Programming" })).toBeChecked();
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
-  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Programming");
+  await top(page).getByRole("button", { name: /^Back to / }).click();
+  await expect(top(page).locator("[data-deck-collection]")).toHaveText("Deck in Programming");
   expect(await page.evaluate(() => (window as unknown as { kataFake: { moves: number } }).kataFake.moves)).toBe(1);
 });
 
@@ -307,7 +307,7 @@ test("a_move_from_a_closed_settings_page_lands_before_a_newer_one", async ({ pag
   // The first move is slow, and is sent as the page closes.
   await fake(3_000);
   await top(page).getByRole("radio", { name: "Programming" }).check();
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck");
   await fake(0);
   await openSettings(page);
@@ -417,7 +417,7 @@ test("searching_a_deck_narrows_its_list_in_place", async ({ page }) => {
   // A card opened from the search comes back to it.
   await rows.first().click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck");
   await expect(field).toHaveValue("neuron");
   await expect(count).toHaveText(`${some.toLocaleString("en-AU")} of ${all.toLocaleString("en-AU")}`);
@@ -651,7 +651,7 @@ test("a_card_opens_read_only", async ({ page }) => {
   await expect(card.locator("[data-card-deck]")).toHaveText("Anatomy");
   await expect(card.locator("[data-card-state]")).not.toBeEmpty();
   await expect(card.locator("input, textarea, [contenteditable=true]")).toHaveCount(0);
-  await card.getByRole("button", { name: "Back", exact: true }).click();
+  await card.getByRole("button", { name: /^Back to / }).click();
   await expect(row).toBeFocused();
 });
 
@@ -946,7 +946,7 @@ test("a_mode_waiting_on_its_check_never_opens_once_the_deck_is_left", async ({ p
   await expect(top(page).locator("[data-mode=typed]")).toBeEnabled();
   await slowCheck(page, ids);
   await top(page).locator("[data-mode=typed]").click();
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "home");
   await page.waitForTimeout(2_000);
   await expect(page.locator("[data-review]")).toHaveCount(0);

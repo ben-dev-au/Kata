@@ -9,7 +9,7 @@
     ["home", "Home", "home"],
     ["browse", "Browse", "search"],
     ["stats", "Stats", "stats"],
-    ["you", "You", "user"],
+    ["settings", "Settings", "settings"],
   ];
 
   const { router } = useApp();
@@ -28,6 +28,7 @@
 
 <style>
   .tabs {
+    --icon-ground: var(--surface);
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     padding: 0.375rem 0.5rem max(0.5rem, env(safe-area-inset-bottom));

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The web demo's Start again: offered on You, and when the demo's library
+// The web demo's Start again: offered in Settings, and when the demo's library
 // won't open (the one way back to the sample decks without clearing the
 // browser's data). A start again that fails says so and stays put.
 import { expect, test, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 const top = (page: Page) => page.locator("[data-page][data-top]");
 
@@ -51,8 +52,7 @@ test("no_start_again_when_another_tab_or_a_newer_page_has_the_demo_or_outside_it
 
 test("a_start_again_that_fails_says_so_and_stays", async ({ page }) => {
   await page.goto("/?library=stacks&build=demo");
-  await page.locator("[data-place=you]").first().click();
-  await expect(top(page)).toHaveAttribute("data-page", "you");
+  await openTopic(page, "about");
   await page.evaluate(() => (window as unknown as { kataFake: { startAgainFails(on: boolean): void } }).kataFake.startAgainFails(true));
   expect(await stays(page, () => top(page).locator("[data-start-again]").click())).toBe(true);
   await expect(top(page).locator("[data-start-again-failed]")).toContainText("Reload the page");

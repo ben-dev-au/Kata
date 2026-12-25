@@ -107,13 +107,6 @@
     box-shadow: var(--shadow);
   }
 
-  .section {
-    margin: 0;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
-  }
-
   .share {
     margin: 0.5rem 0 0;
     font-size: 2.5rem;

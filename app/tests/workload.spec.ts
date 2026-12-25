@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Your time over the made-up library: the daily time, easy days and
+// Settings › Daily time over the made-up library: the daily time, easy days and
 // holidays saved as they change; a deck's assessment dates and its
 // nice-to-learn mark; and a card's own mark, in the editor.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 interface Workload {
   dailyMinutes: number | null;
@@ -56,11 +57,9 @@ async function library(page: Page, cards = 1): Promise<{ deck: string; ids: stri
   }, cards);
 }
 
-async function yourTime(page: Page): Promise<Locator> {
-  await page.locator("[data-place=you]").first().click();
-  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("You");
-  const section = top(page).locator("section[aria-labelledby=your-time]");
-  await expect(section.getByRole("group", { name: "Daily time" }).getByRole("button", { name: "No limit" })).toHaveAttribute("aria-pressed", "true");
+async function dailyTime(page: Page): Promise<Locator> {
+  const section = await openTopic(page, "daily-time");
+  await expect(section.getByRole("group", { name: "Time limit" }).getByRole("button", { name: "No limit" })).toHaveAttribute("aria-pressed", "true");
   return section;
 }
 
@@ -70,10 +69,10 @@ async function openDeck(page: Page): Promise<void> {
   await still(page);
 }
 
-test("your_time_saves_the_daily_time_easy_days_and_holidays", async ({ page }) => {
+test("daily_time_saves_the_time_limit_easy_days_and_holidays", async ({ page }) => {
   await library(page);
-  const section = await yourTime(page);
-  const daily = section.getByRole("group", { name: "Daily time" });
+  const section = await dailyTime(page);
+  const daily = section.getByRole("group", { name: "Time limit" });
   await daily.getByRole("button", { name: "15", exact: true }).click();
   await expect(daily.getByRole("button", { name: "15", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect.poll(async () => (await workload(page)).dailyMinutes).toBe(15);
@@ -102,30 +101,28 @@ test("your_time_saves_the_daily_time_easy_days_and_holidays", async ({ page }) =
 
 test("the_study_settings_that_sync_are_saved", async ({ page }) => {
   await library(page);
-  await yourTime(page);
-  const study = top(page).locator("section[aria-labelledby=study]");
+  const time = await dailyTime(page);
   const pick = async (group: string, name: string) => {
     const button = top(page).getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
     await button.click();
     await expect(button).toHaveAttribute("aria-pressed", "true");
   };
-  await expect(study.getByRole("group", { name: "New cards a day", exact: true }).getByRole("button", { name: "20", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(time.getByRole("group", { name: "New cards a day", exact: true }).getByRole("button", { name: "20", exact: true })).toHaveAttribute("aria-pressed", "true");
   await pick("New cards a day", "30");
-  await pick("Study early before a holiday", "Off");
-  const time = top(page).locator("section[aria-labelledby=your-time]");
-  await time.getByText("More", { exact: true }).click();
-  await pick("Current topics' share", "75%");
+  await pick("Study early", "Off");
+  await time.getByText("More about how a day is shared").click();
+  await pick("Share of your day", "75%");
   await pick("Cards count as current for", "7 days");
-  await pick("Learn-by window", "10 days before");
+  await pick("Current topics come first", "10 days before");
   await expect(time.getByRole("group", { name: "In those last days", exact: true }).getByRole("button", { name: "Cards you'd likely forget", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await pick("Last days before a learn-by date", "3 days");
+  await pick("Last days kept for review", "3 days");
   await pick("In those last days", "Every card");
   await expect.poll(async () => await workload(page)).toMatchObject({ newPerDay: 30, earlyDays: 0, currentShare: 75, currentDays: 7, nearDays: 10, finalDays: 3, finalCards: "every_card" });
 });
 
 test("a_holiday_that_ends_before_it_starts_is_not_added", async ({ page }) => {
   await library(page);
-  const section = await yourTime(page);
+  const section = await dailyTime(page);
   await section.getByLabel("From", { exact: true }).fill("2027-01-08");
   await section.getByLabel("To", { exact: true }).fill("2027-01-04");
   await section.getByRole("button", { name: "Add holiday" }).click();
@@ -151,8 +148,8 @@ test("a_decks_learn_by_dates_and_nice_mark_are_saved", async ({ page }) => {
     }, deck);
   await expect.poll(saved).toEqual({ assessments: ["2027-02-01", "2027-03-01"], nice: false });
   await course.locator("[data-assessment]").first().getByRole("button", { name: /^Remove/ }).click();
-  await course.getByRole("button", { name: "Nice to learn" }).click();
-  await expect(course.getByRole("button", { name: "Nice to learn" })).toHaveAttribute("aria-pressed", "true");
+  await course.getByRole("switch", { name: "Nice to learn" }).click();
+  await expect(course.getByRole("switch", { name: "Nice to learn" })).toHaveAttribute("aria-checked", "true");
   await expect(course).toContainText("Cards in this deck can wait when your day is full.");
   await expect.poll(saved).toEqual({ assessments: ["2027-03-01"], nice: true });
 });
@@ -168,9 +165,9 @@ test("a_card_is_marked_nice_to_learn_in_the_editor", async ({ page }) => {
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
   await still(page);
   await top(page).getByText("More", { exact: true }).click();
-  const nice = top(page).getByRole("button", { name: "Nice to learn" });
+  const nice = top(page).getByRole("switch", { name: "Nice to learn" });
   await nice.click();
-  await expect(nice).toHaveAttribute("aria-pressed", "true");
+  await expect(nice).toHaveAttribute("aria-checked", "true");
   await expect.poll(() => page.evaluate(async (id) => (await (window as unknown as { kataFake: Fake }).kataFake.cardForEdit(id))?.nice, id)).toBe(true);
 });
 

@@ -4,6 +4,13 @@ import { readSetting, writeSetting } from "../settings/stored";
 
 export type Scheme = "system" | "light" | "dark";
 
+/** The choices, in words. */
+export const SCHEMES: readonly (readonly [Scheme, string])[] = [
+  ["system", "Match system"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+];
+
 const KEY = "kata.scheme";
 
 /** Follow the system, or hold to light or dark. */

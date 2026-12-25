@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // How Home shows decks on this device: the main number (cards or minutes,
-// decision 128), the sort (decision 120), stacks or a table, and which decks
-// are expanded, shared by both views (decision 113). Read once at start;
+// decision 128), the sort (decision 120), stacks or a table, which decks are
+// expanded (decision 113) and which collections are folded (decision 175),
+// shared by both views. Read once at start;
 // each change is kept at once.
 import { readSetting, writeSetting } from "../settings/stored";
 import { MAIN_NUMBER_KEY, readMain, type MainNumber } from "./card";
@@ -10,10 +11,11 @@ import { readSort, writeSort, type SortChoice } from "./sort";
 export const SORT_KEY = "kata.home.sort";
 export const LAYOUT_KEY = "kata.home.layout";
 export const EXPANDED_KEY = "kata.home.expanded";
+export const FOLDED_KEY = "kata.home.folded";
 
 export type Layout = "stacks" | "table";
 
-function readExpanded(text: string | null): Set<string> {
+function readIds(text: string | null): Set<string> {
   try {
     const kept: unknown = JSON.parse(text ?? "[]");
     return new Set(Array.isArray(kept) ? kept.filter((id): id is string => typeof id === "string") : []);
@@ -28,6 +30,9 @@ export class HomeView {
   #layout = $state<Layout>("stacks");
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
   #expanded = $state.raw<ReadonlySet<string>>(new Set());
+  /** Kept as those folded, so a collection is open until someone folds it. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
+  #folded = $state.raw<ReadonlySet<string>>(new Set());
   /** The deck a move last revealed and the decks above it, shown even past their levels' first few. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
   #revealed = $state.raw<ReadonlySet<string>>(new Set());
@@ -38,7 +43,8 @@ export class HomeView {
     this.#main = readMain(readSetting(MAIN_NUMBER_KEY, storage));
     this.#sort = readSort(readSetting(SORT_KEY, storage));
     this.#layout = readSetting(LAYOUT_KEY, storage) === "table" ? "table" : "stacks";
-    this.#expanded = readExpanded(readSetting(EXPANDED_KEY, storage));
+    this.#expanded = readIds(readSetting(EXPANDED_KEY, storage));
+    this.#folded = readIds(readSetting(FOLDED_KEY, storage));
   }
 
   get layout(): Layout {
@@ -62,8 +68,22 @@ export class HomeView {
     this.#keep(next);
   }
 
-  /** Expand every deck on the way to `deck` (`ids`), so it shows (after a move). */
-  reveal(ids: readonly string[], deck: string): void {
+  isFolded(collection: string): boolean {
+    return this.#folded.has(collection);
+  }
+
+  /** Fold the collection's decks away, or show them again. */
+  fold(collection: string): void {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
+    const next = new Set(this.#folded);
+    if (!next.delete(collection)) next.add(collection);
+    this.#folded = next;
+    writeSetting(FOLDED_KEY, next.size === 0 ? null : JSON.stringify([...next]), this.#storage);
+  }
+
+  /** Expand every deck on the way to `deck` (`ids`), and the collection it is in, so it shows (after a move). */
+  reveal(ids: readonly string[], deck: string, collection?: string): void {
+    if (collection !== undefined && this.isFolded(collection)) this.fold(collection);
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
     this.#keep(new Set([...this.#expanded, ...ids]));
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place

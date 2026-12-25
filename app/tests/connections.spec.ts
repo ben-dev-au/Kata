@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// You › Connections over the made-up library: turning the local server on,
+// Settings › Connections over the made-up library: turning the local server on,
 // the key shown, copied and renewed, addresses let in without it, how
 // assistants' cards arrive, and the lines that set up an assistant.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-
-const BREAKPOINT = 760;
+import { openTopic } from "./open-settings";
 
 interface Fake {
   connections(): Promise<{ on: boolean; port: number; key: string; allowed: string[] } | null>;
@@ -40,20 +39,19 @@ async function openConnections(page: Page, first?: () => Promise<unknown>): Prom
   await page.goto("/");
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   await first?.();
-  if ((page.viewportSize()?.width ?? 0) < BREAKPOINT) await page.locator("[data-place=you]").first().click();
-  await page.locator("[data-page-link=connections]").first().click();
+  await openTopic(page, "connections");
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Connections");
   return top(page);
 }
 
 test("turning_connections_on_shows_the_address_and_key", async ({ page }) => {
   const screen = await openConnections(page);
-  const switchOn = screen.getByRole("button", { name: "Let other apps use Kata" });
-  await expect(switchOn).toHaveAttribute("aria-pressed", "false");
-  await expect(screen.locator("[data-connections-state]")).toHaveText("Off");
+  const switchOn = screen.getByRole("switch", { name: "Let other apps use Kata" });
+  await expect(switchOn).toHaveAttribute("aria-checked", "false");
+  await expect(switchOn).toContainText("Off");
   await expect(screen.locator("[data-key]")).toBeHidden();
   await switchOn.click();
-  await expect(switchOn).toHaveAttribute("aria-pressed", "true");
+  await expect(switchOn).toHaveAttribute("aria-checked", "true");
   await expect(screen.locator("[data-connections-state]")).toHaveText("On, at 127.0.0.1:8765");
   expect((await fake(page, (f) => f.connections()))?.on).toBe(true);
   const key = (await fake(page, (f) => f.connections()))?.key ?? "";
@@ -61,12 +59,12 @@ test("turning_connections_on_shows_the_address_and_key", async ({ page }) => {
   await screen.getByRole("button", { name: "Show key" }).click();
   await expect(screen.locator("[data-key]")).toHaveText(key);
   await switchOn.click();
-  await expect(screen.locator("[data-connections-state]")).toHaveText("Off");
+  await expect(switchOn).toContainText("Off");
 });
 
 test("the_key_copies_and_renews", async ({ page }) => {
   const screen = await openConnections(page);
-  await screen.getByRole("button", { name: "Let other apps use Kata" }).click();
+  await screen.getByRole("switch", { name: "Let other apps use Kata" }).click();
   const before = (await fake(page, (f) => f.connections()))?.key ?? "";
   await screen.getByRole("button", { name: "Copy key" }).click();
   expect(await copied(page)).toEqual([before]);
@@ -123,7 +121,7 @@ test("the_port_offers_to_change_only_when_it_differs", async ({ page }) => {
 test("a_port_another_app_holds_names_the_likely_one", async ({ page }) => {
   const screen = await openConnections(page);
   await fake(page, (f) => Promise.resolve(f.takePort(8765)));
-  await screen.getByRole("button", { name: "Let other apps use Kata" }).click();
+  await screen.getByRole("switch", { name: "Let other apps use Kata" }).click();
   await expect(screen.locator("[data-connections-state]")).toHaveText(
     "Port 8765 is in use by another app, perhaps Anki with AnkiConnect. Quit it, or choose another port below.",
   );

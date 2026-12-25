@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 const BREAKPOINT = 760;
 const DECKS = ["Git", "Maths", "Rust", "Spanish"];
@@ -49,9 +50,9 @@ async function left(page: Page): Promise<number> {
   return Number(match[1]);
 }
 
-/** Back to the sample decks as new, from the You page. */
+/** Back to the sample decks as new, from Settings. */
 async function startAgain(page: Page): Promise<void> {
-  await place(page, "you").click();
+  await openTopic(page, "about");
   await page.getByRole("button", { name: "Start again" }).click();
   await expect(deck(page, "Rust")).toBeVisible({ timeout: 20_000 });
 }
@@ -82,7 +83,7 @@ test("nothing_is_fetched_from_elsewhere", async ({ page, baseURL }) => {
   // Leave the finished screen, which covers the tabs.
   await page.keyboard.press("Escape");
   await expect(layer(page)).toBeHidden();
-  await place(page, "you").click();
+  await place(page, "settings").click();
   expect(elsewhere).toEqual([]);
 });
 
@@ -130,7 +131,7 @@ test("progress_is_kept_across_visits", async ({ playwright, browserName, baseURL
 
 test("it_says_whether_progress_is_kept", async ({ page, browserName }) => {
   await opened(page);
-  await place(page, "you").click();
+  await openTopic(page, "about");
   // A throwaway WebKit profile has no private storage, as the spike found.
   await expect(page.locator("[data-keeps-progress]")).toHaveAttribute("data-keeps-progress", browserName === "webkit" ? "no" : "yes");
 });
@@ -146,8 +147,8 @@ test("start_again_resets_the_sample_decks", async ({ page }) => {
 
 test("sync_image_files_import_and_connections_are_not_offered", async ({ page }) => {
   await opened(page);
-  await place(page, "you").click();
-  await expect(page.locator("[data-page=you]")).toBeVisible();
+  await place(page, "settings").click();
+  await expect(page.locator("[data-page=settings]")).toBeVisible();
   await expect(page.getByText("Sync and backups")).toHaveCount(0);
   await expect(page.getByText("Connections")).toHaveCount(0);
   await place(page, "home").click();

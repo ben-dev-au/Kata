@@ -4,6 +4,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const BREAKPOINT = 760;
+const top = (page: Page) => page.locator("[data-page][data-top]");
 
 function home(page: Page): Locator {
   return page.locator("[data-page=home]");
@@ -97,14 +98,75 @@ test("an_empty_library_says_how_to_start", async ({ page }) => {
 test("collections_are_ruled_and_ordered", async ({ page }) => {
   await page.goto("/?library=resting");
   const sections = home(page).locator("[data-collection-section]");
-  await expect(sections.locator("h2")).toHaveText(["Languages", "Medicine", "Music", "Programming", "No collection"]);
-  await expect(sections.locator("[data-section-status]")).toHaveText(["Nothing due", "Nothing due", "Empty", "Nothing due", "Nothing due"]);
+  await expect(home(page).getByRole("heading", { level: 2, name: "Collections" })).toBeVisible();
+  await expect(sections.locator("h3")).toHaveText(["Languages", "Medicine", "Music", "Programming", "Not in a collection"]);
+  await expect(sections.locator("[data-section-status]")).toHaveText([/^\d decks?, nothing due$/, /^\d decks?, nothing due$/, "Empty", /^\d decks?, nothing due$/, /^\d decks?, nothing due$/]);
   for (const section of await sections.all()) {
     const rule = await section.locator("[data-section-head]").evaluate((el) => getComputedStyle(el).boxShadow);
     expect(rule).not.toBe("none");
   }
   const lefts = new Set(await sections.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left))));
   expect(lefts.size).toBe(wide(page) ? 3 : 1);
+});
+
+test("a_collection_has_a_folder_and_its_name_opens_its_page", async ({ page }) => {
+  await page.goto("/");
+  const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+  await expect(medicine.locator("[data-section-head] [data-folder]")).toBeVisible();
+  await expect(medicine.locator("[data-section-status]")).toHaveText(/^3 decks, \d+ due$/);
+  await medicine.getByRole("button", { name: "Medicine", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Medicine");
+  await top(page).getByRole("button", { name: "Back to Home" }).click();
+  await expect(medicine.getByRole("button", { name: "Medicine", exact: true })).toBeFocused();
+  // Decks outside every collection are no collection, so they have no folder.
+  const loose = home(page).locator("[data-collection-section]").last();
+  await expect(loose.locator("h3")).toHaveText("Not in a collection");
+  await expect(loose.locator("[data-folder]")).toHaveCount(0);
+});
+
+for (const layout of ["stacks", "table"] as const) {
+  test(`a_collection_starts_open_folds_away_and_stays_folded_in_${layout}`, async ({ page }) => {
+    await page.goto("/");
+    await home(page).locator(`[data-layout=${layout}]`).click();
+    const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+    const fold = medicine.locator("[data-fold]");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(medicine.locator("[data-deck]")).toHaveCount(3);
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(medicine.locator("[data-deck]")).toHaveCount(0);
+    // Folded, it still says what is in it.
+    await expect(medicine.locator("[data-section-status]")).toHaveText(/^3 decks, \d+ due$/);
+    await page.reload();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await fold.click();
+    await expect(medicine.locator("[data-deck]")).toHaveCount(3);
+  });
+}
+
+test("collections_sit_level_with_the_sort_bar", async ({ page }) => {
+  await page.goto("/");
+  const heading = await home(page).getByRole("heading", { level: 2, name: "Collections" }).boundingBox();
+  const sort = await home(page).locator("[data-sort-key]").boundingBox();
+  if (!heading || !sort) throw new Error("not drawn");
+  const apart = Math.abs(heading.y + heading.height / 2 - (sort.y + sort.height / 2));
+  if (wide(page)) expect(apart).toBeLessThanOrEqual(1);
+  else expect(sort.y).toBeGreaterThan(heading.y + heading.height);
+});
+
+test("a_library_with_no_collections_heads_its_decks_plainly", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const { kataFake } = window as unknown as { kataFake: { createDeck(name: string, collection: null): Promise<unknown>; collections(): Promise<{ id: string }[]>; deleteCollection(id: string): void } };
+    for (const { id } of await kataFake.collections()) kataFake.deleteCollection(id);
+    await kataFake.createDeck("Loose", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(home(page).getByRole("heading", { level: 2 }).filter({ hasText: /^Decks$/ })).toBeVisible();
+  await expect(home(page).locator("[data-section-head]")).toHaveCount(0);
+  await expect(home(page).locator("[data-collection-section] [data-deck]").first()).toBeVisible();
 });
 
 test("a_stack_grows_with_what_is_due", async ({ page }) => {
@@ -163,16 +225,16 @@ test("a_new_deck_appears_in_its_collection", async ({ page }) => {
   await dialog.getByLabel("Name").fill("  Year 12 chemistry ");
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog).toBeHidden();
-  await expect(home(page).locator("[data-collection-section] h2", { hasText: "Year 12 chemistry" })).toBeVisible();
+  await expect(home(page).locator("[data-collection-section] h3", { hasText: "Year 12 chemistry" })).toBeVisible();
 
   dialog = await openNew(page, "New deck");
   await dialog.getByLabel("Name").fill("Organic reactions");
   await dialog.getByRole("radio", { name: "Year 12 chemistry" }).check();
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog).toBeHidden();
-  const section = home(page).locator("[data-collection-section]").filter({ has: page.locator("h2", { hasText: "Year 12 chemistry" }) });
+  const section = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Year 12 chemistry" }) });
   await expect(section.locator("[data-deck] [data-name]")).toHaveText(["Organic reactions"]);
-  await expect(section.locator("[data-section-status]")).toHaveText("Nothing due");
+  await expect(section.locator("[data-section-status]")).toHaveText("1 deck, nothing due");
   await expect(deck(page, "Organic reactions")).toContainText("No cards yet");
 });
 

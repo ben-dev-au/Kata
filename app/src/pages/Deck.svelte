@@ -540,7 +540,7 @@
       move={async (parent, into) => {
         await library.core.moveDeck(id, parent, into);
         await library.settle();
-        home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []), id);
+        home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []), id, library.deck(id)?.collection ?? "none");
       }}
       onclose={asked}
     />

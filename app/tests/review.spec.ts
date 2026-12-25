@@ -3,6 +3,7 @@
 // its button, graded by button, key or drag, undone, and closed back into
 // the button it grew from.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 const BREAKPOINT = 760;
 
@@ -16,10 +17,6 @@ function top(page: Page): Locator {
 
 function exactly(name: string): RegExp {
   return new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-}
-
-function place(page: Page, where: string): Locator {
-  return page.locator(wide(page) ? "[data-sidebar]" : "[data-tabs]").locator(`[data-place=${where}]`);
 }
 
 const layer = (page: Page) => page.locator("[data-review]");
@@ -63,17 +60,15 @@ async function reveal(page: Page): Promise<void> {
   await expect(card(page)).toHaveAttribute("data-shown", "");
 }
 
-async function chooseInYou(page: Page, group: string, choice: string): Promise<void> {
+async function chooseInSettings(page: Page, group: string, choice: string): Promise<void> {
   await page.goto("/");
-  await place(page, "you").click();
-  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("You");
-  const buttons = top(page).getByRole("group", { name: group });
+  const buttons = (await openTopic(page, "study-sessions")).getByRole("group", { name: group });
   await buttons.getByRole("button", { name: choice, exact: true }).click();
   await expect(buttons.getByRole("button", { name: choice, exact: true })).toHaveAttribute("aria-pressed", "true");
 }
 
 test("cards_per_session_limits_the_pile", async ({ page }) => {
-  await chooseInYou(page, "Review due", "10");
+  await chooseInSettings(page, "Review due", "10");
   await page.reload();
   await review(page, "/?library=stacks", "Forty due");
   expect(await left(page)).toBe(10);
@@ -105,7 +100,7 @@ test("space_shows_and_two_grades_good", async ({ page }) => {
 });
 
 test("four_buttons_when_chosen", async ({ page }) => {
-  await chooseInYou(page, "Grading buttons", "Four");
+  await chooseInSettings(page, "Grading buttons", "Four");
   const first = await review(page);
   const before = await left(page);
   await reveal(page);
@@ -297,7 +292,7 @@ async function finish(page: Page, key: string, first = key): Promise<void> {
 
 /** Ten cards from "One due" (one due, then new ones). */
 async function tenFromOneDue(page: Page): Promise<void> {
-  await chooseInYou(page, "Review due", "10");
+  await chooseInSettings(page, "Review due", "10");
   await review(page, "/?library=stacks", "One due");
   expect(await left(page)).toBe(10);
 }
@@ -318,7 +313,7 @@ test("the_done_card_counts_the_session", async ({ page }) => {
 });
 
 test("mastered_counts_up_from_before", async ({ page }) => {
-  await chooseInYou(page, "Grading buttons", "Four");
+  await chooseInSettings(page, "Grading buttons", "Four");
   await tenFromOneDue(page);
   // Easy on the due card masters it; Good on the new ones doesn't.
   await finish(page, "3", "4");
@@ -347,7 +342,7 @@ test("home_shows_the_tick_after_a_finished_deck", async ({ page }) => {
   await finish(page, "2");
   await layer(page).getByRole("button", { name: "Back to the deck" }).click();
   await expect(layer(page)).toHaveCount(0);
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   const item = page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("One due") }) });
   await expect(item.locator("[data-tick]")).toBeVisible();
   await expect(item).toHaveAccessibleName(/^One due, done today/);
@@ -553,7 +548,7 @@ test("close_anyway_leaves_the_unsaved_answer", async ({ page }) => {
 });
 
 test("a_next_page_that_cant_be_read_offers_try_again", async ({ page }) => {
-  await chooseInYou(page, "Review due", "All");
+  await chooseInSettings(page, "Review due", "All");
   await review(page, "/?library=stacks", "Forty due");
   const before = await left(page);
   await page.evaluate(() => {
@@ -833,7 +828,7 @@ test("try_again_that_fails_keeps_focus_on_it", async ({ page }) => {
 });
 
 test("try_again_after_a_failed_read_keeps_focus_in_review", async ({ page }) => {
-  await chooseInYou(page, "Review due", "All");
+  await chooseInSettings(page, "Review due", "All");
   await review(page, "/?library=stacks", "Forty due");
   await page.evaluate(() => {
     (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(true);
@@ -1023,7 +1018,7 @@ test("try_again_that_fails_again_says_so", async ({ page }) => {
 });
 
 test("try_again_on_a_read_that_fails_again_keeps_focus_on_it", async ({ page }) => {
-  await chooseInYou(page, "Review due", "All");
+  await chooseInSettings(page, "Review due", "All");
   await review(page, "/?library=stacks", "Forty due");
   await page.evaluate(() => {
     (window as unknown as { kataFake: { failReads(fail: boolean): void } }).kataFake.failReads(true);
@@ -1042,7 +1037,7 @@ test("try_again_on_a_read_that_fails_again_keeps_focus_on_it", async ({ page }) 
 });
 
 test("waiting_for_the_next_page_says_so", async ({ page }) => {
-  await chooseInYou(page, "Review due", "All");
+  await chooseInSettings(page, "Review due", "All");
   await review(page, "/?library=stacks", "Forty due");
   await page.evaluate(() => {
     (window as unknown as { kataFake: { slowStudies(ms: number): void } }).kataFake.slowStudies(3_000);
@@ -1399,7 +1394,7 @@ test("with_minutes_left_the_session_carries_on_and_ends_done_for_today", async (
 });
 
 test("carrying_on_with_minutes_left_stops_at_cards_per_session", async ({ page }) => {
-  await chooseInYou(page, "Review due", "20");
+  await chooseInSettings(page, "Review due", "20");
   await page.goto("/?library=empty");
   await page.waitForFunction(() => "kataFake" in window);
   await page.evaluate(async () => {

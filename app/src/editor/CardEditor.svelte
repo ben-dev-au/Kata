@@ -27,6 +27,8 @@
   import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
   import ToolRow from "./ToolRow.svelte";
+  import Setting from "../settings/Setting.svelte";
+  import Switch from "../settings/Switch.svelte";
 
   interface Props {
     /** The deck a new card goes in. */
@@ -399,8 +401,9 @@
           />
           {#if saver}
             <div class="nice">
-              <button class="nice-toggle" aria-pressed={draft.nice} onclick={() => setNice(!draft.nice)}>Nice to learn</button>
-              <span class="nice-note">This card can wait when your day is full.</span>
+              <Setting name="Nice to learn" note="This card can wait when your day is full.">
+                {#snippet children(named)}<Switch {...named} on={draft.nice} onswitch={setNice} />{/snippet}
+              </Setting>
             </div>
           {/if}
         </details>
@@ -516,36 +519,10 @@
   }
 
   .nice {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem 0.75rem;
     margin-top: 0.75rem;
-  }
-
-  .nice-toggle {
-    min-height: 2.25rem;
-    padding: 0 1rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--sunk);
-    box-shadow: inset 0 0 0 1px var(--line);
-    color: var(--ink);
-    font: inherit;
-    font-weight: 600;
-    font-size: 0.875rem;
-    cursor: pointer;
-  }
-
-  .nice-toggle[aria-pressed="true"] {
-    background: var(--action);
-    box-shadow: none;
-    color: var(--action-ink);
-  }
-
-  .nice-note {
-    color: var(--muted);
-    font-size: 0.8125rem;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow);
   }
 
   .more summary {

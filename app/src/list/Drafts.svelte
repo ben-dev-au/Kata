@@ -208,13 +208,6 @@
     margin-bottom: 0.75rem;
   }
 
-  .section {
-    margin: 0;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
-  }
-
   .all {
     display: flex;
     flex-wrap: wrap;
