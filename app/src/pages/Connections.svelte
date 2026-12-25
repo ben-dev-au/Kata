@@ -71,11 +71,10 @@
     pending = true;
     problem = "";
     addressProblem = "";
-    const before = now?.port;
     try {
       now = await library.core.setConnections(on, nextPort, allowed);
       // Unless another port is half typed.
-      if (port === before || port === nextPort) port = now.port;
+      if (port === nextPort) port = now.port;
       // Settings' list says how Connections are, and may be on screen by now.
       void library.settle();
       return true;

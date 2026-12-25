@@ -157,35 +157,62 @@ test("a_deck_put_in_a_folded_collection_from_its_settings_is_shown_there", async
   await expect(medicine.locator("[data-deck]")).toHaveCount(4);
 });
 
-test("only_the_collection_a_deck_ends_in_is_opened", async ({ page }) => {
+/** Folds Medicine and Languages, then moves German to Medicine from its settings, that move held until `letGo`. */
+async function movingToMedicine(page: Page, others: "land" | "fail"): Promise<(name: string) => Locator> {
   await page.goto("/");
-  const folded = () => page.evaluate(() => (JSON.parse(localStorage.getItem("kata.home.folded") ?? "[]") as string[]).length);
-  for (const name of ["Medicine", "Languages"]) {
-    await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) }).locator("[data-fold]").click();
-  }
-  await page.evaluate(() => {
-    const w = window as unknown as { landed: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
+  const section = (name: string) => home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) });
+  for (const name of ["Medicine", "Languages"]) await section(name).locator("[data-fold]").click();
+  await page.evaluate((fail) => {
+    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
     const move = w.kataFake.moveDeck.bind(w.kataFake);
     const held = new Promise<void>((done) => (w.letGo = done));
-    w.landed = 0;
+    w.moves = 0;
     w.kataFake.moveDeck = async (...args) => {
-      w.landed += 1;
+      w.moves += 1;
+      if (w.moves > 1 && fail) throw new Error("locked");
       await held;
       return move(...args);
     };
-  });
+  }, others === "fail");
   await deck(page, "German").click();
   await top(page).getByRole("button", { name: "Deck settings" }).click();
-  // Another choice is made while the first is still being saved.
   await top(page).getByRole("radio", { name: "Medicine" }).check();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { landed: number }).landed)).toBe(1);
+  await expect.poll(() => moves(page)).toBe(1);
+  return section;
+}
+
+const moves = (page: Page) => page.evaluate(() => (window as unknown as { moves: number }).moves);
+const letGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+
+test("only_the_collection_a_deck_ends_in_is_opened", async ({ page }) => {
+  const section = await movingToMedicine(page, "land");
+  // Another choice is made while the first is still being saved.
   await top(page).getByRole("radio", { name: "Languages" }).check();
-  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
-  await expect.poll(folded).toBe(1);
+  await letGo(page);
+  await expect.poll(() => moves(page)).toBe(2);
   await page.locator("[data-place=home]").first().click();
-  const section = (name: string) => home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) });
   await expect(section("Languages").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
   await expect(section("Medicine").locator("[data-deck]")).toHaveCount(0);
+});
+
+test("a_deck_whose_next_move_fails_is_shown_where_it_is", async ({ page }) => {
+  const section = await movingToMedicine(page, "fail");
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await letGo(page);
+  await expect(top(page).getByText("Kata couldn't move the deck. Try again.")).toBeVisible();
+  await page.locator("[data-place=home]").first().click();
+  await expect(section("Medicine").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
+  await expect(section("Languages").locator("[data-deck]")).toHaveCount(0);
+});
+
+test("a_deck_put_back_to_its_first_choice_is_shown_there", async ({ page }) => {
+  const section = await movingToMedicine(page, "land");
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await letGo(page);
+  await expect.poll(() => moves(page)).toBe(2);
+  await page.locator("[data-place=home]").first().click();
+  await expect(section("Medicine").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
 });
 
 test("collections_sit_level_with_the_sort_bar", async ({ page }) => {

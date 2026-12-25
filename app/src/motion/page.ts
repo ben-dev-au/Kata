@@ -20,10 +20,15 @@ const RISE: KeyframeAnimationOptions = { duration: 170, easing: "ease-out" };
  */
 function glide(page: HTMLElement, frames: Keyframe[], done: () => void = () => undefined): Animation {
   const animation = page.animate(frames, { duration: DURATION, easing: SPRING_EASING, fill: "forwards" });
-  whenOver(animation, () => {
+  // Cancelling a finished animation fires its cancel event too, so stop
+  // listening for it first: `done` runs once either way.
+  const end = () => {
+    animation.removeEventListener("cancel", done);
     animation.cancel();
     done();
-  });
+  };
+  animation.addEventListener("finish", end, { once: true });
+  animation.addEventListener("cancel", done, { once: true });
   return animation;
 }
 

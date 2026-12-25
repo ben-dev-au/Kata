@@ -51,6 +51,19 @@ test("a page arriving holds its last frame until it is let go", () => {
   }
 });
 
+test("a slide that starts late, or is paused, is never cut short", async () => {
+  vi.useFakeTimers();
+  try {
+    const animation = new Played();
+    const cancel = vi.spyOn(animation, "cancel");
+    slideIn(element(animation));
+    await vi.advanceTimersByTimeAsync(DURATION * 10);
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a_page_whose_slide_never_ends_is_still_gone_once", async () => {
   vi.useFakeTimers();
   try {

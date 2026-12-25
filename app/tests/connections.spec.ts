@@ -164,7 +164,7 @@ test("connections_paused_by_another_library_say_so", async ({ page }) => {
   await expect(connections.locator("[data-connections-state]")).toHaveText("Paused while another library, or another copy of Kata, is open.");
   if ((page.viewportSize()?.width ?? 0) < 760) {
     await top(page).getByRole("button", { name: "Back to Settings" }).click();
-    await expect(top(page).locator("[data-page-link=connections] [data-topic-now]")).toHaveText("On, but not working");
+    await expect(top(page).locator("[data-page-link=connections] [data-topic-now]")).toHaveText("Paused");
   }
 });
 
@@ -188,4 +188,26 @@ test("an_address_or_port_typed_while_a_change_saves_is_kept", async ({ page }) =
   await expect(connections.locator("[data-allowed] li")).toHaveCount(1);
   await expect(address).toHaveValue("https://two.example");
   await expect(port).toHaveValue("9100");
+});
+
+test("a_port_typed_back_while_another_saves_is_kept", async ({ page }) => {
+  const connections = await openConnections(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { letGo: () => void; kataFake: { setConnections(...args: unknown[]): Promise<unknown> } };
+    const save = w.kataFake.setConnections.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setConnections = async (...args) => {
+      await held;
+      return save(...args);
+    };
+  });
+  const port = connections.getByLabel("Port");
+  const before = await port.inputValue();
+  await port.fill("9100");
+  await connections.getByRole("button", { name: "Use port 9100" }).click();
+  await port.fill(before);
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  // Offered only once the new port is the one in use.
+  await expect(connections.getByRole("button", { name: `Use port ${before}` })).toBeVisible();
+  await expect(port).toHaveValue(before);
 });

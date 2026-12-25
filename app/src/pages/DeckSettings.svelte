@@ -152,9 +152,12 @@
    * meanwhile doesn't flick the radios back.
    */
   let shown = $state<{ collection: string | null } | null>(null);
+  /** Where the deck was before the first of the choices not yet landed. */
+  let began: string | null = null;
   const showing = $derived(shown ? shown.collection : (deck?.collection ?? null));
 
   function choose(collection: string | null) {
+    if (shown === null) began = deck?.collection ?? null;
     chosen = { collection };
     shown = chosen;
     clearTimeout(settle);
@@ -195,20 +198,19 @@
   function move(collection: string | null) {
     const asked = shown;
     moves = moves.then(async () => {
-      const from = library.deck(id)?.collection ?? null;
-      const landed = await moveNow(collection);
+      await moveNow(collection);
       // Landed or refused: from now the library says where the deck is,
       // unless another choice came meanwhile.
       if (shown === asked) {
         shown = null;
-        // Home shows it where it went, as Move to does.
-        if (landed && collection !== from) home.reveal([], id, collection ?? "none");
+        // Home shows it where it ended, as Move to does.
+        const now = library.deck(id);
+        if (now && now.collection !== began) home.reveal([], id, now.collection ?? "none");
       }
     });
   }
 
-  /** Whether the deck was moved; if not, `problem` says why. */
-  async function moveNow(collection: string | null): Promise<boolean> {
+  async function moveNow(collection: string | null) {
     problem = "";
     try {
       await library.core.moveDeck(id, null, collection);
@@ -219,14 +221,13 @@
         await library.settle();
         problem = goneSays(collection);
         attempt += 1;
-        return false;
+        return;
       }
       problem = "Kata couldn't move the deck. Try again.";
       attempt += 1;
-      return false;
+      return;
     }
     await library.settle();
-    return true;
   }
 </script>
 
