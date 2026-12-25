@@ -246,10 +246,12 @@ test("dates_typed_while_a_holiday_saves_are_kept", async ({ page }) => {
   await from.fill("2027-01-04");
   await to.fill("2027-01-08");
   await page.evaluate(() => {
-    const w = window as unknown as { letGo: () => void; kataFake: { setSetting(...args: unknown[]): Promise<unknown> } };
+    const w = window as unknown as { letGo: () => void; saves: number; kataFake: { setSetting(...args: unknown[]): Promise<unknown> } };
     const save = w.kataFake.setSetting.bind(w.kataFake);
     const held = new Promise<void>((done) => (w.letGo = done));
+    w.saves = 0;
     w.kataFake.setSetting = async (...args) => {
+      w.saves += 1;
       await held;
       return save(...args);
     };
@@ -257,10 +259,10 @@ test("dates_typed_while_a_holiday_saves_are_kept", async ({ page }) => {
   await top(page).getByRole("button", { name: "Add holiday" }).click();
   await expect(top(page).locator("[data-holiday]")).toHaveCount(1);
   await from.fill("2027-04-02");
-  await page.evaluate(async () => {
-    (window as unknown as { letGo: () => void }).letGo();
-    await new Promise((done) => setTimeout(done, 100));
-  });
+  // The next save starts only once the holiday's is done with.
+  await top(page).getByRole("button", { name: "Tuesday" }).click();
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  await expect.poll(() => page.evaluate(() => (window as unknown as { saves: number }).saves)).toBe(2);
   await expect(from).toHaveValue("2027-04-02");
 });
 
