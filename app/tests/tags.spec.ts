@@ -254,3 +254,15 @@ test("add_takes_a_tag_still_being_typed_where_a_tap_leaves_the_cursor", async ({
   await expect(tags(page).locator("[data-tag]")).toHaveText(["south"]);
   await expect(input(page)).toHaveValue("");
 });
+
+test("the_note_on_a_long_tag_goes_by_what_is_in_the_field", async ({ page }) => {
+  await writeNew(page, "Peru");
+  const note = tags(page).getByText("A tag is at most 120 characters.");
+  await input(page).fill("x".repeat(121));
+  // Added with the cursor still in Tags: the note says why the tag stayed behind.
+  await top(page).getByRole("button", { name: /^Add card/ }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await expect(note).toBeVisible();
+  await input(page).press("Backspace");
+  await expect(note).toHaveCount(0);
+});

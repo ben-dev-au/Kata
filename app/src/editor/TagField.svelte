@@ -5,7 +5,7 @@
   import { MAX_TAG } from "../core/api";
   import { useApp } from "../nav/context";
   import Icon from "../nav/Icon.svelte";
-  import { endsTag, offeredTags, taking, withTags } from "./tags";
+  import { endsTag, offeredTags, taking, typedTags, withTags } from "./tags";
 
   interface Props {
     tags: readonly string[];
@@ -26,7 +26,7 @@
   const { library } = useApp();
   const id = $props.id();
   let inside = $state(false);
-  let tooLong = $state(false);
+  const tooLong = $derived(typedTags(typed).tooLong.length > 0);
   let here = $state.raw<readonly string[]>([]);
   let everywhere = $state.raw<readonly string[]>([]);
   let input: HTMLInputElement;
@@ -52,13 +52,11 @@
   function take() {
     if (typed === "") return;
     const taken = taking(tags, typed);
-    tooLong = taken.left !== "";
     if (taken.tags.length > tags.length) onchange(taken.tags);
     ontype(taken.left);
   }
 
   function oninput(event: Event) {
-    tooLong = false;
     if (event instanceof InputEvent && event.isComposing) return;
     if (endsTag(typed)) take();
   }
@@ -83,7 +81,6 @@
   }
 
   function pick(tag: string) {
-    tooLong = false;
     onchange(withTags(tags, [tag]));
     ontype("");
     input.focus();
