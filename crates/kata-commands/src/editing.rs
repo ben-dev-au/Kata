@@ -96,9 +96,8 @@ pub fn preview_card(lib: &Library, card: &CardInput) -> Result<CardPreviewView, 
 /// Add `cards` to the deck in one change; their ids.
 ///
 /// # Errors
-/// `BadId`; `TooLarge` naming a field past 256 KB; `BadInput` for a tag
-/// that isn't one word; `Gone` for a deck deleted since it was shown; the
-/// library's own errors.
+/// `BadId`; `TooLarge` naming a field past 256 KB; `Gone` for a deck
+/// deleted since it was shown; the library's own errors.
 pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result<Vec<String>, CommandError> {
     let deck = deck_id(deck)?;
     for card in &cards {

@@ -28,7 +28,7 @@
   import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
   import TagField from "./TagField.svelte";
-  import { typedTags, withTags } from "./tags";
+  import { taking } from "./tags";
   import ToolRow from "./ToolRow.svelte";
   import Setting from "../settings/Setting.svelte";
   import Switch from "../settings/Switch.svelte";
@@ -148,7 +148,7 @@
 
   /** The card as it reads now, with a tag still being typed. */
   function whole(): Draft {
-    return { ...draft, tags: withTags(draft.tags, typedTags(typedTag).tags) };
+    return { ...draft, tags: taking(draft.tags, typedTag).tags };
   }
 
   /** Hand the card as it reads now to the saver, when it is an open one. */
@@ -206,6 +206,10 @@
     if (adding) {
       return;
     }
+    // A tag still being typed goes in this card: a tap on Add needn't take the cursor out of Tags.
+    const taken = taking(draft.tags, typedTag);
+    draft = { ...draft, tags: taken.tags };
+    typedTag = taken.left;
     // An image pasted just before Add goes in this card, not the next.
     adding = true;
     await inFlight.settled();
@@ -225,8 +229,9 @@
       draft = afterAdding(sent, draft);
       // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
       more = draft.extra !== "" || draft.tags.length > 0 || typedTag !== "";
-      // Carry on where the typing went (in Tags the cursor is there still); Front when nothing was typed.
-      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? (typedTag === "" ? "front" : null);
+      // Carry on where the typing went; Front when nothing was typed. In Tags, not drawn again, the cursor is there still.
+      const inTags = typedTag !== "" && document.activeElement?.closest("[data-tag-field]") != null;
+      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? (inTags ? null : "front");
       drawn += 1;
       void library.reload().catch(() => undefined);
     } catch (error) {

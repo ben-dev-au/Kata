@@ -960,7 +960,7 @@ export class FakeCore implements CoreApi {
         deck: card.deck,
         kind: card.kind,
         front: firstLine(listedFront(card)),
-        state: this.#state(card),
+        state: this.#state(card, hidden.has(card.deck)),
         draft: null,
         due: dues.length > 0 ? Math.min(...dues) : null,
         studied: lasts.length > 0 ? Math.max(...lasts) : null,
@@ -1017,7 +1017,7 @@ export class FakeCore implements CoreApi {
         frontHtml: html(card.front),
         backHtml: html(card.back),
         extraHtml: html(card.extra),
-        state: this.#state(card),
+        state: this.#state(card, this.#hidden().has(card.deck)),
         suspended: card.suspended ?? false,
         tags: [...(card.tags ?? [])],
       };
@@ -2745,10 +2745,10 @@ export class FakeCore implements CoreApi {
   }
 
   /** Due wins; then new until a prompt is reviewed; then how far along. */
-  #state(card: FakeCard): CardState {
+  #state(card: FakeCard, archived = false): CardState {
     const now = Date.now();
-    // A suspended card is never due: it is where its progress says, as in the core.
-    if (!card.suspended && [...card.prompts.values()].some((s) => s.due !== null && s.due <= now)) {
+    // A card suspended or in an archived deck is never due: it is where its progress says, as in the core.
+    if (!card.suspended && !archived && [...card.prompts.values()].some((s) => s.due !== null && s.due <= now)) {
       return "due";
     }
     return progressOf(card);

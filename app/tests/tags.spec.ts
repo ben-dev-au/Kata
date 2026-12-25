@@ -16,6 +16,26 @@ const top = (page: Page): Locator => page.locator("[data-page][data-top]");
 const tags = (page: Page): Locator => top(page).locator("[data-tag-field]");
 const input = (page: Page): Locator => tags(page).getByRole("textbox", { name: "Tags" });
 
+/** A new card's page, its Front written and its tags open. */
+async function writeNew(page: Page, front: string): Promise<void> {
+  await library(page, [[]]);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  await still(page);
+  await top(page).locator("[data-field=front] .cm-content").click();
+  await page.keyboard.type(front);
+  await top(page).locator("details.more summary").click();
+  await input(page).click();
+}
+
+/** The tags of the card `text` finds. */
+const tagsOf = (page: Page, text: string) =>
+  page.evaluate(async (text) => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const id = (await fake.browse({ text, deck: null }, null, 1)).rows[0]?.id ?? "";
+    return (await fake.cardForEdit(id))?.tags;
+  }, text);
+
 /** Wait until no page is sliding, so a press lands where it aims. */
 async function still(page: Page): Promise<void> {
   await expect
@@ -204,4 +224,33 @@ test("a_suspend_that_cannot_be_saved_says_so", async ({ page }) => {
   await top(page).locator("[data-suspend-card]").click();
   await expect(top(page).locator("[data-suspend-card]")).toHaveText("Bring back");
   await expect(top(page).locator("[data-suspend-problem]")).toHaveCount(0);
+});
+
+test("a_comma_then_a_space_ends_one_tag", async ({ page }) => {
+  const [id = ""] = await library(page, [[]]);
+  await edit(page, id);
+  await input(page).click();
+  await input(page).pressSequentially(" exam, hard,  west ");
+  await expect(tags(page).locator("[data-tag]")).toHaveText(["exam", "hard", "west"]);
+  await expect(input(page)).toHaveValue("");
+});
+
+test("adding_a_card_puts_the_cursor_in_its_front_whatever_is_left_in_tags", async ({ page }) => {
+  await writeNew(page, "Peru");
+  await input(page).fill("x".repeat(121));
+  await top(page).locator("[data-field=front] .cm-content").click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await expect(top(page).locator("[data-field=front] .cm-content")).toBeFocused();
+});
+
+test("add_takes_a_tag_still_being_typed_where_a_tap_leaves_the_cursor", async ({ page }) => {
+  await writeNew(page, "Peru");
+  await input(page).pressSequentially("south");
+  // As on an iPhone: a button tapped doesn't take the cursor out of the field.
+  await top(page).getByRole("button", { name: /^Add card/ }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  expect(await tagsOf(page, "Peru")).toEqual(["south"]);
+  await expect(tags(page).locator("[data-tag]")).toHaveText(["south"]);
+  await expect(input(page)).toHaveValue("");
 });

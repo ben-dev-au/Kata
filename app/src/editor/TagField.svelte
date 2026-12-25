@@ -5,7 +5,7 @@
   import { MAX_TAG } from "../core/api";
   import { useApp } from "../nav/context";
   import Icon from "../nav/Icon.svelte";
-  import { endsTag, offeredTags, typedTags, withTags } from "./tags";
+  import { endsTag, offeredTags, taking, withTags } from "./tags";
 
   interface Props {
     tags: readonly string[];
@@ -48,18 +48,13 @@
 
   const offered = $derived(inside ? offeredTags(typed.trim() === "" ? here : everywhere, tags, typed, MOST) : []);
 
-  function add(more: readonly string[]) {
-    const next = withTags(tags, more);
-    if (next.length > tags.length) onchange(next);
-  }
-
   /** Take what is typed as tags; one too long stays, to be shortened. */
   function take() {
-    if (typed.trim() === "") return;
-    const taken = typedTags(typed);
-    tooLong = taken.tooLong.length > 0;
-    add(taken.tags);
-    ontype(taken.tooLong.join(" "));
+    if (typed === "") return;
+    const taken = taking(tags, typed);
+    tooLong = taken.left !== "";
+    if (taken.tags.length > tags.length) onchange(taken.tags);
+    ontype(taken.left);
   }
 
   function oninput(event: Event) {
@@ -89,7 +84,7 @@
 
   function pick(tag: string) {
     tooLong = false;
-    add([tag]);
+    onchange(withTags(tags, [tag]));
     ontype("");
     input.focus();
   }

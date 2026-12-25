@@ -397,12 +397,14 @@ describe.each(implementations)("%s", (_, make) => {
 
   test("a card in an archived deck has no day it is asked", async () => {
     const core = make();
-    const row = (await everyRow(core, { ...ALL, states: ["mastered"] }, MAX_PAGE))[0];
-    if (!row) throw new Error("no mastered card");
+    const row = (await everyRow(core, { ...ALL, states: ["due"] }, MAX_PAGE))[0];
+    if (!row) throw new Error("no due card");
     expect(row.due).not.toBeNull();
     await core.setArchived("deck", row.deck, true);
     const after = (await everyRow(core, { ...ALL, deck: row.deck }, MAX_PAGE)).find((r) => r.id === row.id);
     expect(after).toMatchObject({ due: null, studied: row.studied });
+    expect(after?.state).not.toBe("due");
+    expect((await core.card(row.id))?.state).toBe(after?.state);
   });
 
   test("a sorted list's position is no other list's", async () => {
