@@ -509,10 +509,15 @@ function sortedDates(list: readonly string[]): string[] {
   return [...new Set(list)].sort();
 }
 
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((text, i) => text === b[i]);
+}
+
 /** The stamped fields `next` sets to something other than `card` has. */
-function differing(next: Pick<FakeCard, "deck" | "kind" | "front" | "back" | "extra" | "choices" | "nice">, card: FakeCard): string[] {
+function differing(next: Pick<FakeCard, "deck" | "kind" | "front" | "back" | "extra" | "choices" | "nice" | "tags">, card: FakeCard): string[] {
   return STAMPED.filter((field) => {
-    if (field === "choices") return next.choices.length !== card.choices.length || next.choices.some((c, i) => c !== card.choices[i]);
+    if (field === "choices") return !sameList(next.choices, card.choices);
+    if (field === "tags") return !sameList(next.tags ?? [], card.tags ?? []);
     return field === "nice" ? Boolean(next.nice) !== Boolean(card.nice) : next[field] !== card[field];
   });
 }
@@ -524,7 +529,7 @@ function changedNow(changed: Changes, fields: readonly string[], n: number): Cha
 
 function editable(card: FakeCard): EditableCard {
   const { id: cardId, deck, kind, front, back, extra, choices } = card;
-  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], nice: card.nice ?? false, seen: seenOf(card.changed) };
+  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], nice: card.nice ?? false, tags: [...(card.tags ?? [])], seen: seenOf(card.changed) };
 }
 
 /** `make`'s value, or its error, as a promise. */
@@ -1012,6 +1017,8 @@ export class FakeCore implements CoreApi {
         backHtml: html(card.back),
         extraHtml: html(card.extra),
         state: this.#state(card),
+        suspended: card.suspended ?? false,
+        tags: [...(card.tags ?? [])],
       };
     });
   }
@@ -1526,6 +1533,7 @@ export class FakeCore implements CoreApi {
           prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
           folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
           added: Date.now(),
+          tags: [...(input.tags ?? [])],
         };
         list.push(card);
         this.#cardsById.set(card.id, card);
@@ -1554,6 +1562,20 @@ export class FakeCore implements CoreApi {
       checkedEdit(cardId, seen, edit);
       return this.#editNow(cardId, seen, edit);
     });
+  }
+
+  suspendCard(cardId: string, on: boolean): Promise<void> {
+    this.#beforeWrite();
+    return this.#writeAfterWrites(() =>
+      this.#answer(() => {
+        const card = this.#cardsById.get(parsedId(cardId));
+        this.#writable();
+        if (!card) throw new CoreError({ kind: "gone" });
+        if (Boolean(card.suspended) === on) return;
+        card.suspended = on;
+        card.edited = Date.now();
+      }),
+    );
   }
 
   editCardLater(cardId: string, editor: string, seen: string, edit: CardEdit): Promise<number> {
@@ -2058,12 +2080,12 @@ export class FakeCore implements CoreApi {
       if (change) {
         counts.suggestions += 1;
         delete card.suggestion;
-        if (change.tags !== null) card.tags = [...change.tags];
         // As an edit, so prompts, stamps and search follow the new text.
         this.#set(card, {
           ...(change.front === null ? {} : { front: change.front }),
           ...(change.back === null ? {} : { back: change.back }),
           ...(change.extra === null ? {} : { extra: change.extra }),
+          ...(change.tags === null ? {} : { tags: change.tags }),
         });
       }
     }
@@ -2558,7 +2580,7 @@ export class FakeCore implements CoreApi {
   }
 
   /** For tests: suspend a card, as another device would. */
-  suspendCard(cardId: string): void {
+  suspendElsewhere(cardId: string): void {
     this.#beforeWrite();
     const card = this.#cardsById.get(cardId);
     if (card) {
@@ -2636,17 +2658,9 @@ export class FakeCore implements CoreApi {
       extra: edit.extra ?? card.extra,
       choices: edit.choices ?? card.choices,
       nice: edit.nice ?? Boolean(card.nice),
+      tags: edit.tags ?? card.tags ?? [],
     };
-    const same =
-      next.deck === card.deck &&
-      next.kind === card.kind &&
-      next.front === card.front &&
-      next.back === card.back &&
-      next.extra === card.extra &&
-      next.choices.length === card.choices.length &&
-      next.choices.every((c, i) => c === card.choices[i]) &&
-      next.nice === Boolean(card.nice);
-    if (same) {
+    if (differing(next, card).length === 0) {
       return;
     }
     if (next.deck !== card.deck) {
@@ -2661,7 +2675,7 @@ export class FakeCore implements CoreApi {
       prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
-    Object.assign(card, next, { choices: [...next.choices], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    Object.assign(card, next, { choices: [...next.choices], tags: [...next.tags], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
     card.progress = progressNow(card);
   }
 

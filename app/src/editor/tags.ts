@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Tags as they are typed: one word each, so a space, comma or new line ends
+// one. `a::b` is `b` under `a`.
+import { MAX_TAG } from "../core/api";
+
+/** Control characters, and those that reorder the text around them: a tag holds none. */
+const HIDDEN = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu;
+const BETWEEN = /[\s,]+/u;
+
+/** The tags typed as `text`, and whether one was too long to take. */
+export function typedTags(text: string): { tags: string[]; tooLong: boolean } {
+  const all = text
+    .split(BETWEEN)
+    .map((tag) => tag.replace(HIDDEN, ""))
+    .filter((tag) => tag !== "");
+  const tags = all.filter((tag) => [...tag].length <= MAX_TAG);
+  return { tags, tooLong: tags.length < all.length };
+}
+
+/** Whether what is typed ends a tag. */
+export function endsTag(text: string): boolean {
+  return BETWEEN.test(text);
+}
+
+/** `tags` with `more` after them, each once whatever its case. */
+export function withTags(tags: readonly string[], more: readonly string[]): string[] {
+  const held = new Set(tags.map((t) => t.toLowerCase()));
+  const all = [...tags];
+  for (const tag of more) {
+    if (held.has(tag.toLowerCase())) continue;
+    held.add(tag.toLowerCase());
+    all.push(tag);
+  }
+  return all;
+}
+
+/** Tags to offer: those holding what is typed, not on the card already, at most `most`. */
+export function offeredTags(used: readonly string[], tags: readonly string[], typed: string, most: number): string[] {
+  const held = new Set(tags.map((t) => t.toLowerCase()));
+  const part = typed.trim().toLowerCase();
+  return used.filter((t) => !held.has(t.toLowerCase()) && t.toLowerCase().includes(part)).slice(0, most);
+}

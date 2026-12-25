@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The editor's rules for the made-up core, as the core keeps them: field
 // sizes, seen stamps, images and deck code languages.
-import { CoreError, MAX_FIELD_BYTES, MAX_LANGUAGE, MAX_MEDIA_BYTES, type CardEdit, type CardInput, type FieldName } from "./api";
+import { CoreError, MAX_FIELD_BYTES, MAX_LANGUAGE, MAX_MEDIA_BYTES, MAX_TAG, type CardEdit, type CardInput, type FieldName } from "./api";
 
 const encoder = new TextEncoder();
-const SEEN = /^[0-9a-f]{56}$/;
+/** Eight digits a field; one field fewer in an edit kept before tags were edited. */
+const SEEN = /^[0-9a-f]{56}(?:[0-9a-f]{8})?$/;
 const LANGUAGE = new RegExp(`^[a-z0-9+#_-]{0,${String(MAX_LANGUAGE)}}$`);
 
 function tooLarge(field: FieldName): CoreError {
@@ -23,6 +24,10 @@ export function checkCard(card: CardInput): void {
   fits("back", [card.back]);
   fits("extra", [card.extra]);
   fits("choices", card.choices);
+  fits("tags", card.tags);
+  if (card.tags?.some((tag) => tag === "" || /[\s\p{Cc}\u202A-\u202E\u2066-\u2069]/u.test(tag) || [...tag].length > MAX_TAG)) {
+    throw new CoreError({ kind: "badInput", message: `a tag is one word of at most ${String(MAX_TAG)} characters` });
+  }
 }
 
 /** As `checkCard`, for the fields an edit changes. */
@@ -31,10 +36,11 @@ export function checkEdit(edit: CardEdit): void {
   fits("back", edit.back === undefined ? undefined : [edit.back]);
   fits("extra", edit.extra === undefined ? undefined : [edit.extra]);
   fits("choices", edit.choices);
+  fits("tags", edit.tags);
 }
 
 /** The fields a stamp covers, in the order the core's stamp holds their clocks. */
-export const STAMPED = ["deck", "kind", "front", "back", "extra", "choices", "nice"] as const;
+export const STAMPED = ["deck", "kind", "front", "back", "extra", "choices", "nice", "tags"] as const;
 
 /** The fields of a card's text, which its kind says how to read. */
 const TEXT: readonly string[] = ["front", "back", "extra", "choices"];
@@ -55,7 +61,7 @@ export function parsedSeen(text: string): number[] {
   if (!SEEN.test(text)) {
     throw new CoreError({ kind: "badInput", message: "not a clock reading" });
   }
-  return STAMPED.map((_, i) => Number.parseInt(text.slice(i * 8, i * 8 + 8), 16));
+  return STAMPED.map((_, i) => Number.parseInt(text.slice(i * 8, i * 8 + 8) || "0", 16));
 }
 
 /**

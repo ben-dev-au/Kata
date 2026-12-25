@@ -12,7 +12,7 @@ type Fake = {
   browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null; rows: Row[] }>;
   deckNamed(name: string): string;
   moveDeck(id: string, parent: string, collection: null): Promise<void>;
-  suspendCard(id: string): void;
+  suspendElsewhere(id: string): void;
 };
 
 const wide = (page: Page) => (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
@@ -146,7 +146,7 @@ test("a_suspended_card_says_so", async ({ page }) => {
   await openAnatomy(page);
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    fake.suspendCard((await fake.browse({ text: "", deck: fake.deckNamed("Anatomy") }, null, 1)).rows[0]?.id ?? "");
+    fake.suspendElsewhere((await fake.browse({ text: "", deck: fake.deckNamed("Anatomy") }, null, 1)).rows[0]?.id ?? "");
     window.dispatchEvent(new Event("focus"));
   });
   const row = top(page).locator("[data-card-list] [data-card]").first();

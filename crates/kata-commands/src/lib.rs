@@ -12,6 +12,7 @@ pub mod queued;
 pub use editing::{
     CardEdit, CardInput, CardPreviewView, EditOutcomeView, EditableCardView, FieldName, MAX_LANGUAGE,
     add_cards, add_media, card_for_edit, edit_card, preview_card, set_deck_language, study_card,
+    suspend_card,
 };
 pub use editing::{checked_edit, write_edit};
 
@@ -274,6 +275,8 @@ pub struct CardView {
     pub back_html: String,
     pub extra_html: String,
     pub state: CardState,
+    pub suspended: bool,
+    pub tags: Vec<String>,
 }
 
 /// The versions the app is built from.
@@ -382,6 +385,8 @@ pub fn card(lib: &Library, id: &str) -> Result<Option<CardView>, CommandError> {
         back_html: detail.back_html,
         extra_html: detail.extra_html,
         state,
+        suspended: detail.suspended,
+        tags: detail.tags,
     }))
 }
 

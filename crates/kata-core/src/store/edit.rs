@@ -19,13 +19,17 @@ use crate::ids::{CardId, DeckId, DeviceId};
 use crate::model::CardKind;
 use crate::{CoreError, Result};
 
-/// The fields an editor shows and writes, its nice-to-learn mark among
-/// them. A change to any of them since a read means an edit from that read
-/// would overwrite something unseen; suspending, tags and reviews don't
+/// The fields an editor shows and writes, its nice-to-learn mark and tags
+/// among them. A change to any of them since a read means an edit from that
+/// read would overwrite something unseen; suspending and reviews don't
 /// count.
-const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices', 'nice')";
-/// The same fields, in the order a stamp holds their clocks.
-const EDITED_ORDER: [&str; 7] = ["deck", "kind", "front", "back", "extra", "choices", "nice"];
+const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices', 'nice', 'tags')";
+/// The same fields, in the order a stamp holds their clocks. A new one goes
+/// last, as stamps kept by older versions end where they did.
+const EDITED_ORDER: [&str; 8] = ["deck", "kind", "front", "back", "extra", "choices", "nice", "tags"];
+/// How many of them the shortest stamp still taken holds: an unsaved edit
+/// kept on disk before tags were edited.
+const OLDEST_STAMP: usize = 7;
 
 /// What an edit started from: the clock of each field the editor writes.
 /// One of them differing later means that field changed unseen, even by a
@@ -46,6 +50,7 @@ pub struct EditableCard {
     pub choices: Vec<String>,
     /// Nice to learn by its own mark (not its deck's).
     pub nice: bool,
+    pub tags: Vec<String>,
     /// Each edited field's clock at this read: save from here.
     pub seen: EditStamp,
 }
@@ -116,24 +121,27 @@ impl EditStamp {
         to_hex(bytes)
     }
 
-    /// A stamp from `token`.
+    /// A stamp from `token`, or from an older version's, which held fewer
+    /// fields: those it never read have no clock.
     ///
     /// # Errors
     /// `InvalidInput` for text `token` never gave.
     pub fn from_token(token: &str) -> Result<Self> {
         let bad = || CoreError::InvalidInput("not an edit stamp".into());
         let bytes = from_hex(token).ok_or_else(bad)?;
-        if bytes.len() != EDITED_ORDER.len() * (1 + HLC_KEY_LEN) {
+        let each = 1 + HLC_KEY_LEN;
+        if bytes.len() % each != 0 || !(OLDEST_STAMP..=EDITED_ORDER.len()).contains(&(bytes.len() / each)) {
             return Err(bad());
         }
-        let clocks = bytes
-            .chunks(1 + HLC_KEY_LEN)
+        let mut clocks = bytes
+            .chunks(each)
             .map(|chunk| match chunk.split_first() {
                 Some((1, key)) => hlc_from_key(key).map(Some).map_err(|_| bad()),
                 Some((0, key)) if key.iter().all(|b| *b == 0) => Ok(None),
                 _ => Err(bad()),
             })
             .collect::<Result<Vec<_>>>()?;
+        clocks.resize(EDITED_ORDER.len(), None);
         Ok(Self(clocks))
     }
 }
@@ -172,7 +180,7 @@ impl Library {
         let row = self
             .conn
             .prepare_cached(
-                "SELECT deck, kind, front, back, extra, choices, nice
+                "SELECT deck, kind, front, back, extra, choices, nice, tags
                  FROM cards c WHERE id = ?1 AND live = 1 AND deck IS NOT NULL AND kind IS NOT NULL",
             )?
             .query_row(params![id.as_uuid()], |r| {
@@ -184,10 +192,11 @@ impl Library {
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, bool>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             })
             .optional()?;
-        let Some((deck, kind, front, back, extra, choices, nice)) = row else {
+        let Some((deck, kind, front, back, extra, choices, nice, tags)) = row else {
             return Ok(None);
         };
         let seen = self.edit_stamp(id)?;
@@ -200,6 +209,7 @@ impl Library {
             extra,
             choices: list_from_json(&choices)?,
             nice,
+            tags: list_from_json(&tags)?,
             seen,
         }))
     }

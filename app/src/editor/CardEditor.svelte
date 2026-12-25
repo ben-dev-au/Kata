@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- One card, written as it's studied: its type and deck, Front above the
      red rule and Back below, Extra under More. A new card is added with
-     Add (Cmd+Enter) and the fields clear for the next, keeping the type; an
+     Add (Cmd+Enter) and the fields clear for the next, keeping the type and
+     tags; an
      open card saves as you go. -->
 <script lang="ts">
   import { tick } from "svelte";
@@ -26,6 +27,7 @@
   import { LeaveGuard } from "./leave.svelte";
   import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
+  import TagField from "./TagField.svelte";
   import ToolRow from "./ToolRow.svelte";
   import Setting from "../settings/Setting.svelte";
   import Switch from "../settings/Switch.svelte";
@@ -57,7 +59,7 @@
   let previewing = $state(false);
   let adding = $state(false);
   let note = $state("");
-  let more = $state(first.card ? first.card.extra !== "" : false);
+  let more = $state(first.card ? first.card.extra !== "" || first.card.tags.length > 0 : false);
   let menu = $state.raw<{ anchor: HTMLElement; field: FieldHandle; from: number; info: string } | null>(null);
   let active: FieldHandle | null = null;
   // The field in use, for the phone's tool row; `moved` counts its cursor's moves.
@@ -151,6 +153,11 @@
     saver?.change(draft, deck);
   }
 
+  function setTags(tags: readonly string[]) {
+    draft = { ...draft, tags };
+    saver?.change(draft, deck);
+  }
+
   function setKind(kind: Draft["kind"]) {
     draft = { ...draft, kind };
     saver?.change(draft, deck);
@@ -198,8 +205,8 @@
       await inFlight.settled();
       note = `Added to ${deckName}.`;
       draft = afterAdding(sent, draft);
-      // Closed again, unless Extra keeps what was typed after Add.
-      more = draft.extra !== "";
+      // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
+      more = draft.extra !== "" || draft.tags.length > 0;
       // Carry on where the typing went; Front when nothing was typed.
       focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? "front";
       drawn += 1;
@@ -399,6 +406,7 @@
             onfocus={(f) => (active = f)}
             onrefused={() => (note = PAST_LIMIT)}
           />
+          <TagField tags={draft.tags} {deck} onchange={setTags} onsave={() => void commit()} />
           {#if saver}
             <div class="nice">
               <Setting name="Nice to learn" note="This card can wait when your day is full.">

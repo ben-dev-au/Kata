@@ -835,7 +835,7 @@ test("a_move_saved_but_not_yet_shown_is_not_called_a_failure", async ({ page }) 
 type Made = {
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
-  suspendCard(card: string): void;
+  suspendElsewhere(card: string): void;
   editBack(card: string, back: string): void;
   slowStudies(ms: number): void;
   deckNamed(name: string): string;
@@ -864,7 +864,7 @@ test("a_deck_with_every_card_suspended_says_so", async ({ page }) => {
   await page.evaluate((all) => {
     const made = (window as unknown as { kataFake: Made }).kataFake;
     for (const card of all) {
-      made.suspendCard(card);
+      made.suspendElsewhere(card);
     }
     window.dispatchEvent(new Event("focus"));
   }, ids);

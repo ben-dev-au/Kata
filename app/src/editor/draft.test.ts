@@ -23,20 +23,22 @@ test("wrong_options_are_one_per_line_up_to_eight", () => {
 
 test("only_a_multiple_choice_card_keeps_its_options", () => {
   const draft = { ...EMPTY, kind: "basic" as const, front: "F", back: "B", choices: "x\ny" };
-  expect(inputOf(draft)).toEqual({ kind: "basic", front: "F", back: "B", extra: "", choices: [] });
+  expect(inputOf(draft)).toEqual({ kind: "basic", front: "F", back: "B", extra: "", choices: [], tags: [] });
   expect(inputOf({ ...draft, kind: "multiple_choice" }).choices).toEqual(["x", "y"]);
 });
 
 test("a_card_read_back_is_a_draft_again", () => {
-  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, seen: "s" };
-  expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny", nice: false });
+  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, tags: ["t"], seen: "s" };
+  expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny", nice: false, tags: ["t"] });
   expect(draftOf({ ...card, nice: true }).nice).toBe(true);
 });
 
 test("only_what_changed_is_sent", () => {
-  const before = { kind: "multiple_choice" as const, front: "Q", back: "A", extra: "", choices: "x\ny", nice: false };
+  const before = { kind: "multiple_choice" as const, front: "Q", back: "A", extra: "", choices: "x\ny", nice: false, tags: ["t"] };
   expect(changesFrom(before, before)).toEqual({});
   expect(changesFrom(before, { ...before, nice: true })).toEqual({ nice: true });
+  expect(changesFrom(before, { ...before, tags: ["t", "u"] })).toEqual({ tags: ["t", "u"] });
+  expect(changesFrom(before, { ...before, tags: [] })).toEqual({ tags: [] });
   expect(changesFrom(before, { ...before, back: "B" })).toEqual({ back: "B" });
   expect(changesFrom(before, { ...before, kind: "basic" })).toEqual({ kind: "basic", choices: [] });
   // Blank lines are not a change to the options.
@@ -75,4 +77,9 @@ test("after_adding_only_what_was_typed_is_kept_wherever_the_cursor_was", () => {
   // An emoji typed before another is never split in half.
   const smile = { ...sent, front: "\u{1F600}" };
   expect(afterAdding(smile, { ...smile, front: "\u{1F603}\u{1F600}" }).front).toBe("\u{1F603}");
+});
+
+test("the_next_card_keeps_the_type_and_tags", () => {
+  const sent = { ...EMPTY, kind: "cloze" as const, front: "{{c1::a}}", tags: ["exam"] };
+  expect(afterAdding(sent, sent)).toEqual({ ...EMPTY, kind: "cloze", tags: ["exam"] });
 });

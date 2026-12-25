@@ -56,6 +56,7 @@ pub const COMMANDS: &[&str] = &[
     "add_cards",
     "card_for_edit",
     "edit_card",
+    "suspend_card",
     "edit_card_later",
     "settle_edit",
     "flush_edit",

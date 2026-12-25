@@ -313,10 +313,10 @@ test("suspended_cards_are_not_shown_as_new", async ({ page }) => {
   await page.goto("/");
   await expect(home(page).locator("[data-deck]").first()).toBeVisible();
   await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: Fake & { suspendCard(card: string): void } }).kataFake;
+    const fake = (window as unknown as { kataFake: Fake & { suspendElsewhere(card: string): void } }).kataFake;
     const id = await fake.createDeck("Half asleep", null);
     const cards = Array.from({ length: 4 }, (_, i) => fake.addCard(id, "basic", `Front ${String(i)}`, "Back"));
-    for (const card of cards.slice(0, 3)) fake.suspendCard(card);
+    for (const card of cards.slice(0, 3)) fake.suspendElsewhere(card);
     window.dispatchEvent(new Event("focus"));
   });
   const bar = deck(page, "Half asleep").locator("[data-bar]");

@@ -182,7 +182,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "suspend": {
-        core.suspendCard(cardId(arg));
+        core.suspendElsewhere(cardId(arg));
         break;
       }
       case "deckField": {

@@ -256,6 +256,10 @@ export class CommandCore implements CoreApi {
     return this.send("edit_card", { id, seen, edit });
   }
 
+  suspendCard(id: string, on: boolean): Promise<void> {
+    return this.send("suspend_card", { id, on });
+  }
+
   editCardLater(id: string, editor: string, seen: string, edit: CardEdit): Promise<number> {
     return this.send("edit_card_later", { id, editor, seen, edit });
   }

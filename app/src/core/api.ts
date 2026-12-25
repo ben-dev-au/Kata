@@ -219,6 +219,9 @@ export interface CardView {
   backHtml: string;
   extraHtml: string;
   state: CardState;
+  /** Never asked until it is brought back. */
+  suspended: boolean;
+  tags: string[];
 }
 
 /** How a session asks: Flip schedules; the practice modes ask by typing, picking or pairing; Cram asks everything. */
@@ -506,8 +509,11 @@ export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 /** The longest deck code language name, in characters. */
 export const MAX_LANGUAGE = 32;
 
+/** The longest tag, in characters. */
+export const MAX_TAG = 120;
+
 /** A field the editor writes, named when it is too large. */
-export type FieldName = "front" | "back" | "extra" | "choices" | "image";
+export type FieldName = "front" | "back" | "extra" | "choices" | "tags" | "image";
 
 /** A card to add. */
 export interface CardInput {
@@ -517,6 +523,8 @@ export interface CardInput {
   extra: string;
   /** A multiple-choice card's own wrong options. */
   choices: string[];
+  /** Each one word of at most `MAX_TAG` characters; none when left out. */
+  tags?: string[];
 }
 
 /** A card as the editor shows it. `seen` goes back with the next edit. */
@@ -530,6 +538,7 @@ export interface EditableCard {
   choices: string[];
   /** Nice to learn by its own mark (not its deck's). */
   nice: boolean;
+  tags: string[];
   seen: string;
 }
 
@@ -543,6 +552,8 @@ export interface CardEdit {
   choices?: string[];
   /** Nice to learn by its own mark. */
   nice?: boolean;
+  /** Every tag it has after. */
+  tags?: string[];
 }
 
 /** What the computer's rustfmt gave. */
@@ -1045,6 +1056,8 @@ export interface CoreApi {
   cardForEdit(id: string): Promise<EditableCard | null>;
   /** Save `edit` if none of the fields it sets changed since the read that gave `seen` (the kind counts for the text); a change to another field stands beside it. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
+  /** Suspend the card, so it is never asked, or bring it back. */
+  suspendCard(id: string, on: boolean): Promise<void>;
   /**
    * Queue `edit` from the editor labelled `editor`, written `EDIT_DELAY_MS`
    * after the card's last change, as `editCard` would; its number. A newer

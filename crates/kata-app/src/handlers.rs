@@ -59,6 +59,7 @@ pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool +
         editor_commands::add_cards,
         editor_commands::card_for_edit,
         editor_commands::edit_card,
+        editor_commands::suspend_card,
         editor_commands::edit_card_later,
         editor_commands::settle_edit,
         editor_commands::flush_edit,

@@ -114,6 +114,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.cardForEdit(text("id"));
         case "edit_card":
           return await fake.editCard(text("id"), text("seen"), a["edit"] as CardEdit);
+        case "suspend_card":
+          return await fake.suspendCard(text("id"), a["on"] as boolean);
         case "edit_card_later":
           return await fake.editCardLater(text("id"), text("editor"), text("seen"), a["edit"] as CardEdit);
         case "settle_edit":
@@ -676,6 +678,7 @@ test("each argument reaches its command by name", async () => {
   await core.addCards("d", [card]);
   await core.cardForEdit("i");
   await core.editCard("i", "s", { back: "b" });
+  await core.suspendCard("i", true);
   await core.editCardLater("i", "e", "s", { back: "b" });
   await core.settleEdit("i", "e");
   await core.flushEdit("i", "e");
@@ -734,6 +737,7 @@ test("each argument reaches its command by name", async () => {
     ["add_cards", { deck: "d", cards: [card] }],
     ["card_for_edit", { id: "i" }],
     ["edit_card", { id: "i", seen: "s", edit: { back: "b" } }],
+    ["suspend_card", { id: "i", on: true }],
     ["edit_card_later", { id: "i", editor: "e", seen: "s", edit: { back: "b" } }],
     ["settle_edit", { id: "i", editor: "e" }],
     ["flush_edit", { id: "i", editor: "e" }],
@@ -1164,12 +1168,46 @@ describe.each(studyCores)("%s study", (_, over) => {
     if (!before) throw new Error("no deck");
     const asked = await session(core, { ...flip(), mode: "cram" }, 50);
     const card = asked.prompts[0]?.view.prompt.card ?? "";
-    fake.suspendCard(card);
+    fake.suspendElsewhere(card);
     const [after] = (await core.decks(today())).decks;
     expect(after?.total).toBe(before.total);
     expect((after?.mastered ?? 0) + (after?.learning ?? 0) + (after?.unreviewed ?? 0)).toBe(before.mastered + before.learning + before.unreviewed - 1);
     const again = await session(core, { ...flip(), mode: "cram" }, 50);
     expect(again.prompts.some((p) => p.view.prompt.card === card)).toBe(false);
+  });
+
+  test("a card is suspended and brought back", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [first] = (await core.study(flip(), null, 1)).prompts;
+    const id = first?.view.prompt.card ?? "";
+    const read = await core.cardForEdit(id);
+    await core.suspendCard(id, true);
+    expect((await core.card(id))?.suspended).toBe(true);
+    expect(await core.studyCard(id, "flip")).toEqual([]);
+    // An edit under way isn't met by it.
+    expect((await core.editCard(id, read?.seen ?? "", { back: "new" })).kind).toBe("saved");
+    await core.suspendCard(id, false);
+    expect((await core.card(id))?.suspended).toBe(false);
+    expect((await core.studyCard(id, "flip")).length).toBeGreaterThan(0);
+    expect((await failure(core.suspendCard("x", true))).kind).toBe("badId");
+    expect((await failure(core.suspendCard("00000000-0000-7000-8000-000000000000", true))).kind).toBe("gone");
+  });
+
+  test("tags are added, edited, and met when changed elsewhere", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [deck] = (await core.decks(today())).decks;
+    const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [], tags: ["europe"] };
+    const [id] = await core.addCards(deck?.id ?? "", [card]);
+    const read = await core.cardForEdit(id ?? "");
+    expect(read?.tags).toEqual(["europe"]);
+    expect((await core.editCard(id ?? "", read?.seen ?? "", { tags: ["europe", "west"] })).kind).toBe("saved");
+    expect((await core.card(id ?? ""))?.tags).toEqual(["europe", "west"]);
+    const met = await core.editCard(id ?? "", read?.seen ?? "", { tags: ["mine"] });
+    expect(met.kind === "changedElsewhere" && met.card.tags).toEqual(["europe", "west"]);
+    expect((await core.editCard(id ?? "", read?.seen ?? "", { back: "c" })).kind).toBe("saved");
+    for (const bad of ["two words", "", "x".repeat(121)]) {
+      expect((await failure(core.addCards(deck?.id ?? "", [{ ...card, tags: [bad] }]))).kind, bad).toBe("badInput");
+    }
   });
 
   test("a suspended card is never called due", async () => {
@@ -1178,7 +1216,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     const [due] = (await core.study(flip(), null, 1)).prompts;
     if (!due) throw new Error("nothing due");
     expect(due.state).toBe("due");
-    fake.suspendCard(due.view.prompt.card);
+    fake.suspendElsewhere(due.view.prompt.card);
     const shown = await core.card(due.view.prompt.card);
     expect(shown?.state).not.toBe("due");
   });
@@ -1194,7 +1232,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     for (const card of cards) {
       expect(await core.studyCard(card, mode)).toEqual(prompts.filter((p) => p.view.prompt.card === card));
     }
-    fake.suspendCard(cards[0] ?? "");
+    fake.suspendElsewhere(cards[0] ?? "");
     expect(await core.studyCard(cards[0] ?? "", mode)).toEqual([]);
     expect(await core.studyCard("00000000-0000-7000-8000-000000000000", mode)).toEqual([]);
     expect((await failure(core.studyCard("x", mode))).kind).toBe("badId");

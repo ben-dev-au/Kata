@@ -29,6 +29,7 @@ pub struct EditableCardView {
     pub extra: String,
     pub choices: Vec<String>,
     pub nice: bool,
+    pub tags: Vec<String>,
     pub seen: String,
 }
 
@@ -43,6 +44,7 @@ impl From<EditableCard> for EditableCardView {
             extra: card.extra,
             choices: card.choices,
             nice: card.nice,
+            tags: card.tags,
             seen: card.seen.token(),
         }
     }
@@ -64,6 +66,16 @@ pub enum EditOutcomeView {
 /// Refuse a card with a field past 256 KB, by the field's name.
 fn check(card: &CardInput) -> Result<(), CommandError> {
     Ok(kata_api::checks::check(card)?)
+}
+
+/// Refuse a tag that isn't one word.
+fn check_tags(tags: &[String]) -> Result<(), CommandError> {
+    match kata_api::checks::bad_tag(tags) {
+        Some(_) => {
+            Err(CommandError::BadInput { message: "a tag is one word of at most 120 characters".into() })
+        }
+        None => Ok(()),
+    }
 }
 
 /// A card's fields as HTML, for the editor's preview.
@@ -94,12 +106,14 @@ pub fn preview_card(lib: &Library, card: &CardInput) -> Result<CardPreviewView, 
 /// Add `cards` to the deck in one change; their ids.
 ///
 /// # Errors
-/// `BadId`; `TooLarge` naming a field past 256 KB; `Gone` for a deck
-/// deleted since it was shown; the library's own errors.
+/// `BadId`; `TooLarge` naming a field past 256 KB; `BadInput` for a tag
+/// that isn't one word; `Gone` for a deck deleted since it was shown; the
+/// library's own errors.
 pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result<Vec<String>, CommandError> {
     let deck = deck_id(deck)?;
     for card in &cards {
         check(card)?;
+        check_tags(&card.tags)?;
     }
     let cards = cards
         .into_iter()
@@ -148,11 +162,8 @@ pub fn checked_edit(
 ) -> Result<(CardId, String, Vec<CardField>), CommandError> {
     let id = card_id(id)?;
     EditStamp::from_token(seen)?;
-    // Tags aren't in an edit's stamps, so a save from an old read could
-    // overwrite newer ones unseen. The editor never sends them.
-    if edit.tags.is_some() {
-        return Err(CommandError::BadInput { message: "The editor doesn't change tags.".into() });
-    }
+    // Tags aren't checked for being one word: the field takes only those,
+    // and a card can already hold others, from an import or another device.
     let fields = kata_api::checks::edit_fields(edit, deck_id)?;
     Ok((id, seen.to_owned(), fields))
 }
@@ -176,6 +187,15 @@ pub fn write_edit(
         EditOutcome::ChangedElsewhere(card) => EditOutcomeView::ChangedElsewhere { card: card.into() },
         EditOutcome::Gone => EditOutcomeView::Gone,
     })
+}
+
+/// Suspend the card, so it is never asked, or bring it back.
+///
+/// # Errors
+/// `BadId`; `Gone` for a card deleted since it was shown; the library's
+/// own errors.
+pub fn suspend_card(lib: &mut Library, id: &str, on: bool) -> Result<(), CommandError> {
+    lib.edit_card(card_id(id)?, vec![CardField::Suspended(on)]).map_err(CommandError::or_gone)
 }
 
 /// Keep an image; its path for a card, `media/<name>`.
