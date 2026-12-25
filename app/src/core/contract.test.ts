@@ -56,6 +56,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.collections();
         case "browse":
           return await fake.browse(a["query"] as BrowseQuery, maybe("after"), a["limit"] as number);
+        case "tags_used":
+          return await fake.tagsUsed(maybe("deck"));
         case "browse_at":
           return await fake.browseAt(a["query"] as BrowseQuery, a["index"] as number, a["limit"] as number);
         case "card":
@@ -202,7 +204,7 @@ function tauriOver(fake: FakeCore): TauriCore {
   return new TauriCore();
 }
 
-const ALL: BrowseQuery = { text: "", state: null, deck: null };
+const ALL: BrowseQuery = { text: "", deck: null };
 
 /** Every row `query` matches, page by page. */
 async function everyRow(core: CoreApi, query: BrowseQuery, limit: number): Promise<BrowseRow[]> {
@@ -302,7 +304,7 @@ describe.each(implementations)("%s", (_, make) => {
 
   test("a page at a row number is the page a walk reaches", async () => {
     const core = make();
-    for (const query of [ALL, { ...ALL, state: "due" as const }, { ...ALL, text: "the" }]) {
+    for (const query of [ALL, { ...ALL, states: ["due" as const] }, { ...ALL, sort: { key: "due" as const, reversed: false } }, { ...ALL, text: "the" }]) {
       const rows = (await everyRow(core, query, 37)).map((r) => r.id);
       expect(rows.length).toBeGreaterThan(37);
       for (const at of [0, 1, 37, rows.length - 1, rows.length, rows.length + 9]) {
@@ -324,10 +326,65 @@ describe.each(implementations)("%s", (_, make) => {
   test("a state filter keeps only that state", async () => {
     const core = make();
     for (const state of ["new", "learning", "mastered", "due"] as const) {
-      const rows = await everyRow(core, { ...ALL, state }, MAX_PAGE);
+      const rows = await everyRow(core, { ...ALL, states: [state] }, MAX_PAGE);
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((r) => r.state === state)).toBe(true);
     }
+  });
+
+  test("each filter keeps only the cards it names, and an empty choice none", async () => {
+    const core = make();
+    const all = await everyRow(core, ALL, MAX_PAGE);
+    const deck = all[0]?.deck ?? "";
+    const ids = (rows: BrowseRow[]) => rows.map((r) => r.id);
+    const kept = async (filter: Partial<BrowseQuery>) => ids(await everyRow(core, { ...ALL, ...filter }, MAX_PAGE));
+    const those = (keep: (row: BrowseRow) => boolean) => ids(all.filter(keep));
+    expect(await kept({ states: ["due", "learning", "new"] })).toEqual(those((r) => r.state !== "mastered"));
+    expect(await kept({ decks: [deck] })).toEqual(those((r) => r.deck === deck));
+    expect(await kept({ kinds: ["cloze", "typed"] })).toEqual(those((r) => r.kind === "cloze" || r.kind === "typed"));
+    expect(await kept({ suspended: false })).toEqual(ids(all));
+    expect(await kept({ suspended: true })).toEqual([]);
+    const forgotten = await kept({ forgotten: true });
+    expect(forgotten.length).toBeGreaterThan(0);
+    expect(forgotten.length).toBeLessThan(all.length);
+    for (const none of [{ states: [] }, { decks: [] }, { kinds: [] }, { tags: [] }]) {
+      expect(await kept(none)).toEqual([]);
+    }
+  });
+
+  test("the tags in use are listed, and each finds its cards and those under it", async () => {
+    const core = make();
+    expect(await core.tagsUsed(null)).toEqual(["chapter::1", "chapter::2", "exam", "tricky"]);
+    const tagged = async (tags: string[]) => (await everyRow(core, { ...ALL, tags }, MAX_PAGE)).length;
+    const under = (await tagged(["chapter::1"])) + (await tagged(["chapter::2"]));
+    expect(under).toBeGreaterThan(0);
+    expect(await tagged(["CHAPTER"])).toBe(under);
+    expect(await tagged(["chap"])).toBe(0);
+    expect((await failure(core.tagsUsed("x"))).kind).toBe("badId");
+  });
+
+  test("a sorted list goes by its key, those with nothing to sort by last either way", async () => {
+    const core = make();
+    const count = (await core.browse(ALL, null, 1)).total ?? 0;
+    for (const key of ["added", "due", "studied", "known", "question"] as const) {
+      for (const reversed of [false, true]) {
+        const rows = await everyRow(core, { ...ALL, sort: { key, reversed } }, 97);
+        expect(new Set(rows.map((r) => r.id)).size).toBe(count);
+        const values = rows.map((r) => (key === "question" ? null : r[key]));
+        const some = values.filter((v) => v !== null);
+        expect(values.slice(0, some.length), `${key} ${String(reversed)}`).toEqual(some);
+        expect(some).toEqual([...some].sort((a, b) => (reversed ? b - a : a - b)));
+      }
+    }
+  });
+
+  test("a sorted list's position is no other list's", async () => {
+    const core = make();
+    const sort = { key: "due", reversed: false } as const;
+    const plain = (await core.browse(ALL, null, 10)).next;
+    const ordered = (await core.browse({ ...ALL, sort }, null, 10)).next;
+    expect((await failure(core.browse({ ...ALL, sort }, plain, 10))).kind).toBe("badInput");
+    expect((await failure(core.browse(ALL, ordered, 10))).kind).toBe("badInput");
   });
 
   test("search finds every word, ignoring case and accents", async () => {
@@ -585,6 +642,7 @@ test("each argument reaches its command by name", async () => {
   const day: Day = { zone: "Australia/Lord_Howe", now: 5 };
   await core.decks(day);
   await core.browse(ALL, "c", 9);
+  await core.tagsUsed("d");
   await core.card("i");
   await core.createDeck("n", "c");
   await core.createCollection("n");
@@ -645,6 +703,7 @@ test("each argument reaches its command by name", async () => {
   expect(calls).toEqual([
     ["decks", { day }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
+    ["tags_used", { deck: "d" }],
     ["card", { id: "i" }],
     ["create_deck", { name: "n", collection: "c" }],
     ["create_collection", { name: "n" }],
@@ -1253,7 +1312,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
     const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
     await core.keepCards([draft], {});
-    const query = { text: "", state: null, deck };
+    const query = { text: "", deck };
     const first = await core.browse(query, null, 1);
     const second = await core.browse(query, first.next, 1);
     expect([...first.rows, ...second.rows].map((r) => r.id)).toEqual([draft, card]);
@@ -1269,7 +1328,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     await core.keepCards([card], {});
     const stale = await core.editCard(card, read?.seen ?? "", { back: "Energy" });
     expect(stale).toMatchObject({ kind: "changedElsewhere", card: { back: "Power plant" } });
-    const found = await core.browse({ text: "genome", state: null, deck: null }, null, 10);
+    const found = await core.browse({ text: "genome", deck: null }, null, 10);
     expect(found.rows.map((r) => r.id)).toEqual([card]);
   });
 

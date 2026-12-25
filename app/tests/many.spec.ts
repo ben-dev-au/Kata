@@ -6,7 +6,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
-  browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
+  browse(query: { text: string; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string } | null>;
   slowWrites(ms: number): void;
 }
@@ -46,7 +46,7 @@ async function manyCards(page: Page): Promise<void> {
 async function stored(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 100)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 100)).rows;
     const cards = await Promise.all(rows.map((r) => fake.cardForEdit(r.id)));
     return cards.map((c) => `${c?.front ?? ""} / ${c?.back ?? ""}`).sort();
   });

@@ -1198,7 +1198,7 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
       void (async () => {
         let target = id;
         if (!target) {
-          for (const r of (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows) {
+          for (const r of (await fake.browse({ text: "", deck: null }, null, 10)).rows) {
             if ((await fake.cardForEdit(r.id))?.front === front) {
               target = r.id;
             }
@@ -1219,7 +1219,7 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
   await expect(editor.locator("[data-editor-note]")).toHaveText("Added as a new card.");
   const fronts = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
     return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
   });
   expect(fronts.filter((f) => f === `${front} (mine)`)).toHaveLength(1);
@@ -1259,7 +1259,7 @@ test("done_in_review_waits_for_an_image_still_being_kept", async ({ page }) => {
   await expect(editor).toHaveCount(0);
   const stored = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { browse(q: object, a: null, n: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ back: string } | null> } }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
     return (await fake.cardForEdit(rows[0]?.id ?? ""))?.back;
   });
   expect(stored).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);

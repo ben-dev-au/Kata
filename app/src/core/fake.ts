@@ -42,6 +42,7 @@ import {
   type CardPreview,
   type RustfmtOutcome,
   type CardKind,
+  type CardSort,
   type CardState,
   type CardView,
   type CollectionSummary,
@@ -79,6 +80,7 @@ import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
 import { listedFront } from "./fake-fronts";
+import { eachTagOnce, passes, readRowPosition, rowPosition, sorted, type Listed } from "./fake-lists";
 import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-organise";
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
 import { FakeWrites, type KeptWrite } from "./fake-writes";
@@ -200,6 +202,8 @@ const COLLECTIONS = ["Languages", "Medicine", "Programming"];
 const NAMES = ["Spanish verbs", "Anatomy", "Rust", "Pharmacology", "Histology", "Algorithms", "Japanese kana", "Microbiology", "TypeScript", "French", "Physiology", "German"];
 // Words for made-up fronts and backs; some accented, so search's folding shows.
 const WORDS = ["mitochondria", "café", "résumé", "naïve", "verb", "kanji", "borrow", "lifetime", "enzyme", "neuron", "closure", "trait", "ownership", "plural", "accent", "synapse", "vector", "matrix", "tense", "particle", "façade", "über", "protein", "iterator"];
+/** Tags for one made-up card in five. */
+const TAGS = ["exam", "chapter::1", "chapter::2", "tricky"];
 const KINDS: CardKind[] = ["basic", "basic", "cloze", "reversed", "typed", "multiple_choice"];
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEY = /^(front|back|c[1-9]\d*)$/;
@@ -216,6 +220,8 @@ interface PromptSchedule extends Schedule {
   reps: number;
   /** Its last interval reached mastery; a card is mastered when every prompt it asks is. */
   strong: boolean;
+  /** Times it was learnt and then got wrong; none when left out. */
+  lapses?: number;
 }
 
 /** Whether a prompt of `card` was never reviewed. */
@@ -257,7 +263,7 @@ interface FakeCard {
   draft?: DraftNote;
   /** An assistant's change waiting beside it. */
   suggestion?: Suggestion;
-  /** Its tags, once a suggestion has given it some. */
+  /** Its tags, where it has some. */
   tags?: string[];
 }
 
@@ -363,6 +369,12 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
   // the reviewed ones are due.
   const progress: Progress = drawn?.progress ?? (n % 7 < 3 ? "new" : n % 7 < 5 ? "learning" : "mastered");
   const due = drawn?.due ?? (progress !== "new" && n % 3 === 0);
+  const prompts = schedules(kind, front, progress, due, n, born);
+  if (progress !== "new" && n % 11 === 3) {
+    // One learnt and forgotten again and again.
+    for (const s of prompts.values()) s.lapses = 5;
+  }
+  const tag = n % 5 === 0 ? TAGS[(n / 5) % TAGS.length] : undefined;
   return {
     id: id(3, n),
     deck,
@@ -373,9 +385,10 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     choices: [],
     changed: UNCHANGED,
     progress,
-    prompts: schedules(kind, front, progress, due, n, born),
+    prompts,
     folded: fold(`${front}\n${back}\n${extra}`),
     added: born,
+    ...(tag === undefined ? {} : { tags: [tag] }),
   };
 }
 
@@ -878,15 +891,16 @@ export class FakeCore implements CoreApi {
     }
     // In one deck: its cards and those of every deck inside it, or its own only.
     const within = query.deck === null ? null : new Set(query.own === true ? [parsedId(query.deck)] : subtree(this.#places(), parsedId(query.deck)));
+    const words = fold(query.text)
+      .split(/\s+/)
+      .filter((w) => w !== "");
+    const studied = this.#lastStudied();
+    if (query.sort) return this.#sortedPage(query, query.sort, { within, words, studied }, after, skip, limit);
     const cursor = after === null ? null : decodeCursor(after);
     if (after !== null && cursor === null) {
       throw badInput("that list position is not one a page gave");
     }
-    const words = fold(query.text)
-      .split(/\s+/)
-      .filter((w) => w !== "");
-    const matches = (card: FakeCard): boolean =>
-      (query.state === null || this.#state(card) === query.state) && words.every((w) => card.folded.includes(w));
+    const matches = (card: FakeCard): boolean => words.every((w) => card.folded.includes(w)) && passes(query, this.#listed(card, studied));
     const rows: BrowseRow[] = [];
     let total = 0;
     let more = false;
@@ -909,7 +923,7 @@ export class FakeCore implements CoreApi {
           continue;
         }
         if (rows.length < limit) {
-          rows.push({ id: card.id, deck: card.deck, kind: card.kind, front: firstLine(listedFront(card)), state: this.#state(card), draft: null });
+          rows.push(this.#listed(card, studied).row);
         } else {
           more = true;
           if (cursor !== null) {
@@ -925,6 +939,63 @@ export class FakeCore implements CoreApi {
       rows,
       next: more && last && lastKey !== undefined ? encodeCursor(lastKey, last.deck, last.id) : null,
     };
+  }
+
+  /** The card as a list shows and filters it, `studied` holding when each was last answered. */
+  #listed(card: FakeCard, studied: ReadonlyMap<string, number>): Listed {
+    const prompts = [...card.prompts.values()];
+    const dues = card.suspended ? [] : prompts.flatMap((s) => s.due ?? []);
+    const lasts = [...prompts.map((s) => s.last), studied.get(card.id) ?? null].filter((at) => at !== null);
+    // The weakest prompt's interval, and nothing while one is still to be asked.
+    const days = prompts.map((s) => (s.due === null || s.last === null ? 0 : Math.floor((s.due - s.last) / DAY_MS)));
+    return {
+      row: {
+        id: card.id,
+        deck: card.deck,
+        kind: card.kind,
+        front: firstLine(listedFront(card)),
+        state: this.#state(card),
+        draft: null,
+        due: dues.length > 0 ? Math.min(...dues) : null,
+        studied: lasts.length > 0 ? Math.max(...lasts) : null,
+        added: card.added,
+        known: progressOf(card) === "new" ? null : Math.min(...days),
+        suspended: card.suspended ?? false,
+      },
+      tags: card.tags ?? [],
+      lapses: Math.max(0, ...prompts.map((s) => s.lapses ?? 0)),
+    };
+  }
+
+  /** A page of the cards `query` matches, sorted: each names the row after it. */
+  #sortedPage(
+    query: BrowseQuery,
+    sort: CardSort,
+    { within, words, studied }: { within: ReadonlySet<string> | null; words: readonly string[]; studied: ReadonlyMap<string, number> },
+    after: string | null,
+    skip: number,
+    limit: number,
+  ): BrowsePage {
+    const from = after === null ? skip : readRowPosition(after);
+    if (from === null) throw badInput("that list position is not one a page gave");
+    const matched: BrowseRow[] = [];
+    for (const card of this.#cardsById.values()) {
+      if ((within !== null && !within.has(card.deck)) || !words.every((w) => card.folded.includes(w))) continue;
+      const listed = this.#listed(card, studied);
+      if (passes(query, listed)) matched.push(listed.row);
+    }
+    const rows = sorted(matched, sort).slice(from, from + limit);
+    const end = from + rows.length;
+    return { total: after === null ? matched.length : null, rows, next: rows.length > 0 && end < matched.length ? rowPosition(end) : null };
+  }
+
+  tagsUsed(deck: string | null): Promise<string[]> {
+    return this.#afterOwnWrites(() =>
+      this.#answer(() => {
+        const within = deck === null ? null : new Set(subtree(this.#places(), parsedId(deck)));
+        return eachTagOnce([...this.#cardsById.values()].flatMap((c) => (within === null || within.has(c.deck) ? (c.tags ?? []) : [])));
+      }),
+    );
   }
 
   card(cardId: string): Promise<CardView | null> {
@@ -1239,7 +1310,7 @@ export class FakeCore implements CoreApi {
     const history = this.#history.get(`${card.id}/${key}`) ?? [];
     history.push(review);
     this.#history.set(`${card.id}/${key}`, history);
-    card.prompts.set(key, { due: when + interval, last: when, reps: schedule.reps + 1, strong: interval >= MASTERED_MS });
+    card.prompts.set(key, { due: when + interval, last: when, reps: schedule.reps + 1, strong: interval >= MASTERED_MS, lapses: (schedule.lapses ?? 0) + (grade === "again" && schedule.reps > 0 ? 1 : 0) });
     card.progress = progressNow(card);
     this.answersWritten.push(`${card.id}/${key}:${grade}`);
     return review;

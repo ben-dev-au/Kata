@@ -19,7 +19,7 @@ interface Fake {
   draftIds(): Promise<string[]>;
   failWrites(fail: boolean): void;
   browseAsked(query: string, card: string | null): void;
-  browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ total: number | null }>;
+  browse(query: { text: string; deck: string | null }, after: null, limit: number): Promise<{ total: number | null }>;
 }
 
 const DESKTOP: Note = { by: "Claude Desktop", source: "Cell notes", passage: "Ribosomes make protein." };
@@ -96,7 +96,7 @@ test("keeping_a_draft_moves_it_to_its_deck", async ({ page }) => {
   await expect(page.locator("[data-page=browse] [data-count-heading]")).toHaveText("3 cards");
   const kept = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    return (await fake.browse({ text: "Ribosome", state: null, deck: null }, null, 10)).total;
+    return (await fake.browse({ text: "Ribosome", deck: null }, null, 10)).total;
   });
   expect(kept).toBe(2);
 });

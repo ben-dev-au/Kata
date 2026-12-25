@@ -392,8 +392,8 @@ test("a_deck_deleted_elsewhere_says_so", async ({ page }) => {
 async function holding(page: Page, name: string, text: string): Promise<number> {
   return page.evaluate(
     async ([n, t]) => {
-      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; browse(q: { text: string; state: null; deck: string }, after: null, limit: number): Promise<{ total: number | null }> } }).kataFake;
-      return (await fake.browse({ text: t ?? "", state: null, deck: fake.deckNamed(n ?? "") }, null, 1)).total ?? -1;
+      const fake = (window as unknown as { kataFake: { deckNamed(n: string): string; browse(q: { text: string; deck: string }, after: null, limit: number): Promise<{ total: number | null }> } }).kataFake;
+      return (await fake.browse({ text: t ?? "", deck: fake.deckNamed(n ?? "") }, null, 1)).total ?? -1;
     },
     [name, text],
   );
@@ -471,7 +471,10 @@ test("a_search_keeps_to_the_cards_chosen", async ({ page }) => {
   await outer.locator("[data-scope=own]").click();
   await expect(outer.locator("[data-cards-count]")).toHaveText("1 of 2");
   // The room kept for the longer list goes with it.
-  const room = await list.evaluate((el) => (el.parentElement?.getBoundingClientRect().height ?? 0) - el.getBoundingClientRect().height);
+  const room = await list.evaluate((el) => {
+    const box = el.parentElement;
+    return (box?.getBoundingClientRect().bottom ?? 0) - el.getBoundingClientRect().bottom;
+  });
   expect(room).toBeLessThanOrEqual(1);
   // Cleared, then narrowed again: room is kept for the whole list, not the one row it was measured at.
   const box = list.locator("xpath=..");

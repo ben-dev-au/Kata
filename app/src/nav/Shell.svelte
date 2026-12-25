@@ -18,6 +18,7 @@
   import { ReviewLayer } from "./review.svelte";
   import { PLACES, Router } from "./router.svelte";
   import { isSettingsPage } from "./settings-pages";
+  import { CardListView } from "../list/view.svelte";
   import Sidebar from "./Sidebar.svelte";
   import StackPage from "./StackPage.svelte";
   import { onBackSwipe } from "./swipe";
@@ -40,9 +41,10 @@
   // One for the app: pages that show it come and go, and its saves have to stay in one queue.
   // svelte-ignore state_referenced_locally
   const workload = new WorkloadSettings(library.core, () => library.settle());
+  const cardLists = new CardListView();
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review, browse, study, editor, home, workload });
+  provideApp({ router, library, motion, review, browse, study, editor, home, workload, cardLists });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);

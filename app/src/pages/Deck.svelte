@@ -5,6 +5,10 @@
   import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
+  import { askedSort } from "../list/card-sort";
+  import { asked as askedFor, chosen, cleared, NO_FILTER, type CardFilter } from "../list/filter";
+  import { filterDecksIn } from "../list/filter-decks";
+  import ListTools from "../list/ListTools.svelte";
   import { listOf } from "../list/pages";
   import { searchedText } from "../list/searched.svelte";
   import SearchField from "../list/SearchField.svelte";
@@ -24,7 +28,7 @@
   import { dayStamp } from "../home/stamp";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
-  const { library, router, review, motion, home } = useApp();
+  const { library, router, review, motion, home, cardLists } = useApp();
 
   const OTHER_MODES = [
     { key: "typed", label: "Typed answer", says: "Type it, then check." },
@@ -113,16 +117,18 @@
   /** What its list is searched for (decision 162). */
   let text = $state("");
   const searched = searchedText(() => text);
-  const source = $derived(listOf(library.core, { text: searched.text, state: null, deck: id, own }));
+  /** What its list is filtered by, until the page is left. */
+  let filter = $state.raw<CardFilter>(NO_FILTER);
+  const source = $derived(listOf(library.core, { text: searched.text, deck: id, own, ...askedFor(filter), sort: askedSort(cardLists.sort) }));
   /** How many cards its list shows: `null` while a search is on its way. */
   let count = $state<number | null>(null);
-  /** What the last search to answer found, and among which cards, kept until the next one answers; `null` with nothing searched. */
+  /** What the last search or filter to answer found, and among which cards, kept until the next one answers; `null` with every card listed. */
   let lastFound = $state.raw<{ matches: number; own: boolean } | null>(null);
   $effect(() => {
     const matches = count;
     if (matches === null) return;
     untrack(() => {
-      lastFound = searched.text.trim() === "" ? null : { matches, own };
+      lastFound = searched.text.trim() === "" && !filtered ? null : { matches, own };
     });
   });
   let results = $state<HTMLElement>();
@@ -132,26 +138,44 @@
   function typed() {
     kept = Math.max(kept, results?.offsetHeight ?? 0);
   }
+  /** Whose cards the room was kept for. */
+  let keptFor = false;
   // Measured again just before the list changes: it may have grown since the key was pressed.
+  // The deck's own cards and everything inside it are different lists: the room kept for one isn't the other's.
   $effect.pre(() => {
-    void searched.text;
-    untrack(typed);
+    void [searched.text, filter, cardLists.sort];
+    const scope = own;
+    untrack(() => {
+      if (scope === keptFor) return typed();
+      keptFor = scope;
+      kept = 0;
+    });
   });
 
-  /** Show every card inside, or only the deck's own: a new list, so the room kept for the last one goes. */
+  /** Show every card inside, or only the deck's own. */
   function choose(only: boolean) {
     if (only === own) return;
     own = only;
-    kept = 0;
+    // Its own cards are all in one deck.
+    if (only) filter = cleared(filter, "decks");
     failed = false;
   }
 
   /** The deck's own cards, as its own counts give them. */
   const ownTotal = $derived(deck?.total ?? 0);
+  /** Its list's decks, archived ones inside too, as Browse shows them. */
+  const listedTree = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node ?? null);
   /** Every card its list shows: archived decks inside too, as Browse shows them. Studying counts `held`. */
-  const browsed = $derived(findNode(buildTree([...library.decks, ...library.hiddenDecks], learnDay), id)?.node.totals.total ?? held.total);
+  const browsed = $derived(listedTree?.totals.total ?? held.total);
   const listed = $derived(own ? ownTotal : browsed);
-  /** "3 of 120" while searching: the total is the deck's now, of the cards that search looked through, and never fewer than it found. */
+  const spansDecks = $derived((listedTree?.children.length ?? 0) > 0 && !own);
+  const filtered = $derived(chosen(filter).length > 0);
+  /** A card's deck by name; an archived one says so, as Home doesn't show it. */
+  const nameOfDeck = (deckId: string) => {
+    const found = library.deck(deckId);
+    return found === undefined ? "" : found.hidden && !deck?.hidden ? `${found.name} (archived)` : found.name;
+  };
+  /** "3 of 120" while searching or filtering: the total is the deck's now, of the cards that search looked through, and never fewer than it found. */
   const matched = $derived.by(() => {
     if (lastFound === null) return null;
     const among = lastFound.own ? ownTotal : browsed;
@@ -511,6 +535,9 @@
             >
           </div>
         {/if}
+        {#if listed > 0}
+          <ListTools {filter} onfilter={(next) => (filter = next)} decks={own || listedTree === null ? [] : filterDecksIn(listedTree)} {spansDecks} deck={id} />
+        {/if}
         {#if failed && listed > 0}
           <div class="failed">
             <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
@@ -519,10 +546,10 @@
         {/if}
         {#if listed > 0}
           <div bind:this={results} style:min-height={kept > 0 ? `min(${String(kept)}px, 100dvh)` : undefined}>
-            {#if count === 0 && !failed && searched.text.trim() !== ""}
-              <p class="empty" data-no-matches>No cards match. Try fewer words.</p>
+            {#if count === 0 && !failed && (filtered || searched.text.trim() !== "")}
+              <p class="empty" data-no-matches>{searched.text.trim() === "" ? "No cards match. Try another filter." : filtered ? "No cards match. Try fewer words, or clear the filter." : "No cards match. Try fewer words."}</p>
             {/if}
-            <CardList {source} changes={library.changes} label="Cards in {deck.name}" onopen={openCard} bind:count bind:failed />
+            <CardList {source} changes={library.changes} label="Cards in {deck.name}" deckName={spansDecks ? nameOfDeck : null} columns={cardLists.columns} order={cardLists.sort} onorder={(order) => (cardLists.sort = order)} onopen={openCard} bind:count bind:failed />
           </div>
         {:else}
           <p class="empty">{deck.name} holds no cards of its own; they're in the decks inside it.</p>

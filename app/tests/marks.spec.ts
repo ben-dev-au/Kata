@@ -117,7 +117,9 @@ test("a_due_card_s_mark_is_red", async ({ page }) => {
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   await page.keyboard.press("ControlOrMeta+2");
   await expect(top(page)).toHaveAttribute("data-page", "browse");
-  await top(page).getByRole("radio", { name: "Due" }).check();
+  await top(page).locator("[data-popover=filter]").click();
+  for (const other of ["learning", "new", "mastered"]) await top(page).locator(`[data-popover-panel=filter] [data-tick=${other}] input`).uncheck();
+  await page.keyboard.press("Escape");
   const row = top(page).locator("[data-card-list] [data-card][data-state=due]").first();
   await expect(row).toBeVisible();
   expect(await row.locator("svg.mark").evaluate((el) => getComputedStyle(el).color)).toBe(await token(page, "--due"));

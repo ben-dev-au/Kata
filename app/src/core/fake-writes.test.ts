@@ -268,7 +268,7 @@ test("another editor's change of kind meets an edit of the text", async () => {
 test("a kept edit never goes on from another editor's change of kind when replayed", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const seen = await seenOf(first, a);
   first.failWrites(true);
   await first.editCardLater(a, A, seen, { kind: "reversed" });
@@ -304,7 +304,7 @@ test("an editor writes on from its own save after another editor's edit is refus
 test("an editor's edit kept after another editor's refusal is kept from its own save", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const seen = await seenOf(first, a);
   await first.editCardLater(a, A, seen, { front: "Fran" });
   const saved = first.flushEdit(a, A);
@@ -326,7 +326,7 @@ test("an editor's edit kept after another editor's refusal is kept from its own 
 test("two editors' edits kept from one read never overwrite each other when replayed", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const seen = await seenOf(first, a);
   first.failWrites(true);
   await first.editCardLater(a, A, seen, { front: "Mine" });
@@ -391,7 +391,7 @@ test("quitting anyway keeps what is left; the next made-up library writes it fir
   // Made-up libraries drawn alike have the same cards, as one library opened twice.
   const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs });
-  const [a = "", b = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const [a = "", b = ""] = (await core.browse({ text: "", deck: null }, null, 2)).rows.map((r) => r.id);
   const seen = await seenOf(core, a);
   core.failWrites(true);
   const queued = await core.review({ card: b, key: "front" }, "again", "flip", 1_000);
@@ -416,7 +416,7 @@ test("quitting anyway keeps what is left; the next made-up library writes it fir
 test("a kept edit meeting a change made elsewhere is told once the library opens, and kept aside", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs });
-  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await core.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const seen = await seenOf(core, a);
   core.failWrites(true);
   await core.editCardLater(a, A, seen, { front: "La France" });
@@ -433,7 +433,7 @@ test("a kept edit meeting a change made elsewhere is told once the library opens
 test("a kept edit from a later session meets its own conflict check, as the core's kept batches do", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const before = first.stored(a)?.front;
   first.failWrites(true);
   await first.editCardLater(a, A, await seenOf(first, a), { front: "La France" });
@@ -496,7 +496,7 @@ test("an editor goes on from its own save past a change elsewhere and another ed
 test("a kept edit of one field is written over a later session's change to another", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   first.failWrites(true);
   await first.editCardLater(a, A, await seenOf(first, a), { back: "Paris" });
   await first.requestQuit();
@@ -528,7 +528,7 @@ test("a kept file that can't be read is told as set aside, naming the file", asy
 test("a kept edit of a card deleted elsewhere is told by its last front", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs });
-  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await core.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const before = core.stored(a)?.front;
   const seen = await seenOf(core, a);
   core.failWrites(true);
@@ -543,7 +543,7 @@ test("a kept edit of a card deleted elsewhere is told by its last front", async 
 test("a kept edit moving a card to a deck deleted elsewhere leaves the card as it was, and is told", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs });
-  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await core.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const before = core.stored(a);
   const old = await core.createDeck("Old", null);
   const seen = await seenOf(core, a);
@@ -561,7 +561,7 @@ test("a kept edit moving a card to a deck deleted elsewhere leaves the card as i
 async function twoAnswersKept(): Promise<{ specs: DeckSpec[]; card: string; kept: KeptWrite[] }> {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs });
-  const [card = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [card = ""] = (await core.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   core.failWrites(true);
   await core.review({ card, key: "front" }, "again", "flip", 1_000);
   await core.review({ card, key: "front" }, "good", "flip", 1_000);
@@ -603,7 +603,7 @@ test("a kept answer dropped at the next open is never told as gone: the page nev
 test("while writes kept last time are still being saved, a read that shows answers at once, and one that offers cards waits", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null }, null, 2)).rows.map((r) => r.id);
   first.failWrites(true);
   await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
   await first.review({ card: b, key: "front" }, "hard", "flip", 1_000);
@@ -627,7 +627,7 @@ test("while writes kept last time are still being saved, a read that shows answe
 test("leaving an edit unsaved leaves a failed kept write failed, as the core does", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null }, null, 2)).rows.map((r) => r.id);
   first.failWrites(true);
   await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
   await first.requestQuit();
@@ -648,7 +648,7 @@ test("leaving an edit unsaved leaves a failed kept write failed, as the core doe
 test("while a write has failed, reads that offer cards say answers wait, and answer once Try again saves them", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs, writesFail: true });
-  const [a = "", b = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const [a = "", b = ""] = (await core.browse({ text: "", deck: null }, null, 2)).rows.map((r) => r.id);
   await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
   const day = todayHere();
   const query = { scope: { kind: "all" } as const, mode: "flip" as const, day, cards: null };
@@ -668,7 +668,7 @@ test("while a write has failed, reads that offer cards say answers wait, and ans
 test("while kept answers stopped short, reads that offer cards say they wait, and answer once Try again saves them", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null }, null, 2)).rows.map((r) => r.id);
   first.failWrites(true);
   await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
   await first.requestQuit();
@@ -685,7 +685,7 @@ test("while kept answers stopped short, reads that offer cards say they wait, an
 test("a live editor's label never reaches a kept edit waiting to be written", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const seen = await seenOf(first, a);
   first.failWrites(true);
   await first.editCardLater(a, A, seen, { front: "La France" });
@@ -704,7 +704,7 @@ test("a live editor's label never reaches a kept edit waiting to be written", as
 test("a kept undo of an answer saved before never undoes another answer the next made-up library writes", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 2, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [a = "", b = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 2)).rows.map((r) => r.id);
+  const [a = "", b = ""] = (await first.browse({ text: "", deck: null }, null, 2)).rows.map((r) => r.id);
   const saved = await first.review({ card: a, key: "front" }, "good", "flip", 1_000);
   await first.settleWrites();
   first.failWrites(true);
@@ -721,7 +721,7 @@ test("a kept undo of an answer saved before never undoes another answer the next
 test("while the quit is held only trying the quit again writes, so what quitting anyway keeps is never written too", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const core = new FakeCore({ specs });
-  const [a = ""] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await core.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   core.failWrites(true);
   await core.review({ card: a, key: "front" }, "good", "flip", 1_000);
   await core.requestQuit();
@@ -846,7 +846,7 @@ test("an answer a rewind leaves undone no longer counts in its card's schedule",
   vi.setSystemTime(Date.now() + 2 * 3_600_000);
   await core.rewind(point?.key ?? "");
   await core.restoreDeleted({ kind: "card", id: card });
-  const fresh = await core.browse({ text: "", deck: null, state: "new" }, null, 10);
+  const fresh = await core.browse({ text: "", deck: null, states: ["new"] }, null, 10);
   expect(fresh.rows.map((r) => r.id), "new again: its one answer is undone").toEqual([card]);
 });
 
@@ -864,7 +864,7 @@ test("two answers a rewind leaves undone on one card both leave its schedule", a
   vi.setSystemTime(Date.now() + 2 * 3_600_000);
   await core.rewind(point?.key ?? "");
   await core.restoreDeleted({ kind: "card", id: card });
-  const fresh = await core.browse({ text: "", deck: null, state: "new" }, null, 10);
+  const fresh = await core.browse({ text: "", deck: null, states: ["new"] }, null, 10);
   expect(fresh.rows.map((r) => r.id), "new again: both its answers are undone").toEqual([card]);
 });
 
@@ -888,7 +888,7 @@ test("a deleted cloze card, and a notice about one, are named without the answer
   expect(await core.recentlyDeleted()).toMatchObject([{ name: "[…] is a capital", deck: "Capitals" }]);
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const before = new FakeCore({ specs });
-  const [a = ""] = (await before.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [a = ""] = (await before.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const unsaved: KeptWrite[] = [{ batch: "kept", kind: "edit", card: a, seen: await seenOf(before, a), edit: { front: "Mine" } }];
   const next = new FakeCore({ specs, unsaved, changedElsewhere: { [a]: "{{c1::Paris}} is a capital" } });
   expect(await next.openingNotices()).toMatchObject([{ kind: "editNotApplied", front: "[…] is a capital" }]);

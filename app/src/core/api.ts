@@ -65,14 +65,38 @@ export type CardState = "new" | "learning" | "mastered" | "due";
 
 export type CardKind = "basic" | "reversed" | "cloze" | "typed" | "multiple_choice";
 
-/** What a list shows: cards holding every word of `text` (case and accents ignored), in `state`, in `deck` or a deck inside it (only `deck` itself when `own`). */
+/** What a list of cards can be sorted by, each from its least: the oldest, the soonest, the longest ago, the least known, A to Z. */
+export type CardSortKey = "added" | "due" | "studied" | "known" | "question";
+
+/** How a list is sorted. A card with nothing to sort by (never studied, or with no question) goes last either way. */
+export interface CardSort {
+  key: CardSortKey;
+  reversed: boolean;
+}
+
+/**
+ * What a list shows: cards holding every word of `text` (case and accents ignored), in `deck` or a deck inside it
+ * (only `deck` itself when `own`), that every filter lets through. A filter left out or `null` lets every card
+ * through; an empty choice lets none.
+ */
 export interface BrowseQuery {
   text: string;
-  state: CardState | null;
   deck: string | null;
   own?: boolean;
   /** Only drafts and cards with a suggested change; left out, drafts are left out. */
   drafts?: boolean;
+  states?: readonly CardState[] | null;
+  /** Only cards in one of these decks themselves, not in decks inside them. */
+  decks?: readonly string[] | null;
+  kinds?: readonly CardKind[] | null;
+  /** Only cards with one of these tags, or one under it (`a::b` is under `a`), case ignored. */
+  tags?: readonly string[] | null;
+  /** Only cards with a prompt learnt and then got wrong 4 times or more. */
+  forgotten?: boolean;
+  /** Only suspended cards, or none of them. */
+  suspended?: boolean | null;
+  /** Left out: deck by deck, each deck's oldest card first. */
+  sort?: CardSort | null;
 }
 
 /** Who wrote a draft or a suggested change, and what from. */
@@ -167,6 +191,15 @@ export interface BrowseRow {
   state: CardState;
   /** Who wrote it, while it is a draft. */
   draft: DraftNote | null;
+  /** When it is next asked (ms); `null` when never studied or suspended. */
+  due: number | null;
+  /** When it was last answered (ms). */
+  studied: number | null;
+  /** When it was added (ms). */
+  added: number;
+  /** Whole days it is likely to be remembered, by its weakest prompt; `null` when never studied. */
+  known: number | null;
+  suspended: boolean;
 }
 
 export interface BrowsePage {
@@ -932,6 +965,8 @@ export interface CoreApi {
    * for a jump, or reading a list again after the library changed; scrolling on uses `browse` with `next`.
    */
   browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage>;
+  /** The tags on the cards in `deck` and the decks inside it, or on every card for `null`: each once, A to Z. */
+  tagsUsed(deck: string | null): Promise<string[]>;
   /** The card, or `null` when it is missing or deleted. */
   card(id: string): Promise<CardView | null>;
   /** Make a deck; its id. Names are trimmed and checked. */

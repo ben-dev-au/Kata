@@ -119,6 +119,10 @@ export class CommandCore implements CoreApi {
     return this.send("browse_at", { query, index, limit });
   }
 
+  tagsUsed(deck: string | null): Promise<string[]> {
+    return this.send("tags_used", { deck });
+  }
+
   card(id: string): Promise<CardView | null> {
     return this.send("card", { id });
   }

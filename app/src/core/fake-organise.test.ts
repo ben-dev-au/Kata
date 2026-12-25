@@ -10,7 +10,7 @@ import { inheritedDates, recent, subtree } from "./fake-organise";
 import { placeDecks } from "./fake-tree";
 
 const EMPTY = { decks: 0, cards: 0 };
-const ALL = { text: "", state: null, deck: null };
+const ALL = { text: "", deck: null };
 
 function basic(front: string): CardInput {
   return { kind: "basic", front, back: "b", extra: "", choices: [] };

@@ -63,7 +63,7 @@ test("waiting for a kata command to finish before opening is said", () => {
 test("still saving is said until the kept writes are written, then what that found", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [card = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [card = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   const read = await first.cardForEdit(card);
   first.failWrites(true);
   await first.editCardLater(card, "editor-a", read?.seen ?? "", { front: "La France" });
@@ -138,7 +138,7 @@ test("on screen: said once the library opens, naming the file, until put away", 
 test("once the kept writes still being saved are written, the library is read again, so its counts are right", async () => {
   const specs = [{ name: "Capitals", collection: null, cards: 1, due: 0, mastered: 0, reviewedToday: 0 }];
   const first = new FakeCore({ specs });
-  const [card = ""] = (await first.browse({ text: "", deck: null, state: null }, null, 1)).rows.map((r) => r.id);
+  const [card = ""] = (await first.browse({ text: "", deck: null }, null, 1)).rows.map((r) => r.id);
   first.failWrites(true);
   await first.review({ card, key: "front" }, "good", "flip", 1_000);
   await first.requestQuit();

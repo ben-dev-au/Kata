@@ -5,6 +5,12 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { BrowseRow } from "../core/api";
+  import Icon from "../nav/Icon.svelte";
+  import { agoWords } from "../home/ago";
+  import { cardColumns, COLUMN_NAMES, COLUMN_REM, type CardColumn } from "./card-columns";
+  import { CARD_ORDERS, DECK_ORDER, risingNow, shownSort, turned, type CardOrder, type OrderKey } from "./card-sort";
+  import { dueWords, knownWords } from "./card-words";
+  import { kindOf } from "../editor/draft";
   import { PageCache, type PageSource } from "./pages";
   import StateMark from "./StateMark.svelte";
   import { STATE_NAMES } from "./states";
@@ -18,6 +24,11 @@
     label: string;
     /** A deck's name for each row, when the list spans decks. */
     deckName?: ((id: string) => string) | null;
+    /** The columns chosen, shown where there is room. */
+    columns?: readonly CardColumn[];
+    /** How the list is sorted, and what a column's head asks for instead. */
+    order?: CardOrder;
+    onorder?: (order: CardOrder) => void;
     onopen: (row: BrowseRow, from: HTMLElement) => void;
     /** How many rows match: `null` until the first page answers. */
     count?: number | null;
@@ -25,13 +36,23 @@
     failed?: boolean;
   }
 
-  let { source, changes, label, deckName = null, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
+  let { source, changes, label, deckName = null, columns = [], order = DECK_ORDER, onorder, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
 
   const ROW_REM = 3.25;
   /** Rows drawn beyond each edge of the screen. */
   const EXTRA = 8;
 
+  /** Days a prompt's gap reaches when it is mastered: a full bar. */
+  const MASTERED_DAYS = 21;
+
   let list: HTMLElement;
+  /** The list's width and ten rem, in px, kept up to date as the window or the text size changes. */
+  let width = $state(0);
+  let tenRem = $state(0);
+  const cells = $derived(width > 0 && tenRem > 0 ? cardColumns({ chosen: columns, key: order.key, width: (10 * width) / tenRem }) : []);
+  /** Each part of a row and its head: the mark, the question, then the columns. */
+  const parts = $derived(["1.5rem", "minmax(0, 1fr)", ...cells.map((c) => `${String(COLUMN_REM[c])}rem`)].join(" "));
+  const sorted = $derived(shownSort(order, deckName !== null));
   let version = $state(0);
   let rowPx = $state(52);
   let firstSeen = $state(0);
@@ -97,6 +118,32 @@
     }
   });
 
+  /** Now, read again with each change: "Today" and "Yesterday" count from its day. */
+  const now = $derived.by(() => {
+    void changes;
+    return Date.now();
+  });
+
+  function words(row: BrowseRow, column: CardColumn): string {
+    switch (column) {
+      case "due":
+        return dueWords(row, now);
+      case "studied":
+        return agoWords(row.studied, now);
+      case "added":
+        return agoWords(row.added, now);
+      case "known":
+        return knownWords(row.known);
+      case "kind":
+        return kindOf(row.kind).name;
+    }
+  }
+
+  /** What goes under a question: its deck, and that it is suspended where no column says so. */
+  function detail(row: BrowseRow): string {
+    return [deckName?.(row.deck) ?? "", row.suspended && !cells.includes("due") ? "Suspended" : ""].filter((part) => part !== "").join(", ");
+  }
+
   onMount(() => {
     const scroller = list.closest<HTMLElement>("[data-page]") ?? document.documentElement;
     const measure = () => {
@@ -124,17 +171,46 @@
   });
 </script>
 
-<div class="list" role="list" aria-label={label} data-card-list bind:this={list} style:height="{total * rowPx}px" aria-busy={loading}>
+{#snippet head(key: OrderKey, text: string)}
+  {@const on = sorted.key === key}
+  {@const ways = CARD_ORDERS[key].ways}
+  <button
+    class="colsort"
+    class:on
+    data-card-column={key}
+    aria-label={on && ways ? `${text}: ${ways[sorted.way === "usual" ? 0 : 1].toLowerCase()}. Switch to ${ways[sorted.way === "usual" ? 1 : 0].toLowerCase()}` : `${text}. Sort by ${CARD_ORDERS[key].label.toLowerCase()}`}
+    onclick={() => onorder?.(on ? turned(sorted) : { key, way: "usual" })}>{text}{#if on}<Icon name={risingNow(sorted) ? "up" : "down"} />{/if}</button
+  >
+{/snippet}
+
+<span class="rem" aria-hidden="true" bind:clientWidth={tenRem}></span>
+{#if cells.length > 0 && total > 0}
+  <div class="heads" role="group" aria-label="Columns" data-card-heads style:--parts={parts}>
+    <span class="first">{@render head("question", "Card")}</span>
+    {#each cells as column (column)}
+      <span>{#if column === "kind"}<span class="colsort still">{COLUMN_NAMES[column]}</span>{:else}{@render head(column, COLUMN_NAMES[column])}{/if}</span>
+    {/each}
+  </div>
+{/if}
+<div class="list" bind:clientWidth={width} style:--parts={parts} role="list" aria-label={label} data-card-list bind:this={list} style:height="{total * rowPx}px" aria-busy={loading}>
   {#each rows as { index, row } (index)}
     <div class="slot" role="listitem" aria-setsize={total} aria-posinset={index + 1} data-row style:transform="translateY({index * rowPx}px)" style:height="{rowPx}px">
       {#if row}
-        <button class="row" data-card={row.id} data-state={row.state} onclick={(e) => onopen(row, e.currentTarget)}>
-          <StateMark state={row.state} />
+        {@const under = detail(row)}
+        <button class="row" data-card={row.id} data-state={row.state} data-suspended={row.suspended || undefined} onclick={(e) => onopen(row, e.currentTarget)}>
+          <StateMark state={row.suspended ? "suspended" : row.state} />
           <span class="text">
             <span class="front" data-front dir="auto">{row.front || "(empty front)"}</span>
-            <span class="sr">{STATE_NAMES[row.state]}. </span>
-            {#if deckName}<span class="detail" data-row-detail><span data-row-deck dir="auto">{deckName(row.deck)}</span></span>{/if}
+            <span class="sr">{row.suspended ? "Suspended" : STATE_NAMES[row.state]}. </span>
+            {#if under !== ""}<span class="detail" data-row-detail><span data-row-deck dir="auto">{under}</span></span>{/if}
           </span>
+          {#each cells as column (column)}
+            <span class="cell" class:sorted={column === sorted.key} data-cell={column}>
+              <span class="sr">{COLUMN_NAMES[column]}: </span>
+              {#if column === "known" && row.known !== null}<span class="known" class:full={row.known >= MASTERED_DAYS} aria-hidden="true"><i style:width="{Math.min(100, (100 * row.known) / MASTERED_DAYS)}%"></i></span>{/if}
+              {words(row, column)}
+            </span>
+          {/each}
         </button>
       {/if}
     </div>
@@ -154,10 +230,100 @@
     padding-bottom: 0.25rem;
   }
 
+  .rem {
+    position: fixed;
+    width: 10rem;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .heads,
   .row {
-    display: flex;
+    display: grid;
+    grid-template-columns: var(--parts);
     align-items: center;
-    gap: 0.75rem;
+  }
+
+  .heads {
+    padding: 0 0.875rem;
+    margin-bottom: 0.25rem;
+  }
+
+  .first {
+    grid-column: 2;
+  }
+
+  .colsort {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .colsort.still {
+    cursor: default;
+  }
+
+  button.colsort:hover,
+  .colsort.on {
+    color: var(--ink);
+  }
+
+  .colsort.on {
+    font-weight: 600;
+  }
+
+  .colsort :global(.icon) {
+    width: 0.875rem;
+    height: 0.875rem;
+    stroke-width: 2;
+  }
+
+  .cell {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cell.sorted {
+    color: var(--ink);
+  }
+
+  /* Fills as a card nears mastered, and turns mastered's green there. */
+  .known {
+    display: inline-block;
+    width: 1.75rem;
+    height: 0.3125rem;
+    margin-inline-end: 0.3125rem;
+    border-radius: 999px;
+    background: var(--rule);
+    overflow: hidden;
+    vertical-align: 0.0625rem;
+  }
+
+  .known i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--learn);
+  }
+
+  .known.full i {
+    background: var(--done);
+  }
+
+  .row {
     width: 100%;
     height: 100%;
     padding: 0 0.875rem;
@@ -174,6 +340,7 @@
   .text {
     display: grid;
     min-width: 0;
+    padding-inline-end: 0.5rem;
   }
 
   .front,
