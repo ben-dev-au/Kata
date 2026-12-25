@@ -593,7 +593,7 @@ pub enum State {
     Failed,
 }
 
-/// The server, started and stopped to match the connections: what You ›
+/// The server, started and stopped to match the connections: what Settings ›
 /// Connections turns on and off.
 pub struct Switch {
     config: Arc<RwLock<Config>>,

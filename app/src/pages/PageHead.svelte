@@ -17,11 +17,11 @@
   const { title, sub, back = false }: Props = $props();
   const { router, library } = useApp();
   const page = pageIfAny();
-  const beneath = $derived(page ? router.beneath(page.entry.key) : null);
+  const over = $derived(page?.entry.over ?? null);
 </script>
 
 {#if back && !page?.framed}
-  <BackTo name={beneath ? nameOf(beneath, library) : null} onback={() => router.back()} />
+  <BackTo name={over ? nameOf(over, library) : null} onback={() => router.back()} />
 {/if}
 <header class:framed={page?.framed}>
   <h1 class="title" tabindex="-1">{title}</h1>

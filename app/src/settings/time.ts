@@ -31,7 +31,7 @@ export const CURRENT_SHARE: readonly NumberChoice[] = [25, 50, 75].map((n) => [n
 /** Days a card counts as current once added. */
 export const CURRENT_DAYS: readonly NumberChoice[] = [7, 14, 30].map((n) => [n, days(n)] as const);
 /** Days before an assessment its deck comes first. */
-export const NEAR_DAYS: readonly NumberChoice[] = [3, 5, 7, 10].map((n) => [n, `${days(n)} before`] as const);
+export const NEAR_DAYS: readonly NumberChoice[] = [3, 5, 7, 10].map((n) => [n, days(n)] as const);
 /** The last days before an assessment, kept for review (decision 96). */
 export const FINAL_DAYS: readonly NumberChoice[] = [[0, "None"], ...[1, 2, 3, 5].map((n) => [n, days(n)] as const)];
 /** What those last days offer besides what's due. */

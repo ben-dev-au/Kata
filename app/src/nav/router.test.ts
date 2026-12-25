@@ -201,3 +201,18 @@ test("going back from settings asks the holds first", () => {
   letGo();
   expect(router.place).toBe("home");
 });
+
+test("a page still sliding away keeps the page it was opened over", () => {
+  const router = new Router();
+  router.push("deck", { id: "a" });
+  router.push("card", { id: "c" });
+  router.push("editor", { id: "c" });
+  const [home, deck, card, editor] = router.entries;
+  // Twice, before either has finished sliding.
+  router.back();
+  router.back();
+  expect(editor?.over).toBe(card);
+  expect(card?.over).toBe(deck);
+  expect(deck?.over).toBe(home);
+  expect(home?.over).toBeNull();
+});

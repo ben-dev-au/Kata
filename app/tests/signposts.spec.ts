@@ -2,6 +2,7 @@
 // Each page says what it is and where back goes (decision 175), and the
 // parts of every page have one kind of heading.
 import { expect, test, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 const top = (page: Page) => page.locator("[data-page][data-top]");
 const wide = (page: Page) => (page.viewportSize()?.width ?? 0) >= 760;
@@ -77,11 +78,9 @@ test("every_page_heads_its_parts_alike", async ({ page }) => {
     await expect(top(page).locator("h2.section").first()).toBeVisible();
     await check(place);
   }
-  for (const topic of ["daily-time", "sync", "connections"]) {
+  for (const topic of ["daily-time", "sync", "connections"] as const) {
     await page.locator("[data-place=home]").first().click();
-    await page.locator("[data-place=settings]").first().click();
-    await top(page).locator(`[data-page-link=${topic}]`).click();
-    await expect(top(page)).toHaveAttribute("data-page", topic);
+    await openTopic(page, topic);
     await expect(top(page).locator("h2.section").nth(1)).toBeVisible();
     await check(topic);
   }

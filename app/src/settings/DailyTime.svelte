@@ -29,7 +29,7 @@
   <p role="alert">Your daily time couldn't be read.</p>
 {:else if time.workload}
   {@const w = time.workload}
-  {#if time.problem}<p class="problem" role="alert">{time.problem}</p>{/if}
+  {#if time.problem}<p class="problem" role="alert" data-setting-problem>{time.problem}</p>{/if}
   <Panel title="Each day">
     <Setting name="Time limit" note={w.dailyMinutes === null ? "Everything due is ready each day." : "Minutes a day. Cards beyond that wait and come back over the next few days."} long>
       {#snippet children(named)}<Choices {...named} choices={LIMITS} isOn={(m) => w.dailyMinutes === m} onchoose={(m) => void time.setDailyMinutes(m)} data-setting="dailyMinutes" />{/snippet}
@@ -50,7 +50,7 @@
       {@render numbers("Cards count as current for", "currentDays", CURRENT_DAYS, "Days after a card is added.")}
     </Panel>
     <Panel title="Before a learn-by date">
-      {@render numbers("Current topics come first", "nearDays", NEAR_DAYS, "They get three quarters of the day, while the deck has new cards to learn.")}
+      {@render numbers("Current topics come first", "nearDays", NEAR_DAYS, "From this long before the date. They get three quarters of the day, while the deck has new cards to learn.")}
       {@render numbers("Last days kept for review", "finalDays", FINAL_DAYS, "With a time limit, the deck's new cards are spread over the days before them.")}
       <Setting name="In those last days" note="Besides what's due, the cards you're least likely to remember come first." long>
         {#snippet children(named)}<Choices {...named} choices={FINAL_CARDS} isOn={(c) => w.finalCards === c} onchoose={(c) => void time.setFinalCards(c)} data-setting="finalCards" />{/snippet}
@@ -60,8 +60,17 @@
 {/if}
 
 <style>
+  /* Stays in view: the setting it is about may be far down the page. */
   .problem {
-    color: var(--danger);
+    position: sticky;
+    top: 0.5rem;
+    z-index: 1;
+    margin: 0 0 var(--space-head);
+    padding: 0.75rem var(--space-pad);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: var(--shadow), 0 0 0 1px var(--line), inset 0.25rem 0 0 var(--danger);
+    font-weight: 600;
   }
 
   details {

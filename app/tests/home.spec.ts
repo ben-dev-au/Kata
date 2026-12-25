@@ -145,6 +145,18 @@ for (const layout of ["stacks", "table"] as const) {
   });
 }
 
+test("a_deck_put_in_a_folded_collection_from_its_settings_is_shown_there", async ({ page }) => {
+  await page.goto("/");
+  const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+  await medicine.locator("[data-fold]").click();
+  await deck(page, "German").click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("kata.home.folded"))).toBeNull();
+  await page.locator("[data-place=home]").first().click();
+  await expect(medicine.locator("[data-deck]")).toHaveCount(4);
+});
+
 test("collections_sit_level_with_the_sort_bar", async ({ page }) => {
   await page.goto("/");
   const heading = await home(page).getByRole("heading", { level: 2, name: "Collections" }).boundingBox();

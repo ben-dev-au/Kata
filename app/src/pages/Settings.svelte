@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Settings on a phone: every topic, and how each is set now. A Mac shows
-     the list beside the page open instead (StackPage). -->
+<!-- Settings on a phone or in a narrow window: every topic, and how each is
+     set now. With room, the list stands beside the page open (StackPage). -->
 <script lang="ts">
   import { KEPT_DAYS, type Connections, type Workload } from "../core/api";
   import BackTo from "../nav/BackTo.svelte";
@@ -19,22 +19,30 @@
   }
 
   function connections(now: Connections | null): string {
-    return now === null ? "On a Mac" : now.on ? "On" : "Off";
+    if (now === null) return "On a Mac";
+    return now.state === "off" ? "Off" : now.state === "listening" ? "On" : "On, but not working";
   }
 
   function archived(count: number): string {
     return count === 0 ? "Nothing archived" : `${count.toLocaleString("en-AU")} archived`;
   }
 
+  /** The latest read: one that answers after it has nothing new to say. */
+  let latest = 0;
+
   /** Read when the list comes on screen, so a change made on a page shows on the way back. A line that can't be read stays empty. */
   $effect(() => {
     void library.changes;
     if (router.current.page !== "settings") return;
     const { core } = library;
+    const mine = (latest += 1);
+    const set = (page: SettingsPageName, words: string) => {
+      if (mine === latest) read = { ...read, [page]: words };
+    };
     const say = <T,>(page: SettingsPageName, found: Promise<T>, words: (value: T) => string) =>
       void found.then(
-        (value) => (read = { ...read, [page]: words(value) }),
-        () => (read = { ...read, [page]: "" }),
+        (value) => set(page, words(value)),
+        () => set(page, ""),
       );
     say("daily-time", core.workload(), dailyTime);
     say("archived", core.archived(), (list) => archived(list.length));

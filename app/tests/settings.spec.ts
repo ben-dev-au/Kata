@@ -3,11 +3,15 @@
 // the page open, on a phone the list first. Everything the app keeps about
 // itself is reached from there (decision 174).
 import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTextSize } from "./text-size";
 
 const top = (page: Page) => page.locator("[data-page][data-top]");
 const wide = (page: Page) => (page.viewportSize()?.width ?? 0) >= 760;
 const title = (page: Page) => top(page).getByRole("heading", { level: 1 });
+/** How a topic is set, under its name on a phone. */
+const says = (page: Page, topic: string) => top(page).locator(`[data-page-link=${topic}] [data-topic-now]`);
 const TOPICS = ["Daily time", "Study sessions", "Editor", "Appearance", "Sync and backups", "Connections", "About", "Import", "Archived", "Recently deleted"];
 
 async function openSettings(page: Page, library = "stacks"): Promise<void> {
@@ -28,19 +32,17 @@ test("a_phone_shows_the_list_first_with_each_pages_setting", async ({ page }) =>
   test.skip(wide(page), "the Mac shows a page beside the list");
   await openSettings(page);
   await expect(title(page)).toHaveText("Settings");
-  const says = (topic: string) => top(page).locator(`[data-page-link=${topic}] [data-topic-now]`);
-  await expect(says("daily-time")).toHaveText("No limit, 20 new a day");
-  await expect(says("study-sessions")).toHaveText("Two grading buttons");
-  await expect(says("editor-settings")).toHaveText("Code fits 60 characters");
-  await expect(says("appearance")).toHaveText("Match system");
-  await expect(says("about")).toHaveText("Kata 0.1.0");
-  await expect(says("archived")).toHaveText("Nothing archived");
+  await expect(says(page, "daily-time")).toHaveText("No limit, 20 new a day");
+  await expect(says(page, "study-sessions")).toHaveText("Two grading buttons");
+  await expect(says(page, "editor-settings")).toHaveText("Code fits 60 characters");
+  await expect(says(page, "appearance")).toHaveText("Match system");
+  await expect(says(page, "archived")).toHaveText("Nothing archived");
   // Changed on its page, and so in the list on the way back.
   await top(page).locator("[data-page-link=appearance]").click();
   await expect(title(page)).toHaveText("Appearance");
   await top(page).locator("[data-setting=scheme] [data-choice=dark]").click();
   await top(page).getByRole("button", { name: "Back to Settings" }).click();
-  await expect(says("appearance")).toHaveText("Dark");
+  await expect(says(page, "appearance")).toHaveText("Dark");
 });
 
 test("a_mac_shows_the_first_topic_beside_the_list", async ({ page }) => {
@@ -130,25 +132,153 @@ test("only_one_item_looks_chosen_with_connections_open", async ({ page }) => {
 });
 
 test("settings_fits_at_every_width_and_text_size", async ({ page }) => {
+  // Every topic is opened and measured at each size.
+  test.slow();
   await openSettings(page);
-  for (const topic of ["daily-time", "study-sessions", "editor-settings", "appearance"]) {
+  const topics = await top(page).locator("[data-page-link]").evaluateAll((els) => els.map((el) => el.getAttribute("data-page-link") ?? ""));
+  const sizes = wide(page) ? ([[760, "100%"], [852, "130%"], [1000, "100%"], [1000, "150%"], [1280, "100%"], [1280, "150%"]] as const) : ([[320, "100%"], [390, "100%"], [390, "200%"]] as const);
+  for (const topic of topics) {
     await top(page).locator(`[data-page-link=${topic}]`).click();
-    await expect(top(page)).toHaveAttribute("data-page", topic);
-    const sizes = wide(page) ? ([[760, "100%"], [1280, "100%"], [1280, "150%"]] as const) : ([[320, "100%"], [390, "100%"], [390, "200%"]] as const);
+    await expect(top(page).locator(`[data-shown-page=${topic}]`)).toBeVisible();
     for (const [width, size] of sizes) {
       await page.setViewportSize({ width, height: 800 });
       await setTextSize(page, size);
-      const out = await top(page).evaluate((el) => {
+      const { out, rems } = await top(page).evaluate((el) => {
         const edge = el.getBoundingClientRect();
         const pad = parseFloat(getComputedStyle(el).paddingRight);
-        return [...el.querySelectorAll("button, p, h1, h2, input")].filter((p) => p.getBoundingClientRect().right > edge.right - pad + 1).map((p) => p.textContent);
+        return {
+          out: [...el.querySelectorAll("button, p, h1, h2, input")].filter((p) => p.getBoundingClientRect().right > edge.right - pad + 1).map((p) => p.textContent),
+          rems: (el.querySelector("[data-shown-page]")?.getBoundingClientRect().width ?? 0) / parseFloat(getComputedStyle(document.documentElement).fontSize),
+        };
       });
-      expect(out, `${topic}, ${String(width)} px at ${size}`).toEqual([]);
+      const at = `${topic}, ${String(width)} px at ${size}`;
+      expect(out, at).toEqual([]);
+      // Beside the sidebar, never less room than any other page is promised.
+      if (await page.locator("[data-sidebar]").count()) expect(rems, at).toBeGreaterThanOrEqual(14);
     }
     await page.setViewportSize({ width: wide(page) ? 1280 : 390, height: 800 });
     await setTextSize(page, "100%");
     if (!wide(page)) await top(page).getByRole("button", { name: "Back to Settings" }).click();
   }
+});
+
+test("a_window_too_narrow_for_two_columns_shows_the_list_then_the_page", async ({ page }) => {
+  test.skip(!wide(page), "a phone always does");
+  await page.setViewportSize({ width: 800, height: 800 });
+  await openSettings(page);
+  await expect(page.locator("[data-sidebar]")).toBeVisible();
+  await expect(title(page)).toHaveText("Settings");
+  await top(page).locator("[data-page-link=about]").click();
+  await expect(title(page)).toHaveText("About");
+  await expect(top(page).locator("[data-page-link]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(title(page)).toHaveText("Settings");
+  await page.keyboard.press("Escape");
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+});
+
+test("leaving_settings_puts_focus_on_the_page_it_goes_to", async ({ page }) => {
+  await openSettings(page);
+  if (wide(page)) await top(page).locator("[data-page-link=about]").click();
+  await top(page).getByRole("button", { name: "Back to Home" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await expect(title(page)).toBeFocused();
+});
+
+test("pressing_the_open_topic_keeps_what_was_typed", async ({ page }) => {
+  test.skip(!wide(page), "a phone's list has no open topic");
+  await openSettings(page);
+  await top(page).getByLabel("From", { exact: true }).fill("2027-01-04");
+  await top(page).locator("[data-page-link=daily-time]").click();
+  await expect(top(page).getByLabel("From", { exact: true })).toHaveValue("2027-01-04");
+});
+
+test("a_connection_that_isnt_working_says_so_in_the_list", async ({ page }) => {
+  test.skip(wide(page), "the Mac's list has no summaries");
+  await page.goto("/?library=stacks");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const { kataFake } = window as unknown as { kataFake: { takePort(port: number): void; setConnections(on: boolean, port: number, allowed: string[]): Promise<unknown> } };
+    kataFake.takePort(8765);
+    await kataFake.setConnections(true, 8765, []);
+  });
+  await page.locator("[data-place=settings]").first().click();
+  await expect(says(page, "connections")).toHaveText("On, but not working");
+});
+
+test("a_change_still_saving_when_the_page_closes_shows_in_the_list", async ({ page }) => {
+  test.skip(wide(page), "the Mac's list has no summaries");
+  await openSettings(page);
+  await page.evaluate(() => {
+    const { kataFake } = window as unknown as { kataFake: { setConnections(...args: unknown[]): Promise<unknown> } };
+    const save = kataFake.setConnections.bind(kataFake);
+    kataFake.setConnections = async (...args) => {
+      await new Promise((done) => setTimeout(done, 400));
+      return save(...args);
+    };
+  });
+  await top(page).locator("[data-page-link=connections]").click();
+  await top(page).getByRole("switch", { name: "Let other apps use Kata" }).click();
+  await top(page).getByRole("button", { name: "Back to Settings" }).click();
+  await expect(says(page, "connections")).toHaveText("Off");
+  await expect(says(page, "connections")).toHaveText("On");
+});
+
+test("a_setting_that_cant_be_saved_says_so_where_it_was_pressed", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=daily-time]").click();
+  await top(page).getByText("More about how a day is shared").click();
+  const last = top(page).locator("[data-setting=finalCards]");
+  await last.scrollIntoViewIfNeeded();
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { setSetting: () => Promise<never> } }).kataFake.setSetting = () => Promise.reject(new Error("locked"));
+  });
+  await last.getByRole("button", { name: "Every card" }).click();
+  await expect(top(page).locator("[data-setting-problem]")).toBeInViewport();
+});
+
+test("dates_typed_while_a_holiday_saves_are_kept", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=daily-time]").click();
+  const [from, to] = [top(page).getByLabel("From", { exact: true }), top(page).getByLabel("To", { exact: true })];
+  await from.fill("2027-01-04");
+  await to.fill("2027-01-08");
+  await page.evaluate(() => {
+    const w = window as unknown as { letGo: () => void; kataFake: { setSetting(...args: unknown[]): Promise<unknown> } };
+    const save = w.kataFake.setSetting.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setSetting = async (...args) => {
+      await held;
+      return save(...args);
+    };
+  });
+  await top(page).getByRole("button", { name: "Add holiday" }).click();
+  await expect(top(page).locator("[data-holiday]")).toHaveCount(1);
+  await from.fill("2027-04-02");
+  await page.evaluate(async () => {
+    (window as unknown as { letGo: () => void }).letGo();
+    await new Promise((done) => setTimeout(done, 100));
+  });
+  await expect(from).toHaveValue("2027-04-02");
+});
+
+test("about_says_the_version_and_the_licence", async ({ page }) => {
+  const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as { version: string };
+  await openSettings(page);
+  if (!wide(page)) await expect(says(page, "about")).toHaveText(`Kata ${version}`);
+  await top(page).locator("[data-page-link=about]").click();
+  await expect(top(page).locator("[data-version]")).toHaveText(`Kata ${version}`);
+  await expect(top(page)).toContainText("Free software under the GNU Affero General Public License, version 3 or later.");
+});
+
+test("katas_own_reduce_motion_stops_the_switches_sliding", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=appearance]").click();
+  const motion = top(page).getByRole("switch", { name: "Reduce motion" });
+  const slides = () => motion.locator("i").evaluate((el) => parseFloat(getComputedStyle(el, "::after").transitionDuration) > 0);
+  expect(await slides()).toBe(true);
+  await motion.click();
+  expect(await slides()).toBe(false);
 });
 
 test("a_switch_says_whether_it_is_on", async ({ page }) => {

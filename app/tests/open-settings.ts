@@ -7,6 +7,8 @@ export async function openTopic(page: Page, topic: SettingsPageName): Promise<Lo
   await page.locator("[data-place=settings]").first().click();
   const top = page.locator("[data-page][data-top]");
   await top.locator(`[data-page-link=${topic}]`).click();
-  await expect(top).toHaveAttribute("data-page", topic);
-  return top.locator("[data-shown-page]");
+  // On a Mac the first topic is open already, on Settings' own page.
+  const shown = top.locator(`[data-shown-page=${topic}]`);
+  await expect(shown).toBeVisible();
+  return shown;
 }

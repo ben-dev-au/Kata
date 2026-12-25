@@ -16,6 +16,10 @@
   const { current = null, now = {} }: Props = $props();
   const { router, library } = useApp();
   const beside = $derived(current !== null);
+  /** The topic already open stays as it is, with anything half typed in it. */
+  function open(page: SettingsPageName, from: HTMLElement) {
+    if (page !== current) router.open("settings", page, {}, from);
+  }
   const groups = $derived(settingsGroups(library.core.capabilities));
 </script>
 
@@ -24,7 +28,7 @@
     <svelte:element this={beside ? "p" : "h2"} class={beside ? "group" : "section"} data-topic-group>{label}</svelte:element>
     <div class="links">
       {#each pages as { page, label: topic, icon } (page)}
-        <button class="link" class:on={current === page} data-page-link={page} aria-current={current === page ? "page" : undefined} onclick={(e) => router.open("settings", page, {}, e.currentTarget)}>
+        <button class="link" class:on={current === page} data-page-link={page} aria-current={current === page ? "page" : undefined} onclick={(e) => open(page, e.currentTarget)}>
           <Icon name={icon} />
           <span class="words"><span class="topic" data-topic>{topic}</span>{#if !beside}<small data-topic-now>{now[page] ?? ""}</small>{/if}</span>
           {#if !beside}<Icon name="chevron" />{/if}

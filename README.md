@@ -118,7 +118,7 @@ With a free account, Kata stops opening after 7 days. Do steps 3 and 4 again: yo
 
 Kata works with AnkiConnect apps (such as Yomitan), assistants (such as Claude Desktop) and its own `kata` command, all on this computer only.
 
-- **While Kata is open:** they're blocked until you turn on **You › Connections**.
+- **While Kata is open:** they're blocked until you turn on **Settings › Connections**.
 - **While Kata is closed:** assistants you've set up and the `kata` command open your cards directly. AnkiConnect apps need Kata open.
 
 Setup and safety rules: [the local API](docs/api.md).

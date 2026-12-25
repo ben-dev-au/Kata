@@ -3,6 +3,7 @@
 // summary. The stand-in core makes up a package's plan by its file's name
 // and writes one batch each time the screen asks how it's going.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 interface Fake {
   pauseImportAfter(batches: number): void;
@@ -169,4 +170,17 @@ test("show_all_opens_a_long_fields_text_as_text", async ({ page }) => {
   await expect(sheet.locator("[data-text]")).toContainText("Made-up paragraph 40 about the heart's chambers and valves.");
   await sheet.getByRole("button", { name: "Close" }).click();
   await expect(sheet).toHaveCount(0);
+});
+
+test("done_leaves_settings_on_a_mac_as_back_does", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a phone goes back to the list");
+  await page.goto("/");
+  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
+  await openTopic(page, "import");
+  await top(page).locator("[data-paste]").click();
+  await top(page).locator("[data-paste-text]").fill("one\tun\ntwo\tdeux");
+  await top(page).locator("[data-read-paste]").click();
+  await top(page).getByRole("button", { name: /^Import 2 cards/ }).click();
+  await top(page).getByRole("button", { name: "Done" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
 });

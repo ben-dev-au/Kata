@@ -6,11 +6,11 @@ Kata can be reached three ways, all on your own computer:
 - **The `kata` command**, for a terminal.
 - **Kata's MCP server**, for an assistant such as Claude Desktop or Claude Code.
 
-All three share one set of operations. The code is in `crates/kata-api` (the operations, the server and the AnkiConnect door) and `crates/kata-cli` (the command and the MCP server). The screen is You › Connections (`app/src/pages/Connections.svelte`).
+All three share one set of operations. The code is in `crates/kata-api` (the operations, the server and the AnkiConnect door) and `crates/kata-cli` (the command and the MCP server). The screen is Settings › Connections (`app/src/pages/Connections.svelte`).
 
 ## Turning it on
 
-The local server is off until you turn it on in You › Connections. That page shows:
+The local server is off until you turn it on in Settings › Connections. That page shows:
 
 - **Let other apps use Kata**: the switch, and its state in words ("On, at 127.0.0.1:8765").
 - **Port**: 8765 by default, the port AnkiConnect tools try first.
@@ -56,7 +56,7 @@ A refusal before the key is checked says nothing about the library.
 
 A failure answers `{"error": {"kind", "message"}}`, plus `"field"` inside it for one too large. The kinds are `badInput`, `notFound`, `tooLarge`, `unsupported`, `busy` and `failed`.
 
-For example, the first five cards due in one deck, with the key copied from You › Connections:
+For example, the first five cards due in one deck, with the key copied from Settings › Connections:
 
 ```sh
 curl -s http://127.0.0.1:8765/v1/find \
@@ -131,7 +131,7 @@ kata mcp                         Kata's MCP server, for an assistant to start
 - A value of `-` is read from standard input, for every flag but `--kind` and `--format`.
 - It exits with 0 when done, 1 when Kata refused, and 2 when the command line was wrong.
 
-**With Kata open,** the command goes through the local server. If Connections are off, it says "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata." and changes nothing. **With Kata closed,** it opens the library itself. If Kata opens while such a command is at work, Kata waits up to 15 seconds for it to finish before opening your cards, and says which happened. The command sends its key only to a server that proves, before each request, that it is Kata's, so a port Kata has left is never sent the key.
+**With Kata open,** the command goes through the local server. If Connections are off, it says "Kata is open with Connections off. Turn them on in Settings › Connections, or quit Kata." and changes nothing. **With Kata closed,** it opens the library itself. If Kata opens while such a command is at work, Kata waits up to 15 seconds for it to finish before opening your cards, and says which happened. The command sends its key only to a server that proves, before each request, that it is Kata's, so a port Kata has left is never sent the key.
 
 ## The MCP server
 
@@ -146,12 +146,12 @@ kata mcp                         Kata's MCP server, for an assistant to start
 | `edit_card` | A new front, back, extra or tags for a card |
 | `create_deck` | A deck, and any deck above it that's missing |
 
-- **Drafts.** An assistant's cards arrive in Browse's Drafts, and its edits arrive as suggested changes (a later one adds to an earlier one; an edit to a card still in Drafts changes that draft). Each waits there, beside who wrote it and the passage it came from, until you keep or discard it. In You › Connections, "Cards from assistants" can let them go straight in instead. Each tool's result says which happened.
+- **Drafts.** An assistant's cards arrive in Browse's Drafts, and its edits arrive as suggested changes (a later one adds to an earlier one; an edit to a card still in Drafts changes that draft). Each waits there, beside who wrote it and the passage it came from, until you keep or discard it. In Settings › Connections, "Cards from assistants" can let them go straight in instead. Each tool's result says which happened.
 - **Results** are at most 20,000 characters. A long card's fields are cut, and the result says so.
 
 ### Setting up an assistant
 
-Install the kata command from You › Connections first. Then:
+Install the kata command from Settings › Connections first. Then:
 
 **Claude Desktop:** in Settings, Developer, Edit Config, add
 

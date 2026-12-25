@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! You › Connections: the local server other apps reach Kata through, off
+//! Settings › Connections: the local server other apps reach Kata through, off
 //! until turned on, kept in `connections.json` in Kata's folder. Only the
 //! Kata holding the folder listens or changes it: a second copy opened
 //! beside it does neither.
@@ -25,7 +25,7 @@ const ADDRESS_CHARS: usize = 200;
 /// Below this the system keeps ports for itself.
 const LOWEST_PORT: u16 = 1024;
 
-/// Connections as You › Connections shows them.
+/// Connections as Settings › Connections shows them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsView {

@@ -113,7 +113,7 @@ test("the_study_settings_that_sync_are_saved", async ({ page }) => {
   await time.getByText("More about how a day is shared").click();
   await pick("Share of your day", "75%");
   await pick("Cards count as current for", "7 days");
-  await pick("Current topics come first", "10 days before");
+  await pick("Current topics come first", "10 days");
   await expect(time.getByRole("group", { name: "In those last days", exact: true }).getByRole("button", { name: "Cards you'd likely forget", exact: true })).toHaveAttribute("aria-pressed", "true");
   await pick("Last days kept for review", "3 days");
   await pick("In those last days", "Every card");

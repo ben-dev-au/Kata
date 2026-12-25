@@ -9,7 +9,7 @@ import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { SETTINGS_PAGES } from "./nav/settings-pages";
+import { FIRST_PAGE, SETTINGS_PAGES } from "./nav/settings-pages";
 import { namesOf, type Params, Router } from "./nav/router.svelte";
 
 describe("a deck's course choices", () => {
@@ -642,7 +642,19 @@ describe("Back and the controls that open pages", () => {
       file: "settings/SettingsList.svelte",
       page,
       params: [],
-      press: async (app: Mounted) => click((await openSettingsList(app)).querySelector(`[data-page-link=${page}]`)),
+      press: async (app: Mounted) => {
+        const list = await openSettingsList(app);
+        // The first topic may be open already, beside the list.
+        if (page === FIRST_PAGE) {
+          click(list.querySelector("[data-page-link=about]"));
+          await onTop(app, "about");
+          if (app.top().querySelector(`[data-page-link=${page}]`) === null) {
+            app.back();
+            await onTop(app, "settings");
+          }
+        }
+        click(app.top().querySelector(`[data-page-link=${page}]`));
+      },
     })),
   ];
 

@@ -17,12 +17,16 @@
       problem = "Choose the first and last day.";
       return;
     }
-    if (!(await time.addHoliday(from, to))) {
+    const added = { from, to };
+    if (!(await time.addHoliday(added.from, added.to))) {
       problem = "A holiday ends on or after the day it starts.";
       return;
     }
-    from = "";
-    to = "";
+    // Unless the next holiday's dates were typed meanwhile.
+    if (from === added.from && to === added.to) {
+      from = "";
+      to = "";
+    }
   }
 </script>
 

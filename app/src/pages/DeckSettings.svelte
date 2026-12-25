@@ -43,7 +43,7 @@
   import PageHead from "./PageHead.svelte";
 
   const { params }: { params: Params } = $props();
-  const { library } = useApp();
+  const { library, home } = useApp();
   const id = (() => params["id"] ?? "")();
   const deck = $derived(library.deck(id));
   let renaming = $state(false);
@@ -222,6 +222,7 @@
       return;
     }
     await library.settle();
+    home.reveal([], id, collection ?? "none");
   }
 </script>
 

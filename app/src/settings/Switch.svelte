@@ -2,6 +2,7 @@
 <!-- On or off, in words and in shape: the knob moves and the track fills. -->
 <script lang="ts">
   import type { HTMLButtonAttributes } from "svelte/elements";
+  import { appIfAny } from "../nav/context";
 
   interface Props extends HTMLButtonAttributes {
     on: boolean;
@@ -9,9 +10,10 @@
   }
 
   const { on, onswitch, ...rest }: Props = $props();
+  const motion = appIfAny()?.motion;
 </script>
 
-<button type="button" class="switch" role="switch" aria-checked={on} {...rest} onclick={() => onswitch(!on)}><span aria-hidden="true">{on ? "On" : "Off"}</span><i></i></button>
+<button type="button" class="switch" class:still={motion?.reduced} role="switch" aria-checked={on} {...rest} onclick={() => onswitch(!on)}><span aria-hidden="true">{on ? "On" : "Off"}</span><i></i></button>
 
 <style>
   .switch {
@@ -69,9 +71,7 @@
     translate: 1.125rem;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    i::after {
-      transition: none;
-    }
+  .still i::after {
+    transition: none;
   }
 </style>

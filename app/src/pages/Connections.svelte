@@ -72,6 +72,8 @@
     try {
       now = await library.core.setConnections(on, nextPort, allowed);
       port = now.port;
+      // Settings' list says how Connections are, and may be on screen by now.
+      void library.settle();
       return true;
     } catch (error) {
       if (forAddress) addressProblem = words(error);
@@ -213,8 +215,8 @@
       </div>
     {:else if time.workload}
       <div class="panel">
-      {@render arrival("Cards from assistants", "assistants", time.workload.assistantCards, "Drafts wait in Browse until you keep them; an assistant's edit waits there too, as a suggested change.")}
-      {@render arrival("Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
+        {@render arrival("Cards from assistants", "assistants", time.workload.assistantCards, "Drafts wait in Browse until you keep them; an assistant's edit waits there too, as a suggested change.")}
+        {@render arrival("Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
       </div>
     {/if}
     {#if time.problem}<p class="note problem" role="alert">{time.problem}</p>{/if}
@@ -272,6 +274,12 @@
 
   .problem {
     color: var(--ink);
+  }
+
+  /* An address or a command can be one long word. */
+  .state,
+  .note {
+    overflow-wrap: anywhere;
   }
 
   code,
@@ -364,12 +372,11 @@
 
   .address {
     flex: 1;
-    min-width: 12rem;
+    min-width: min(12rem, 100%);
     max-width: 24rem;
   }
 
   .key {
-    max-width: 34rem;
     margin: 0;
     padding: 0.625rem 0.75rem;
     border-radius: var(--radius);
@@ -382,7 +389,6 @@
   .allowed {
     display: grid;
     gap: 0.25rem;
-    max-width: 34rem;
     margin: 0;
     padding: 0;
     list-style: none;

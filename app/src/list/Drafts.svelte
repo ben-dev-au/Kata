@@ -208,6 +208,13 @@
     margin-bottom: 0.75rem;
   }
 
+  /* Level with the buttons beside it. */
+  .top .section {
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+
   .all {
     display: flex;
     flex-wrap: wrap;

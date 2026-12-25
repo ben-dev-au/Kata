@@ -208,7 +208,7 @@
       {:else if home.layout === "table"}
         <DeckTable
           nodes={group.tops}
-          label={group.name}
+          label={headed ? group.name : "Decks"}
           sort={home.sort}
           onsort={(choice) => (home.sort = choice)}
           isExpanded={(id) => home.isExpanded(id)}

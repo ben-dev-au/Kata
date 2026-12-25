@@ -21,13 +21,13 @@
   import StackPage from "./StackPage.svelte";
   import { onBackSwipe } from "./swipe";
   import Tabs from "./Tabs.svelte";
-  import { roomForSidebar } from "./wide";
+  import { roomForSidebar, roomForTopics } from "./wide";
 
   const { library }: { library: Library } = $props();
 
   const router = new Router();
-  /** Whether back leaves Settings: from its list, and on a Mac from any topic, as the list stays beside them. */
-  const leavesSettings = () => router.place === "settings" && (router.depth === 0 || (wide && isSettingsPage(router.current.page)));
+  /** Whether back leaves Settings: from its list, and from any topic with the list beside it. */
+  const leavesSettings = () => router.place === "settings" && (router.depth === 0 || (besideList && isSettingsPage(router.current.page)));
   /** Back: close the top page, or go back to where Settings was chosen from. */
   const back = (): boolean => (leavesSettings() ? router.returnToPrevious() : router.back());
   const motion = new Motion();
@@ -50,6 +50,8 @@
    * follows the system text size, which can reach about 53 px.
    */
   const wide = $derived(roomForSidebar(width, remPx));
+  /** Settings' list beside the page open, rather than before it. */
+  const besideList = $derived(roomForTopics(width, remPx));
   let pages: HTMLElement;
   /** How tall the column of notices is now (0 with none showing), so each page's end can scroll clear of it. */
   let noticesPx = $state(0);
@@ -185,7 +187,7 @@
         data-leaving={router.leaving.includes(entry) ? "" : undefined}
         inert={!top}
       >
-        <StackPage {entry} {wide} />
+        <StackPage {entry} {besideList} />
       </section>
     {/each}
     <!-- One column at the page's foot, so a notice never covers another; measured as it changes. -->

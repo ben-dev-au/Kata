@@ -46,6 +46,8 @@ export interface PageContext {
   readonly entry: Entry;
   /** Drawn beside Settings' list, which has the way back. */
   readonly framed: boolean;
+  /** Go back from it, as its own Back does. */
+  leave(): boolean;
 }
 
 export function providePage(page: PageContext): void {

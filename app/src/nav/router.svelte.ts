@@ -22,6 +22,8 @@ export interface Entry {
   readonly opener: HTMLElement | null;
   /** Where the opener was drawn, to find it again if its page is drawn afresh. */
   readonly openerAt: readonly number[] | null;
+  /** The page it was opened over, which back returns to; null for a place's own. */
+  readonly over: Entry | null;
 }
 
 export type Move = "go" | "push" | "back";
@@ -139,12 +141,6 @@ export class Router {
     return this.#previous?.entries.at(-1) ?? null;
   }
 
-  /** The page `key` was opened over, which back returns to; null for a place's own. */
-  beneath(key: number): Entry | null {
-    const drawn = this.rendered;
-    return drawn[drawn.findIndex((e) => e.key === key) - 1] ?? null;
-  }
-
   /** Show the place last left for this one again, with the pages it had open. */
   returnToPrevious(): boolean {
     const previous = this.#previous;
@@ -156,6 +152,10 @@ export class Router {
     this.#leaving = [];
     this.#lastMove = "go";
     this.#previous = null;
+    // What had focus went with the page left: the title takes it, as for back.
+    void tick().then(() => {
+      if (focused() === null) document.querySelector<HTMLElement>("[data-top] h1")?.focus({ preventScroll: true });
+    });
     return true;
   }
 
@@ -201,14 +201,15 @@ export class Router {
     const root = place === this.#place && this.depth === 0 ? this.#entries[0] : undefined;
     this.#leave(place);
     this.#place = place;
-    this.#entries = [root ?? this.#entry(place, {}, null), this.#entry(page, params, opener)];
+    const under = root ?? this.#entry(place, {}, null);
+    this.#entries = [under, this.#entry(page, params, opener, under)];
     this.#leaving = [];
     this.#lastMove = "push";
   }
 
   /** Open `page` over the current one. */
   push(page: PageName, params: Params = {}, opener: HTMLElement | null = focused()): void {
-    this.#entries = [...this.#entries, this.#entry(page, params, opener)];
+    this.#entries = [...this.#entries, this.#entry(page, params, opener, this.current)];
     this.#lastMove = "push";
   }
 
@@ -235,8 +236,8 @@ export class Router {
     this.#leaving = this.#leaving.filter((e) => e.key !== key);
   }
 
-  #entry(page: PageName, params: Params, opener: HTMLElement | null): Entry {
+  #entry(page: PageName, params: Params, opener: HTMLElement | null, over: Entry | null = null): Entry {
     this.#next += 1;
-    return { key: this.#next, page, params, opener, openerAt: placeOf(opener) };
+    return { key: this.#next, page, params, opener, openerAt: placeOf(opener), over };
   }
 }
