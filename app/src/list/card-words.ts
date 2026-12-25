@@ -5,9 +5,10 @@ import { daysAgo } from "../home/ago";
 
 const n = (count: number) => count.toLocaleString("en-AU");
 
-/** When a card is next asked, in the device's calendar days: "Today" for one due already. */
-export function dueWords({ due, suspended }: Pick<BrowseRow, "due" | "suspended">, now: number): string {
+/** When a card is next asked, in the device's calendar days: "Today" for one due already. One in an archived deck isn't. */
+export function dueWords({ due, suspended }: Pick<BrowseRow, "due" | "suspended">, now: number, archived = false): string {
   if (suspended) return "Suspended";
+  if (archived) return "Archived";
   if (due === null) return "Not yet";
   const days = daysAgo(now, due);
   return days === 0 ? "Today" : days === 1 ? "Tomorrow" : `In ${n(days)} days`;
@@ -19,5 +20,5 @@ export function knownWords(days: number | null): string {
   if (days < 1) return "Under a day";
   if (days < 60) return days === 1 ? "1 day" : `${String(days)} days`;
   const months = Math.floor(days / 30);
-  return months < 24 ? `${String(months)} months` : `${n(Math.floor(days / 365))} years`;
+  return days < 730 ? `${String(months)} months` : `${n(Math.floor(days / 365))} years`;
 }

@@ -371,13 +371,38 @@ describe.each(implementations)("%s", (_, make) => {
     for (const key of ["added", "due", "studied", "known", "question"] as const) {
       for (const reversed of [false, true]) {
         const rows = await everyRow(core, { ...ALL, sort: { key, reversed } }, 97);
+        expect(rows).toHaveLength(count);
         expect(new Set(rows.map((r) => r.id)).size).toBe(count);
-        const values = rows.map((r) => (key === "question" ? null : r[key]));
+        if (key === "question") continue;
+        const values = rows.map((r) => r[key]);
         const some = values.filter((v) => v !== null);
         expect(values.slice(0, some.length), `${key} ${String(reversed)}`).toEqual(some);
         expect(some).toEqual([...some].sort((a, b) => (reversed ? b - a : a - b)));
       }
     }
+  });
+
+  test("questions sort from their first letter or digit, case and accents aside", async () => {
+    const core = make();
+    const deck = await core.createDeck("Sorted", null);
+    const fronts = ["**beta**", "\u00C9clair", "delta", "- alpha"];
+    await core.addCards(
+      deck,
+      fronts.map((front) => ({ kind: "basic", front, back: "", extra: "", choices: [] })),
+    );
+    const sorted = async (reversed: boolean) => (await everyRow(core, { ...ALL, deck, sort: { key: "question", reversed } }, 3)).map((r) => fronts.indexOf(r.front));
+    expect(await sorted(false)).toEqual([3, 0, 2, 1]);
+    expect(await sorted(true)).toEqual([1, 2, 0, 3]);
+  });
+
+  test("a card in an archived deck has no day it is asked", async () => {
+    const core = make();
+    const row = (await everyRow(core, { ...ALL, states: ["mastered"] }, MAX_PAGE))[0];
+    if (!row) throw new Error("no mastered card");
+    expect(row.due).not.toBeNull();
+    await core.setArchived("deck", row.deck, true);
+    const after = (await everyRow(core, { ...ALL, deck: row.deck }, MAX_PAGE)).find((r) => r.id === row.id);
+    expect(after).toMatchObject({ due: null, studied: row.studied });
   });
 
   test("a sorted list's position is no other list's", async () => {
@@ -1205,9 +1230,9 @@ describe.each(studyCores)("%s study", (_, over) => {
     const met = await core.editCard(id ?? "", read?.seen ?? "", { tags: ["mine"] });
     expect(met.kind === "changedElsewhere" && met.card.tags).toEqual(["europe", "west"]);
     expect((await core.editCard(id ?? "", read?.seen ?? "", { back: "c" })).kind).toBe("saved");
-    for (const bad of ["two words", "", "x".repeat(121)]) {
-      expect((await failure(core.addCards(deck?.id ?? "", [{ ...card, tags: [bad] }]))).kind, bad).toBe("badInput");
-    }
+    // An imported card's tag may be two words, and the card is still added again whole.
+    const [again] = await core.addCards(deck?.id ?? "", [{ ...card, tags: ["west europe"] }]);
+    expect((await core.cardForEdit(again ?? ""))?.tags).toEqual(["west europe"]);
   });
 
   test("a suspended card is never called due", async () => {

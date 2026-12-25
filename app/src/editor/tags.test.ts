@@ -3,15 +3,15 @@ import { expect, test } from "vitest";
 import { endsTag, offeredTags, typedTags, withTags } from "./tags";
 
 test("a_space_comma_or_new_line_ends_a_tag", () => {
-  expect(typedTags(" exam, chapter::1\nhard ")).toEqual({ tags: ["exam", "chapter::1", "hard"], tooLong: false });
-  expect(typedTags(" , ")).toEqual({ tags: [], tooLong: false });
+  expect(typedTags(" exam, chapter::1\nhard ")).toEqual({ tags: ["exam", "chapter::1", "hard"], tooLong: [] });
+  expect(typedTags(" , ")).toEqual({ tags: [], tooLong: [] });
   expect(endsTag("exam")).toBe(false);
   expect(endsTag("exam ")).toBe(true);
 });
 
 test("a_tag_over_the_limit_is_left_out_and_said", () => {
-  expect(typedTags(`fine ${"x".repeat(121)}`)).toEqual({ tags: ["fine"], tooLong: true });
-  expect(typedTags("x".repeat(120)).tooLong).toBe(false);
+  expect(typedTags(`fine ${"x".repeat(121)}`)).toEqual({ tags: ["fine"], tooLong: ["x".repeat(121)] });
+  expect(typedTags("x".repeat(120)).tooLong).toEqual([]);
 });
 
 test("characters_that_hide_what_a_tag_says_go", () => {

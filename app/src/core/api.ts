@@ -523,7 +523,7 @@ export interface CardInput {
   extra: string;
   /** A multiple-choice card's own wrong options. */
   choices: string[];
-  /** Each one word of at most `MAX_TAG` characters; none when left out. */
+  /** None when left out. Typed ones are one word each (`MAX_TAG`); an imported card's may be more. */
   tags?: string[];
 }
 

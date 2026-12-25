@@ -13,6 +13,7 @@ type Fake = {
   deckNamed(name: string): string;
   moveDeck(id: string, parent: string, collection: null): Promise<void>;
   suspendElsewhere(id: string): void;
+  setArchived(kind: string, id: string, archived: boolean): Promise<void>;
 };
 
 const wide = (page: Page) => (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
@@ -140,6 +141,34 @@ test("each_card_names_its_deck_and_shows_its_columns", async ({ page }) => {
       await expect(heads).toHaveText(["Card", name]);
     }
   }
+});
+
+test("a_column_s_head_keeps_the_keyboard_s_place_as_it_sorts", async ({ page }) => {
+  test.skip(!wide(page), "a phone's list has the one column");
+  await openAnatomy(page);
+  const head = top(page).locator("[data-card-heads] [data-card-column=due]");
+  await head.focus();
+  await page.keyboard.press("Enter");
+  await expect(top(page).locator("[data-sort-way]")).toHaveText("Soonest first");
+  await expect(head).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(top(page).locator("[data-sort-way]")).toHaveText("Latest first");
+  await expect(head).toBeFocused();
+});
+
+test("a_card_in_an_archived_deck_says_so_where_its_day_would_be", async ({ page }) => {
+  await openAnatomy(page);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("Histology"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await sortBy(page, "due");
+  await top(page).locator("[data-popover=filter]").click();
+  await menu(page).getByRole("button", { name: "Deck" }).click();
+  await menu(page).getByRole("checkbox", { name: "Histology" }).check();
+  await page.keyboard.press("Escape");
+  await expect(top(page).locator("[data-cell=due]").first()).toContainText("Archived");
 });
 
 test("a_suspended_card_says_so", async ({ page }) => {

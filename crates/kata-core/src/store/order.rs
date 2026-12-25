@@ -5,7 +5,10 @@
 //! is read again, and kept: 16 bytes a card, for the latest list only. Its
 //! pages are then read by row number, so scrolling costs the same however
 //! the cards are sorted. It is worked out again once anything in the file
-//! has changed (measured on 35,000 cards: 13 to 38 ms).
+//! has changed, or once a card has come due in a list picked by where cards
+//! stand (measured on 35,000 cards: 13 to 38 ms).
+
+use std::ops::Range;
 
 use kata_render::blank_clozes;
 use rusqlite::functions::FunctionFlags;
@@ -49,7 +52,7 @@ pub struct CardSort {
 }
 
 /// SQL for when the card `k` is next asked: its soonest prompt due, or
-/// null when none is (never studied, or suspended).
+/// null when none is (never studied, suspended, or in an archived deck).
 pub(super) const DUE_OF_K: &str = "(SELECT MIN(p.due) FROM prompts p
     WHERE p.card = k.id AND p.active = 1 AND p.studyable = 1)";
 
@@ -80,6 +83,8 @@ type Version = (i64, u64);
 pub(super) struct KeptOrder {
     query: BrowseQuery,
     version: Version,
+    /// When it was worked out, and when time alone may next change it.
+    holds: Range<i64>,
     ids: Vec<Uuid>,
 }
 
@@ -113,14 +118,20 @@ impl Library {
         let snapshot = self.read_snapshot()?;
         let version = version(&snapshot)?;
         let mut kept = self.order.borrow_mut();
-        // The top of a list is always worked out afresh: a card may have
-        // come due since, with nothing written.
-        let current = kept.as_ref().is_some_and(|k| from > 0 && k.version == version && k.query == *query);
+        // One instant for the cards picked and what their rows say.
+        let now = self.now_ms();
+        // Scrolling on keeps the order it began with, so a card that comes
+        // due meanwhile moves no row past the screen. A list read from its
+        // top or by row number, with its count, is as things stand now.
+        let current = kept.as_ref().is_some_and(|k| {
+            k.version == version && k.query == *query && (!counted || k.holds.contains(&now))
+        });
         if !current {
             // Let the old order go first, so two are never held.
             *kept = None;
-            let ids = order(&snapshot, &Filter::new(query, self.now_ms()), sort)?;
-            *kept = Some(KeptOrder { query: query.clone(), version, ids });
+            let ids = order(&snapshot, &Filter::new(query, now), sort)?;
+            let until = if query.states.is_some() { next_due(&snapshot, now)? } else { i64::MAX };
+            *kept = Some(KeptOrder { query: query.clone(), version, holds: now..until, ids });
         }
         let ids = kept.as_ref().map_or(&[][..], |k| &k.ids);
         let end = from.saturating_add(limit as usize).min(ids.len());
@@ -130,7 +141,6 @@ impl Library {
             front = front_of_k(),
             columns = row_columns(),
         ))?;
-        let now = self.now_ms();
         let rows = shown
             .iter()
             .map(|id| {
@@ -149,6 +159,17 @@ impl Library {
 fn version(snapshot: &Transaction<'_>) -> Result<Version> {
     let others = snapshot.pragma_query_value(None, "data_version", |r| r.get(0))?;
     Ok((others, snapshot.total_changes()))
+}
+
+/// When a prompt next comes due after `now`: until then, no card's state
+/// changes by itself.
+fn next_due(snapshot: &Transaction<'_>, now: i64) -> Result<i64> {
+    let next: Option<i64> = snapshot
+        .prepare_cached(
+            "SELECT MIN(p.due) FROM prompts p WHERE p.active = 1 AND p.studyable = 1 AND p.due > ?1",
+        )?
+        .query_row([now], |r| r.get(0))?;
+    Ok(next.unwrap_or(i64::MAX))
 }
 
 /// Every card `filter` lets through, in order. Cards with the same value

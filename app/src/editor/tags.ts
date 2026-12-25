@@ -7,14 +7,14 @@ import { MAX_TAG } from "../core/api";
 const HIDDEN = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu;
 const BETWEEN = /[\s,]+/u;
 
-/** The tags typed as `text`, and whether one was too long to take. */
-export function typedTags(text: string): { tags: string[]; tooLong: boolean } {
+/** The tags typed as `text`, and those too long to take. */
+export function typedTags(text: string): { tags: string[]; tooLong: string[] } {
   const all = text
     .split(BETWEEN)
     .map((tag) => tag.replace(HIDDEN, ""))
     .filter((tag) => tag !== "");
-  const tags = all.filter((tag) => [...tag].length <= MAX_TAG);
-  return { tags, tooLong: tags.length < all.length };
+  const fits = (tag: string) => [...tag].length <= MAX_TAG;
+  return { tags: all.filter(fits), tooLong: all.filter((tag) => !fits(tag)) };
 }
 
 /** Whether what is typed ends a tag. */

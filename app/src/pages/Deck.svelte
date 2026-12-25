@@ -549,7 +549,7 @@
             {#if count === 0 && !failed && (filtered || searched.text.trim() !== "")}
               <p class="empty" data-no-matches>{searched.text.trim() === "" ? "No cards match. Try another filter." : filtered ? "No cards match. Try fewer words, or clear the filter." : "No cards match. Try fewer words."}</p>
             {/if}
-            <CardList {source} changes={library.changes} label="Cards in {deck.name}" deckName={spansDecks ? nameOfDeck : null} columns={cardLists.columns} order={cardLists.sort} onorder={(order) => (cardLists.sort = order)} onopen={openCard} bind:count bind:failed />
+            <CardList {source} changes={library.changes} label="Cards in {deck.name}" deckName={spansDecks ? nameOfDeck : null} archived={(id) => library.deck(id)?.hidden ?? false} columns={cardLists.columns} order={cardLists.sort} onorder={(order) => (cardLists.sort = order)} onopen={openCard} bind:count bind:failed />
           </div>
         {:else}
           <p class="empty">{deck.name} holds no cards of its own; they're in the decks inside it.</p>

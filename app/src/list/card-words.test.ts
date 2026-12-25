@@ -13,6 +13,7 @@ test("due_says_the_day_it_comes_round", () => {
   expect(due(on(15, 0))).toBe("Tomorrow");
   expect(due(on(18))).toBe("In 4 days");
   expect(due(null, true)).toBe("Suspended");
+  expect(dueWords({ due: null, suspended: false }, now, true)).toBe("Archived");
 });
 
 test("how_well_known_says_how_long_it_would_be_remembered", () => {
@@ -21,5 +22,7 @@ test("how_well_known_says_how_long_it_would_be_remembered", () => {
   expect(knownWords(1)).toBe("1 day");
   expect(knownWords(45)).toBe("45 days");
   expect(knownWords(90)).toBe("3 months");
+  expect(knownWords(725)).toBe("24 months");
+  expect(knownWords(730)).toBe("2 years");
   expect(knownWords(800)).toBe("2 years");
 });

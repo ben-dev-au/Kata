@@ -49,9 +49,15 @@ impl Gate {
     }
 }
 
-fn median(mut f: impl FnMut()) -> Duration {
+fn median(f: impl FnMut()) -> Duration {
+    median_after(|| (), f)
+}
+
+/// The middle time `f` takes, with `before` run ahead of each and not timed.
+fn median_after(mut before: impl FnMut(), mut f: impl FnMut()) -> Duration {
     let mut times: Vec<Duration> = (0..RUNS)
         .map(|_| {
+            before();
             let start = Instant::now();
             f();
             start.elapsed()
@@ -200,11 +206,20 @@ fn lists(lib: &Library, gate: &mut Gate) {
 /// Every card sorted each way a list can be, and each filter: a first page
 /// (which sorts, or counts), then a page scrolled to near the end.
 fn sorts_and_filters(lib: &Library, gate: &mut Gate) {
+    let other = BrowseQuery {
+        text: "qqqqzz".into(),
+        sort: Some(CardSort { key: SortKey::Added, reversed: true }),
+        ..BrowseQuery::default()
+    };
     for key in [SortKey::Added, SortKey::Due, SortKey::Studied, SortKey::Known, SortKey::Question] {
         let q = BrowseQuery { sort: Some(CardSort { key, reversed: false }), ..BrowseQuery::default() };
         gate.check(
             &format!("sorted: {key:?}, first"),
-            median(|| drop(lib.browse(&q, None, PAGE).unwrap())),
+            // Another list first, untimed, so the order isn't the one kept.
+            median_after(
+                || drop(lib.browse_at(&other, 0, 1).unwrap()),
+                || drop(lib.browse(&q, None, PAGE).unwrap()),
+            ),
             SORT_MS,
         );
         let near_end = u32::try_from(CARDS).unwrap() - 2 * PAGE;

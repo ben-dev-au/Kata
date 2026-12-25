@@ -139,7 +139,7 @@
     top: calc(100% + 0.375rem);
     z-index: 5;
     width: max-content;
-    min-width: 12rem;
+    min-width: min(12rem, 100vw - 2.25rem);
     max-width: calc(100vw - 2.25rem);
     padding: 0.375rem;
     border-radius: var(--radius);

@@ -240,15 +240,13 @@ fn a_cards_tags_are_an_edit_and_meet_a_change_made_elsewhere() {
 }
 
 #[test]
-fn a_new_cards_tags_are_one_word_each() {
+fn a_card_with_a_two_word_tag_can_be_added_again() {
+    // As the editor does with an imported card deleted while it was open.
     let (mut lib, deck) = library();
-    let long = "x".repeat(121);
-    for bad in ["two words", "", long.as_str()] {
-        let mut card = input(CardKind::Basic, "Peru", "Lima");
-        card.tags = vec!["fine".into(), bad.into()];
-        let refused = commands::add_cards(&mut lib, &deck, vec![card]);
-        assert!(matches!(refused, Err(CommandError::BadInput { .. })), "{bad:?}: {refused:?}");
-    }
+    let mut card = input(CardKind::Basic, "France", "Paris");
+    card.tags = vec!["west europe".into()];
+    let id = commands::add_cards(&mut lib, &deck, vec![card]).unwrap().remove(0);
+    assert_eq!(commands::card_for_edit(&lib, &id).unwrap().unwrap().tags, ["west europe"]);
 }
 
 #[test]
@@ -286,5 +284,5 @@ fn a_card_is_suspended_and_brought_back() {
     assert_eq!(commands::study_card(&lib, &id, StudyMode::Flip).unwrap().len(), 1);
     assert!(matches!(commands::suspend_card(&mut lib, "nope", true), Err(CommandError::BadId { .. })));
     let gone = commands::suspend_card(&mut lib, "0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b", true);
-    assert!(matches!(gone, Err(CommandError::Gone { .. })), "{gone:?}");
+    assert!(matches!(gone, Err(CommandError::Gone)), "{gone:?}");
 }

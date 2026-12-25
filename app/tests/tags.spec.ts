@@ -8,6 +8,8 @@ interface Fake {
   cardForEdit(id: string): Promise<{ back: string; tags: string[] } | null>;
   browse(query: { text: string; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string; front: string }[] }>;
   failWrites(fail: boolean): void;
+  slowWrites(ms: number): void;
+  deleteCard(id: string): Promise<void>;
 }
 
 const top = (page: Page): Locator => page.locator("[data-page][data-top]");
@@ -84,6 +86,73 @@ test("a_tag_still_being_typed_is_kept_on_leaving", async ({ page }) => {
   await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect.poll(() => stored(page, id)).toEqual(["unfinished"]);
   await expect(top(page).locator("[data-card-tags]")).toHaveText("unfinished");
+});
+
+test("a_tag_being_typed_is_saved_as_any_other_text_is", async ({ page }) => {
+  const [id = ""] = await library(page, [["exam"]]);
+  await edit(page, id);
+  await input(page).click();
+  await input(page).pressSequentially("unfin");
+  // Nothing ends it, and the cursor stays: a window closed now has it all the same.
+  await expect.poll(() => stored(page, id)).toEqual(["exam", "unfin"]);
+  await input(page).pressSequentially("ished");
+  await expect.poll(() => stored(page, id)).toEqual(["exam", "unfinished"]);
+  await expect(tags(page).locator("[data-tag]")).toHaveText(["exam"]);
+  await input(page).fill("");
+  await expect.poll(() => stored(page, id)).toEqual(["exam"]);
+});
+
+test("a_shortcut_on_the_text_leaves_it_to_be_typed", async ({ page }) => {
+  const [id = ""] = await library(page, [[]]);
+  await edit(page, id);
+  await input(page).click();
+  await input(page).pressSequentially("chaptr");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(input(page)).toHaveValue("chaptr");
+  await page.keyboard.type("chapter ");
+  await expect(tags(page).locator("[data-tag]")).toHaveText(["chapter"]);
+});
+
+test("a_tag_too_long_stays_to_be_shortened", async ({ page }) => {
+  const [id = ""] = await library(page, [[]]);
+  await edit(page, id);
+  await input(page).fill("x".repeat(121));
+  await page.keyboard.press("Enter");
+  await expect(tags(page)).toContainText("A tag is at most 120 characters.");
+  await expect(input(page)).toHaveValue("x".repeat(121));
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Enter");
+  await expect(tags(page).locator("[data-tag]")).toHaveText(["x".repeat(120)]);
+});
+
+test("a_card_with_a_two_word_tag_is_added_again_after_it_is_deleted_elsewhere", async ({ page }) => {
+  const [id = ""] = await library(page, [["west europe"]]);
+  await edit(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.deleteCard(id), id);
+  await top(page).locator("[data-field=front] .cm-content").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" mine");
+  await top(page).locator("[data-card-gone]").getByRole("button", { name: "Add it as a new card" }).click();
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  const again = await page.evaluate(async () => (await (window as unknown as { kataFake: Fake }).kataFake.browse({ text: "mine", deck: null }, null, 1)).rows[0]?.id ?? "");
+  expect(await stored(page, again)).toEqual(["west europe"]);
+});
+
+test("a_tag_typed_as_a_card_is_added_starts_the_next", async ({ page }) => {
+  await library(page, [[]]);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  await still(page);
+  await top(page).locator("[data-field=front] .cm-content").click();
+  await page.keyboard.type("Peru");
+  await top(page).locator("details.more summary").click();
+  await input(page).click();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(700));
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.keyboard.type("nex");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
+  await expect(input(page)).toHaveValue("nex");
+  await expect(input(page)).toBeFocused();
 });
 
 test("a_new_card_takes_its_tags_and_the_next_keeps_them", async ({ page }) => {

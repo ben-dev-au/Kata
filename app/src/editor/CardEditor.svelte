@@ -28,6 +28,7 @@
   import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
   import TagField from "./TagField.svelte";
+  import { typedTags, withTags } from "./tags";
   import ToolRow from "./ToolRow.svelte";
   import Setting from "../settings/Setting.svelte";
   import Switch from "../settings/Switch.svelte";
@@ -51,6 +52,8 @@
   const first = (() => ({ card, deck: startDeck }))();
   const saver = first.card ? new CardSaver(core, first.card, () => void library.settle()) : null;
   let draft = $state<Draft>(first.card ? draftOf(first.card) : { ...EMPTY });
+  /** What is typed in Tags and not a tag yet. */
+  let typedTag = $state("");
   let deck = $state(first.card?.deck ?? first.deck);
   /** Bumped to draw the fields again from the draft. */
   let drawn = $state(0);
@@ -143,24 +146,39 @@
     void format(field.view, block.from).then(() => field.focus());
   }
 
+  /** The card as it reads now, with a tag still being typed. */
+  function whole(): Draft {
+    return { ...draft, tags: withTags(draft.tags, typedTags(typedTag).tags) };
+  }
+
+  /** Hand the card as it reads now to the saver, when it is an open one. */
+  function save() {
+    saver?.change(whole(), deck);
+  }
+
+  function setTyped(text: string) {
+    typedTag = text;
+    save();
+  }
+
   function set(part: "front" | "back" | "extra" | "choices", text: string) {
     draft = { ...draft, [part]: text };
-    saver?.change(draft, deck);
+    save();
   }
 
   function setNice(nice: boolean) {
     draft = { ...draft, nice };
-    saver?.change(draft, deck);
+    save();
   }
 
   function setTags(tags: readonly string[]) {
     draft = { ...draft, tags };
-    saver?.change(draft, deck);
+    save();
   }
 
   function setKind(kind: Draft["kind"]) {
     draft = { ...draft, kind };
-    saver?.change(draft, deck);
+    save();
   }
 
   /** The button goes with the note: writing carries on in the field last written in. */
@@ -172,7 +190,7 @@
 
   function setDeck(id: string) {
     deck = id;
-    saver?.change(draft, deck);
+    save();
   }
 
   /** Cmd+Enter: add a new card, or save an open one now. */
@@ -206,9 +224,9 @@
       note = `Added to ${deckName}.`;
       draft = afterAdding(sent, draft);
       // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
-      more = draft.extra !== "" || draft.tags.length > 0;
-      // Carry on where the typing went; Front when nothing was typed.
-      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? "front";
+      more = draft.extra !== "" || draft.tags.length > 0 || typedTag !== "";
+      // Carry on where the typing went (in Tags the cursor is there still); Front when nothing was typed.
+      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? (typedTag === "" ? "front" : null);
       drawn += 1;
       void library.reload().catch(() => undefined);
     } catch (error) {
@@ -237,7 +255,7 @@
     // Leaving stays held until the card is in: an add that fails keeps what was typed.
     addingAgain = true;
     try {
-      await core.addCards(deck, [inputOf(draft)]);
+      await core.addCards(deck, [inputOf(whole())]);
       guard.release();
       note = "Added as a new card.";
       void library.reload().catch(() => undefined);
@@ -252,6 +270,7 @@
   function useTheirs() {
     if (saver) {
       draft = saver.useTheirs();
+      typedTag = "";
       deck = saver.deck;
       drawn += 1;
     }
@@ -392,8 +411,10 @@
             onrefused={() => (note = PAST_LIMIT)}
           />
         {/if}
-        <details class="more" bind:open={more}>
-          <summary>More</summary>
+      {/key}
+      <details class="more" bind:open={more}>
+        <summary>More</summary>
+        {#key drawn}
           <FieldEditor
             name="extra"
             startFocused={focusOn === "extra"}
@@ -406,16 +427,17 @@
             onfocus={(f) => (active = f)}
             onrefused={() => (note = PAST_LIMIT)}
           />
-          <TagField tags={draft.tags} {deck} onchange={setTags} onsave={() => void commit()} />
-          {#if saver}
-            <div class="nice">
-              <Setting name="Nice to learn" note="This card can wait when your day is full.">
-                {#snippet children(named)}<Switch {...named} on={draft.nice} onswitch={setNice} />{/snippet}
-              </Setting>
-            </div>
-          {/if}
-        </details>
-      {/key}
+        {/key}
+        <!-- Not redrawn: a tag typed as a card is added carries on, for the next. -->
+        <TagField tags={draft.tags} {deck} onchange={setTags} typed={typedTag} ontype={setTyped} onsave={() => void commit()} />
+        {#if saver}
+          <div class="nice">
+            <Setting name="Nice to learn" note="This card can wait when your day is full.">
+              {#snippet children(named)}<Switch {...named} on={draft.nice} onswitch={setNice} />{/snippet}
+            </Setting>
+          </div>
+        {/if}
+      </details>
       {#if labels.note}<p class="kind-note">{labels.note}</p>{/if}
     </div>
   </div>

@@ -440,3 +440,39 @@ fn tags_used_are_those_of_the_listed_cards() {
     assert_eq!(s.lib.tags_used(Some(deck)).unwrap(), ["bone", "Cells", "exam"]);
     assert_eq!(s.lib.tags_used(Some(inside)).unwrap(), ["bone", "cells"]);
 }
+
+#[test]
+fn a_sorted_list_read_again_leaves_out_what_has_come_due_since() {
+    let mut s = shelf();
+    let ids: Vec<CardId> = (0..4).map(|n| s.add(&format!("q{n}"))).collect();
+    for id in &ids {
+        s.answer(*id, Grade::Good);
+    }
+    let query = BrowseQuery {
+        sort: Some(CardSort { key: SortKey::Question, reversed: false }),
+        ..states(&[CardState::Learning])
+    };
+    let first = s.lib.browse(&query, None, 2).unwrap();
+    assert_eq!((first.total, first.rows.len()), (Some(4), 2));
+    // Nothing is written: only the time has moved on.
+    s.clock.set(T0 + 400 * DAY_MS);
+    let again = s.lib.browse_at(&query, 1, 2).unwrap();
+    assert_eq!((again.total, again.rows.len()), (Some(0), 0));
+}
+
+#[test]
+fn scrolling_on_keeps_to_the_order_it_began_with() {
+    let mut s = shelf();
+    let ids: Vec<CardId> = (0..4).map(|n| s.add(&format!("q{n}"))).collect();
+    for id in &ids {
+        s.answer(*id, Grade::Good);
+    }
+    let query = BrowseQuery {
+        sort: Some(CardSort { key: SortKey::Question, reversed: false }),
+        ..states(&[CardState::Learning])
+    };
+    let first = s.lib.browse(&query, None, 2).unwrap();
+    s.clock.set(T0 + 400 * DAY_MS);
+    let on = s.lib.browse(&query, first.next.as_deref(), 2).unwrap();
+    assert_eq!(on.rows.iter().map(|r| r.id).collect::<Vec<_>>(), ids[2..], "no row is skipped");
+}

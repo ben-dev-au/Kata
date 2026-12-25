@@ -118,7 +118,7 @@
   {:else if count === 0}
     <p class="note" data-no-matches>{searched.text.trim() !== "" ? (filtered ? "No cards match. Try fewer words, or clear the filter." : "No cards match. Try fewer words.") : filtered ? "No cards match. Try another filter." : "No cards yet. Cards you add will show here."}</p>
   {/if}
-  <CardList {source} changes={library.changes} label="Cards" {deckName} columns={cardLists.columns} order={cardLists.sort} onorder={(order) => (cardLists.sort = order)} onopen={openCard} bind:count bind:failed />
+  <CardList {source} changes={library.changes} label="Cards" {deckName} archived={(id) => library.deck(id)?.hidden ?? false} columns={cardLists.columns} order={cardLists.sort} onorder={(order) => (cardLists.sort = order)} onopen={openCard} bind:count bind:failed />
 {/if}
 
 <style>

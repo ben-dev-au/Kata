@@ -68,16 +68,6 @@ fn check(card: &CardInput) -> Result<(), CommandError> {
     Ok(kata_api::checks::check(card)?)
 }
 
-/// Refuse a tag that isn't one word.
-fn check_tags(tags: &[String]) -> Result<(), CommandError> {
-    match kata_api::checks::bad_tag(tags) {
-        Some(_) => {
-            Err(CommandError::BadInput { message: "a tag is one word of at most 120 characters".into() })
-        }
-        None => Ok(()),
-    }
-}
-
 /// A card's fields as HTML, for the editor's preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,7 +103,6 @@ pub fn add_cards(lib: &mut Library, deck: &str, cards: Vec<CardInput>) -> Result
     let deck = deck_id(deck)?;
     for card in &cards {
         check(card)?;
-        check_tags(&card.tags)?;
     }
     let cards = cards
         .into_iter()

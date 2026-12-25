@@ -24,6 +24,8 @@
     label: string;
     /** A deck's name for each row, when the list spans decks. */
     deckName?: ((id: string) => string) | null;
+    /** Whether a deck is archived, so its cards aren't asked. */
+    archived?: (deck: string) => boolean;
     /** The columns chosen, shown where there is room. */
     columns?: readonly CardColumn[];
     /** How the list is sorted, and what a column's head asks for instead. */
@@ -36,7 +38,7 @@
     failed?: boolean;
   }
 
-  let { source, changes, label, deckName = null, columns = [], order = DECK_ORDER, onorder, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
+  let { source, changes, label, deckName = null, archived = () => false, columns = [], order = DECK_ORDER, onorder, onopen, count = $bindable(null), failed = $bindable(false) }: Props = $props();
 
   const ROW_REM = 3.25;
   /** Rows drawn beyond each edge of the screen. */
@@ -61,6 +63,13 @@
   const total = $derived.by(() => {
     void version;
     return cache.total ?? 0;
+  });
+  /** Whether there are rows to head. While a new source answers, as the last one had: a head just pressed stays, and the keyboard's place with it. */
+  let hadRows = false;
+  const headed = $derived.by(() => {
+    void version;
+    if (cache.total !== null) hadRows = cache.total > 0;
+    return hadRows;
   });
   const from = $derived(Math.max(0, firstSeen - EXTRA));
   const to = $derived(Math.min(total, firstSeen + seen + EXTRA));
@@ -127,7 +136,7 @@
   function words(row: BrowseRow, column: CardColumn): string {
     switch (column) {
       case "due":
-        return dueWords(row, now);
+        return dueWords(row, now, archived(row.deck));
       case "studied":
         return agoWords(row.studied, now);
       case "added":
@@ -184,7 +193,7 @@
 {/snippet}
 
 <span class="rem" aria-hidden="true" bind:clientWidth={tenRem}></span>
-{#if cells.length > 0 && total > 0}
+{#if cells.length > 0 && headed}
   <div class="heads" role="group" aria-label="Columns" data-card-heads style:--parts={parts}>
     <span class="first">{@render head("question", "Card")}</span>
     {#each cells as column (column)}

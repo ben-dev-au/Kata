@@ -900,12 +900,13 @@ export class FakeCore implements CoreApi {
       .split(/\s+/)
       .filter((w) => w !== "");
     const studied = this.#lastStudied();
-    if (query.sort) return this.#sortedPage(query, query.sort, { within, words, studied }, after, skip, limit);
+    const hidden = this.#hidden();
+    if (query.sort) return this.#sortedPage(query, query.sort, { within, words, studied, hidden }, after, skip, limit);
     const cursor = after === null ? null : decodeCursor(after);
     if (after !== null && cursor === null) {
       throw badInput("that list position is not one a page gave");
     }
-    const matches = (card: FakeCard): boolean => words.every((w) => card.folded.includes(w)) && passes(query, this.#listed(card, studied));
+    const matches = (card: FakeCard): boolean => words.every((w) => card.folded.includes(w)) && passes(query, this.#listed(card, studied, hidden));
     const rows: BrowseRow[] = [];
     let total = 0;
     let more = false;
@@ -928,7 +929,7 @@ export class FakeCore implements CoreApi {
           continue;
         }
         if (rows.length < limit) {
-          rows.push(this.#listed(card, studied).row);
+          rows.push(this.#listed(card, studied, hidden).row);
         } else {
           more = true;
           if (cursor !== null) {
@@ -947,9 +948,9 @@ export class FakeCore implements CoreApi {
   }
 
   /** The card as a list shows and filters it, `studied` holding when each was last answered. */
-  #listed(card: FakeCard, studied: ReadonlyMap<string, number>): Listed {
+  #listed(card: FakeCard, studied: ReadonlyMap<string, number>, hidden: ReadonlySet<string>): Listed {
     const prompts = [...card.prompts.values()];
-    const dues = card.suspended ? [] : prompts.flatMap((s) => s.due ?? []);
+    const dues = card.suspended || hidden.has(card.deck) ? [] : prompts.flatMap((s) => s.due ?? []);
     const lasts = [...prompts.map((s) => s.last), studied.get(card.id) ?? null].filter((at) => at !== null);
     // The weakest prompt's interval, and nothing while one is still to be asked.
     const days = prompts.map((s) => (s.due === null || s.last === null ? 0 : Math.floor((s.due - s.last) / DAY_MS)));
@@ -976,7 +977,7 @@ export class FakeCore implements CoreApi {
   #sortedPage(
     query: BrowseQuery,
     sort: CardSort,
-    { within, words, studied }: { within: ReadonlySet<string> | null; words: readonly string[]; studied: ReadonlyMap<string, number> },
+    { within, words, studied, hidden }: { within: ReadonlySet<string> | null; words: readonly string[]; studied: ReadonlyMap<string, number>; hidden: ReadonlySet<string> },
     after: string | null,
     skip: number,
     limit: number,
@@ -986,7 +987,7 @@ export class FakeCore implements CoreApi {
     const matched: BrowseRow[] = [];
     for (const card of this.#cardsById.values()) {
       if ((within !== null && !within.has(card.deck)) || !words.every((w) => card.folded.includes(w))) continue;
-      const listed = this.#listed(card, studied);
+      const listed = this.#listed(card, studied, hidden);
       if (passes(query, listed)) matched.push(listed.row);
     }
     const rows = sorted(matched, sort).slice(from, from + limit);

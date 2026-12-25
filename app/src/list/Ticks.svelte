@@ -39,7 +39,7 @@
   const shown = $derived(found.slice(0, MOST));
 </script>
 
-{#if lines.length > FIND_FROM}
+{#if lines.length > FIND_FROM || text !== ""}
   <div class="find"><SearchField label={find} bind:text /></div>
 {/if}
 <div class="lines">

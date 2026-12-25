@@ -12,19 +12,19 @@
     /** The card's deck: with nothing typed, its tags are the ones offered. */
     deck: string;
     onchange: (tags: readonly string[]) => void;
+    /** What is typed and not a tag yet. The editor holds it, so it is saved as any other text is. */
+    typed: string;
+    ontype: (text: string) => void;
     /** Cmd+Enter, as in the card's other fields. */
     onsave: () => void;
   }
 
   /** The most tags offered at once. */
   const MOST = 6;
-  /** Shortcuts that work on the text itself; any other acts on the card, so what is typed goes in first. */
-  const ON_TEXT = new Set(["a", "c", "v", "x", "z", "arrowleft", "arrowright", "backspace"]);
 
-  const { tags, deck, onchange, onsave }: Props = $props();
+  const { tags, deck, onchange, typed, ontype, onsave }: Props = $props();
   const { library } = useApp();
   const id = $props.id();
-  let text = $state("");
   let inside = $state(false);
   let tooLong = $state(false);
   let here = $state.raw<readonly string[]>([]);
@@ -46,38 +46,37 @@
     );
   });
 
-  const offered = $derived(inside ? offeredTags(text.trim() === "" ? here : everywhere, tags, text, MOST) : []);
+  const offered = $derived(inside ? offeredTags(typed.trim() === "" ? here : everywhere, tags, typed, MOST) : []);
 
   function add(more: readonly string[]) {
     const next = withTags(tags, more);
     if (next.length > tags.length) onchange(next);
   }
 
-  /** Take what is typed as tags. */
+  /** Take what is typed as tags; one too long stays, to be shortened. */
   function take() {
-    if (text.trim() === "") return;
-    const typed = typedTags(text);
-    text = "";
-    tooLong = typed.tooLong;
-    add(typed.tags);
+    if (typed.trim() === "") return;
+    const taken = typedTags(typed);
+    tooLong = taken.tooLong.length > 0;
+    add(taken.tags);
+    ontype(taken.tooLong.join(" "));
   }
 
   function oninput(event: Event) {
     tooLong = false;
     if (event instanceof InputEvent && event.isComposing) return;
-    if (endsTag(text)) take();
+    if (endsTag(typed)) take();
   }
 
   function onkeydown(event: KeyboardEvent) {
     if (event.isComposing) return;
-    const shortcut = (event.metaKey || event.ctrlKey) && !ON_TEXT.has(event.key.toLowerCase());
-    if (event.key === "Enter" || event.key === "Escape" || shortcut) {
+    if (event.key === "Enter" || event.key === "Escape") {
       take();
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         onsave();
       }
-    } else if (event.key === "Backspace" && text === "" && tags.length > 0) {
+    } else if (event.key === "Backspace" && typed === "" && tags.length > 0) {
       event.preventDefault();
       onchange(tags.slice(0, -1));
     }
@@ -89,9 +88,9 @@
   }
 
   function pick(tag: string) {
-    text = "";
     tooLong = false;
     add([tag]);
+    ontype("");
     input.focus();
   }
 
@@ -118,7 +117,7 @@
       enterkeyhint="done"
       aria-describedby="{id}-note"
       bind:this={input}
-      bind:value={text}
+      bind:value={() => typed, ontype}
       {oninput}
       {onkeydown}
     />
