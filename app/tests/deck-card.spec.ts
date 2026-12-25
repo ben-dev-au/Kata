@@ -401,21 +401,26 @@ test("a_card_s_words_keep_clear_of_its_ring_at_large_text", async ({ page }) => 
       document.documentElement.style.fontSize = s;
       window.dispatchEvent(new Event("resize"));
     }, size);
-    const over = await deck(page, "Anatomy").evaluate((card) => {
-      const ring = card.querySelector("[data-ring]")?.getBoundingClientRect().left ?? 0;
+    const { over, measured } = await deck(page, "Anatomy").evaluate((card) => {
+      const ringEl = card.querySelector("[data-ring]");
+      const ring = ringEl?.getBoundingClientRect().left ?? 0;
       const words = document.createRange();
       const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-      const under = card.querySelector("[data-ring]")?.parentElement ?? null;
       let most = -Infinity;
+      let measured = 0;
       while (walk.nextNode()) {
         const at = walk.currentNode;
-        if (under?.contains(at) || at.parentElement?.closest(".sr-only") || !at.textContent?.trim()) continue;
+        if (ringEl?.contains(at) || at.parentElement?.closest(".sr-only") || !at.textContent?.trim()) continue;
         words.selectNodeContents(at);
         const box = words.getBoundingClientRect();
-        if (box.width > 1) most = Math.max(most, box.right);
+        if (box.width <= 1) continue;
+        measured += 1;
+        most = Math.max(most, box.right);
       }
-      return most - ring;
+      return { over: most - ring, measured };
     });
+    // The name, the learn-by date, the new cards and the minutes, at least.
+    expect(measured, size).toBeGreaterThanOrEqual(4);
     expect(over, size).toBeLessThanOrEqual(0);
   }
 });
