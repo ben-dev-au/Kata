@@ -495,7 +495,7 @@ test("a_next_review_read_the_core_refuses_falls_back_to_utc_and_says_so", async 
   expect(core.asked).toEqual(["Australia/Sydney", "UTC"]);
   expect(library.unknownZone).toBe("Australia/Sydney");
   expect(library.now().zone).toBe("UTC");
-  // The library is read again on the UTC day, so Home's date and counts agree with the stamp.
+  // The library is read again on the UTC day, so its date and counts agree with the stamp.
   expect(library.day.zone).toBe("UTC");
   expect(library.date).toBe(Math.floor(library.day.now / 86_400_000));
 });

@@ -262,7 +262,11 @@ test.describe(() => {
 test("nothing_to_rewind_says_so", async ({ page }) => {
   await start(page, "empty");
   await openSync(page);
-  await expect(page.locator("[data-rewind-none]")).toHaveText("Nothing to rewind yet. Each hour you make changes in becomes a point to go back to.");
+  const none = page.locator("[data-rewind-none]");
+  await expect(none).toHaveText("Nothing to rewind yet. Each hour you make changes in becomes a point to go back to.");
+  // Home's step inside a "nothing here" box (decision 172).
+  const [pad, root] = await none.evaluate((el) => [getComputedStyle(el).paddingTop, getComputedStyle(document.documentElement).fontSize]);
+  expect(pad).toBe(root);
 });
 
 test("export_saves_a_file", async ({ page }) => {

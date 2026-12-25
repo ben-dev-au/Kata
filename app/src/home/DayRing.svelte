@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- The day's ring (decisions 129 and 131): done today green, new blue, due
-     red, clockwise from the top, with a number in the middle; a closed
-     green ring and the pen tick once done; a faint track and 0 at rest. -->
+<!-- The day's ring (decisions 129, 131 and 170): done today grey, new blue,
+     due red, clockwise from the top, with a number in the middle; a closed
+     grey ring and the pen tick once done; a faint track and 0 at rest. -->
 <script lang="ts">
   import { ringArcs, ringParts } from "./ring";
 
@@ -85,7 +85,7 @@
   }
 
   .done {
-    stroke: var(--done);
+    stroke: var(--spent);
   }
 
   .fresh {
@@ -93,7 +93,7 @@
   }
 
   .due {
-    stroke: var(--due-soft);
+    stroke: var(--due);
   }
 
   .mid {

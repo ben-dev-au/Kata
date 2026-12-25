@@ -55,7 +55,7 @@
   }
 
   .due {
-    color: var(--danger);
+    color: var(--due);
   }
 
   .mastered {

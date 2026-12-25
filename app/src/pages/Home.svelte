@@ -1,10 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Home: today's date, what's ready, and every deck as a stack, by collection, sorted as chosen on this device. -->
+<!-- Home: what's ready, and every deck as a stack, by collection, sorted as chosen on this device. -->
 <script lang="ts">
   import { tick } from "svelte";
   import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
-  import DateStamp from "../home/DateStamp.svelte";
   import Joining from "../home/Joining.svelte";
   import { dayText } from "../home/card";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
@@ -16,7 +15,6 @@
   import ViewToggle from "../home/ViewToggle.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
-  import { calendarDate } from "../nav/day";
   import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Group {
@@ -45,6 +43,9 @@
     const loose = library.decksIn(null);
     return loose.length > 0 ? [...list, group("none", "No collection", loose)] : list;
   });
+
+  /** Whether the table has a learn-by date to show; a top deck's is the soonest of any inside it. */
+  const dated = $derived(tree.some((node) => node.totals.learnBy !== null));
 
   /** What today offers, read with the decks: on each visit, change and focus. */
   let today = $state<Today | null>(null);
@@ -160,10 +161,7 @@
 {/snippet}
 
 <header class="head">
-  <div class="heading">
-    <h1 class="title" tabindex="-1">Home</h1>
-    {#if library.date !== null}<DateStamp day={calendarDate(library.date)} />{/if}
-  </div>
+  <h1 class="title" tabindex="-1">Home</h1>
   {#if library.decks.length > 0}{@render newMenu()}{/if}
 </header>
 
@@ -197,6 +195,7 @@
           isExpanded={(id) => home.isExpanded(id)}
           ontoggle={(id) => home.toggle(id)}
           onopen={(id, from) => router.push("deck", { id }, from)}
+          {dated}
           {now}
         />
       {:else}
@@ -231,15 +230,8 @@
   .head {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
+    align-items: center;
     gap: 1rem;
-  }
-
-  .heading {
-    display: grid;
-    justify-items: start;
-    gap: 0.375rem;
-    min-width: 0;
   }
 
   .title {
@@ -260,7 +252,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 0.5rem 0.75rem;
-    margin: 1.5rem 0 -0.375rem;
+    margin-top: var(--space-part);
   }
 
   .sections {
@@ -285,7 +277,7 @@
     align-items: center;
     gap: 0.625rem;
     min-height: 2.25rem;
-    margin: 1.625rem 0 0.75rem;
+    margin: var(--space-part) 0 var(--space-head);
     padding-bottom: 0.5rem;
     box-shadow: inset 0 -1px 0 var(--rule);
   }
@@ -307,7 +299,7 @@
 
   .empty {
     margin: 0;
-    padding: 0.875rem 1rem;
+    padding: var(--space-pad);
     border-radius: var(--radius);
     box-shadow: inset 0 0 0 1.5px var(--rule);
     color: var(--muted);

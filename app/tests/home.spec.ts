@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Home over made-up libraries (`?library=` picks one): the date stamp, the
-// ready bar, ruled collections, deck stacks, and making decks.
+// Home over made-up libraries (`?library=` picks one): the ready bar,
+// ruled collections, deck stacks, and making decks.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const BREAKPOINT = 760;
@@ -36,15 +36,11 @@ async function openNew(page: Page, which: "New deck" | "New collection"): Promis
   return dialog;
 }
 
-test("the_date_stamp_is_today", async ({ page }) => {
-  await page.clock.install({ time: new Date(2026, 11, 3, 23, 59, 0) });
+test("home_carries_no_date", async ({ page }) => {
+  // Decision 165: the device already shows it.
   await page.goto("/");
-  const stamp = home(page).locator("[data-date-stamp]");
-  await expect(stamp).toHaveText("THU 3 DEC");
-  await expect(stamp).toHaveAccessibleName("Thursday 3 December");
-  await page.clock.fastForward("02:00");
-  await expect(stamp).toHaveText("FRI 4 DEC");
-  await expect(stamp).toHaveAccessibleName("Friday 4 December");
+  await expect(home(page).locator("[data-ready-day]")).toBeVisible();
+  await expect(home(page).locator("[data-date-stamp]")).toHaveCount(0);
 });
 
 test("the_ready_bar_counts_what_is_due", async ({ page }) => {
@@ -82,7 +78,9 @@ test("nothing_due_says_so", async ({ page }) => {
   const bar = home(page).locator("[data-ready]");
   await expect(bar).toContainText("Nothing due");
   const mastered = (await numbers(home(page).locator("[data-deck]"), "data-mastered")).reduce((a, b) => a + b, 0);
-  await expect(bar).toContainText(`Your decks are resting. ${mastered.toLocaleString("en-AU")} mastered so far.`);
+  await expect(bar).toContainText("Your decks are resting.");
+  // The library's bar stays, so the decks' bars keep their key (decision 169).
+  await expect(bar.locator("[data-library-progress] [data-part=mastered] b")).toHaveText(mastered.toLocaleString("en-AU"));
   await expect(bar.locator("[data-review-open]")).toHaveCount(0);
   await expect(deck(page, "Spanish verbs")).toHaveAccessibleName(/^Spanish verbs, resting, .*60 of 60 mastered/);
   await expect(deck(page, "Rust")).toContainText("No cards yet");

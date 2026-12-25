@@ -21,6 +21,23 @@ test("cards_due_puts_the_most_first_or_the_fewest", () => {
   ]);
 });
 
+test("new_cards_puts_the_most_offered_first_or_the_fewest", () => {
+  const nodes = [node("A", { fresh: 2 }), node("B", { fresh: 20 }), node("C", { fresh: 5 })];
+  expect(both(nodes, "new")).toEqual([
+    ["B", "C", "A"],
+    ["A", "C", "B"],
+  ]);
+});
+
+test("decks_offering_as_many_new_cards_go_by_how_many_wait", () => {
+  // The day's new cards are shared, so most decks can offer all of them.
+  const nodes = [node("A", { fresh: 20, unreviewed: 20 }), node("B", { fresh: 20, unreviewed: 900 }), node("C", { fresh: 3, unreviewed: 3 })];
+  expect(both(nodes, "new")).toEqual([
+    ["B", "A", "C"],
+    ["C", "A", "B"],
+  ]);
+});
+
 test("cards_puts_the_biggest_deck_first_or_the_smallest", () => {
   const nodes = [node("A", { total: 3 }), node("B", { total: 30 }), node("C", { total: 12 })];
   expect(both(nodes, "cards")).toEqual([

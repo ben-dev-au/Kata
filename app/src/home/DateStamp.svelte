@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Today as a rubber stamp: THU 3 DEC, spoken as the whole date. -->
+<!-- A day as a rubber stamp: THU 3 DEC, spoken as the whole date. -->
 <script lang="ts">
   import { spokenDate, stampText } from "./stamp";
 

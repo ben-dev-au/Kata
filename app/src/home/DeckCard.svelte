@@ -68,7 +68,7 @@
         </span>
         {#if totals.total > 0}
           <span class="barrow" aria-hidden="true">
-            <ProgressBar mastered={totals.mastered} learning={totals.learning} total={totals.total} />
+            <ProgressBar mastered={totals.mastered} learning={totals.learning} fresh={totals.unreviewed} total={totals.total} />
             {#if learnBy !== null}
               <span class="post" data-learn-by>
                 <svg viewBox="0 0 10 15"><path d="M2 14V1.5" /><path d="M2 2h6l-1.4 2.2L8 6.4H2" /></svg>
@@ -166,8 +166,10 @@
     text-decoration-thickness: 1px;
   }
 
+  /* Never wider than its room, whatever the text size: words wrap before they reach the ring. */
   .main {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.3125rem;
     min-width: 0;
   }
@@ -204,20 +206,23 @@
   .barrow {
     display: flex;
     align-items: center;
-    gap: 0.3125rem;
+    gap: 0.5rem;
     min-width: 0;
     color: var(--muted);
     font-size: 0.75rem;
   }
 
+  /* Taller than the bar it stands by, but no taller a card for it. */
   .post {
     display: inline-flex;
     align-items: center;
     gap: 0.1875rem;
-    white-space: nowrap;
+    min-width: 0;
+    margin-block: -0.5rem;
   }
 
   .post svg {
+    flex: none;
     width: 0.625rem;
     height: 0.9375rem;
     fill: none;
@@ -239,11 +244,12 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    white-space: nowrap;
+    min-width: 0;
   }
 
   /* The ring's blue, as the Ready panel's key has it. */
   .new i {
+    flex: none;
     width: 0.625rem;
     height: 0.25rem;
     border-radius: 999px;

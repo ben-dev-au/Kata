@@ -1,11 +1,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Decks as a table (decision 113): one row per deck, the tree in the first
-     column only, expanded as the piles are. The Mac shows Due, Mastered and
-     Learn by; a phone shows Due; sorting by another key adds its column.
-     Each column's head sorts by it. -->
+     column only, expanded as the piles are. Beside the names stand as many
+     of Due, New, Mastered and Learn by as there is room for, the sorted
+     column before any other: on a phone Due and New, or Due and the sorted
+     one. Each column's head sorts by it. -->
 <script lang="ts">
   import Icon from "../nav/Icon.svelte";
   import { agoWords } from "./ago";
+  import { columnsFor, WIDTH_REM, type Column } from "./columns";
   import ProgressBar from "./ProgressBar.svelte";
   import { SORT_KEYS, type SortChoice, type SortKey } from "./sort";
   import type { TreeNode } from "./tree";
@@ -19,11 +21,13 @@
     isExpanded: (id: string) => boolean;
     ontoggle: (id: string) => void;
     onopen: (id: string, from: HTMLElement) => void;
+    /** Whether any deck on the page has a learn-by date: without one the column is empty. */
+    dated: boolean;
     /** Now, in ms: "Today" and "Yesterday" count from its day. */
     now: number;
   }
 
-  const { nodes, label, sort, onsort, isExpanded, ontoggle, onopen, now }: Props = $props();
+  const { nodes, label, sort, onsort, isExpanded, ontoggle, onopen, dated, now }: Props = $props();
 
   /**
    * A tree grid's keys, on a row's buttons: Up and Down go row to row, Home
@@ -67,16 +71,11 @@
     event.preventDefault();
     to?.querySelector<HTMLElement>("button[data-deck]")?.focus();
   }
-  type Column = Exclude<SortKey, "name">;
-  const HEADS: Record<Column, string> = { due: "Due", cards: "Cards", mastered: "Mastered", studied: "Last studied", changed: "Last changed", learnBy: "Learn by" };
-  const WIDTHS: Record<Column, string> = { due: "4.5rem", cards: "4.5rem", mastered: "7.25rem", studied: "8.25rem", changed: "8.25rem", learnBy: "5.75rem" };
-  /** The Mac's columns; a phone shows only Due and the sorted one. */
-  const columns = $derived.by((): Column[] => {
-    const shown: Column[] = ["due", "mastered", "learnBy"];
-    if (sort.key !== "name" && !shown.includes(sort.key)) shown.push(sort.key);
-    return shown;
-  });
-  const onPhone = (key: Column) => key === "due" || key === sort.key;
+  const HEADS: Record<Column, string> = { due: "Due", new: "New", cards: "Cards", mastered: "Mastered", studied: "Last studied", changed: "Last changed", learnBy: "Learn by" };
+  /** The table's width and ten rem, in px, kept up to date as the window or the text size changes. */
+  let width = $state(0);
+  let tenRem = $state(0);
+  const columns = $derived(columnsFor({ key: sort.key, dated, width: width > 0 && tenRem > 0 ? (10 * width) / tenRem : Infinity }));
   /** The rows in order, each with its depth and place among its siblings. */
   const rows = $derived.by(() => {
     const out: { node: TreeNode; depth: number; at: number; of: number }[] = [];
@@ -100,6 +99,8 @@
     switch (key) {
       case "due":
         return t.total > 0 ? n(t.dueCards) : "";
+      case "new":
+        return t.total > 0 ? n(t.fresh) : "";
       case "cards":
         return n(t.total);
       case "mastered":
@@ -123,20 +124,21 @@
   }
 </script>
 
-{#snippet head(key: SortKey, text: string, wideOnly = false)}
+{#snippet head(key: SortKey, text: string)}
   {@const on = sort.key === key}
   {@const ways = SORT_KEYS[key].ways}
-  <span role="columnheader" class:tnum={key !== "name"} class:wideonly={wideOnly} aria-sort={on ? (rising ? "ascending" : "descending") : "none"}>
+  <span role="columnheader" class:tnum={key !== "name"} aria-sort={on ? (rising ? "ascending" : "descending") : "none"}>
     <button class="colsort" class:on data-sort-column={key} title={on ? `${ways[sort.way === "usual" ? 0 : 1]}. Select to switch to ${ways[sort.way === "usual" ? 1 : 0].toLowerCase()}` : `Sort by ${SORT_KEYS[key].label.toLowerCase()}`} onclick={() => sortBy(key)}>
-      {text}{#if on}<Icon name={rising ? "up" : "down"} />{/if}
+      {#if on}<Icon name={rising ? "up" : "down"} />{/if}{text}
     </button>
   </span>
 {/snippet}
 
-<div class="table" role="treegrid" tabindex="-1" aria-label={label} onkeydown={keys} data-deck-table style:--cols={columns.map((k) => WIDTHS[k]).join(" ")} style:--phone-cols={columns.filter(onPhone).map((k) => WIDTHS[k]).join(" ")}>
+<span class="rem" aria-hidden="true" bind:clientWidth={tenRem}></span>
+<div class="table" role="treegrid" tabindex="-1" aria-label={label} onkeydown={keys} data-deck-table bind:clientWidth={width} style:--cols={columns.map((k) => `${String(WIDTH_REM[k])}rem`).join(" ")}>
   <div class="trow headrow" role="row">
     {@render head("name", "Deck")}
-    {#each columns as key (key)}{@render head(key, HEADS[key], !onPhone(key))}{/each}
+    {#each columns as key (key)}{@render head(key, HEADS[key])}{/each}
   </div>
   {#each rows as { node, depth, at, of } (node.deck.id)}
     {@const kids = node.children.length}
@@ -151,11 +153,11 @@
         <button class="open" data-deck={node.deck.id} title={node.deck.name} onclick={(e) => onopen(node.deck.id, e.currentTarget)}><span class="name" data-name dir="auto">{node.deck.name}</span></button>
       </div>
       {#each columns as key (key)}
-        <span class="tnum" class:wideonly={!onPhone(key)} class:muted={!(key === "due" && node.totals.dueCards > 0) && key !== sort.key} class:sorted={key === sort.key} role="gridcell">
+        <span class="tnum" class:muted={!(key === "due" && node.totals.dueCards > 0) && key !== sort.key} class:sorted={key === sort.key} role="gridcell" data-cell={key}>
           {#if key === "due" && node.totals.dueCards === 0 && doneToday(node)}
             <span class="tick" role="img" aria-label="Done today"><Icon name="tick" /></span>
           {:else if key === "mastered" && node.totals.total > 0}
-            <span class="mini"><ProgressBar mastered={node.totals.mastered} learning={node.totals.learning} total={node.totals.total} />{cell(node, key)}</span>
+            <span class="mini"><ProgressBar mastered={node.totals.mastered} learning={node.totals.learning} fresh={node.totals.unreviewed} total={node.totals.total} />{cell(node, key)}</span>
           {:else}
             {cell(node, key)}
           {/if}
@@ -166,6 +168,14 @@
 </div>
 
 <style>
+  .rem {
+    position: fixed;
+    width: 10rem;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .table {
     border-radius: var(--radius);
     background: var(--surface);
@@ -175,18 +185,10 @@
 
   .trow {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--phone-cols, 4.5rem);
+    grid-template-columns: minmax(0, 1fr) var(--cols);
     align-items: center;
     min-height: 2.875rem;
     box-shadow: inset 0 -1px 0 var(--rule);
-  }
-
-  :global(.wide) .trow {
-    grid-template-columns: minmax(0, 1fr) var(--cols, 4.5rem);
-  }
-
-  :global(.app:not(.wide)) .wideonly {
-    display: none;
   }
 
   .trow:last-child {
@@ -197,15 +199,23 @@
     min-height: 2.25rem;
     background: var(--soft);
     color: var(--muted);
-    font-size: 0.78125rem;
+    font-size: 0.8125rem;
   }
 
+  /* Each head's word sits over its column's: the names past the expand
+     column, the rest at the cells' end edge. Its button reaches further. */
   .headrow > span {
-    padding: 0 0.375rem;
+    padding-inline: 0 0.375rem;
+    font-size: inherit;
   }
 
   .headrow > span:first-child {
-    padding-inline-start: 2.375rem;
+    padding-inline-start: 2.25rem;
+  }
+
+  /* The arrow follows the name, and comes before a word set at the end edge. */
+  .headrow > span:first-child :global(.icon) {
+    order: 1;
   }
 
   .colsort {
@@ -323,7 +333,7 @@
   .tick {
     display: inline-flex;
     vertical-align: middle;
-    color: var(--done);
+    color: var(--spent);
   }
 
   .tick :global(.icon) {
