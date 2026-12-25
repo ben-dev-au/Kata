@@ -3,6 +3,7 @@
 // names in line, the bar and its learn-by post, time or the next review,
 // the day's ring with its key, the main number setting, and the sort.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { setTextSize } from "./text-size";
 
 interface Fake {
   deckNamed(name: string): string;
@@ -207,6 +208,9 @@ test("the_sort_key_sits_level_with_its_way_and_the_view_toggle", async ({ page }
 
 test("the_sort_key_is_pressed_anywhere_in_its_half", async ({ page }) => {
   await page.goto("/");
+  await expect(home(page).locator("[data-sort-key]")).toBeVisible();
+  // The half narrows once its font arrives, so a place measured before then can miss it.
+  await page.evaluate(() => document.fonts.ready);
   const half = await home(page).locator("[data-sort-key]").locator("xpath=ancestor::*[contains(@class, 'field')]").boundingBox();
   if (!half) throw new Error("not drawn");
   const middle = half.x + half.width / 2;
@@ -258,10 +262,7 @@ test("the_ready_panel_fits_at_every_width_and_text_size", async ({ page }) => {
   await expect(panel.locator("[data-ready-day]")).toBeVisible();
   for (const [width, size] of [[320, "100%"], [390, "200%"], [760, "100%"], [900, "100%"], [1024, "100%"], [1180, "100%"], [1280, "200%"], [1920, "100%"]] as const) {
     await page.setViewportSize({ width, height: 800 });
-    await page.evaluate((s) => {
-      document.documentElement.style.fontSize = s;
-      window.dispatchEvent(new Event("resize"));
-    }, size);
+    await setTextSize(page, size);
     await expect
       .poll(async () =>
         panel.evaluate((el) => {
@@ -397,10 +398,7 @@ test("a_card_s_words_keep_clear_of_its_ring_at_large_text", async ({ page }) => 
   });
   await expect(deck(page, "Anatomy").locator("[data-learn-by]")).toBeVisible();
   for (const size of ["100%", "200%"]) {
-    await page.evaluate((s) => {
-      document.documentElement.style.fontSize = s;
-      window.dispatchEvent(new Event("resize"));
-    }, size);
+    await setTextSize(page, size);
     const { over, measured } = await deck(page, "Anatomy").evaluate((card) => {
       const ringEl = card.querySelector("[data-ring]");
       const ring = ringEl?.getBoundingClientRect().left ?? 0;
@@ -431,10 +429,7 @@ test("the_library_s_counts_stay_in_the_panel_at_the_largest_text", async ({ page
   await expect(whole).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   // The largest iOS Dynamic Type size.
-  await page.evaluate(() => {
-    document.documentElement.style.fontSize = "331%";
-    window.dispatchEvent(new Event("resize"));
-  });
+  await setTextSize(page, "331%");
   const over = await whole.evaluate((el) => {
     const edge = el.getBoundingClientRect().right;
     return Math.max(...[...el.querySelectorAll("p, li, span, b, [data-bar]")].map((p) => p.getBoundingClientRect().right)) - edge;

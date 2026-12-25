@@ -1353,7 +1353,9 @@ test("past_the_daily_time_the_session_says_so_once_and_keeps_asking", async ({ p
   await expect(keepGoing).toBeVisible();
   // Raised off the panel it sits in, so it reads as a button.
   const ground = (el: Element) => getComputedStyle(el).backgroundColor;
-  expect(await keepGoing.evaluate(ground)).not.toBe(await page.locator("[data-page=home] [data-ready]").evaluate(ground));
+  const drawn = await keepGoing.evaluate(ground);
+  expect(drawn).not.toBe("rgba(0, 0, 0, 0)");
+  expect(drawn).not.toBe(await page.locator("[data-page=home] [data-ready]").evaluate(ground));
 });
 
 test("with_minutes_left_the_session_carries_on_and_ends_done_for_today", async ({ page }) => {

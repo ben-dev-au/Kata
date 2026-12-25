@@ -3,6 +3,7 @@
 // 118 and 122): expanding, the table, the path, Move to, archiving,
 // deleting and Recently deleted.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { setTextSize } from "./text-size";
 
 interface Fake {
   createDeck(name: string, collection: string | null): Promise<string>;
@@ -258,10 +259,7 @@ test("the_table_leaves_names_their_room", async ({ page }) => {
     [1280, "100%", ["Deck", "Due", "New", "Mastered", "Learn by"], 12],
   ] as const) {
     await page.setViewportSize({ width, height: 800 });
-    await page.evaluate((s) => {
-      document.documentElement.style.fontSize = s;
-      window.dispatchEvent(new Event("resize"));
-    }, size);
+    await setTextSize(page, size);
     const at = `${String(width)} px at ${size}`;
     await expect(table.locator("[data-sort-column]"), at).toHaveText([...shown]);
     const drawn = await table.evaluate((el) => {
@@ -282,7 +280,7 @@ test("a_phone_at_its_own_text_size_keeps_due_beside_the_sorted_column", async ({
       localStorage.setItem("kata.home.layout", "table");
     }, key);
     await page.reload();
-    await page.evaluate(() => (document.documentElement.style.fontSize = "17px"));
+    await setTextSize(page, "17px");
     await expect(heads(page)).toHaveText(["Deck", "Due", head]);
   }
 });
