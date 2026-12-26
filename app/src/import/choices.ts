@@ -89,6 +89,11 @@ export function tick(choices: Choices, ref: RowRef, on: boolean): Choices {
   return changed(cleared, [ref], (row) => ({ ...row, include: follows ? undefined : on }) as RowChoice);
 }
 
+/** What `row` says of `tag`, which may be named as something every object has. */
+function saysOf(row: RowChoice, tag: string): TagChoice | undefined {
+  return row.tags !== undefined && Object.hasOwn(row.tags, tag) ? row.tags[tag] : undefined;
+}
+
 function without(row: RowChoice, tag: string): RowChoice {
   return { ...row, tags: Object.fromEntries(Object.entries(row.tags ?? {}).filter(([name]) => name !== tag)) };
 }
@@ -109,9 +114,9 @@ export function addTag(choices: Choices, ref: RowRef, tag: string): Choices {
 /** `tag` kept on the cards in `ref` that have it, or left off them all. */
 export function tickTag(choices: Choices, ref: RowRef, tag: string, on: boolean): Choices {
   if (!on) return withTag(choices, ref, tag, "out");
-  if (setOn(choices, ref).tags?.[tag] === "add") return withTag(choices, ref, tag, "add");
+  if (saysOf(setOn(choices, ref), tag) === "add") return withTag(choices, ref, tag, "add");
   // The nearest row above to say anything of it: left out there, it's kept here.
-  const said = above(ref).map((row) => setOn(choices, row).tags?.[tag]).find((choice) => choice !== undefined);
+  const said = above(ref).map((row) => saysOf(setOn(choices, row), tag)).find((choice) => choice !== undefined);
   return withTag(choices, ref, tag, said === "out" ? "keep" : null);
 }
 
@@ -127,9 +132,9 @@ export function intoNamed(name: string, here: readonly IntoCollection[]): IntoCh
   return found !== undefined && found.id !== null ? { id: found.id } : { name };
 }
 
-/** The new collections named on any row, once each. */
-export function namedCollections(choices: Choices): string[] {
-  const names = [...choices.rows.values()].flatMap(({ row }) => (row.collection !== undefined && "name" in row.collection ? [row.collection.name] : []));
+/** The new collections named on any of `rows`, once each. */
+export function namedCollections(rows: Iterable<{ readonly row: RowChoice }>): string[] {
+  const names = [...rows].flatMap(({ row }) => (row.collection !== undefined && "name" in row.collection ? [row.collection.name] : []));
   return [...new Set(names)];
 }
 
@@ -139,7 +144,7 @@ export function rowAt(rows: readonly DeckRow[], path: readonly string[]): DeckRo
 }
 
 /** Whether `name` is `chosen`, or that with the number a taken name gets. */
-function isNumbered(name: string, chosen: string): boolean {
+export function isNumbered(name: string, chosen: string): boolean {
   return name === chosen || (name.startsWith(`${chosen} `) && /^\d+$/.test(name.slice(chosen.length + 1)));
 }
 

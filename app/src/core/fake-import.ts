@@ -249,7 +249,7 @@ export class FakeImports {
     const all = madeUpCards(count, name.includes("deep")).map((card, i): SourceCard => {
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
-      return { ...card, state: stands(i), edited: i === AGAIN_EDITED, ...(here === undefined ? {} : { here }) };
+      return here === undefined ? card : { ...card, state: stands(i), edited: i === AGAIN_EDITED, here };
     });
     const types = TYPES.map((type) => ({
       ...type,
@@ -290,6 +290,8 @@ export class FakeImports {
     const known = this.#cameIn.get(found.name);
     // What a row says of itself, not what it asks: changed, it's the same row.
     const said = new Set((header ? (all[0] ?? []) : []).flatMap((heading, i) => (["tags", "deck", "type", "id"].includes(heading.toLowerCase()) ? [i] : [])));
+    // A row told something of its own is the same as another by what its deck makes of it.
+    const asDeck = new Chosen({ ...chosen.options, cards: {} });
     let repeats = 0;
     let stay = 0;
     const cards = body.flatMap((fields, i) => {
@@ -302,7 +304,8 @@ export class FakeImports {
       const front = fields.filter((_, at) => sides[at] === "front").join("\n\n");
       const source: SourceCard = { key, path: [name], type: null, kind: HAS_CLOZE.test(front) ? "cloze" : "basic", fields, tags: [], text: notes ? null : "plain", state: card === undefined ? "new" : "same", ...(card === undefined ? {} : { here: card }) };
       const made = make(source, sides, chosen, () => false);
-      const sameAs = made.why === null ? `${made.input.front.toLowerCase()}\u0000${made.input.back.toLowerCase()}` : row;
+      const read = make({ ...source, state: "new" }, sides, chosen.card(key) === undefined ? chosen : asDeck, () => false);
+      const sameAs = read.why === null ? `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}` : row;
       if (seen.has(sameAs)) {
         repeats += 1;
         return [];
@@ -463,7 +466,7 @@ export class FakeImports {
     const { plan, cards } = found.planned;
     const added = cards.filter((c) => c.written).slice(0, found.written).filter((c) => c.state === "new").length;
     if (found.name !== "" && found.written > 0) {
-      const written = cards.filter((c) => c.written).slice(0, found.written).map((c): [string, CardHere] => [c.source.key, { kind: c.input.kind, tags: c.input.tags ?? [] }]);
+      const written = cards.filter((c) => c.written).slice(0, found.written).map((c): [string, CardHere] => [c.source.key, c.input]);
       this.#cameIn.set(found.name, new Map([...(this.#cameIn.get(found.name) ?? []), ...written]));
       const went = [...found.planned.places.decks].flatMap(([deck, { into, there }]): [string, Spot][] => {
         const made = found.collections.get(into)?.id;

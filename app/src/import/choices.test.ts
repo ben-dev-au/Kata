@@ -75,7 +75,7 @@ test("one collection for each top deck joins one here by its name", () => {
   const rows = [[], ["A"], ["A", "B"], ["C"]].map((path) => ({ path }) as unknown as DeckRow);
   const each = oneForEach(NONE, rows, [{ id: "7", name: "C" }]);
   expect(decks(toOptions(each))).toEqual({ A: { collection: { name: "A" } }, C: { collection: { id: "7" } } });
-  expect(namedCollections(set(each, deck("A", "B"), "collection", { name: "A" }))).toEqual(["A"]);
+  expect(namedCollections(set(each, deck("A", "B"), "collection", { name: "A" }).rows.values())).toEqual(["A"]);
 });
 
 test("a new collection is kept under the name it was given, but for the number told apart by", () => {
@@ -105,4 +105,13 @@ test("a card with no row keeps its choice, until the file is one that lacks it",
   const now = asPlanned(kept, plan);
   expect(toOptions(now).cards).toEqual({ "row:a": { include: false } });
   expect([...heldBy(now, plan).rows.values()].map((r) => r.card)).toEqual([null]);
+});
+
+test("a tag named as something every object has is kept apart from it", () => {
+  const deck: RowRef = { path: ["A"], card: null };
+  const inner: RowRef = { path: ["A", "B"], card: null };
+  for (const tag of ["constructor", "toString", "__proto__"]) {
+    const out = tickTag(addTag(NONE, deck, "mine"), EVERYTHING, tag, false);
+    expect(Object.entries(setOn(tickTag(out, inner, tag, true), inner).tags ?? {})).toEqual([[tag, "keep"]]);
+  }
 });

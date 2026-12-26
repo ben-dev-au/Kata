@@ -4,6 +4,7 @@
      again, and its row read, it shows the press. -->
 <script lang="ts">
   import type { Tick } from "../core/api";
+  import { ticked } from "../list/ticked";
 
   interface Props {
     tick: Tick;
@@ -15,22 +16,10 @@
   }
 
   const { tick, label, disabled = false, planning, ontick }: Props = $props();
-  let box: HTMLInputElement;
-  let pressed = false;
-
-  $effect(() => {
-    if (planning && pressed) return;
-    pressed = false;
-    box.checked = tick === "on";
-    box.indeterminate = tick === "some";
-  });
 </script>
 
 <label class="around">
-  <input bind:this={box} class="tick-box" type="checkbox" aria-label={label} {disabled} data-tick-row onchange={(e) => {
-      pressed = true;
-      ontick(e.currentTarget.checked);
-    }} />
+  <input use:ticked={{ tick, waiting: planning }} class="tick-box" type="checkbox" aria-label={label} {disabled} data-tick-row onchange={(e) => ontick(e.currentTarget.checked)} />
 </label>
 
 <style>

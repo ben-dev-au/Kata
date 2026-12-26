@@ -50,3 +50,46 @@ test("a package's cards that stay show the tags they have here, and no reading o
     expect(names).not.toContain("other");
   }
 });
+
+const MADE_UP = "made-up.apkg";
+const BONES = ["Made-up anatomy", "Bones"];
+const everyCard = async (core: FakeCore, id: ImportId) =>
+  (await Promise.all([["Made-up anatomy"], BONES, ["Made-up anatomy", "Muscles"]].map((path) => core.importRows(id, path, 0, 50)))).flat();
+
+test("a cloze made typed asks for what was hidden, and keeps its back as extra", async () => {
+  const core = new FakeCore();
+  const id = await core.importFile(words("Term,Definition\nThe {{c2::femur}} meets the {{c1::hip::joint}},A note\n"));
+  await core.importPlan(id, { decks: [{ path: [], row: { kind: "typed" } }] });
+  const key = (await rowsOf(core, id))[0]?.key ?? "";
+  expect(await core.importCard(id, ["words"], key)).toMatchObject({ kind: "typed", back: "hip, femur", extra: "A note" });
+  await core.importPlan(id, { decks: [{ path: [], row: { kind: "basic" } }] });
+  expect(await core.importCard(id, ["words"], key)).toMatchObject({ kind: "basic", back: "The femur meets the hip", extra: "A note" });
+});
+
+test("cards that stay aren't read by where fields go now, and show what they are here", async () => {
+  const core = new FakeCore();
+  await importAll(core, new File(["made-up"], MADE_UP));
+  const id = await core.importFile(new File(["made-up"], MADE_UP));
+  await core.importPlan(id, { again: "addNewOnly", fields: { 1: ["out", "out"] } });
+  const stays = (await everyCard(core, id)).filter((r) => !r.takes && r.state !== "skipped");
+  expect(stays.length).toBeGreaterThan(10);
+  expect(stays.every((r) => r.front !== "")).toBe(true);
+  expect((await core.importCard(id, BONES, "anki:8"))?.front).toBe("Made-up question 8");
+});
+
+test("cards left out before are new when the file is imported again", async () => {
+  const core = new FakeCore();
+  await importAll(core, new File(["made-up"], MADE_UP), { decks: [{ path: BONES, row: { include: false } }] });
+  const id = await core.importFile(new File(["made-up"], MADE_UP));
+  await core.importPlan(id, {});
+  expect(new Set((await core.importRows(id, BONES, 0, 50)).map((r) => r.state))).toEqual(new Set(["new"]));
+});
+
+test("a row the same as another still is, whatever is chosen for it", async () => {
+  const core = new FakeCore();
+  const id = await core.importFile(words("Term,Definition,Source\nThe {{c1::femur}},A note,one\nThe {{c1::femur}},A note,two\n"));
+  const roles: PlanOptions["roles"] = ["front", "back", "skip"];
+  expect((await core.importPlan(id, { roles })).cards).toBe(1);
+  const key = (await rowsOf(core, id))[0]?.key ?? "";
+  expect((await core.importPlan(id, { roles, cards: { [key]: { kind: "basic" } } })).cards).toBe(1);
+});

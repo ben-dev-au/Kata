@@ -8,10 +8,7 @@ import type { CardAs, CardInput, CardKind, CardRow, DeckRow, FieldSide, IntoChoi
 const ROW_TAGS = 8;
 
 /** A card already here, as it came in. */
-export interface CardHere {
-  kind: CardKind;
-  tags: string[];
-}
+export type CardHere = CardInput;
 
 /** A card as the file has it. */
 export interface SourceCard {
@@ -61,6 +58,12 @@ const key = (path: readonly string[]): string => path.join("\u0000");
 
 const CLOZE = /\{\{c\d+::(.*?)(?:::(.*?))?\}\}/g;
 const blanked = (text: string): string => text.replace(CLOZE, "[…]");
+
+/** What `text`'s clozes hide, by their numbers. */
+function hidden(text: string): string {
+  const number = (cloze: string) => Number(/\d+/.exec(cloze)?.[0]);
+  return [...text.matchAll(CLOZE)].sort(([a], [b]) => number(a) - number(b)).map(([, answer]) => answer).join(", ");
+}
 
 /** The choices by row, for looking up. */
 export class Chosen {
@@ -119,7 +122,8 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const hasCloze = input.front.search(CLOZE) >= 0;
   if (said.kind === "cloze" ? hasCloze : said.kind !== undefined) {
     if (hasCloze && said.kind !== "cloze") {
-      input.back = input.front.replace(CLOZE, "$1");
+      input.extra = [input.back, input.extra].filter((text) => text !== "").join("\n\n");
+      input.back = said.kind === "typed" ? hidden(input.front) : input.front.replace(CLOZE, "$1");
       input.front = blanked(input.front);
     }
     const oneSided = input.back === "" && (said.kind === "reversed" || said.kind === "typed");
@@ -128,12 +132,14 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const offered = new Set([...source.tags, ...side("tags").split(/[\s,]+/).filter((t) => t !== ""), ...said.add]);
   const tags = [...offered].map((name) => ({ name, kept: !said.out.has(name) }));
   input.tags = tags.filter((t) => t.kept).map((t) => t.name);
-  if (!takes && source.here !== undefined) {
-    input.kind = source.here.kind;
-    input.tags = source.here.tags;
-    tags.splice(0, tags.length, ...source.here.tags.map((name) => ({ name, kept: true })));
+  const unmade = input.front === "" ? "emptyFront" : input.back === "" && input.kind !== "cloze" ? "emptyBack" : null;
+  const stays = !takes && source.here !== undefined;
+  // A package's card that stays isn't read; a row of text always is.
+  const why = source.why ?? (stays && source.type !== null ? null : unmade);
+  if (stays) {
+    Object.assign(input, source.here);
+    tags.splice(0, tags.length, ...(source.here?.tags ?? []).map((name) => ({ name, kept: true })));
   }
-  const why = source.why ?? (input.front === "" ? "emptyFront" : input.back === "" && input.kind !== "cloze" ? "emptyBack" : null);
   const state = why === null ? (back ? "new" : source.state) : "skipped";
   return { source, input, included: include, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, tags, takes, written: include && takes && why === null };
 }
@@ -303,6 +309,7 @@ export function cardRow(card: MadeCard, chosen: Chosen): CardRow {
 
 export function cardAs(card: MadeCard): CardAs | null {
   if (card.why !== null) return null;
-  const { kind, front, back, extra, tags = [] } = card.input;
-  return { kind, front, back, extra, tags, images: (`${front}${back}${extra}`.match(/!\[/g) ?? []).length };
+  const { kind, front, back, extra, choices, tags = [] } = card.input;
+  const stays = !card.takes && card.source.here !== undefined;
+  return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length };
 }

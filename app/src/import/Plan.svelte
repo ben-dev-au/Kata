@@ -39,7 +39,7 @@
 </section>
 
 {#if !importing}
-  {#if plan.again}<Again {plan} restore={flow.choices.restore === true} onchoose={(choice) => void flow.again(choice)} onrestore={(on) => void flow.restore(on)} />{/if}
+  {#if plan.again}<Again {plan} restore={flow.choices.restore === true} planning={flow.planning} onchoose={(choice) => void flow.again(choice)} onrestore={(on) => void flow.restore(on)} />{/if}
   {#if plan.columns}<Columns columns={plan.columns} onrole={(column, role) => void flow.role(column, role)} />{/if}
   {#if plan.rows.length > 1}<Table {flow} {plan} />{/if}
   <NotComing {plan} />

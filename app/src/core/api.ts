@@ -828,6 +828,8 @@ export interface CardAs {
   front: string;
   back: string;
   extra: string;
+  /** A multiple-choice card's other choices, for one here already. */
+  choices: string[];
   tags: string[];
   /** The images it links, which show once it is imported. */
   images: number;

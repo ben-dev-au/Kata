@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- One card of the file as it will be studied, once imported as things
-     are chosen. Its pictures are still in the file. -->
+     are chosen: one that stays as it is here, as it is. The pictures of any
+     other are still in the file. -->
 <script lang="ts">
   import type { CardAs } from "../core/api";
   import Preview from "../editor/Preview.svelte";
@@ -38,7 +39,7 @@
   {#if look}
     <div class="face">
       {#key look}
-        <Preview card={{ kind: look.kind, front: look.front, back: look.back, extra: look.extra, choices: [] }} answered failedSays="Kata can't show this card before it's imported." />
+        <Preview card={{ kind: look.kind, front: look.front, back: look.back, extra: look.extra, choices: look.choices }} answered failedSays="Kata can't show this card before it's imported." />
       {/key}
     </div>
     {#if look.images > 0}

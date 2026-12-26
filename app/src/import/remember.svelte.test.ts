@@ -262,3 +262,75 @@ test("Start fresh, then a column at once, starts from the columns as the file ha
   await Promise.all(asks);
   expect(again.choices.roles).toEqual([read[0], "skip", read[2]]);
 });
+
+test("Start fresh is for good, once the plan is made without what was chosen", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await importing(flow);
+  const again = await choosing(core);
+  const real = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new Error("no"));
+  await again.startFresh();
+  core.importPlan = real;
+  const still = await choosing(core);
+  expect(still.recalled, "the plan couldn't be made").toBe(true);
+  await still.startFresh();
+  expect((await choosing(core)).recalled).toBe(false);
+});
+
+/** `flow` started, and stopped once `cards` are written. */
+async function stoppedAfter(core: FakeCore, flow: ImportFlow, cards: number): Promise<void> {
+  core.pauseImportAfter(cards / 500);
+  await flow.start();
+  await vi.waitFor(() => expect(flow.run?.state === "running" && flow.run.done).toBe(cards), { timeout: 5_000 });
+  await flow.stop();
+  await vi.waitFor(() => expect(flow.stage).toBe("done"), { timeout: 5_000 });
+}
+
+test("an import stopped before its first card keeps what was chosen for it", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "large.apkg");
+  await flow.choose((c) => set(set(c, BONES, "kind", "typed"), EVERYTHING, "collection", { name: "Study" }));
+  await stoppedAfter(core, flow, 0);
+  const again = await choosing(core, "large.apkg");
+  expect(again.recalled).toBe(true);
+  expect(setOn(again.choices, BONES)).toEqual({ kind: "typed" });
+  expect(setOn(again.choices, EVERYTHING)).toEqual({ collection: { name: "Study" } });
+});
+
+test("a stopped import goes on to the collection it made, though another took the name first", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "large.apkg");
+  await flow.choose((c) => set(c, EVERYTHING, "collection", { name: "Study" }));
+  const real = core.importProgress.bind(core);
+  core.importProgress = async (id) => {
+    const run = await real(id);
+    // Made as "Study 2", as the core does when the name is gone.
+    return run.state === "done" ? { ...run, summary: { ...run.summary, collections: run.summary.collections.map((c) => ({ ...c, name: "Study 2" })) } } : run;
+  };
+  await stoppedAfter(core, flow, 500);
+  const made = flow.summary?.collections[0]?.id;
+  expect(made).toBeDefined();
+  await core.createCollection("Study");
+  const all = await core.collections();
+  core.collections = () => Promise.resolve(all.map((c) => (c.id === made ? { ...c, name: "Study 2" } : c)));
+  const again = await choosing(core, "large.apkg");
+  expect(setOn(again.choices, EVERYTHING)).toEqual({ collection: { id: made } });
+});
+
+test("a deck none of whose cards came in is still sent where it was", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(set(c, EVERYTHING, "collection", { name: "Study" }), BONES, "collection", { name: "Later" }));
+  const real = core.importProgress.bind(core);
+  core.importProgress = async (id) => {
+    const run = await real(id);
+    // Each of its cards was too large.
+    return run.state === "done" ? { ...run, summary: { ...run.summary, collections: run.summary.collections.filter((c) => c.name !== "Later") } } : run;
+  };
+  await importing(flow);
+  const again = await choosing(core);
+  expect(setOn(again.choices, EVERYTHING)).toEqual({});
+  expect(setOn(again.choices, BONES).collection).toBeDefined();
+});

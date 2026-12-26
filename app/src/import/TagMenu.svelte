@@ -14,6 +14,8 @@
   const { flow, plan, menu }: { flow: ImportFlow; plan: ImportPlan; menu: OpenMenu } = $props();
   let tags = $state.raw<readonly RowTag[] | null>(null);
   let failed = $state(false);
+  /** The plan the tags shown are of. */
+  let readFor = $state.raw(0);
   let typed = $state("");
   let tooLong = $state(false);
   let form: HTMLFormElement;
@@ -22,12 +24,13 @@
   const lines = $derived(tags?.map((t) => ({ id: t.name, name: t.name })) ?? []);
 
   $effect(() => {
-    void plan.version;
+    const { version } = plan;
     latest.run(
       flow.tags(menu.ref),
       (found) => {
         const inside = form.closest("dialog")?.contains(document.activeElement);
         tags = found;
+        readFor = version;
         failed = false;
         flushSync();
         // The line in focus may have gone with its tag; the heading doesn't bring up a keyboard.
@@ -61,7 +64,7 @@
   <p class="note">No tags yet.</p>
 {:else if tags}
   <p class="group">Untick any to leave out.</p>
-  <Ticks {lines} find="Find a tag" isOn={(t) => byName.get(t)?.tick === "on"} isPart={(t) => byName.get(t)?.tick === "some"} ontick={(t, on) => void flow.choose((choices) => tickTag(choices, menu.ref, t, on))}>
+  <Ticks {lines} waiting={flow.planning || readFor !== plan.version} find="Find a tag" isOn={(t) => byName.get(t)?.tick === "on"} isPart={(t) => byName.get(t)?.tick === "some"} ontick={(t, on) => void flow.choose((choices) => tickTag(choices, menu.ref, t, on))}>
     {#snippet note(t)}
       {@const added = byName.get(t)?.added}
       {#if added}<small>{added === "here" ? "Added here" : "Added above"}</small>{/if}

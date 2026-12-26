@@ -19,6 +19,7 @@
   import { flushSync, type Snippet } from "svelte";
   import SearchField from "./SearchField.svelte";
   import { lowerText, sortKey } from "../core/sort-key";
+  import { ticked } from "./ticked";
 
   interface Props {
     lines: readonly TickLine[];
@@ -28,13 +29,15 @@
     find: string;
     /** Whether a line is ticked in part: some of what it stands for. */
     isPart?: (id: string) => boolean;
+    /** What was ticked is still to be told: until then a box shows the press. */
+    waiting?: boolean;
     /** Drawn between a line's box and its name. */
     mark?: Snippet<[string]>;
     /** Drawn at a line's end. */
     note?: Snippet<[string]>;
   }
 
-  const { lines, isOn, ontick, find, isPart = () => false, mark, note }: Props = $props();
+  const { lines, isOn, ontick, find, isPart = () => false, waiting = false, mark, note }: Props = $props();
   let text = $state("");
   const found = $derived.by(() => {
     // Accents and case aside, and Greek's final sigma as any other.
@@ -67,7 +70,7 @@
 <div class="lines" bind:this={list}>
   {#each shown as { id, name, depth = 0 } (id)}
     <label class="tick" data-tick={id} style:--in="{(text === '' ? depth : 0) * 1.125}rem">
-      <input class="tick-box" type="checkbox" checked={isOn(id)} indeterminate={isPart(id)} onchange={(e) => ontick(id, e.currentTarget.checked)} />
+      <input class="tick-box" type="checkbox" use:ticked={{ tick: isOn(id) ? "on" : isPart(id) ? "some" : "off", waiting }} onchange={(e) => ontick(id, e.currentTarget.checked)} />
       {@render mark?.(id)}
       <span class="name" dir="auto">{name}</span>
       {@render note?.(id)}

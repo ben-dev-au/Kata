@@ -3,17 +3,20 @@
      with what it would change. Update is chosen first. -->
 <script lang="ts">
   import type { AgainChoice, ImportPlan } from "../core/api";
+  import { ticked } from "../list/ticked";
   import { AGAIN_WAYS, againCounts, editedWords, n, plural } from "./words";
 
   interface Props {
     plan: ImportPlan;
     /** Whether cards deleted here come back. */
     restore: boolean;
+    /** A plan is being made again. */
+    planning: boolean;
     onchoose: (choice: AgainChoice) => void;
     onrestore: (on: boolean) => void;
   }
 
-  const { plan, restore, onchoose, onrestore }: Props = $props();
+  const { plan, restore, planning, onchoose, onrestore }: Props = $props();
   const id = $props.id();
 </script>
 
@@ -38,7 +41,7 @@
     {#if edited !== ""}<p class="note" data-edited>{edited}</p>{/if}
     {#if again.deletedInKata > 0}
       <label class="restore" data-restore>
-        <input class="tick-box" type="checkbox" checked={restore} onchange={(e) => onrestore(e.currentTarget.checked)} />
+        <input class="tick-box" type="checkbox" use:ticked={{ tick: restore ? "on" : "off", waiting: planning }} onchange={(e) => onrestore(e.currentTarget.checked)} />
         <span>Bring back {plural(again.deletedInKata, "card")} you deleted here</span>
       </label>
     {/if}

@@ -8,6 +8,9 @@ import type { ImportId, ImportPlan, ImportSummary, NotKept, PlanOptions } from "
 import { ImportFlow } from "./flow.svelte";
 import Plan from "./Plan.svelte";
 import Summary from "./Summary.svelte";
+import TagMenu from "./TagMenu.svelte";
+import type { OpenMenu } from "./menu";
+import { setOn } from "./choices";
 
 const TWICE: NotKept[] = [
   { name: "same.png", why: "missing" },
@@ -58,8 +61,7 @@ test("the summary shows names given twice, and answers moved from the future", (
 });
 
 /** The plan's screen for `file`, as the app shows it. */
-async function shown(file: File): Promise<{ core: FakeCore; flow: ImportFlow; target: HTMLElement; close: () => void }> {
-  const core = new FakeCore();
+async function shown(file: File, core = new FakeCore()): Promise<{ core: FakeCore; flow: ImportFlow; target: HTMLElement; close: () => void }> {
   const flow = new ImportFlow(core, () => Promise.resolve());
   await flow.chooseFile(file);
   const target = document.createElement("div");
@@ -191,4 +193,65 @@ test("Start fresh is not offered while the import runs", async () => {
   expect(fresh()).toBe(false);
   close();
   localStorage.clear();
+});
+
+test("bringing deleted cards back shows the press, and goes back if it can't be", async () => {
+  const core = new FakeCore();
+  const first = new ImportFlow(core, () => Promise.resolve());
+  await first.chooseFile(new File(["made-up"], "deleted.apkg"));
+  await first.start();
+  await vi.waitFor(() => expect(first.stage).toBe("done"), { timeout: 5_000 });
+  const { flow, target, close } = await shown(new File(["made-up"], "deleted.apkg"), core);
+  const box = target.querySelector<HTMLInputElement>("[data-restore] input") as HTMLInputElement;
+  box.click();
+  await vi.waitFor(() => expect(flow.choices.restore).toBe(true));
+  flushSync();
+  const real = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new Error("no"));
+  box.click();
+  flushSync();
+  expect(box.checked, "the press, while it's planned").toBe(false);
+  await vi.waitFor(() => expect(flow.planning).toBe(false));
+  flushSync();
+  expect(box.checked, "as the plan still has it").toBe(true);
+  core.importPlan = real;
+  close();
+});
+
+test("a tag's box shows the press until its tags are read again, and goes back if they can't be", async () => {
+  const core = new FakeCore();
+  const { flow, target, close } = await shown(new File(["made-up"], "made-up.apkg"), core);
+  const menu: OpenMenu = { ref: { path: [], card: null }, column: "tags", card: null, name: "Everything", from: target };
+  const props = {
+    flow,
+    menu,
+    get plan() {
+      return flow.plan as ImportPlan;
+    },
+  };
+  const view = mount(TagMenu, { target, props });
+  const box = () => target.querySelector<HTMLInputElement>('[data-tick="muscle"] input') as HTMLInputElement;
+  await vi.waitFor(() => expect(box()).not.toBeNull());
+  expect(box().checked).toBe(true);
+  const plan = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new Error("no"));
+  box().click();
+  await vi.waitFor(() => expect(flow.planning).toBe(false));
+  flushSync();
+  expect(box().checked, "still brought in").toBe(true);
+  core.importPlan = plan;
+  const tags = core.importTags.bind(core);
+  let answer: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  core.importTags = async (...of) => held.then(() => tags(...of));
+  box().click();
+  await vi.waitFor(() => expect(flow.planning).toBe(false));
+  flushSync();
+  expect(box().checked, "until its tags are read").toBe(false);
+  answer();
+  await vi.waitFor(() => expect(setOn(flow.choices, menu.ref).tags).toEqual({ muscle: "out" }));
+  flushSync();
+  expect(box().checked).toBe(false);
+  void unmount(view);
+  close();
 });

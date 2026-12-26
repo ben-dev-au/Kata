@@ -4,7 +4,7 @@
 // choice changes; progress is asked for while it runs.
 import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type RowTag } from "../core/api";
 import { asPlanned, heldBy, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
-import { cameIn, recall, remember } from "./remember";
+import { cameIn, letGo, recall, remember } from "./remember";
 
 export type Stage = "choose" | "reading" | "plan" | "importing" | "done";
 
@@ -25,9 +25,9 @@ export function problemOf(error: unknown): string {
   return "Kata couldn't read that. Try again.";
 }
 
-/** Notes that an import came in whole. */
+/** Notes where an import's cards went. */
 function finished(plan: ImportPlan | null, run: ImportRun): void {
-  if (plan !== null && run.state === "done" && run.summary.stoppedAt === null) cameIn(plan.file);
+  if (plan !== null && run.state === "done") cameIn(plan.file, run.summary.collections, run.summary.stoppedAt === null);
 }
 
 /** An import left running when its screen closed, followed to its end;
@@ -244,6 +244,8 @@ export class ImportFlow {
     this.#shown = asked;
     this.plan = ask.plan;
     this.choices = asPlanned(ask.choices, ask.plan);
+    // Let go of here, they don't come back with the file.
+    if (this.recalled && !ask.recalled) letGo(ask.plan.file);
     this.recalled = ask.recalled;
     ask.choices = this.choices;
     for (const before of [...this.#asks.keys()].filter((one) => one < asked)) this.#asks.delete(before);

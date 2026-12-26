@@ -19,7 +19,7 @@
     return at == null ? null : (plan.collections[at] ?? null);
   });
   /** The new ones this import would make, and the deck's own name. */
-  const made = $derived([...new Set([...plan.collections.filter((c) => c.id === null).map((c) => c.name), ...namedCollections(flow.choices)])]);
+  const made = $derived([...new Set([...plan.collections.filter((c) => c.id === null).map((c) => c.name), ...namedCollections(flow.choices.rows.values())])]);
   const own = $derived(path.at(-1));
   const offersOwn = $derived(own !== undefined && !made.includes(own) && !here.some((c) => c.name === own));
   const tops = $derived(plan.rows.filter((r) => r.path.length === 1).length);
