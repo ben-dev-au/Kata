@@ -153,3 +153,18 @@ fn a_picture_card_crosses_to_another_device() {
     assert!(there.front_html.contains("class=\"kata-picture\""), "{}", there.front_html);
     assert_eq!(there.front_html, lib.card(id).unwrap().unwrap().front_html);
 }
+
+#[test]
+fn a_card_opened_to_edit_says_which_questions_were_ever_studied() {
+    let front = cell(&[(1, "Nucleus"), (2, "Vacuole"), (3, "Cell wall")]);
+    let (mut lib, id) = library(&front);
+    let studied = |lib: &Library| lib.card_for_edit(id).unwrap().unwrap().studied;
+    assert_eq!(studied(&lib), []);
+    for n in [1, 3] {
+        lib.review(PromptRef { card: id, key: cloze(n) }, Grade::Good, StudyMode::Flip, 1_000).unwrap();
+    }
+    assert_eq!(studied(&lib), [cloze(1), cloze(3)]);
+    // One removed since still has its progress: its number isn't free.
+    lib.edit_card(id, vec![CardField::Front(cell(&[(1, "Nucleus"), (2, "Vacuole")]))]).unwrap();
+    assert_eq!(studied(&lib), [cloze(1), cloze(3)]);
+}

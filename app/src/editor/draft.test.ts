@@ -28,7 +28,7 @@ test("only_a_multiple_choice_card_keeps_its_options", () => {
 });
 
 test("a_card_read_back_is_a_draft_again", () => {
-  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, tags: ["t"], seen: "s" };
+  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, tags: ["t"], studied: [], seen: "s" };
   expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny", nice: false, tags: ["t"] });
   expect(draftOf({ ...card, nice: true }).nice).toBe(true);
 });

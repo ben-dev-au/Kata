@@ -270,6 +270,8 @@ interface FakeCard {
   suggestion?: Suggestion;
   /** Its tags, where it has some. */
   tags?: string[];
+  /** The progress of questions it no longer asks, which comes back with them. */
+  rested?: Map<string, PromptSchedule>;
 }
 
 /** One answer the fake recorded, with what it replaced, so it can be undone. */
@@ -544,9 +546,16 @@ function changedNow(changed: Changes, fields: readonly string[], n: number): Cha
   return STAMPED.map((field, at) => (fields.includes(field) ? n : (changed[at] ?? 0)));
 }
 
+/** Prompt keys as a card asks them: front, back, then by number. */
+function inCardOrder(a: string, b: string): number {
+  const place = (key: string) => (key === "front" ? -2 : key === "back" ? -1 : Number(key.slice(1)));
+  return place(a) - place(b);
+}
+
 function editable(card: FakeCard): EditableCard {
   const { id: cardId, deck, kind, front, back, extra, choices } = card;
-  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], nice: card.nice ?? false, tags: [...(card.tags ?? [])], seen: seenOf(card.changed) };
+  const studied = [...card.prompts, ...(card.rested ?? [])].filter(([, s]) => s.last !== null).map(([key]) => key);
+  return { id: cardId, deck, kind, front, back, extra, choices: [...choices], nice: card.nice ?? false, tags: [...(card.tags ?? [])], studied: studied.sort(inCardOrder), seen: seenOf(card.changed) };
 }
 
 /** `make`'s value, or its error, as a promise. */
@@ -2712,8 +2721,9 @@ export class FakeCore implements CoreApi {
     // A prompt still asked keeps its schedule; a new one starts new.
     const prompts = new Map<string, PromptSchedule>();
     for (const key of keysOf(next.kind, next.front)) {
-      prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
+      prompts.set(key, card.prompts.get(key) ?? card.rested?.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
+    card.rested = new Map([...(card.rested ?? []), ...card.prompts].filter(([key]) => !prompts.has(key)));
     this.#changes += 1;
     Object.assign(card, next, { choices: [...next.choices], tags: [...next.tags], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: searched(next) });
     card.progress = progressNow(card);

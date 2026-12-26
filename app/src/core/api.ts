@@ -539,6 +539,8 @@ export interface EditableCard {
   /** Nice to learn by its own mark (not its deck's). */
   nice: boolean;
   tags: string[];
+  /** The keys of every question of it ever studied, those it no longer asks too: their progress comes back with them. */
+  studied: string[];
   seen: string;
 }
 
