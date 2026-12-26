@@ -1710,3 +1710,78 @@ fn a_deck_whose_cards_were_all_deleted_here_shows_where_it_would_go() {
     assert_eq!((rust.fresh, rust.collection.value), (0, row(&rows, "Spanish").collection.value));
     assert!(rust.collection.value.is_some());
 }
+
+#[test]
+fn a_note_with_more_fields_than_its_type_still_plans() {
+    let mut package =
+        two_card_note("Basic", &["Front", "Back"], vec![template("{{Front}}", "{{Back}}")], &["chat", "cat"]);
+    package.notes[0].fields.push("left over".into());
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let new = &plan.cards[0].card.new;
+    assert_eq!((new.front.as_str(), new.back.as_str()), ("chat", "cat"));
+}
+
+#[test]
+fn an_edited_card_the_file_cannot_make_is_not_said_to_be_replaced() {
+    let note = |front: &str, modified: i64| {
+        package_of(&format!(
+            "INSERT INTO notes VALUES (1, 'g1', 7, {modified}, '', '{front}' || char(31) || 'cat');
+             INSERT INTO cards VALUES (10, 1, 1, 0, 0, 0);"
+        ))
+    };
+    let mut lib = library();
+    import(&mut lib, &plan::build(&note("chat", 5), &HashMap::new(), Again::Update, NOW));
+    let card = card_from(&lib, "g1");
+    lib.edit_card(card, vec![CardField::Back("my own answer".into())]).unwrap();
+    let listed = |front: &str| {
+        let plan = plan::build(&note(front, 6), &known(&lib), Again::Replace, NOW);
+        plan.again.unwrap().edited_in_kata
+    };
+    assert_eq!(listed("chaton"), [card]);
+    assert_eq!(listed(""), [], "it stays as it is");
+}
+
+#[test]
+fn a_cloze_note_with_no_cloze_left_out_shows_the_kind_it_would_be() {
+    let package = package_of(
+        "INSERT INTO notes VALUES (1, 'g1', 9, 5, '', 'no gap' || char(31) || '');
+         INSERT INTO cards VALUES (10, 1, 1, 0, 0, 0);
+         INSERT INTO notes VALUES (2, 'g2', 9, 5, '', 'a {{c1::gap}}' || char(31) || '');
+         INSERT INTO cards VALUES (20, 2, 1, 0, 0, 0);",
+    );
+    let kinds = |include: bool| {
+        let row =
+            RowChoice { kind: Some(CardKind::Reversed), include: Some(include), ..RowChoice::default() };
+        let choices = plan::Choices { decks: [(Vec::new(), row)].into(), ..plan::Choices::default() };
+        let plan = plan::build(&package, &HashMap::new(), choices, NOW);
+        let cards: Vec<CardKind> = plan.table.cards(&["Words".to_string()]).iter().map(|c| c.kind).collect();
+        cards
+    };
+    assert_eq!(kinds(true), [CardKind::Basic, CardKind::Reversed]);
+    assert_eq!(kinds(false), kinds(true));
+}
+
+#[test]
+fn rows_that_differ_only_in_their_tags_are_one_card_wherever_they_are() {
+    let source = |tags: &[&str]| text::TextSource {
+        source: "Spreadsheet",
+        name: "made-up".into(),
+        rows: [vec!["Front".into(), "Back".into(), "Tags".into()]]
+            .into_iter()
+            .chain(tags.iter().map(|t| vec!["chat".into(), "cat".into(), (*t).into()]))
+            .collect(),
+        separator: Some(text::Separator::Comma),
+        header: true,
+        html: None,
+    };
+    let plan_of = |tags: &[&str], known: &HashMap<String, SourceState>| {
+        let source = source(tags);
+        let roles = text::guess_roles(&source.rows, source.header);
+        plan::build_text(&source, &roles, CardKind::Basic, known, Again::Update)
+    };
+    let mut lib = library();
+    import(&mut lib, &plan_of(&["animals"], &HashMap::new()));
+    let prefix = plan::row_prefix("made-up").unwrap();
+    let again = plan_of(&["pets", "animals"], &lib.sources(&prefix).unwrap());
+    assert_eq!(again.cards.len(), 0);
+}

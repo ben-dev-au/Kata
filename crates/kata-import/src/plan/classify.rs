@@ -147,8 +147,9 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
             *code = !Judged::of(notes.clone(), signs).strong_in_most();
         }
     }
-    let markdown =
-        said || mostly_markdown(notes, |i| !code[i] && !matches!(sides[i], Side::Out | Side::Tags));
+    // A damaged note may hold more fields than its type has.
+    let shown = |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags));
+    let markdown = said || mostly_markdown(notes, |i| shown(i) && !code[i]);
     Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
 }
 

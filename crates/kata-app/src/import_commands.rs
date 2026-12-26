@@ -143,25 +143,29 @@ pub async fn import_plan(
 #[tauri::command]
 pub async fn import_cards(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     id: ImportId,
     path: Vec<String>,
     from: usize,
     count: usize,
 ) -> Result<Vec<CardRowView>, CommandError> {
     let imports = Arc::clone(&imports);
-    blocking(move || imports.cards(id, &path, from, count)).await
+    let library = AppLibrary(Arc::clone(&shared));
+    blocking(move || imports.cards(id, &path, from, count, &library)).await
 }
 
-/// One card as it will come in.
+/// One card as it will come in, or as it is here when the import leaves it.
 #[tauri::command]
 pub async fn import_card(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     id: ImportId,
     path: Vec<String>,
     key: String,
 ) -> Result<Option<CardAsView>, CommandError> {
     let imports = Arc::clone(&imports);
-    blocking(move || imports.card(id, &path, &key)).await
+    let library = AppLibrary(Arc::clone(&shared));
+    blocking(move || imports.card(id, &path, &key, &library)).await
 }
 
 /// Every tag on one of the table's rows, for its menu.

@@ -194,7 +194,12 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
 fn ends_a_paragraph(line: &str, after_words: bool) -> bool {
     let line = trim(line);
     let all = |mark: char| !line.is_empty() && line.chars().all(|c| c == mark);
-    (line.len() >= 3 && ['-', '*', '_'].into_iter().any(all)) || (after_words && (all('-') || all('=')))
+    // A rule's marks may have space between them.
+    let rule = |mark: char| {
+        let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
+        marks.clone().count() >= 3 && marks.all(|c| c == mark)
+    };
+    ['-', '*', '_'].into_iter().any(rule) || (after_words && (all('-') || all('=')))
 }
 
 /// Whether `line` is the rule under a table's first row.

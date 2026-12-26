@@ -12,6 +12,7 @@ use kata_app::import_session::{ImportId, Imports};
 use kata_app::import_view::{PlanOptions, RunView};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
+use kata_core::event::CardField;
 use kata_core::store::Library;
 use kata_import::Limits;
 use kata_import::apply::LibraryAccess;
@@ -535,7 +536,7 @@ fn the_table_takes_what_the_page_sends_and_sends_its_rows() {
     assert_eq!(sent[1]["kind"], serde_json::json!({ "value": "basic", "set": false, "differ": 0 }));
 
     let path = vec!["words".to_string()];
-    let rows = imports.cards(id, &path, 1, 50).unwrap();
+    let rows = imports.cards(id, &path, 1, 50, library.as_ref()).unwrap();
     assert_eq!(rows.iter().map(|r| r.front.as_str()).collect::<Vec<_>>(), ["dos", "tres"], "from the second");
     let key = rows[0].key.clone();
     let chosen = options(serde_json::json!({
@@ -553,11 +554,11 @@ fn the_table_takes_what_the_page_sends_and_sends_its_rows() {
         row["tags"][0],
         serde_json::json!({ "name": "words", "cards": 3, "tick": "some", "added": "above" })
     );
-    let card = imports.card(id, &path, &key).unwrap().expect("it can come in");
+    let card = imports.card(id, &path, &key, library.as_ref()).unwrap().expect("it can come in");
     assert_eq!((card.front.as_str(), card.back.as_str(), card.tags.len()), ("dos", "two", 0));
     let menu = imports.tags(id, &path, Some(&key)).unwrap();
     assert_eq!(serde_json::to_value(&menu).unwrap()[0]["tick"], "off", "left out, and still offered");
-    assert_eq!(imports.card(id, &path, "no such card").unwrap(), None);
+    assert_eq!(imports.card(id, &path, "no such card", library.as_ref()).unwrap(), None);
 
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
@@ -591,15 +592,15 @@ fn a_package_card_is_shown_as_its_import_writes_it() {
     let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
     let library = Mutex::new(open(dir.path()));
     let id = chosen(&imports, "sample.apkg", &fixture("sample-modern.apkg"));
-    assert!(imports.cards(id, &[], 0, 50).is_err(), "no plan yet");
+    assert!(imports.cards(id, &[], 0, 50, &library).is_err(), "no plan yet");
     let plan = imports.plan(id, &PlanOptions::default(), &library).unwrap();
     let mut seen = 0;
     for row in plan.rows.iter().filter(|row| row.own > 0) {
-        let cards = imports.cards(id, &row.path, 0, 200).unwrap();
+        let cards = imports.cards(id, &row.path, 0, 200, &library).unwrap();
         assert_eq!(cards.len(), row.own as usize);
         for card in cards {
             assert!(!card.front.is_empty() && !card.front.contains("{{c"), "{card:?}");
-            let shown = imports.card(id, &row.path, &card.key).unwrap();
+            let shown = imports.card(id, &row.path, &card.key, &library).unwrap();
             assert_eq!(shown.is_some(), card.why.is_none(), "{card:?}");
             assert!(shown.is_none_or(|shown| shown.kind == card.kind));
             seen += 1;
@@ -630,4 +631,35 @@ fn a_new_collection_is_shown_by_the_name_it_will_get() {
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
     assert_eq!(summary.collections[0].name, "Medicine 2");
+}
+
+#[test]
+fn a_card_that_stays_as_it_is_shows_what_it_is_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let sheet: &[u8] = b"Term,Definition\nuno,one\ndos,two\n";
+    let id = chosen(&imports, "words.csv", sheet);
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+    let edit = |front: &str, back: &str| {
+        let mut lib = library.lock().unwrap();
+        let known = lib.sources("").unwrap();
+        let card = known.values().map(|s| s.card).find(|&c| lib.card(c).unwrap().unwrap().front == "uno");
+        lib.edit_card(card.unwrap(), vec![CardField::Front(front.into()), CardField::Back(back.into())])
+            .unwrap();
+    };
+    edit("my own words", "mine");
+
+    let id = chosen(&imports, "words.csv", sheet);
+    imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    let path = vec!["words".to_string()];
+    let rows = imports.cards(id, &path, 0, 50, library.as_ref()).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| (r.front.as_str(), r.takes)).collect::<Vec<_>>(),
+        [("my own words", false), ("dos", false)]
+    );
+    let card = imports.card(id, &path, &rows[0].key, library.as_ref()).unwrap().unwrap();
+    assert_eq!((card.front.as_str(), card.back.as_str(), card.images), ("my own words", "mine", 0));
 }

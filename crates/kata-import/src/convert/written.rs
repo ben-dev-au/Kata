@@ -9,7 +9,7 @@
 //! [`super::typed::finish`] writes out once it has read which are code.
 
 use super::code::fence;
-use super::dom::Id;
+use super::dom::{Dom, Id};
 use super::escape::{space, trim};
 use super::lines::{Fences, Place, holds_fence};
 use super::typed::{AND, CODE, Format, IMAGE, LESS, bracketed_whole, formatted, plain, typed_markdown};
@@ -106,7 +106,7 @@ struct Lines {
     /// The fence the finished lines leave open, and how deep it was opened.
     fences: Fences,
     fence_depth: usize,
-    /// In a table's cell, which holds no block of code.
+    /// In a table's cell, a heading or a link, which hold no block of code.
     cell: bool,
     /// In text found to be Markdown typed in a code font, so the font says
     /// nothing of what is in it.
@@ -428,14 +428,32 @@ fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         lines.line();
     }
     if lines.in_code() {
-        // What the editor puts in code is only its text and its lines.
-        walk(w, n, lines, depth + 1);
+        // What the editor puts in code is only its text and its lines, one
+        // of which may be nothing but spaces.
+        if block && is_blank_line(w.dom, n) {
+            lines.push("\n");
+            lines.broke = true;
+        } else {
+            walk(w, n, lines, depth + 1);
+        }
     } else {
         element(w, n, lines, depth);
     }
     if block {
         lines.line();
     }
+}
+
+/// Whether all the block `n` holds is spaces, on one line.
+fn is_blank_line(dom: &Dom, n: Id) -> bool {
+    let spaces = |&k: &Id| dom.text(k).is_some_and(|t| t.chars().all(|c| matches!(c, ' ' | '\t')));
+    let kids = dom.children(n);
+    !kids.is_empty() && kids.iter().all(spaces)
+}
+
+/// The lines of a heading or a link's words, as the one they are.
+fn one_line(text: &str) -> String {
+    text.split('\n').map(trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// An element outside any fence.
@@ -469,9 +487,9 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
             lines.apart();
         }
         Some(h @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6")) => {
-            let mut inner = lines.apart_from();
+            let mut inner = Lines { cell: true, ..lines.apart_from() };
             walk(w, n, &mut inner, depth + 1);
-            let text = trim(&inner.out).replace('\n', " ");
+            let text = one_line(&inner.out);
             if !text.is_empty() {
                 let level = usize::from(h.as_bytes()[1] - b'0');
                 lines.block(&format!("{} {text}", "#".repeat(level)));
@@ -571,9 +589,9 @@ fn link(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     if shown == href || shown == href.trim_end_matches('/') {
         return lines.text(shown);
     }
-    let mut inner = lines.apart_from();
+    let mut inner = Lines { cell: true, ..lines.apart_from() };
     walk(w, n, &mut inner, depth + 1);
-    let words = trim(&inner.out).replace('\n', " ");
+    let words = one_line(&inner.out);
     let words = if words.is_empty() { href.to_string() } else { words };
     w.changes.links += 1;
     lines.push(&format!("[{}]({href})", bracketed_whole(&words)));

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use kata_core::ids::CollectionId;
+use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
 use kata_core::store::{ImportCollection, SourceState};
 
@@ -47,8 +47,8 @@ pub struct TableCard {
     /// Whether it takes what's chosen for it; one that doesn't stays the
     /// card it is here.
     pub takes: bool,
-    /// Whether it's a card here, not deleted.
-    is_here: bool,
+    /// The card it is here, if it's here and not deleted.
+    here: Option<CardId>,
     /// Its tags, those left out included, by place in the table's names.
     tags: Vec<(u32, bool)>,
 }
@@ -56,7 +56,13 @@ pub struct TableCard {
 impl TableCard {
     /// Whether it comes in as a card not here yet, or could.
     fn is_fresh(&self) -> bool {
-        self.takes && !self.is_here
+        self.takes && self.here.is_none()
+    }
+
+    /// The card here that this import leaves as it is, if it leaves one.
+    #[must_use]
+    pub fn kept(&self) -> Option<CardId> {
+        self.here.filter(|_| !self.takes)
     }
 }
 
@@ -189,10 +195,10 @@ impl Filling {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
         let Row { key, note, source_type, kind, state, written, takes, .. } = row;
-        let is_here = row.here.is_some();
+        let here = row.here.map(|state| state.card);
         let included = said.include;
         let card =
-            TableCard { key, note, source_type, kind, text, included, state, written, takes, is_here, tags };
+            TableCard { key, note, source_type, kind, text, included, state, written, takes, here, tags };
         if let Some(cards) = self.table.decks.get_mut(path) {
             cards.push(card);
         } else {
@@ -276,7 +282,7 @@ impl Sum {
         self.on += u32::from(card.included);
         self.fresh += u32::from(card.is_fresh());
         self.takes += u32::from(card.takes);
-        self.here += u32::from(card.is_here);
+        self.here += u32::from(card.here.is_some());
         self.types.extend(card.source_type);
         if card.takes { &mut self.taking } else { &mut self.staying }.card(card);
     }

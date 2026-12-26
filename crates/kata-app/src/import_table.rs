@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use kata_core::ids::CollectionId;
+use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
-use kata_core::store::{ImportCollection, free_name};
+use kata_core::store::{CardDetail, ImportCollection, free_name};
+use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
     self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
@@ -15,6 +16,7 @@ use kata_import::plan::{
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::CommandError;
 use crate::import_view::SkipView;
 
 /// The most cards one page of the table holds.
@@ -236,7 +238,7 @@ pub struct CardRowView {
     pub tag_count: u32,
 }
 
-/// One card as it will come in.
+/// One card as it will come in, or, for one this import leaves, as it is here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardAsView {
@@ -244,6 +246,7 @@ pub struct CardAsView {
     pub front: String,
     pub back: String,
     pub extra: String,
+    pub choices: Vec<String>,
     pub tags: Vec<String>,
     /// The images it links, which show once it's imported.
     pub images: u32,
@@ -300,9 +303,20 @@ impl Reading {
 
     /// The cards of the deck at `path` itself, from the `from`th, `count` of
     /// them at most.
-    pub fn cards(&self, planned: &Planned, path: &[String], from: usize, count: usize) -> Vec<CardRowView> {
+    ///
+    /// # Errors
+    /// When the library can't be read for those it keeps.
+    pub fn cards<L: LibraryAccess>(
+        &self,
+        planned: &Planned,
+        path: &[String],
+        from: usize,
+        count: usize,
+        library: &L,
+    ) -> Result<Vec<CardRowView>, CommandError> {
         let cards = planned.plan.table.cards(path).iter().skip(from).take(count.min(MAX_CARDS));
-        cards
+        let mut kept = kept(cards.clone(), library)?;
+        Ok(cards
             .map(|card| {
                 let mut tags = planned.plan.table.card_tags(&planned.choices, path, card);
                 tags.retain(|t| t.tick != Tick::Off);
@@ -315,7 +329,10 @@ impl Reading {
                 };
                 CardRowView {
                     key: card.key.clone(),
-                    front: self.line(&planned.roles, &planned.choices, card),
+                    front: match card.kept().and_then(|id| kept.remove(&id)) {
+                        Some(here) => plan::front_line(&here.front),
+                        None => self.line(&planned.roles, &planned.choices, card),
+                    },
                     kind: card.kind,
                     text: card.text.map(TextView::from),
                     included: card.included,
@@ -326,23 +343,59 @@ impl Reading {
                     tags: tags.iter().take(ROW_TAGS).map(TagView::from).collect(),
                 }
             })
-            .collect()
+            .collect())
     }
 
-    /// The card with `key` in the deck at `path` as it will come in; none
-    /// when there is no such card, or it can't be made into one.
-    pub fn preview(&self, planned: &Planned, path: &[String], key: &str) -> Option<CardAsView> {
-        let row = planned.plan.table.card(path, key)?;
-        let card = self.card(&planned.roles, &planned.choices, row).ok()?;
-        Some(CardAsView {
+    /// The card with `key` in the deck at `path` as it will come in, or as
+    /// it is here when this import leaves it; none when there is no such
+    /// card, or it can't be made into one.
+    ///
+    /// # Errors
+    /// When the library can't be read for one it keeps.
+    pub fn preview<L: LibraryAccess>(
+        &self,
+        planned: &Planned,
+        path: &[String],
+        key: &str,
+        library: &L,
+    ) -> Result<Option<CardAsView>, CommandError> {
+        let Some(row) = planned.plan.table.card(path, key) else { return Ok(None) };
+        if let Some(here) = kept([row], library)?.into_values().next() {
+            return Ok(Some(CardAsView {
+                kind: here.kind,
+                front: here.front,
+                back: here.back,
+                extra: here.extra,
+                choices: here.choices,
+                tags: here.tags,
+                images: 0,
+            }));
+        }
+        let card = self.card(&planned.roles, &planned.choices, row).ok();
+        Ok(card.map(|card| CardAsView {
             kind: card.new.kind,
             front: card.new.front,
             back: card.new.back,
             extra: card.new.extra,
+            choices: Vec::new(),
             tags: card.new.tags,
             images: u32::try_from(card.images.len() + card.inline.len()).unwrap_or(u32::MAX),
-        })
+        }))
     }
+}
+
+/// Those of `cards` that this import leaves as they are, as they are here.
+fn kept<'a, L: LibraryAccess>(
+    cards: impl IntoIterator<Item = &'a TableCard>,
+    library: &L,
+) -> Result<HashMap<CardId, CardDetail>, CommandError> {
+    let ids: Vec<CardId> = cards.into_iter().filter_map(TableCard::kept).collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let found =
+        library.with(|lib| ids.iter().map(|&id| lib.card(id)).collect::<kata_core::Result<Vec<_>>>())?;
+    Ok(found.into_iter().flatten().map(|card| (card.id, card)).collect())
 }
 
 /// A plan built, with what it was built from.

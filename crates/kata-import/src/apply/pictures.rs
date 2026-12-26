@@ -41,6 +41,7 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
             .filter(|t| is_stored(t) && !given.contains(t))
             .collect(),
         found: HashMap::new(),
+        torn: false,
     };
     // A field kept apart may hold more of them than the card shows.
     let apart = [&here.front, &here.back, &here.extra].iter().any(|field| holds_apart(field));
@@ -75,7 +76,10 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
             }
         }
     }
-    let Pairs { wanted, spare, found } = pairs;
+    let Pairs { wanted, spare, found, torn } = pairs;
+    if torn {
+        return false;
+    }
     let left = |all: &HashSet<&str>, told: &HashSet<&str>| all.iter().any(|t| !told.contains(t));
     if left(&wanted, &found.keys().copied().collect()) && left(&spare, &found.values().copied().collect()) {
         return false;
@@ -116,6 +120,8 @@ struct Pairs<'a> {
     wanted: HashSet<&'a str>,
     spare: HashSet<&'a str>,
     found: HashMap<&'a str, &'a str>,
+    /// One name was told to be two pictures.
+    torn: bool,
 }
 
 impl<'a> Pairs<'a> {
@@ -130,8 +136,9 @@ impl<'a> Pairs<'a> {
     /// `name` is the picture `stored`, if one is wanted and the other to
     /// spare. A picture may go by two names, but a name is one picture.
     fn pair(&mut self, name: &'a Slot, stored: &'a Slot) {
-        if self.is_wanted(name) && self.spare.contains(stored.target.as_str()) {
-            self.found.insert(&name.target, &stored.target);
+        if self.wanted.contains(name.target.as_str()) && self.spare.contains(stored.target.as_str()) {
+            let told = self.found.entry(&name.target).or_insert(&stored.target);
+            self.torn |= *told != stored.target;
         }
     }
 }

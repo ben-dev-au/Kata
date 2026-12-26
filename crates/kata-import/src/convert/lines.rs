@@ -96,7 +96,8 @@ struct Fence {
     len: usize,
     quotes: usize,
     column: usize,
-    /// How far in from the last quote its marks are.
+    /// How far in from the last quote what holds it starts; in a list,
+    /// which may hold it at any depth, how far in its marks are.
     indent: usize,
 }
 
@@ -177,6 +178,9 @@ impl Fences {
         }
         // Far enough in, outside a list, a line is code already.
         self.open = Fence::opened_by(line).filter(|_| self.in_list || lead.indent < 4);
+        if let Some(fence) = self.open.as_mut().filter(|_| !self.in_list) {
+            fence.indent = 0;
+        }
         if self.open.is_some() { Place::Opens } else { Place::Outside }
     }
 
@@ -195,6 +199,13 @@ impl Fences {
     pub(super) fn closing(self) -> Option<String> {
         self.open.filter(|f| f.quotes == 0 && f.column == 0).map(|f| f.mark.to_string().repeat(f.len))
     }
+}
+
+/// The lines of `text` outside any fence.
+pub(super) fn outside_fences(text: &str) -> String {
+    let mut fences = Fences::default();
+    let outside: Vec<&str> = text.split('\n').filter(|line| fences.read(line) == Place::Outside).collect();
+    outside.join("\n")
 }
 
 /// Whether some line of `text` opens a fence.
@@ -233,5 +244,9 @@ mod tests {
         assert_eq!(places("- ```\n\n  a\nb"), [Opens, Inside, Inside, Outside]);
         assert_eq!(places("    ```\na\n- b\n    ```"), [Outside, Outside, Outside, Opens]);
         assert_eq!(places("-```\n```a`b```\n~~~ `"), [Outside, Outside, Opens]);
+        // How far in the closing marks may be is told from the page's edge.
+        assert_eq!(places("   ~~~\n      ~~~\n<b>\n   ~~~"), [Opens, Inside, Inside, Closes]);
+        assert_eq!(places("> ```\n>     ```\n> ```"), [Opens, Inside, Closes]);
+        assert_eq!(places("10. a\n    ```\n    ```\nb"), [Outside, Opens, Closes, Outside]);
     }
 }

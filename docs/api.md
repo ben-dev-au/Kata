@@ -75,7 +75,7 @@ The `kata` command does the same with `kata find "deck:Rust is:due" --limit 5`, 
 | `addCards` | `deck`, `cards` (at most 1,000), `draft` (`source`, `passage`) | The new cards' ids |
 | `editCard` | `id`, `edit` (any of `deck`, `kind`, `front`, `back`, `extra`, `choices`, `nice`, `tags`), `suggest` | `waits`: true when it went to Drafts, false when straight onto the card; `draft`: true when the card is itself a draft, which takes the change at once and stays one |
 | `addMedia` | `name`, `bytes` (base64) | The image's link for a field |
-| `import` | `path` (a full path), `how` (`update`, `replace`, `readAgain` or `addNewOnly`) | What the import added and updated |
+| `import` | `path` (a full path), `how` (`update`, `replace`, `readAgain` or `addNewOnly`) | What the import added and updated. Rows of text, a sheet or Markdown notes that are here already stay as they are, whichever `how` |
 | `keep`, `discard` | `ids` | What was kept or discarded |
 | `deleteCards` | `ids` | Done; the cards go to Recently deleted |
 | `setTags` | `ids`, `add`, `remove` | Done |

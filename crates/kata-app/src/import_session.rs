@@ -430,22 +430,30 @@ impl Imports {
     ///
     /// # Errors
     /// `BadId`; `BadInput` with no plan yet.
-    pub fn cards(
+    pub fn cards<L: LibraryAccess>(
         &self,
         id: ImportId,
         path: &[String],
         from: usize,
         count: usize,
+        library: &L,
     ) -> Result<Vec<CardRowView>, CommandError> {
-        self.planned(id, |read, plan| read.cards(plan, path, from, count))
+        self.planned(id, |read, plan| read.cards(plan, path, from, count, library))?
     }
 
-    /// One card as the latest plan brings it in; none if it can't come in.
+    /// One card as the latest plan brings it in, or leaves it here; none if
+    /// it can't come in.
     ///
     /// # Errors
     /// `BadId`; `BadInput` with no plan yet.
-    pub fn card(&self, id: ImportId, path: &[String], key: &str) -> Result<Option<CardAsView>, CommandError> {
-        self.planned(id, |read, plan| read.preview(plan, path, key))
+    pub fn card<L: LibraryAccess>(
+        &self,
+        id: ImportId,
+        path: &[String],
+        key: &str,
+        library: &L,
+    ) -> Result<Option<CardAsView>, CommandError> {
+        self.planned(id, |read, plan| read.preview(plan, path, key, library))?
     }
 
     /// Every tag on a row of the latest plan's table, left out or not.

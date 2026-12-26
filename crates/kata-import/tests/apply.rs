@@ -756,10 +756,9 @@ fn labels_alike_but_for_a_sign_or_a_word_are_two() {
             ),
         ] {
             let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
-            // Left as it was, or each still by its own words.
-            let right = left == 1 && now == was
-                || (now[0].find("CELL") < now[0].find("LEAF")) != (was[0].find("CELL") < was[0].find("LEAF"));
-            assert!(right, "{after}: {now:?}, {left}");
+            // Left as it was, or as it would be had the file held both.
+            let whole = kept_through((&after, "b"), BOTH, (&after, "b")).0;
+            assert!(now == if left == 1 { was } else { whole }, "{after}: {now:?}, {left}");
         }
     }
     let named = |name: &str, file: &str| format!("<img alt=\"{name}\" src=\"{file}\">");
@@ -780,6 +779,20 @@ fn a_picture_named_in_two_places_that_were_two_pictures_is_not_guessed() {
         (&format!("Front view {CELL_IMG}"), &format!("Side view {CELL_IMG}")),
     );
     assert_eq!((now, left), (was, 1));
+}
+
+#[test]
+fn a_name_that_two_places_say_is_two_pictures_is_not_guessed() {
+    let card = |front: &str, side: &str, top: &str| {
+        (format!("Front view {front}"), format!("Side view {side}<br>Top view {top}"))
+    };
+    for (before, after) in [
+        (card(CELL_IMG, LEAF_IMG, LEAF_IMG), card(CELL_IMG, CELL_IMG, LEAF_IMG)),
+        (card(CELL_IMG, LEAF_IMG, CELL_IMG), card(LEAF_IMG, LEAF_IMG, CELL_IMG)),
+    ] {
+        let (was, now, left) = kept_through((&before.0, &before.1), BOTH, (&after.0, &after.1));
+        assert_eq!((now, left), (was, 1), "{after:?}");
+    }
 }
 
 #[test]

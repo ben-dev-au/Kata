@@ -507,7 +507,7 @@ impl<'a> Planner<'a> {
             Again::Update => changed && state.edited_since,
             _ => state.edited_since,
         };
-        if listed {
+        if listed && makes {
             self.counts.edited_in_kata.push(state.card);
         }
         // Past the card's mark, or one it holds only as undone (decision 149).
@@ -640,10 +640,11 @@ fn likely_kind(from: &From) -> CardKind {
     let has = |side: Side, held: fn(&str) -> bool| {
         from.sides.iter().zip(&from.note.fields).any(|(s, field)| *s == side && held(field))
     };
+    let has_cloze = || has(Side::Front, |field| !prompt_keys(CardKind::Cloze, field).is_empty());
     match from.said.kind {
-        Some(CardKind::Cloze) if !has(Side::Front, |field| field.contains("{{c")) => from.kind,
+        Some(CardKind::Cloze) if !has_cloze() => from.kind,
         Some(CardKind::Reversed | CardKind::Typed)
-            if !from.is_cloze() && !has(Side::Back, |field| !field.trim().is_empty()) =>
+            if !(from.is_cloze() && has_cloze()) && !has(Side::Back, |field| !field.trim().is_empty()) =>
         {
             CardKind::Basic
         }
