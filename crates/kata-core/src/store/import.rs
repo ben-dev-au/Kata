@@ -3,16 +3,19 @@
 //! one go, and the marks that let the same file come in again.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
+use super::codec::{card_field_value, kind_from_text, list_from_json};
+use super::media::without_names;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
-use crate::model::{Grade, NewCard, StudyMode};
+use crate::model::{CardKind, Grade, NewCard, StudyMode};
 
 /// Undone answers a card, beyond which [`Library::undone_held`] asks card
 /// by card rather than reading every undone answer.
@@ -32,6 +35,14 @@ pub const MAX_SOURCE_ID_BYTES: usize = 200;
 /// the source mark means the card was edited since it took the file's.
 const CONTENT_FIELDS: &str = "'kind', 'front', 'back', 'extra', 'tags', 'choices'";
 
+/// Whether the files a batch's cards link to are stored, or only planned:
+/// their names come from their bytes, so aren't known before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Files {
+    Stored,
+    Planned,
+}
+
 /// Where a batch's new cards go.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImportCollection {
@@ -39,9 +50,10 @@ pub enum ImportCollection {
     New(String),
     /// One made by an earlier batch, or the one matched cards are in.
     Existing(CollectionId),
+    /// None: every card in the batch is one already here.
+    Nowhere,
 }
 
-/// Cards from a file, written in one transaction.
 /// An archived collection or deck an import adds to or updates, which it
 /// puts back from Archived.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -50,6 +62,7 @@ pub struct PutBack {
     pub name: String,
 }
 
+/// Cards from a file, written in one transaction.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ImportBatch {
     pub collection: ImportCollection,
@@ -94,8 +107,9 @@ pub struct ImportReview {
 /// What a batch wrote.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BatchReport {
-    /// The collection the batch's new cards went to, for the next batch.
-    pub collection: CollectionId,
+    /// The collection the batch's new cards went to, for the next batch;
+    /// none for a batch without any.
+    pub collection: Option<CollectionId>,
     pub added: u32,
     pub updated: u32,
     pub reviews: u32,
@@ -103,12 +117,27 @@ pub struct BatchReport {
     pub moved_from_future: u32,
 }
 
+/// `name`, or the first of `name 2`, `name 3`... that isn't `taken`.
+pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut free = name.to_string();
+    let mut n = 1_u32;
+    while taken(&free) {
+        n += 1;
+        free = format!("{name} {n}");
+    }
+    free
+}
+
 /// What the library holds from one source id.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SourceState {
     pub card: CardId,
+    /// The kind of card it is here.
+    pub kind: CardKind,
     /// The collection the card's deck sits in, if any.
     pub collection: Option<CollectionId>,
+    /// The card's deck, as its path from its top deck; empty if it has none.
+    pub path: Arc<[String]>,
     /// The source's version the card last took.
     pub version: i64,
     /// The latest source answer time the card has taken (0 for none).
@@ -116,6 +145,7 @@ pub struct SourceState {
     /// A content field was edited after the card last took the file's.
     pub edited_since: bool,
     pub deleted: bool,
+    pub tags: Vec<String>,
     /// Answers the card holds only as undone (every copy of that prompt
     /// and time undone, as by a rewind): importing again gives them back.
     pub undone: HashSet<(PromptKey, i64)>,
@@ -134,7 +164,7 @@ impl Library {
     ///
     /// # Errors
     /// `InvalidInput` for a source id that is empty or over 200 bytes, a
-    /// new card with no deck, or a deck path over [`crate::MAX_DECK_LEVELS`]; `NotFound` for a matched card or collection
+    /// new card with no deck or no collection, or a deck path over [`crate::MAX_DECK_LEVELS`]; `NotFound` for a matched card or collection
     /// that doesn't exist; `FieldTooLarge` past 256 KB.
     pub fn import_batch(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
         for c in &batch.cards {
@@ -145,6 +175,9 @@ impl Library {
             }
             if c.matched.is_none() && c.deck.is_empty() {
                 return Err(CoreError::InvalidInput("a new card needs a deck".into()));
+            }
+            if c.matched.is_none() && batch.collection == ImportCollection::Nowhere {
+                return Err(CoreError::InvalidInput("a new card needs a collection".into()));
             }
             if c.deck.len() > crate::MAX_DECK_LEVELS {
                 return Err(CoreError::InvalidInput(format!(
@@ -157,7 +190,8 @@ impl Library {
     }
 
     /// Every card whose source id starts with `prefix`, deleted ones
-    /// included, by source id; where two share one, the lowest card id.
+    /// included, by source id; where two share one, a live card before a
+    /// deleted one, then the lowest card id.
     /// A card's collection is given only while that collection is live, so
     /// a file whose collection was deleted comes in to a new one.
     ///
@@ -165,30 +199,49 @@ impl Library {
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}
+            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
-             ORDER BY c.id",
+             ORDER BY c.live DESC, c.id",
             edited_since_sql("c.id")
         ))?;
         let mut found: HashMap<String, SourceState> = HashMap::new();
+        let mut paths: HashMap<Uuid, Arc<[String]>> = HashMap::new();
+        let nowhere: Arc<[String]> = Arc::from([]);
         let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| {
             Ok((
                 r.get::<_, String>(2)?,
                 SourceState {
                     card: CardId::from_uuid(r.get(0)?),
+                    kind: CardKind::Basic,
                     collection: r.get::<_, Option<Uuid>>(1)?.map(CollectionId::from_uuid),
                     version: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     answers_to: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
+                    tags: Vec::new(),
                     undone: HashSet::new(),
+                    path: Arc::clone(&nowhere),
                 },
+                r.get::<_, Option<Uuid>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
             ))
         })?;
         for row in rows {
-            let (source, state) = row?;
+            let (source, mut state, deck, kind, tags) = row?;
+            state.kind = kind.as_deref().map_or(Ok(CardKind::Basic), kind_from_text)?;
+            state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
+            if let Some(deck) = deck {
+                state.path = if let Some(path) = paths.get(&deck) {
+                    Arc::clone(path)
+                } else {
+                    let path: Arc<[String]> = self.path_of(DeckId::from_uuid(deck))?.into();
+                    paths.insert(deck, Arc::clone(&path));
+                    path
+                };
+            }
             found.entry(source).or_insert(state);
         }
         if self.any_undone()? {
@@ -224,17 +277,18 @@ impl Library {
         let collection = match &batch.collection {
             ImportCollection::Existing(id) => {
                 self.require_live(Table::Collections, id.as_uuid(), "collection")?;
-                *id
+                Some(*id)
             }
+            ImportCollection::Nowhere => None,
             ImportCollection::New(name) => {
                 let id = CollectionId::new();
                 let name = self.free_collection_name(name)?;
                 ops.push(Op::SetCollection { id, fields: vec![CollectionField::Name(name)] });
-                id
+                Some(id)
             }
         };
         // What the file adds to or updates comes back from Archived, as the plan said.
-        for back in self.import_puts_back(&batch.collection, &batch.cards)? {
+        for back in self.puts_back(&batch.collection, &batch.cards, Files::Stored)? {
             ops.push(match back.what {
                 EntityRef::Collection(id) => {
                     Op::SetCollection { id, fields: vec![CollectionField::Archived(false)] }
@@ -256,13 +310,15 @@ impl Library {
                     continue;
                 }
                 let mut fields = Vec::new();
-                if self.takes_fields(c, id)? {
+                if self.takes_fields(c, id, Files::Stored)? {
                     fields = content(&c.new);
                     fields.extend(c.source.clone().map(CardField::Source));
                     report.updated += 1;
                 }
                 (id, mark, fields)
             } else {
+                let collection = collection
+                    .ok_or_else(|| CoreError::InvalidInput("a new card needs a collection".into()))?;
                 let deck = self.import_deck(&mut ops, &mut decks, collection, &c.deck)?;
                 let mut fields = vec![CardField::Deck(deck)];
                 fields.extend(content(&c.new));
@@ -413,9 +469,40 @@ impl Library {
     }
 
     /// Whether matched card `id` takes the file's fields: asked to, and,
-    /// with `keep_edits`, not edited here since it last took them.
-    fn takes_fields(&self, c: &ImportCard, id: CardId) -> Result<bool> {
-        Ok(c.take_fields && !(c.keep_edits && self.edited_since_import(id)?))
+    /// with `keep_edits`, not edited here since it last took them. One that
+    /// holds just what the file gives takes nothing, so reading a whole file
+    /// again writes, and syncs, only the cards that differ.
+    fn takes_fields(&self, c: &ImportCard, id: CardId, files: Files) -> Result<bool> {
+        if !c.take_fields {
+            return Ok(false);
+        }
+        if self.edited_since_import(id)? {
+            return Ok(!c.keep_edits);
+        }
+        Ok(!self.holds(c, id, files)?)
+    }
+
+    /// Whether card `id` has the file's content, from the same version of
+    /// its source.
+    fn holds(&self, c: &ImportCard, id: CardId, files: Files) -> Result<bool> {
+        let values = content(&c.new).iter().map(card_field_value).collect::<Result<Vec<_>>>()?;
+        let version = c.source.as_ref().map(|s| s.version);
+        let here: Option<[String; 3]> = self
+            .conn
+            .prepare_cached(
+                "SELECT front, back, extra FROM cards
+                 WHERE kind IS ?1 AND tags IS ?2 AND source_version IS ?3 AND id = ?4",
+            )?
+            .query_row(params![values[0], values[4], version, id.as_uuid()], |r| {
+                Ok([r.get(0)?, r.get(1)?, r.get(2)?])
+            })
+            .optional()?;
+        let Some(here) = here else { return Ok(false) };
+        let given = [&c.new.front, &c.new.back, &c.new.extra];
+        Ok(here.iter().zip(given).all(|(here, given)| match files {
+            Files::Stored => here == given,
+            Files::Planned => here == given || without_names(here) == without_names(given),
+        }))
     }
 
     /// `name`, or `name 2`, `name 3`... if a live collection has it.
@@ -425,11 +512,7 @@ impl Library {
             .prepare_cached("SELECT name FROM collections WHERE live = 1")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        // One of the first `taken.len() + 1` names is always free.
-        Ok((1..=taken.len() + 1)
-            .map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") })
-            .find(|candidate| !taken.contains(candidate))
-            .unwrap_or_else(|| name.to_string()))
+        Ok(free_name(name, |candidate| taken.contains(candidate)))
     }
 
     /// The deck at `path` in `collection`: a live one already there, one made
@@ -493,6 +576,9 @@ impl Library {
     /// deck holding it, wherever it is. A matched card with nothing new,
     /// or keeping its own edit, restores nothing. The import puts each back.
     ///
+    /// Asked before the cards' files are stored: any stored file's name in
+    /// their text stands for the one the card here has in its place.
+    ///
     /// # Errors
     /// Database errors.
     pub fn import_puts_back<'a>(
@@ -500,10 +586,19 @@ impl Library {
         collection: &ImportCollection,
         cards: impl IntoIterator<Item = &'a ImportCard>,
     ) -> Result<Vec<PutBack>> {
+        self.puts_back(collection, cards, Files::Planned)
+    }
+
+    fn puts_back<'a>(
+        &self,
+        collection: &ImportCollection,
+        cards: impl IntoIterator<Item = &'a ImportCard>,
+        files: Files,
+    ) -> Result<Vec<PutBack>> {
         // A new collection holds nothing archived, nor do the decks made in it.
         let into = match *collection {
             ImportCollection::Existing(id) => Some(id),
-            ImportCollection::New(_) => None,
+            ImportCollection::New(_) | ImportCollection::Nowhere => None,
         };
         let mut collections = Vec::new();
         let mut decks = Vec::new();
@@ -514,7 +609,7 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
-                let changes = self.takes_fields(c, card)?
+                let changes = self.takes_fields(c, card, files)?
                     || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m))
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews
@@ -575,6 +670,18 @@ impl Library {
         Ok(place.map(|(deck, home)| (DeckId::from_uuid(deck), home.map(CollectionId::from_uuid))))
     }
 
+    /// A deck's name and those above it, top first.
+    fn path_of(&self, deck: DeckId) -> Result<Vec<String>> {
+        let mut path = Vec::new();
+        let mut at = Some(deck);
+        while let Some(deck) = at.filter(|_| path.len() < crate::MAX_DECK_LEVELS) {
+            path.push(self.name_of(EntityRef::Deck(deck))?);
+            at = self.parent_of(deck)?;
+        }
+        path.reverse();
+        Ok(path)
+    }
+
     fn parent_of(&self, deck: DeckId) -> Result<Option<DeckId>> {
         let parent: Option<Option<Uuid>> = self
             .conn
@@ -599,7 +706,7 @@ impl Library {
     }
 }
 
-/// A card's content fields as the file has them.
+/// A card's content fields as the file has them, in the order `holds` reads them.
 fn content(card: &NewCard) -> Vec<CardField> {
     vec![
         CardField::Kind(card.kind),

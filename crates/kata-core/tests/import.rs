@@ -6,7 +6,7 @@ mod common;
 
 use common::{HOUR_MS, T0, card, device_at, send};
 use kata_core::day::Day;
-use kata_core::event::{CardField, EntityRef, SourceMark};
+use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
 use kata_core::fold_count;
 use kata_core::ids::{CardId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
@@ -267,6 +267,25 @@ fn edited_since_import_is_seen() {
 }
 
 #[test]
+fn a_card_that_would_come_out_the_same_is_not_written() {
+    let (mut lib, _) = device_at(T0);
+    let (one, mut two) = (from_file("hola", "g1", 1), from_file("adiós", "g2", 1));
+    first(&mut lib, vec![one.clone(), two.clone()]);
+    let events = lib.snapshot().unwrap().tables.into_iter().find(|t| t.name == "field_clocks").unwrap();
+    two.new.back = "read better".into();
+    let report = again(&mut lib, vec![one.clone(), two], T0 + HOUR_MS);
+    assert_eq!((report.added, report.updated), (0, 1));
+    let after = lib.snapshot().unwrap().tables.into_iter().find(|t| t.name == "field_clocks").unwrap();
+    let changed = after.rows.iter().filter(|r| !events.rows.contains(r)).count();
+    assert_eq!(changed, 6, "five content fields and the mark, of the one card that differs");
+    // The same words from a newer version of the note still move the mark.
+    let mut newer = one;
+    newer.source.as_mut().unwrap().version = 2;
+    assert_eq!(again(&mut lib, vec![newer], T0 + 2 * HOUR_MS).updated, 1);
+    assert_eq!(source(&lib, "g1").version, 2);
+}
+
+#[test]
 fn a_card_that_keeps_your_edit_stays_marked() {
     let (mut lib, clock) = device_at(T0);
     let mut c = from_file("hola", "g1", 1);
@@ -379,7 +398,47 @@ fn sub_decks_nest_and_a_taken_name_gets_a_number() {
     let verbs = decks.iter().find(|d| d.name == "Verbs").unwrap();
     assert_eq!(decks.len(), 2, "one deck per path");
     assert_eq!(verbs.parent, Some(spanish.id));
-    assert_eq!(spanish.collection, Some(report.collection));
+    assert_eq!(spanish.collection, report.collection);
+}
+
+#[test]
+fn a_matched_card_says_where_it_sits() {
+    let (mut lib, _) = device_at(T0);
+    let mut a = from_file("hola", "g1", 1);
+    a.deck = vec!["Spanish".into(), "Verbs".into()];
+    let b = from_file("ser", "g2", 1);
+    first(&mut lib, vec![a, b]);
+    assert_eq!(*source(&lib, "g1").path, ["Spanish".to_string(), "Verbs".into()]);
+    assert_eq!(*source(&lib, "g2").path, ["Spanish".to_string()]);
+    lib.set_deck(deck_named(&lib, "Spanish"), vec![DeckField::Name("Español".into())]).unwrap();
+    assert_eq!(*source(&lib, "g1").path, ["Español".to_string(), "Verbs".into()]);
+}
+
+#[test]
+fn a_batch_of_cards_already_here_makes_no_collection() {
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    let before = lib.collections().unwrap().len();
+    let mut newer = from_file("buenos días", "g1", 2);
+    newer.matched = Some(source(&lib, "g1").card);
+    let batch =
+        |cards| ImportBatch { collection: ImportCollection::Nowhere, cards, started_ms: T0 + HOUR_MS };
+    let report = lib.import_batch(&batch(vec![newer])).unwrap();
+    assert_eq!((report.collection, report.updated), (None, 1));
+    assert_eq!(lib.collections().unwrap().len(), before);
+    assert!(lib.import_batch(&batch(vec![from_file("ser", "g2", 1)])).is_err(), "a new card needs one");
+}
+
+#[test]
+fn a_card_brought_back_is_the_one_matched() {
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    lib.delete_cards(&[source(&lib, "g1").card]).unwrap();
+    let deleted = source(&lib, "g1");
+    assert!(deleted.deleted);
+    first(&mut lib, vec![from_file("hola", "g1", 1)]);
+    let back = source(&lib, "g1");
+    assert!(!back.deleted && back.card != deleted.card, "the live card, though its id is higher");
 }
 
 #[test]
@@ -510,10 +569,13 @@ fn again_with_new(lib: &Library, path: &[&str]) -> (ImportCollection, Vec<Import
 fn importing_again_puts_an_archived_collection_back() {
     let (mut lib, _) = device_at(T0);
     let report = first(&mut lib, vec![from_file("hola", "g1", 1)]);
-    lib.set_archived(EntityRef::Collection(report.collection), true).unwrap();
+    lib.set_archived(EntityRef::Collection(report.collection.unwrap()), true).unwrap();
     let (collection, cards) = again_with_new(&lib, &["Spanish"]);
     let back = lib.import_puts_back(&collection, &cards).unwrap();
-    assert_eq!(back, [PutBack { what: EntityRef::Collection(report.collection), name: "Languages".into() }]);
+    assert_eq!(
+        back,
+        [PutBack { what: EntityRef::Collection(report.collection.unwrap()), name: "Languages".into() }]
+    );
     lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
     assert_eq!(archived_names(&lib), Vec::<String>::new());
     assert_eq!(lib.collections().unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Languages"]);
@@ -557,7 +619,7 @@ fn a_matched_card_with_nothing_new_leaves_its_archived_deck_alone() {
 fn a_file_with_nothing_new_leaves_its_archived_collection_alone() {
     let (mut lib, _) = device_at(T0);
     let report = first(&mut lib, vec![from_file("hola", "g1", 1)]);
-    lib.set_archived(EntityRef::Collection(report.collection), true).unwrap();
+    lib.set_archived(EntityRef::Collection(report.collection.unwrap()), true).unwrap();
     let (collection, mut cards) = again_with_new(&lib, &["Spanish"]);
     cards.pop();
     assert_eq!(lib.import_puts_back(&collection, &cards).unwrap(), []);
@@ -581,7 +643,7 @@ fn a_changed_card_in_another_collection_restores_that_collection_only() {
     let report = first(&mut lib, vec![from_file("hola", "g1", 1), french]);
     let other = lib.create_collection("Other").unwrap();
     lib.move_deck(deck_named(&lib, "French"), None, Some(other)).unwrap();
-    lib.set_archived(EntityRef::Collection(report.collection), true).unwrap();
+    lib.set_archived(EntityRef::Collection(report.collection.unwrap()), true).unwrap();
     lib.set_archived(EntityRef::Collection(other), true).unwrap();
     let mut kept = from_file("hola", "g1", 1);
     kept.matched = Some(source(&lib, "g1").card);
@@ -589,7 +651,7 @@ fn a_changed_card_in_another_collection_restores_that_collection_only() {
     let mut changed = from_file("bonjour !", "g2", 2);
     changed.matched = Some(source(&lib, "g2").card);
     let cards = vec![kept, changed];
-    let collection = ImportCollection::Existing(report.collection);
+    let collection = ImportCollection::Existing(report.collection.unwrap());
     let back = lib.import_puts_back(&collection, &cards).unwrap();
     assert_eq!(back, [PutBack { what: EntityRef::Collection(other), name: "Other".into() }]);
     lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();

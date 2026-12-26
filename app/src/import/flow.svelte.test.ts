@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import { CoreError } from "../core/api";
 import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
+import { EVERYTHING, set, setOn, tick } from "./choices";
 import { ImportFlow, POLL_MS } from "./flow.svelte";
 
 /** A reply held until the test lets it go. */
@@ -47,7 +48,7 @@ test("a slower, older plan never replaces a newer one, and each change builds on
   await first;
   expect(flow.planning).toBe(false);
   expect(flow.plan?.columns?.roles).toEqual(["back", "front"]);
-  expect(flow.options.roles).toEqual(["back", "front"]);
+  expect(flow.choices.roles).toEqual(["back", "front"]);
   await flow.start();
   expect(flow.stage).toBe("importing");
 });
@@ -276,4 +277,134 @@ test("an import left running is still followed after a progress request fails", 
   await new Promise((settle) => setTimeout(settle, POLL_MS * 2));
   core.resumeImport();
   await vi.waitFor(() => expect(written).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+});
+
+test("a choice that can't be planned is forgotten, and the next builds on what is shown", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const real = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new CoreError({ kind: "failed", message: "busy" }));
+  await flow.choose((choices) => set(choices, EVERYTHING, "kind", "typed"));
+  expect(flow.problem).not.toBe("");
+  core.importPlan = real;
+  await flow.choose((choices) => set(choices, { path: ["Text"], card: null }, "text", "plain"));
+  expect(flow.problem).toBe("");
+  expect(setOn(flow.choices, EVERYTHING)).toEqual({});
+  expect(setOn(flow.choices, { path: ["Text"], card: null })).toEqual({ text: "plain" });
+});
+
+test("a type's fields start from where the plan has them", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  await flow.chooseFile(new File(["made-up"], "made-up.apkg"));
+  const type = flow.plan?.types.find((t) => t.name === "Anatomy diagram");
+  expect(type?.fields.map((f) => f.side)).toEqual(["front", "back", "out"]);
+  await flow.field(type?.id ?? "", 2, "extra");
+  expect(flow.plan?.types.find((t) => t.id === type?.id)?.fields.map((f) => f.side)).toEqual(["front", "back", "extra"]);
+});
+
+/** Plans asked for from now wait: each is let through, or refused, by its order. */
+function eachHeld(core: FakeCore) {
+  const real = core.importPlan.bind(core);
+  const waiting: ((well: boolean) => void)[] = [];
+  core.importPlan = async (id: ImportId, options: PlanOptions) => {
+    const well = await new Promise<boolean>((resolve) => waiting.push(resolve));
+    if (!well) throw new CoreError({ kind: "unreadable", message: "No." });
+    return real(id, options);
+  };
+  return (at: number, well: boolean) => waiting[at]?.(well);
+}
+
+test("a choice that planned is kept when one made after it can't be, whichever is answered first", async () => {
+  for (const failsFirst of [false, true]) {
+    const core = new FakeCore();
+    const flow = await planned(core);
+    const answer = eachHeld(core);
+    const one = flow.choose((c) => set(c, EVERYTHING, "kind", "typed"));
+    const two = flow.choose((c) => set(c, EVERYTHING, "text", "markdown"));
+    if (failsFirst) {
+      answer(1, false);
+      await two;
+      // The other may still change what is shown, so Import waits for it.
+      expect(flow.planning).toBe(true);
+      answer(0, true);
+      await one;
+    } else {
+      answer(0, true);
+      await one;
+      expect(setOn(flow.choices, EVERYTHING), "a newer one is asked for").toEqual({});
+      answer(1, false);
+      await two;
+    }
+    expect(setOn(flow.choices, EVERYTHING), String(failsFirst)).toEqual({ kind: "typed" });
+    expect(flow.plan?.rows[0]?.kind.value).toBe("typed");
+    expect(flow.problem).toContain("No.");
+    expect(flow.planning).toBe(false);
+  }
+});
+
+test("a choice still being planned is in the next one made, though one between failed", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const answer = eachHeld(core);
+  const one = flow.choose((c) => set(c, EVERYTHING, "kind", "typed"));
+  const two = flow.choose((c) => set(c, EVERYTHING, "text", "markdown"));
+  answer(1, false);
+  await two;
+  const three = flow.choose((c) => set(c, EVERYTHING, "collection", { name: "Study" }));
+  answer(2, true);
+  await three;
+  answer(0, true);
+  await one;
+  expect(setOn(flow.choices, EVERYTHING)).toEqual({ kind: "typed", collection: { name: "Study" } });
+  expect(flow.planning).toBe(false);
+});
+
+test("answers in any order, some of them failures, never lose a choice or bring a failed one back", async () => {
+  const kinds = ["kind", "text", "collection"] as const;
+  const values = ["typed", "markdown", { name: "Study" }] as const;
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (const order of orders) {
+    for (let well = 0; well < 8; well += 1) {
+      const good = (at: number) => ((well >> at) & 1) === 1;
+      // Asked again after each number of answers.
+      for (let after = 0; after <= 3; after += 1) {
+        const core = new FakeCore();
+        const flow = await planned(core);
+        const answer = eachHeld(core);
+        const asks: Promise<void>[] = [];
+        const ask = (at: number) => asks.push(flow.choose((c) => set(c, EVERYTHING, kinds[at] ?? "kind", values[at] as never)));
+        for (const at of [0, 1, 2]) ask(at);
+        for (const at of order.slice(0, after)) {
+          answer(at, good(at));
+          await asks[at];
+        }
+        const said = `${order.join("")} ${well} ${after}`;
+        let sent: Record<string, unknown> = {};
+        asks.push(flow.choose((c) => {
+          sent = { ...setOn(c, EVERYTHING) };
+          return c;
+        }));
+        const failed = (at: number) => order.slice(0, after).includes(at) && !good(at);
+        // Each builds on the one before: the last that hasn't failed holds all before it.
+        const last = [2, 1, 0].find((at) => !failed(at));
+        expect(Object.keys(sent).sort(), said).toEqual(kinds.slice(0, last === undefined ? 0 : last + 1).sort());
+        for (const at of order.slice(after)) answer(at, true);
+        answer(3, true);
+        await Promise.all(asks);
+      }
+    }
+  }
+});
+
+test("a row unticked stays so through a change of columns and back", async () => {
+  const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
+  await flow.chooseFile(new File(["Term,Definition,Extra\nrun,go,fast\nrun,go,slow\n"], "words.csv"));
+  await flow.role(2, "back");
+  const rows = await flow.cards(["words"], 0, 10);
+  await flow.choose((c) => tick(c, { path: ["words"], card: rows[1]?.key ?? "" }, false));
+  expect(flow.plan?.cards).toBe(1);
+  await flow.role(2, "extra");
+  await flow.role(2, "back");
+  expect(flow.plan?.cards).toBe(1);
 });

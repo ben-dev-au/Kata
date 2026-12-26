@@ -693,21 +693,54 @@ export function isGone(error: unknown): boolean {
 /** An import under way, as the core knows it. */
 export type ImportId = number;
 
+/** The most cards one page of an import's table holds. */
+export const MAX_IMPORT_CARDS = 200;
+
 /** How a file's cards already here come in again (decision 85). */
-export type AgainChoice = "update" | "replace" | "addNewOnly";
+export type AgainChoice = "update" | "replace" | "readAgain" | "addNewOnly";
 
 /** What a text file's column holds. */
 export type ColumnRole = "front" | "back" | "extra" | "tags" | "skip";
 
-/** The choices a plan is built with; for text, what each column holds and the kind of card a row makes. */
+/** Where one of a source type's fields goes. */
+export type FieldSide = "front" | "back" | "extra" | "tags" | "out";
+
+/** How a card's fields are read: as the Markdown typed in them, or as they show. */
+export type TextAs = "markdown" | "plain";
+
+/** What a row of the import's table says of a tag: every card inside gets it, it stays as the file and the rows above have it, or no card inside has it. */
+export type TagChoice = "add" | "keep" | "out";
+
+/** A collection to import into: one already here, or a new one by its name. */
+export type IntoChoice = { id: string } | { name: string };
+
+/** What was chosen on a row of the import's table. What it leaves out follows the row above, then the file. */
+export interface RowChoice {
+  include?: boolean;
+  /** For a deck's row only: a card goes where its deck does. */
+  collection?: IntoChoice;
+  kind?: CardKind;
+  text?: TextAs;
+  tags?: Record<string, TagChoice>;
+}
+
+/** The choices a plan is built with: only what was chosen. */
 export interface PlanOptions {
   again?: AgainChoice;
+  /** Cards deleted here come back, as new cards. */
+  restore?: boolean;
+  /** For text, what each column holds. */
   roles?: ColumnRole[];
-  kind?: CardKind;
+  /** By the deck's path in the file, top first; the empty path is everything. */
+  decks?: { path: string[]; row: RowChoice }[];
+  /** By the card's key. */
+  cards?: Record<string, RowChoice>;
+  /** Where each source type's fields go, by the type's id. */
+  fields?: Record<string, FieldSide[]>;
 }
 
 /** Why something is left out of an import. */
-export type SkipWhy = "imageOcclusion" | "tooLarge" | "noCards" | "badId" | "emptyFront" | "emptyBack" | "noCloze" | "repeat" | "alreadyHere" | "deletedHere";
+export type SkipWhy = "imageOcclusion" | "tooLarge" | "noCards" | "badId" | "emptyFront" | "emptyBack" | "noCloze" | "repeat" | "alreadyHere" | "deletedHere" | "pictures";
 
 /** A file a card uses that doesn't come in, and why. */
 export interface NotKept {
@@ -715,13 +748,111 @@ export interface NotKept {
   why: "sound" | "notAnImage" | "tooLarge" | "missing";
 }
 
-/** A source card as it comes in, for `previewCard`. */
-export interface AfterCard {
+/** A collection an import writes to; one it makes has no id yet. */
+export interface IntoCollection {
+  name: string;
+  id: string | null;
+}
+
+/** A collection an import's new cards went to. */
+export interface WentInto {
+  name: string;
+  id: string;
+  /** Its place in the plan's list, where it may have had no id yet or another name. */
+  at: number;
+}
+
+/** A value on a row of the import's table. */
+export interface TableCell<T> {
+  /** `null` when the cards inside hold more than one. */
+  value: T | null;
+  /** Chosen on this row. */
+  set: boolean;
+  /** Rows inside it that chose something else. */
+  differ: number;
+}
+
+/** Whether a row's cards come in, or have a tag: all, none or some of them. */
+export type Tick = "on" | "off" | "some";
+
+/** One of a row's tags. */
+export interface RowTag {
+  name: string;
+  /** The cards inside that have it, or would but for being left out. */
+  cards: number;
+  tick: Tick;
+  /** Added for this import, on this row or on one above it. */
+  added: "here" | "above" | null;
+}
+
+/** A deck's row; the first, with an empty path, is everything's. */
+export interface DeckRow {
+  path: string[];
+  /** Cards in it and the decks inside it. */
+  total: number;
+  /** Those this import writes. */
+  cards: number;
+  /** Those in no deck inside it. */
+  own: number;
+  /** Those not here yet, which go to its collection; the others stay where they are. */
+  fresh: number;
+  /** Those that take the type, text and tags chosen; the others stay as they are here. */
+  takes: number;
+  tick: Tick;
+  /** The place of a collection in the plan's list: where its new cards go, or, when none are new, where its cards are. */
+  collection: TableCell<number>;
+  kind: TableCell<CardKind>;
+  /** `null` for a source with only one way to read its text. */
+  text: TableCell<TextAs> | null;
+  /** The source types of its cards, by id. */
+  types: string[];
+  /** The first few of its tags that come in, those added first, then the most used. */
+  tags: RowTag[];
+  /** How many of its tags come in. */
+  tagCount: number;
+}
+
+/** One card's row. */
+export interface CardRow {
+  /** What its choices are sent by. */
+  key: string;
+  /** The first line of its front, its clozes blanked. */
+  front: string;
+  kind: CardKind;
+  text: TextAs | null;
+  included: boolean;
+  /** Whether it takes what is chosen; one that doesn't stays as it is here. */
+  takes: boolean;
+  /** How it stands to the library; `skipped` can't come in as things are chosen. */
+  state: "new" | "changed" | "same" | "deleted" | "skipped";
+  why: SkipWhy | null;
+  tags: RowTag[];
+  tagCount: number;
+}
+
+/** A source card as it will come in, for `previewCard`. */
+export interface CardAs {
   kind: CardKind;
   front: string;
   back: string;
   extra: string;
-  deck: string[];
+  /** A multiple-choice card's other choices, for one here already. */
+  choices: string[];
+  tags: string[];
+  /** The images it links, which show once it is imported. */
+  images: number;
+}
+
+/** A type of card the source has, and what it becomes. */
+export interface SourceType {
+  /** What its fields' choices are sent by. */
+  id: string;
+  name: string;
+  kind: CardKind | "imageOcclusion";
+  stock: boolean;
+  styled: boolean;
+  notes: number;
+  fields: { name: string; side: FieldSide }[];
 }
 
 /** What a file holds and what importing it would do. Building one writes nothing. */
@@ -732,41 +863,28 @@ export interface ImportPlan {
   file: string;
   /** Where the cards come from, in words: "Anki", "Mochi", "Quizlet"… */
   source: string;
-  collection: string;
-  /** The collection is one already here. */
-  joins: boolean;
+  /** The collections its decks go to, then any others its cards here are in; the table's rows name them by place. */
+  collections: IntoCollection[];
   /** Cards that will be written, new and already here. */
   cards: number;
-  decks: { path: string[]; name: string; cards: number; due: number }[];
-  types: { name: string; kind: CardKind | "imageOcclusion"; stock: boolean; styled: boolean; notes: number; fields: { name: string; side: "front" | "back" | "extra" | "out" }[] }[];
-  content: {
-    codeBlocks: number;
-    codeStated: number;
-    codeFromDeck: number;
-    codeGuessed: number;
-    maths: number;
-    colour: number;
-    keptHtml: number;
-    sounds: number;
-    removed: number;
-    images: number;
-    links: number;
-    readAsText: number;
-    missing: string[];
-  };
-  /** Up to six cards for each kind of change, each with its source's own fields (none for text) and the card as it comes in. */
-  examples: { what: string; cards: { before: { name: string; text: string }[]; after: AfterCard }[] }[];
-  progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; overdue: number; answers: number };
+  /** The table: everything, then each deck after the one it is in. */
+  rows: DeckRow[];
+  /** The deck each card with a choice of its own is in, by the card's key. */
+  cardsAt: { key: string; path: string[] }[];
+  types: SourceType[];
+  /** Cards that had a video, web page or script, which don't come in; and fields too tangled to convert, kept as plain text. */
+  content: { removed: number; readAsText: number };
+  progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; answers: number };
   media: { images: number; sounds: number; keptBytes: number; notKept: NotKept[] };
   /** Only when the file matches cards already here: what each way in would change. */
-  again: { same: number; changed: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
+  again: { same: number; changed: number; toRead: number; toUpdate: number; toReplace: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
   /** The way in this plan was built for. */
   chosen: AgainChoice;
   /** The archived collection and decks the import adds to or updates, top first; importing restores them. */
   comesBack: string[];
   skipped: { why: SkipWhy; count: number }[];
-  /** For text: its columns, what each holds, a few rows, and the kind of card a row makes. */
-  columns: { names: string[]; roles: ColumnRole[]; sample: string[][]; kind: CardKind } | null;
+  /** For text: its columns, what each holds, and a few rows. */
+  columns: { names: string[]; roles: ColumnRole[]; sample: string[][] } | null;
 }
 
 /** What an import wrote. */
@@ -774,6 +892,8 @@ export interface ImportSummary {
   added: number;
   updated: number;
   answers: number;
+  /** The collections new cards went to. */
+  collections: WentInto[];
   movedFromFuture: number;
   notKept: NotKept[];
   skipped: { why: SkipWhy; count: number }[];
@@ -1093,6 +1213,12 @@ export interface CoreApi {
   importText(text: string): Promise<ImportId>;
   /** The import's plan for `options`, read from its file the first time; `unreadable` with words to show for a file that can't be read. */
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan>;
+  /** The cards in the deck at `path` itself, as last planned: `count` of them (at most `MAX_IMPORT_CARDS`) from the `from`th. */
+  importRows(id: ImportId, path: string[], from: number, count: number): Promise<CardRow[]>;
+  /** One of those cards as it will come in; `null` when it can't. */
+  importCard(id: ImportId, path: string[], key: string): Promise<CardAs | null>;
+  /** Every tag on the deck at `path`, or on the card in it with the key `card`, left out or not. */
+  importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]>;
   /** Start writing the import's plan `version`; `badInput` if a newer plan has been built since. */
   importStart(id: ImportId, version: number): Promise<void>;
   /** How the import is going. */

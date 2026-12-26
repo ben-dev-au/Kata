@@ -6,7 +6,11 @@
 //! choice changes.
 
 mod anki;
+mod choices;
 mod classify;
+mod places;
+mod shape;
+mod table;
 mod text;
 
 use std::collections::BTreeMap;
@@ -15,11 +19,13 @@ use kata_core::ids::CardId;
 use kata_core::model::CardKind;
 use kata_core::store::{ImportCard, ImportCollection};
 
-pub use anki::build;
-pub use text::{build_notes, build_text, row_prefix};
+pub use anki::{Index, Preview, build, build_with, preview};
+pub use choices::{Choices, RowChoice, TagChoice, TextAs};
+pub use table::{Added, CardState, Cell, DeckRow, ROW_TAGS, RowTag, Table, TableCard, Tick};
+pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 
-use crate::convert::Changes;
-use crate::package::SourceKind;
+use crate::convert::{Changes, strip_tags};
+use crate::package::{Note, SourceKind};
 
 /// How a file that matches cards already here comes in (decision 85).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,6 +37,10 @@ pub enum Again {
     /// New cards are added; every matched card takes the file's version,
     /// edits here included, which are listed.
     Replace,
+    /// New cards are added; every matched card is made again from the file,
+    /// changed or not, unless edited here since: it mends cards an older
+    /// Kata read badly.
+    ReadAgain,
     /// Only new cards are added; matched cards are left as they are.
     AddNewOnly,
 }
@@ -41,6 +51,8 @@ pub enum Side {
     Front,
     Back,
     Extra,
+    /// Its words become the card's tags.
+    Tags,
     /// Left out, and counted.
     Out,
 }
@@ -74,13 +86,16 @@ pub enum SkipWhy {
     AlreadyHere,
     /// A row whose card was deleted here: it stays deleted.
     DeletedHere,
+    /// A card here left as it is: the file lacks its pictures, and which of
+    /// them go where in its changed text can't be told.
+    Pictures,
 }
 
 /// Why a media file isn't kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Why {
     Sound,
-    /// Not an image Kata keeps (SVG, video and the like).
+    /// Not an image Kata keeps (video and the like).
     NotAnImage,
     /// Over 20 MB.
     TooLarge,
@@ -88,46 +103,29 @@ pub enum Why {
     Missing,
 }
 
-/// The kinds of change a few cards are shown for, as examples.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Example {
-    Code,
-    Maths,
-    Colour,
-    KeptHtml,
-    Sound,
-    Removed,
-    MissingImage,
-    ReadAsText,
-    Custom,
-    Styled,
-    PartlySuspended,
-}
-
-/// At most this many example cards for each kind of change.
-pub const EXAMPLES: usize = 6;
-
 /// A deck the import makes or adds to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedDeck {
-    /// Top first, inside the import's collection.
+    /// Top first, as the file has it.
     pub path: Vec<String>,
     /// The path joined with ` › `.
     pub name: String,
     pub cards: u32,
-    /// Prompts due by the import, as Kata works their schedules out.
-    pub due: u32,
 }
 
 /// A source note type and what it becomes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedType {
+    /// What its fields' choices are kept by.
+    pub id: String,
     pub name: String,
     pub kind: TypeKind,
     /// One of the source's own types, unchanged.
     pub stock: bool,
     /// Custom styling whose layout can't be kept.
     pub styled: bool,
+    /// Its fields are read as the Markdown they hold.
+    pub markdown: bool,
     pub notes: u32,
     pub fields: Vec<(String, Side)>,
 }
@@ -143,8 +141,6 @@ pub struct Progress {
     pub suspended: u32,
     /// Kata cards some of whose source cards are suspended: listed.
     pub partly_suspended: u32,
-    /// Prompts due a day or more before the import.
-    pub overdue: u32,
     /// Answers coming in, on every card written.
     pub answers: u32,
 }
@@ -169,12 +165,18 @@ pub struct AgainCounts {
     pub same: u32,
     /// Matched cards the file has a newer version of.
     pub changed: u32,
+    /// Matched cards that take the file's version under [`Again::Update`].
+    pub to_update: u32,
+    /// The same under [`Again::Replace`].
+    pub to_replace: u32,
+    /// Matched cards [`Again::ReadAgain`] makes again from the file.
+    pub to_read: u32,
     /// Cards new to the library.
     pub added: u32,
     /// Answers the file gained since the matched cards last took its answers.
     pub new_answers: u32,
     /// Cards edited here since they last took the file's version: kept under
-    /// Update, replaced under Replace, listed either way.
+    /// Update and Read again, replaced under Replace, listed every way.
     pub edited_in_kata: Vec<CardId>,
     /// Matched cards deleted here: never written.
     pub deleted_in_kata: u32,
@@ -184,8 +186,13 @@ pub struct AgainCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedCard {
     pub card: ImportCard,
+    /// The collection a new card goes to, by its place in the plan's list;
+    /// none for one already here, which stays where it is.
+    pub into: Option<usize>,
     /// The file's images its fields link, by name, to store and relink.
     pub images: Vec<String>,
+    /// Those its fields name that the file doesn't hold.
+    pub missing: Vec<String>,
     /// Images written into its fields, linked as `inline:<n>`.
     pub inline: Vec<Vec<u8>>,
 }
@@ -195,13 +202,14 @@ pub struct PlannedCard {
 pub struct ImportPlan {
     /// The app it came from, as the screen names it.
     pub source: String,
-    pub collection: ImportCollection,
+    /// The collections its decks go to, then any others its cards here are in.
+    pub collections: Vec<ImportCollection>,
+    /// Every deck and card the file holds, with what each comes in as.
+    pub table: Table,
     pub decks: Vec<PlannedDeck>,
     pub types: Vec<PlannedType>,
     /// What converting the fields changed, over every card written.
     pub content: Changes,
-    /// Up to [`EXAMPLES`] cards (places in `cards`) for each kind of change.
-    pub examples: BTreeMap<Example, Vec<usize>>,
     pub progress: Progress,
     pub media: MediaPlan,
     /// Present only when the file matches cards already here.
@@ -235,29 +243,26 @@ impl Skips {
     }
 }
 
-/// Records card `at` as an example of `kind`, while there's room.
-fn example(examples: &mut BTreeMap<Example, Vec<usize>>, kind: Example, at: usize) {
-    let list = examples.entry(kind).or_default();
-    if list.len() < EXAMPLES {
-        list.push(at);
-    }
+/// The most characters of a card's front its row shows.
+const LINE_CHARS: usize = 160;
+
+/// The first line of a front written in Markdown, as plain words, for its
+/// card's row: each cloze blanked, as Kata's own lists show it.
+#[must_use]
+pub fn front_line(markdown: &str) -> String {
+    first_line(&kata_render::plain_text(&kata_render::blank_clozes(markdown, false)).text)
 }
 
-/// The examples a card's changes make it.
-fn examples_of(changes: &Changes) -> impl Iterator<Item = Example> {
-    [
-        (changes.code_blocks, Example::Code),
-        (changes.maths, Example::Maths),
-        (changes.colour, Example::Colour),
-        (changes.kept_html, Example::KeptHtml),
-        (changes.sounds, Example::Sound),
-        (changes.removed, Example::Removed),
-        (u32::from(!changes.missing.is_empty()), Example::MissingImage),
-        (changes.read_as_text, Example::ReadAsText),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(_, kind)| kind)
+/// The first line of the first field that holds any words, for the row of a
+/// note that can't be made into a card.
+#[must_use]
+pub fn note_line(note: &Note) -> String {
+    note.fields.iter().map(|html| first_line(&strip_tags(html))).find(|l| !l.is_empty()).unwrap_or_default()
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    line.chars().take(LINE_CHARS).collect()
 }
 
 /// Each name once, in order.
@@ -269,4 +274,21 @@ fn dedupe(names: &mut Vec<String>) {
 /// A deck path as the screen shows it.
 fn deck_name(path: &[String]) -> String {
     path.join(" › ")
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The tags a field holds: parted by commas, or by any space in a field
+/// named for tags; elsewhere the words of one are joined, as a tag has no
+/// spaces ("Very hard" is `Very-hard`).
+fn field_tags(name: &str, html: &str) -> Vec<String> {
+    let text = strip_tags(html);
+    let spaced = name.to_lowercase().contains("tag") && !text.contains(',');
+    text.split(|c: char| matches!(c, ',' | '\n') || spaced && c.is_whitespace())
+        .map(|part| part.split_whitespace().collect::<Vec<_>>().join("-"))
+        .map(|tag| tag.trim_start_matches('#').to_string())
+        .filter(|tag| !tag.is_empty())
+        .collect()
 }

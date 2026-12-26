@@ -1,30 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The plan for a package (Anki or Mochi): notes become cards, decks become
-//! nested decks in one collection, graded answers come with their cards, and
-//! a file that matches cards already here comes in as the person chose.
+//! nested decks in the collections chosen for them, graded answers come with
+//! their cards, and a file that matches cards already here comes in as the
+//! person chose.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::num::NonZeroU16;
 
 use kata_core::event::SourceMark;
-use kata_core::ids::{CollectionId, DeviceId, EventId, PromptKey};
+use kata_core::ids::PromptKey;
 use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
-use kata_core::scheduler::{DAY_MS, DEFAULT_RETENTION, ReviewEntry, Scheduler};
-use kata_core::store::{ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
+use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
+use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, classify};
+use super::places::{Here, Places};
+use super::shape::{Shape, join_two, prompt_for};
+use super::table::{CardState, Filling, Row};
 use super::{
-    Again, AgainCounts, Example, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress,
-    Side, SkipWhy, Skips, TypeKind, Why, deck_name, dedupe, example, examples_of, source_prefix,
+    Again, AgainCounts, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
+    SkipWhy, Skips, TypeKind, Why, count, deck_name, dedupe, field_tags, source_prefix,
 };
 use crate::convert::escape::escape;
-use crate::convert::{Changes, ConvertOptions, language_from_deck, to_markdown_after};
-use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as CardState};
+use crate::convert::{
+    Changes, ConvertOptions, language_from_deck, markdown_as_written, shows_something, to_markdown_after,
+};
+use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned};
 
 /// Images Kata keeps, by extension, up to [`IMAGE_BYTES`].
-const IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 const SOUNDS: [&str; 6] = ["mp3", "ogg", "wav", "m4a", "flac", "opus"];
 const IMAGE_BYTES: u64 = 20 << 20;
 
@@ -35,38 +40,54 @@ const IMAGE_BYTES: u64 = 20 << 20;
 pub fn build(
     package: &Package,
     known: &HashMap<String, SourceState>,
-    again: Again,
+    choices: impl Into<Choices>,
     now_ms: i64,
 ) -> ImportPlan {
-    let index = Index::new(package);
-    let mut plan = Planner::new(package, &index, known, again, now_ms);
-    for note in &package.notes {
-        plan.note(note);
+    build_with(package, &Index::new(package), known, &choices.into(), now_ms)
+}
+
+/// [`build`], with the package's index made before, for a file planned again
+/// as its choices change.
+#[must_use]
+#[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
+pub fn build_with(
+    package: &Package,
+    index: &Index,
+    known: &HashMap<String, SourceState>,
+    choices: &Choices,
+    now_ms: i64,
+) -> ImportPlan {
+    let reader = Reader::new(package, index, known, choices);
+    let mut plan = Planner::new(&reader, now_ms);
+    for (at, read) in reader.read_all().into_iter().enumerate() {
+        plan.note(at, read);
     }
     plan.skips.add(SkipWhy::TooLarge, count(package.skipped.len()));
     plan.finish()
 }
 
-/// The package's cards, answers and types, looked up by id.
-struct Index<'p> {
-    cards: HashMap<i64, Vec<&'p SourceCard>>,
-    answers: HashMap<i64, Vec<&'p SourceReview>>,
+/// A package's cards, answers and types, looked up by id.
+pub struct Index {
+    /// Each note's cards, by place in the package, first template first.
+    cards: HashMap<i64, Vec<usize>>,
+    answers: HashMap<i64, Vec<usize>>,
     types: HashMap<i64, Classified>,
     media: BTreeSet<String>,
 }
 
-impl<'p> Index<'p> {
-    fn new(package: &'p Package) -> Self {
-        let mut cards: HashMap<i64, Vec<&SourceCard>> = HashMap::new();
-        for c in &package.cards {
-            cards.entry(c.note).or_default().push(c);
+impl Index {
+    #[must_use]
+    pub fn new(package: &Package) -> Self {
+        let mut cards: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (at, c) in package.cards.iter().enumerate() {
+            cards.entry(c.note).or_default().push(at);
         }
         for list in cards.values_mut() {
-            list.sort_by_key(|c| (c.ord, c.id));
+            list.sort_by_key(|&at| (package.cards[at].ord, package.cards[at].id));
         }
-        let mut answers: HashMap<i64, Vec<&SourceReview>> = HashMap::new();
-        for r in &package.reviews {
-            answers.entry(r.card).or_default().push(r);
+        let mut answers: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (at, r) in package.reviews.iter().enumerate() {
+            answers.entry(r.card).or_default().push(at);
         }
         let mut notes_of: HashMap<i64, Vec<&Note>> = HashMap::new();
         for n in &package.notes {
@@ -79,14 +100,93 @@ impl<'p> Index<'p> {
             .collect();
         Index { cards, answers, types, media: package.media.keys().cloned().collect() }
     }
+
+    fn cards<'p>(&self, package: &'p Package, note: i64) -> Vec<&'p SourceCard> {
+        self.cards.get(&note).into_iter().flatten().map(|&at| &package.cards[at]).collect()
+    }
+
+    fn answers<'p>(&self, package: &'p Package, card: i64) -> impl Iterator<Item = &'p SourceReview> {
+        self.answers.get(&card).into_iter().flatten().map(|&at| &package.reviews[at])
+    }
 }
 
-/// A note being planned: its type, the kind of card it becomes, and its deck.
+/// The deck a note's card goes to: its cards may sit in several, and it
+/// goes to its first's.
+fn deck_of(package: &Package, cards: &[&SourceCard]) -> Vec<String> {
+    let deck = cards.first().and_then(|c| package.decks.get(&c.deck));
+    deck.cloned().unwrap_or_else(|| vec!["Default".to_string()])
+}
+
+/// Where each field of the type `mid` goes: as chosen, else as worked out.
+fn sides_of(index: &Index, choices: &Choices, mid: i64) -> Vec<Side> {
+    let mut sides = index.types.get(&mid).map_or_else(Vec::new, |t| t.sides.clone());
+    if let Some(chosen) = choices.fields.get(&mid.to_string()) {
+        for (side, chosen) in sides.iter_mut().zip(chosen) {
+            *side = *chosen;
+        }
+    }
+    sides
+}
+
+/// One card as the file and the choices make it, for its preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    pub new: NewCard,
+    /// The file's images its fields link, by name.
+    pub images: Vec<String>,
+    /// Images written into its fields, linked as `inline:<n>`.
+    pub inline: Vec<Vec<u8>>,
+}
+
+/// The card the note `at` makes with these choices.
+///
+/// # Errors
+/// Why it can't be made into a card.
+pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -> Result<Preview, SkipWhy> {
+    let note = package.notes.get(at).ok_or(SkipWhy::NoCards)?;
+    let t = index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
+    let TypeKind::Card(kind) = t.kind else { return Err(SkipWhy::ImageOcclusion) };
+    let cards = index.cards(package, note.id);
+    let path = deck_of(package, &cards);
+    let mut said = choices.at(&path);
+    if let Some(row) = choices.cards.get(&source_id(package.source, &note.guid)) {
+        said = said.then(row);
+    }
+    let sides = sides_of(index, choices, note.mid);
+    let from = From { note, t, kind: made_kind(kind, &cards), sides: &sides, path: &path, said: &said };
+    let mut fields = fields(package, index, &from)?;
+    dedupe(&mut fields.changes.linked);
+    Ok(Preview { new: fields.new, images: fields.changes.linked, inline: fields.inline })
+}
+
+/// The kind a note's type makes: an optional reverse the note never made
+/// stays one-sided.
+fn made_kind(kind: CardKind, cards: &[&SourceCard]) -> CardKind {
+    if kind == CardKind::Reversed && !cards.iter().any(|c| c.ord == 1) { CardKind::Basic } else { kind }
+}
+
+/// A note being planned: its type, the kind of card that makes, where its
+/// fields go, its deck, and what the choices say of it.
 struct From<'n> {
     note: &'n Note,
     t: &'n Classified,
     kind: CardKind,
-    path: Vec<String>,
+    sides: &'n [Side],
+    path: &'n [String],
+    said: &'n Said,
+}
+
+impl From<'_> {
+    /// Whether its type is a cloze, whatever kind is made of it.
+    fn is_cloze(&self) -> bool {
+        self.kind == CardKind::Cloze
+    }
+
+    /// How its fields are read; none when the source has only one way.
+    fn text(&self, source: SourceKind, chosen: Option<TextAs>) -> Option<TextAs> {
+        let worked_out = if self.t.markdown { TextAs::Markdown } else { TextAs::Plain };
+        (source == SourceKind::Anki).then(|| chosen.unwrap_or(worked_out))
+    }
 }
 
 /// A note's fields as a Kata card, with what converting them changed.
@@ -96,101 +196,224 @@ struct Fields {
     inline: Vec<Vec<u8>>,
 }
 
-struct Planner<'a> {
+/// A note read, before the plan takes it.
+struct Read<'a> {
+    note: &'a Note,
+    t: &'a Classified,
+    id: String,
+    kind: CardKind,
+    cards: Vec<&'a SourceCard>,
+    path: Vec<String>,
+    said: Said,
+    /// The card it makes, or why it can't; none when the plan won't write
+    /// one, so its fields weren't read.
+    fields: Option<Result<Fields, SkipWhy>>,
+}
+
+/// Reads the notes, which don't depend on one another, so they're shared
+/// among the machine's cores: turning fields into Markdown is nearly all of
+/// a plan's time, and a plan is made again at each choice.
+struct Reader<'a> {
     package: &'a Package,
-    index: &'a Index<'a>,
+    index: &'a Index,
     known: &'a HashMap<String, SourceState>,
-    again: Again,
+    choices: &'a Choices,
+    /// Where each type's fields go.
+    sides: HashMap<i64, Vec<Side>>,
+    /// What each deck is told.
+    said: HashMap<Vec<String>, Said>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(
+        package: &'a Package,
+        index: &'a Index,
+        known: &'a HashMap<String, SourceState>,
+        choices: &'a Choices,
+    ) -> Self {
+        let decks = package.decks.values().cloned().chain([deck_of(package, &[])]);
+        Reader {
+            package,
+            index,
+            known,
+            choices,
+            sides: index.types.keys().map(|&mid| (mid, sides_of(index, choices, mid))).collect(),
+            said: decks.map(|path| (path.clone(), choices.at(&path))).collect(),
+        }
+    }
+
+    fn read_all(&self) -> Vec<Result<Read<'a>, SkipWhy>> {
+        let notes = &self.package.notes;
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
+        let share = notes.len().div_ceil(threads).max(64);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = notes
+                .chunks(share)
+                .map(|part| scope.spawn(move || part.iter().map(|note| self.read(note)).collect::<Vec<_>>()))
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|part| part.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    }
+
+    fn read(&self, note: &'a Note) -> Result<Read<'a>, SkipWhy> {
+        let t = self.index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
+        let TypeKind::Card(type_kind) = t.kind else { return Err(SkipWhy::ImageOcclusion) };
+        let cards = self.index.cards(self.package, note.id);
+        if cards.is_empty() {
+            return Err(SkipWhy::NoCards);
+        }
+        let id = source_id(self.package.source, &note.guid);
+        if note.guid.is_empty() || id.len() > MAX_SOURCE_ID_BYTES {
+            return Err(SkipWhy::BadId);
+        }
+        let path = deck_of(self.package, &cards);
+        let deck = self.said.get(&path).cloned().unwrap_or_default();
+        let said = match self.choices.cards.get(&id) {
+            Some(row) => deck.then(row),
+            None => deck,
+        };
+        let mut read =
+            Read { note, t, id, kind: made_kind(type_kind, &cards), cards, path, said, fields: None };
+        if read.said.include && self.takes(note, &read.id) {
+            read.fields = Some(fields(self.package, self.index, &self.from(&read)));
+        }
+        Ok(read)
+    }
+
+    /// Whether the card with this id takes the file's fields, as chosen.
+    fn takes(&self, note: &Note, id: &str) -> bool {
+        match self.known.get(id) {
+            None => true,
+            Some(state) if state.deleted => self.choices.restore,
+            Some(state) => takes_fields(self.choices.again, note, state),
+        }
+    }
+
+    fn from<'r>(&'r self, read: &'r Read) -> From<'r> {
+        From {
+            note: read.note,
+            t: read.t,
+            kind: read.kind,
+            sides: self.sides.get(&read.note.mid).map_or(&[], Vec::as_slice),
+            path: &read.path,
+            said: &read.said,
+        }
+    }
+}
+
+/// Whether a card here, not deleted, takes the file's version of `note`.
+fn takes_fields(again: Again, note: &Note, state: &SourceState) -> bool {
+    match again {
+        Again::AddNewOnly => false,
+        Again::Update => note.modified_s > state.version && !state.edited_since,
+        // An older file never takes back what a newer one gave.
+        Again::ReadAgain => note.modified_s >= state.version && !state.edited_since,
+        // The file's version, older or newer, whenever the card holds another.
+        Again::Replace => note.modified_s != state.version || state.edited_since,
+    }
+}
+
+struct Planner<'a> {
+    reader: &'a Reader<'a>,
+    package: &'a Package,
+    index: &'a Index,
+    choices: &'a Choices,
     now_ms: i64,
     seen: HashSet<String>,
     skips: Skips,
     counts: AgainCounts,
     matched_any: bool,
     /// Where the matched cards are, for the new ones to join.
-    collections: BTreeMap<CollectionId, u32>,
+    here: Here,
+    table: Filling,
     cards: Vec<PlannedCard>,
     content: Changes,
-    examples: BTreeMap<Example, Vec<usize>>,
     progress: Progress,
     /// New cards by deck path.
     decks: BTreeMap<Vec<String>, u32>,
-    /// Each new prompt's answers and its deck, folded at the end to count
-    /// what's due.
-    histories: Vec<(Vec<String>, Vec<ReviewEntry>)>,
-    device: DeviceId,
 }
 
 impl<'a> Planner<'a> {
-    fn new(
-        package: &'a Package,
-        index: &'a Index<'a>,
-        known: &'a HashMap<String, SourceState>,
-        again: Again,
-        now_ms: i64,
-    ) -> Self {
+    fn new(reader: &'a Reader<'a>, now_ms: i64) -> Self {
         Planner {
-            package,
-            index,
-            known,
-            again,
+            reader,
+            package: reader.package,
+            index: reader.index,
+            choices: reader.choices,
             now_ms,
             seen: HashSet::new(),
             skips: Skips::default(),
             counts: AgainCounts::default(),
             matched_any: false,
-            collections: BTreeMap::new(),
+            here: Here::default(),
+            table: Filling::default(),
             cards: Vec::new(),
             content: Changes::default(),
-            examples: BTreeMap::new(),
             progress: Progress::default(),
             decks: BTreeMap::new(),
-            histories: Vec::new(),
-            device: DeviceId::random(),
         }
     }
 
-    fn note(&mut self, note: &Note) {
-        let Some(t) = self.index.types.get(&note.mid) else {
-            return self.skips.add(SkipWhy::NoCards, 1);
+    fn note(&mut self, at: usize, read: Result<Read<'a>, SkipWhy>) {
+        let mut read = match read {
+            Ok(read) => read,
+            Err(why) => return self.skips.add(why, 1),
         };
-        let TypeKind::Card(type_kind) = t.kind else {
-            return self.skips.add(SkipWhy::ImageOcclusion, 1);
-        };
-        let Some(cards) = self.index.cards.get(&note.id).filter(|c| !c.is_empty()) else {
-            return self.skips.add(SkipWhy::NoCards, 1);
-        };
-        let id = source_id(self.package.source, &note.guid);
-        if note.guid.is_empty() || id.len() > MAX_SOURCE_ID_BYTES {
-            return self.skips.add(SkipWhy::BadId, 1);
-        }
-        if !self.seen.insert(id.clone()) {
+        if !self.seen.insert(read.id.clone()) {
             return self.skips.add(SkipWhy::Repeat, 1);
         }
-        // An optional reverse the note never made stays one-sided.
-        let kind = if type_kind == CardKind::Reversed && !cards.iter().any(|c| c.ord == 1) {
-            CardKind::Basic
-        } else {
-            type_kind
-        };
-        let answers = self.answers(cards, kind);
-        let source = SourceMark { id, version: note.modified_s };
-        // A note's cards may sit in several decks; the card goes to its first's.
-        let path =
-            self.package.decks.get(&cards[0].deck).cloned().unwrap_or_else(|| vec!["Default".to_string()]);
-        let from = From { note, t, kind, path };
-        match self.known.get(&source.id) {
-            None => self.new_card(&from, cards, answers, source),
-            Some(state) => self.matched(&from, answers, source, state),
+        let made = read.fields.take();
+        let reader = self.reader;
+        let from = reader.from(&read);
+        let state = reader.known.get(&read.id);
+        if let Some(state) = state {
+            self.matched_any = true;
+            self.here.add(&read.path, state);
         }
+        let source = SourceMark { id: read.id.clone(), version: read.note.modified_s };
+        let became = match state {
+            _ if !read.said.include => Made { state: standing(read.note, state), kind: None, written: false },
+            Some(state) if !state.deleted => self.matched(&from, &read.cards, source, state, made),
+            _ => {
+                self.counts.deleted_in_kata += u32::from(state.is_some());
+                match made {
+                    Some(made) => self.new_card(&from, &read.cards, source, made),
+                    None => Made { state: CardState::Deleted, kind: None, written: false },
+                }
+            }
+        };
+        let mut tags = read.note.tags.clone();
+        tags.extend(tag_fields(self.package, &from));
+        let takes = reader.takes(read.note, &read.id);
+        let row = Row {
+            key: read.id.clone(),
+            note: at,
+            source_type: Some(read.note.mid),
+            kind: match state.filter(|_| !takes) {
+                Some(state) => state.kind,
+                None => became.kind.unwrap_or_else(|| likely_kind(&from)),
+            },
+            text: from.text(self.package.source, read.said.text.filter(|_| takes)),
+            state: became.state,
+            written: became.written,
+            takes,
+            here: state.filter(|state| !state.deleted),
+            tags: &tags,
+        };
+        self.table.add(&read.path, &read.said, row);
     }
 
     /// The note's graded answers, each once, as Kata prompts' answers.
-    fn answers(&self, cards: &[&SourceCard], kind: CardKind) -> Vec<ImportReview> {
+    fn answers(&self, cards: &[&SourceCard], kind: CardKind, cloze: bool) -> Vec<ImportReview> {
+        let first = cards.first().map_or(0, |c| c.ord);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for card in cards {
-            let Some(key) = prompt_for(kind, card.ord) else { continue };
-            for r in self.index.answers.get(&card.id).into_iter().flatten() {
+            let Some(key) = prompt_for(kind, card.ord, first, cloze) else { continue };
+            for r in self.index.answers(self.package, card.id) {
                 let Some(grade) = grade(r.grade) else { continue };
                 if seen.insert((key, r.at_ms)) {
                     out.push(ImportReview { key, grade, at_ms: r.at_ms, duration_ms: r.duration_ms });
@@ -205,10 +428,15 @@ impl<'a> Planner<'a> {
         &mut self,
         from: &From,
         cards: &[&SourceCard],
-        mut answers: Vec<ImportReview>,
         source: SourceMark,
-    ) {
-        let Some(fields) = self.fields(from) else { return };
+        made: Result<Fields, SkipWhy>,
+    ) -> Made {
+        let fields = match made {
+            Ok(fields) => fields,
+            Err(why) => return self.skipped(why),
+        };
+        let kind = fields.new.kind;
+        let mut answers = self.answers(cards, kind, from.is_cloze());
         keep_shown(&mut answers, &fields.new);
         let added = (!answers.is_empty()).then(|| {
             let made = match self.package.source {
@@ -218,93 +446,108 @@ impl<'a> Planner<'a> {
             made.min(answers[0].at_ms).min(self.now_ms)
         });
         let suspended = cards.iter().filter(|c| c.suspended).count();
-        let at = self.cards.len();
         if suspended == cards.len() {
             self.progress.suspended += 1;
         } else if suspended > 0 {
             self.progress.partly_suspended += 1;
-            example(&mut self.examples, Example::PartlySuspended, at);
         }
         for c in cards.iter().filter(|c| !c.suspended) {
             match c.state {
-                CardState::New => self.progress.new += 1,
-                CardState::Review => self.progress.review += 1,
-                CardState::Learning | CardState::Relearning => self.progress.learning += 1,
+                Learned::New => self.progress.new += 1,
+                Learned::Review => self.progress.review += 1,
+                Learned::Learning | Learned::Relearning => self.progress.learning += 1,
             }
         }
-        self.history(&from.path, &answers);
-        *self.decks.entry(from.path.clone()).or_default() += 1;
+        *self.decks.entry(from.path.to_vec()).or_default() += 1;
         self.counts.added += 1;
         let card = ImportCard {
             matched: None,
             take_fields: true,
             keep_edits: false,
-            deck: from.path.clone(),
+            // The deck's place is known once every note is read.
+            deck: from.path.to_vec(),
             new: fields.new,
             source: Some(source),
             added,
             suspended: suspended == cards.len(),
             reviews: answers,
         };
-        self.push(card, from.t, fields.changes, fields.inline);
+        self.push(card, fields.changes, fields.inline);
+        Made { state: CardState::New, kind: Some(kind), written: true }
     }
 
-    fn matched(&mut self, from: &From, answers: Vec<ImportReview>, source: SourceMark, state: &SourceState) {
-        self.matched_any = true;
-        if state.deleted {
-            self.counts.deleted_in_kata += 1;
-            return;
-        }
-        if let Some(c) = state.collection {
-            *self.collections.entry(c).or_insert(0) += 1;
-        }
+    fn skipped(&mut self, why: SkipWhy) -> Made {
+        self.skips.add(why, 1);
+        Made { state: CardState::Skipped(why), kind: None, written: false }
+    }
+
+    fn matched(
+        &mut self,
+        from: &From,
+        cards: &[&SourceCard],
+        source: SourceMark,
+        state: &SourceState,
+        read: Option<Result<Fields, SkipWhy>>,
+    ) -> Made {
+        let mut made = Made { state: standing(from.note, Some(state)), kind: None, written: false };
         let changed = from.note.modified_s > state.version;
         if changed {
             self.counts.changed += 1;
         } else {
             self.counts.same += 1;
         }
-        let take_fields = match self.again {
-            Again::AddNewOnly => return,
-            Again::Update => changed && !state.edited_since,
-            // The file's version, older or newer, whenever the card holds another.
-            Again::Replace => from.note.modified_s != state.version || state.edited_since,
-        };
-        let listed = match self.again {
+        // One known not to make a card is none to write.
+        let makes = !matches!(read, Some(Err(_)));
+        let counted = |again| u32::from(makes && takes_fields(again, from.note, state));
+        self.counts.to_update += counted(Again::Update);
+        self.counts.to_replace += counted(Again::Replace);
+        self.counts.to_read += counted(Again::ReadAgain);
+        if self.choices.again == Again::AddNewOnly {
+            return made;
+        }
+        let listed = match self.choices.again {
             Again::Update => changed && state.edited_since,
             _ => state.edited_since,
         };
-        if listed {
+        if listed && makes {
             self.counts.edited_in_kata.push(state.card);
         }
-        let mut answers: Vec<ImportReview> = answers
-            .into_iter()
-            // Past the card's mark, or one it holds only as undone (decision 149).
-            .filter(|r| r.at_ms > state.answers_to || state.undone.contains(&(r.key, r.at_ms)))
-            .collect();
-        let (new, converted, inline) = if take_fields {
-            let Some(fields) = self.fields(from) else { return };
+        // Past the card's mark, or one it holds only as undone (decision 149).
+        let taken = |r: &ImportReview| r.at_ms > state.answers_to || state.undone.contains(&(r.key, r.at_ms));
+        let take_fields = read.is_some();
+        let (new, converted, inline, answers) = if let Some(read) = read {
+            let fields = match read {
+                Ok(fields) => fields,
+                Err(why) => return self.skipped(why),
+            };
+            let mut answers = self.answers(cards, fields.new.kind, from.is_cloze());
+            answers.retain(taken);
             keep_shown(&mut answers, &fields.new);
-            (fields.new, fields.changes, fields.inline)
-        } else if answers.is_empty() {
-            return;
+            (fields.new, fields.changes, fields.inline, answers)
         } else {
+            let mut answers = self.answers(cards, state.kind, from.is_cloze());
+            answers.retain(taken);
+            if answers.is_empty() {
+                return made;
+            }
             // Only the answers come in; the card's fields stay as they are.
             let new = NewCard {
-                kind: from.kind,
+                kind: state.kind,
                 front: String::new(),
                 back: String::new(),
                 extra: String::new(),
                 tags: Vec::new(),
             };
-            (new, Changes::default(), Vec::new())
+            (new, Changes::default(), Vec::new(), answers)
         };
         self.counts.new_answers += count(answers.len());
+        made.kind = Some(new.kind);
+        made.written = true;
         let card = ImportCard {
             matched: Some(state.card),
             take_fields,
-            // An edit made after this plan is kept under Update too.
-            keep_edits: self.again == Again::Update,
+            // An edit made after this plan is kept too.
+            keep_edits: self.choices.again != Again::Replace,
             deck: Vec::new(),
             new,
             source: Some(source),
@@ -312,83 +555,17 @@ impl<'a> Planner<'a> {
             suspended: false,
             reviews: answers,
         };
-        self.push(card, from.t, converted, inline);
+        self.push(card, converted, inline);
+        made
     }
 
-    /// The note's fields as a card, or none (counted) when it has no front.
-    fn fields(&mut self, from: &From) -> Option<Fields> {
-        let From { note, t, kind, path } = from;
-        let kind = *kind;
-        let field_names = &self.package.types[&note.mid].fields;
-        let hint = language_from_deck(path);
-        let mut sides: [Vec<(&str, String)>; 3] = Default::default();
-        let mut changes = Changes::default();
-        let mut inline = Vec::new();
-        for (i, side) in t.sides.iter().enumerate() {
-            let slot = match side {
-                Side::Front => 0,
-                Side::Back => 1,
-                Side::Extra => 2,
-                Side::Out => continue,
-            };
-            let html = note.fields.get(i).map_or("", String::as_str);
-            if html.trim().is_empty() {
-                continue;
-            }
-            let options =
-                ConvertOptions { media: &self.index.media, code_field: t.code[i], language_hint: hint };
-            let (markdown, field_changes) = match self.package.source {
-                SourceKind::Mochi => crate::convert::mochi::to_markdown(html, &options),
-                SourceKind::Anki => to_markdown_after(html, &options, &mut inline),
-            };
-            changes.add(field_changes);
-            if !markdown.is_empty() {
-                sides[slot].push((field_names.get(i).map_or("", String::as_str), markdown));
-            }
-        }
-        let [front, back, extra] = sides.map(|parts| join(&parts));
-        if front.is_empty() {
-            self.skips.add(SkipWhy::EmptyFront, 1);
-            return None;
-        }
-        let (back, extra) =
-            if kind == CardKind::Cloze { (String::new(), join_two(back, extra)) } else { (back, extra) };
-        if kind == CardKind::Cloze && prompt_keys(kind, &front).is_empty() {
-            self.skips.add(SkipWhy::NoCloze, 1);
-            return None;
-        }
-        Some(Fields { new: NewCard { kind, front, back, extra, tags: note.tags.clone() }, changes, inline })
-    }
-
-    fn push(&mut self, card: ImportCard, t: &Classified, mut changes: Changes, inline: Vec<Vec<u8>>) {
-        let at = self.cards.len();
-        for kind in examples_of(&changes) {
-            example(&mut self.examples, kind, at);
-        }
-        if !t.stock {
-            example(&mut self.examples, Example::Custom, at);
-        }
-        if t.styled {
-            example(&mut self.examples, Example::Styled, at);
-        }
+    fn push(&mut self, card: ImportCard, mut changes: Changes, inline: Vec<Vec<u8>>) {
         self.progress.answers += count(card.reviews.len());
         dedupe(&mut changes.linked);
-        let images = changes.linked.clone();
-        self.content.add(changes);
-        self.cards.push(PlannedCard { card, images, inline });
-    }
-
-    /// Keeps a new card's answers, by prompt, to fold at the end.
-    fn history(&mut self, path: &[String], answers: &[ImportReview]) {
-        let mut by_prompt: BTreeMap<PromptKey, Vec<ReviewEntry>> = BTreeMap::new();
-        for (seq, r) in (0_u64..).zip(answers) {
-            by_prompt.entry(r.key).or_default().push(ReviewEntry {
-                id: EventId { device: self.device, seq },
-                grade: r.grade,
-                reviewed_at_ms: r.at_ms.min(self.now_ms),
-            });
-        }
-        self.histories.extend(by_prompt.into_values().map(|reviews| (path.to_vec(), reviews)));
+        dedupe(&mut changes.missing);
+        let (images, missing) = (changes.linked.clone(), changes.missing.clone());
+        self.content.add(changes.once_a_card());
+        self.cards.push(PlannedCard { card, into: None, images, missing, inline });
     }
 
     fn finish(self) -> ImportPlan {
@@ -398,39 +575,29 @@ impl<'a> Planner<'a> {
             mut content,
             counts,
             matched_any,
-            collections,
+            here,
+            table,
+            choices,
             decks,
-            histories,
             skips,
-            examples,
-            mut progress,
-            cards,
-            now_ms,
+            progress,
+            mut cards,
             ..
         } = self;
-        let mut due: HashMap<&[String], u32> = HashMap::new();
-        for ((path, _), due_ms) in histories.iter().zip(due_times(&histories)) {
-            let Some(due_ms) = due_ms else { continue };
-            if due_ms <= now_ms {
-                *due.entry(path).or_insert(0) += 1;
-            }
-            if due_ms <= now_ms - DAY_MS {
-                progress.overdue += 1;
+        let mut places = Places::new(table.decks(), choices, &here, &package.name);
+        for planned in cards.iter_mut().filter(|p| p.card.matched.is_none()) {
+            if let Some(place) = places.decks.get(&planned.card.deck) {
+                planned.into = Some(place.into);
+                planned.card.deck.clone_from(&place.path);
             }
         }
-        let collection = collections.iter().max_by_key(|(id, n)| (**n, std::cmp::Reverse(**id))).map_or_else(
-            || ImportCollection::New(package.name.clone()),
-            |(id, _)| ImportCollection::Existing(*id),
-        );
+        let table = table.finish(&mut places);
         dedupe(&mut content.missing);
         dedupe(&mut content.linked);
         let media = media(package, &content);
         let decks = decks
             .into_iter()
-            .map(|(path, cards)| {
-                let due = due.get(path.as_slice()).copied().unwrap_or(0);
-                PlannedDeck { name: deck_name(&path), path, cards, due }
-            })
+            .map(|(path, cards)| PlannedDeck { name: deck_name(&path), path, cards })
             .collect();
         ImportPlan {
             source: match package.source {
@@ -438,11 +605,11 @@ impl<'a> Planner<'a> {
                 SourceKind::Mochi => "Mochi",
             }
             .to_string(),
-            collection,
+            collections: places.collections,
+            table,
             decks,
-            types: types(package, index),
+            types: types(package, index, choices),
             content,
-            examples,
             progress,
             media,
             again: matched_any.then_some(counts),
@@ -452,22 +619,92 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// When each prompt falls due, as Kata works it out from its answers. The
-/// folds are independent, so they're shared among the machine's cores: a
-/// big deck's history is most of a plan's time.
-fn due_times(histories: &[(Vec<String>, Vec<ReviewEntry>)]) -> Vec<Option<i64>> {
-    let scheduler = Scheduler::new(DEFAULT_RETENTION).expect("the default retention is valid");
-    let fold =
-        |(_, reviews): &(Vec<String>, Vec<ReviewEntry>)| scheduler.fold(reviews).ok().and_then(|s| s.due_ms);
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
-    let share = histories.len().div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        let parts: Vec<_> = histories
-            .chunks(share)
-            .map(|part| scope.spawn(move || part.iter().map(fold).collect::<Vec<_>>()))
-            .collect();
-        parts.into_iter().flat_map(|part| part.join().expect("a fold never panics")).collect()
-    })
+/// What became of a note.
+struct Made {
+    state: CardState,
+    /// The kind of card written, or read far enough to know.
+    kind: Option<CardKind>,
+    written: bool,
+}
+
+/// How a note stands to the library, whatever is chosen.
+fn standing(note: &Note, state: Option<&SourceState>) -> CardState {
+    match state {
+        None => CardState::New,
+        Some(state) if state.deleted => CardState::Deleted,
+        Some(state) if note.modified_s > state.version => CardState::Changed,
+        Some(_) => CardState::Same,
+    }
+}
+
+/// The kind a card that isn't written would be, without reading it all.
+fn likely_kind(from: &From) -> CardKind {
+    let has = |side: Side, held: fn(&str) -> bool| {
+        from.sides.iter().zip(&from.note.fields).any(|(s, field)| *s == side && held(field))
+    };
+    let has_cloze = || has(Side::Front, |field| !prompt_keys(CardKind::Cloze, field).is_empty());
+    match from.said.kind {
+        Some(CardKind::Cloze) if !has_cloze() => from.kind,
+        Some(CardKind::Reversed | CardKind::Typed)
+            if !(has(Side::Back, shows_something) || from.is_cloze() && has_cloze()) =>
+        {
+            CardKind::Basic
+        }
+        Some(kind) => kind,
+        None => from.kind,
+    }
+}
+
+/// The tags in the note's fields taken for tags.
+fn tag_fields(package: &Package, from: &From) -> Vec<String> {
+    let names = &package.types[&from.note.mid].fields;
+    let fields = from.sides.iter().zip(&from.note.fields).zip(names);
+    fields
+        .filter(|((side, _), _)| **side == Side::Tags)
+        .flat_map(|((_, field), name)| field_tags(name, field))
+        .collect()
+}
+
+/// The note's fields as a card, or why it can't be one.
+fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipWhy> {
+    let From { note, t, kind, sides, path, said } = from;
+    let field_names = &package.types[&note.mid].fields;
+    let hint = language_from_deck(path);
+    let mut parts: [Vec<(&str, String)>; 3] = Default::default();
+    let mut changes = Changes::default();
+    let mut inline = Vec::new();
+    for (i, side) in sides.iter().enumerate() {
+        let slot = match side {
+            Side::Front => 0,
+            Side::Back => 1,
+            Side::Extra => 2,
+            Side::Tags | Side::Out => continue,
+        };
+        let html = note.fields.get(i).map_or("", String::as_str);
+        if html.trim().is_empty() {
+            continue;
+        }
+        let options = ConvertOptions { media: &index.media, code_field: t.code[i], language_hint: hint };
+        let (markdown, field_changes) = match (package.source, from.text(package.source, from.said.text)) {
+            (SourceKind::Mochi, _) => crate::convert::mochi::to_markdown(html, &options),
+            (SourceKind::Anki, Some(TextAs::Markdown)) => markdown_as_written(html, &options, &mut inline),
+            (SourceKind::Anki, _) => to_markdown_after(html, &options, &mut inline),
+        };
+        changes.add(field_changes);
+        if !markdown.is_empty() {
+            parts[slot].push((field_names.get(i).map_or("", String::as_str), markdown));
+        }
+    }
+    let [front, back, extra] = parts.map(|parts| join(&parts));
+    let Shape { kind, front, back, extra } = Shape { kind: *kind, front, back, extra }.asked(said.kind)?;
+    // What a note shows with a cloze's answer is one thing: its extra.
+    let (back, extra) =
+        if kind == CardKind::Cloze { (String::new(), join_two(back, extra)) } else { (back, extra) };
+    let mut file = note.tags.clone();
+    file.extend(tag_fields(package, from));
+    let mut tags = said.tags.offered(&file);
+    tags.retain(|t| !said.tags.leaves_out(t));
+    Ok(Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline })
 }
 
 /// A note's source id: the kind's prefix and the source's own note id. An
@@ -478,20 +715,6 @@ fn source_id(kind: SourceKind, guid: &str) -> String {
     match kind {
         SourceKind::Mochi if guid.starts_with(prefix) => guid.to_string(),
         _ => format!("{prefix}{guid}"),
-    }
-}
-
-/// The Kata prompt a source card answers: its template number, by kind.
-fn prompt_for(kind: CardKind, ord: u32) -> Option<PromptKey> {
-    match (kind, ord) {
-        (CardKind::Basic | CardKind::Typed | CardKind::Reversed, 0) => Some(PromptKey::Front),
-        (CardKind::Reversed, 1) => Some(PromptKey::Back),
-        (CardKind::Cloze, n) => n
-            .checked_add(1)
-            .and_then(|n| u16::try_from(n).ok())
-            .and_then(NonZeroU16::new)
-            .map(PromptKey::Cloze),
-        _ => None,
     }
 }
 
@@ -526,18 +749,6 @@ fn join(parts: &[(&str, String)]) -> String {
     out
 }
 
-fn join_two(a: String, b: String) -> String {
-    match (a.is_empty(), b.is_empty()) {
-        (_, true) => a,
-        (true, false) => b,
-        (false, false) => format!("{a}\n\n{b}"),
-    }
-}
-
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
 fn extension(name: &str) -> String {
     name.rsplit_once('.').map_or_else(String::new, |(_, ext)| ext.to_ascii_lowercase())
 }
@@ -567,7 +778,7 @@ fn media(package: &Package, content: &Changes) -> MediaPlan {
 }
 
 /// The note types in use, most notes first.
-fn types(package: &Package, index: &Index) -> Vec<PlannedType> {
+fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType> {
     let mut notes: HashMap<i64, u32> = HashMap::new();
     for n in &package.notes {
         *notes.entry(n.mid).or_insert(0) += 1;
@@ -576,13 +787,16 @@ fn types(package: &Package, index: &Index) -> Vec<PlannedType> {
         .into_iter()
         .filter_map(|(mid, n)| {
             let (t, c) = (package.types.get(&mid)?, index.types.get(&mid)?);
+            let sides = sides_of(index, choices, mid);
             Some(PlannedType {
+                id: mid.to_string(),
                 name: t.name.clone(),
                 kind: c.kind,
                 stock: c.stock,
                 styled: c.styled,
+                markdown: c.markdown,
                 notes: n,
-                fields: t.fields.iter().cloned().zip(c.sides.iter().copied()).collect(),
+                fields: t.fields.iter().cloned().zip(sides).collect(),
             })
         })
         .collect();

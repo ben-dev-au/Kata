@@ -19,6 +19,7 @@
   import { flushSync, type Snippet } from "svelte";
   import SearchField from "./SearchField.svelte";
   import { lowerText, sortKey } from "../core/sort-key";
+  import { ticked } from "./ticked";
 
   interface Props {
     lines: readonly TickLine[];
@@ -26,11 +27,17 @@
     ontick: (id: string, on: boolean) => void;
     /** The find field's name: "Find a deck". */
     find: string;
+    /** Whether a line is ticked in part: some of what it stands for. */
+    isPart?: (id: string) => boolean;
+    /** What was ticked is still to be told: until then a box shows the press. */
+    waiting?: boolean;
     /** Drawn between a line's box and its name. */
     mark?: Snippet<[string]>;
+    /** Drawn at a line's end. */
+    note?: Snippet<[string]>;
   }
 
-  const { lines, isOn, ontick, find, mark }: Props = $props();
+  const { lines, isOn, ontick, find, isPart = () => false, waiting = false, mark, note }: Props = $props();
   let text = $state("");
   const found = $derived.by(() => {
     // Accents and case aside, and Greek's final sigma as any other.
@@ -63,9 +70,10 @@
 <div class="lines" bind:this={list}>
   {#each shown as { id, name, depth = 0 } (id)}
     <label class="tick" data-tick={id} style:--in="{(text === '' ? depth : 0) * 1.125}rem">
-      <input type="checkbox" checked={isOn(id)} onchange={(e) => ontick(id, e.currentTarget.checked)} />
+      <input class="tick-box" type="checkbox" use:ticked={{ tick: isOn(id) ? "on" : isPart(id) ? "some" : "off", waiting }} onchange={(e) => ontick(id, e.currentTarget.checked)} />
       {@render mark?.(id)}
       <span class="name" dir="auto">{name}</span>
+      {@render note?.(id)}
     </label>
   {/each}
   {#if shown.length === 0}
@@ -108,34 +116,6 @@
   /* A finger's height on a touch screen. */
   :global(.app:not(.wide)) .tick {
     min-height: 2.75rem;
-  }
-
-  input {
-    display: grid;
-    flex: none;
-    place-content: center;
-    width: 1.125rem;
-    height: 1.125rem;
-    margin: 0;
-    border-radius: 4px;
-    box-shadow: inset 0 0 0 1.5px var(--line);
-    appearance: none;
-    cursor: pointer;
-  }
-
-  input:checked {
-    background: var(--action);
-    box-shadow: none;
-  }
-
-  input:checked::after {
-    content: "";
-    width: 0.3125rem;
-    height: 0.5625rem;
-    margin-bottom: 0.125rem;
-    border: solid var(--action-ink);
-    border-width: 0 2px 2px 0;
-    transform: rotate(45deg);
   }
 
   .name {

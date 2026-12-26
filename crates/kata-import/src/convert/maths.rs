@@ -15,8 +15,10 @@ const CLOSE: char = '\u{fdd1}';
 /// Opens a placeholder that goes back as written: one in code.
 const AS_WRITTEN: char = '\u{fdd2}';
 
+/// Whether `c` is a noncharacter from the block the importer's marks come
+/// from, here and in `typed`.
 fn is_marker(c: char) -> bool {
-    matches!(c, OPEN | CLOSE | AS_WRITTEN)
+    matches!(c, '\u{fdd0}'..='\u{fdef}')
 }
 
 /// What was kept aside, by placeholder number: the maths as Markdown, and
@@ -77,7 +79,7 @@ impl Kept {
 
 /// `html` with each of the placeholders' characters it holds, written or as
 /// a numeric reference, made U+FFFD, so only placeholders hold them.
-fn unmark(html: &str) -> String {
+pub(super) fn unmark(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(at) = rest.find(|c: char| c == '&' || is_marker(c)) {
@@ -212,7 +214,12 @@ pub(crate) fn protect(html: &str, kept: &mut Kept, changes: &mut Changes) -> Str
             )
         });
     }
-    replace_spans(&s, "[sound:", "]", |name| {
+    without_sounds(&s, changes)
+}
+
+/// `html` without its sounds, counted in `changes`.
+pub(super) fn without_sounds(html: &str, changes: &mut Changes) -> String {
+    replace_spans(html, "[sound:", "]", |name| {
         if name.is_empty() {
             return "[sound:]".to_string();
         }

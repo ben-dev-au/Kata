@@ -7,18 +7,24 @@
 mod code;
 mod dom;
 pub(crate) mod escape;
+mod lines;
 mod maths;
 pub mod mochi;
+mod typed;
 mod walk;
+mod written;
 
 use std::collections::BTreeSet;
 
 pub use code::{guess_language, language_from_deck};
+pub(crate) use typed::Signs;
 pub use walk::decode_base64;
 
 use dom::Dom;
 use escape::{space, trim};
-use maths::{Kept, protect, strip_tags, tag_end};
+use lines::{Fences, Place};
+pub(crate) use maths::strip_tags;
+use maths::{Kept, protect, tag_end, unmark, without_sounds};
 use walk::{Walker, stated_language};
 
 /// The most one image written into a field may hold.
@@ -44,7 +50,7 @@ pub struct Changes {
     pub code_stated: u32,
     pub code_from_deck: u32,
     pub code_guessed: u32,
-    /// Maths turned into `$..$` or `$$..$$`.
+    /// Maths turned into `$..$` or `$$..$$`, or there already.
     pub maths: u32,
     /// Coloured text, shown as bold.
     pub colour: u32,
@@ -89,6 +95,29 @@ impl Changes {
         self.linked.extend(other.linked);
     }
 
+    /// One card's changes, for a count of the cards that have each: the
+    /// kinds the plan counts in cards, once each.
+    #[must_use]
+    pub fn once_a_card(mut self) -> Self {
+        for n in [&mut self.maths, &mut self.colour, &mut self.kept_html, &mut self.removed] {
+            *n = (*n).min(1);
+        }
+        self
+    }
+
+    /// Counts the code blocks `text` holds, and those that say their
+    /// language; one whose language the importer found is counted so.
+    fn count_code(&mut self, text: &str) {
+        let (mut blocks, mut named) = (0, 0);
+        let mut fences = Fences::default();
+        for line in text.lines().filter(|line| fences.read(line) == Place::Opens) {
+            blocks += 1;
+            named += u32::from(!line.trim_end().ends_with(['`', '~']));
+        }
+        self.code_blocks = blocks;
+        self.code_stated = named.saturating_sub(self.code_from_deck + self.code_guessed);
+    }
+
     /// Code blocks with no language.
     #[must_use]
     pub fn code_without_language(&self) -> u32 {
@@ -126,8 +155,13 @@ pub fn to_markdown_after(
     let mut kept = Kept::default();
     let protected = protect(html, &mut kept, &mut changes);
     if options.code_field {
-        let markdown = code_field(&protected, &kept, options, &mut changes)
-            .map_or_else(String::new, |m| kept.restore(&m, &mut changes.maths));
+        let code = code_field(&protected, &kept, options, &mut changes);
+        // Code can't hold its pictures, which go after it.
+        let pictures = Dom::parse(&protected).map_or_else(String::new, |dom| {
+            Walker::new(&dom, options, &mut changes, images, &kept).pictures_in(dom.body()).join(" ")
+        });
+        let parts = code.into_iter().chain((!pictures.is_empty()).then_some(pictures));
+        let markdown = kept.restore(&parts.collect::<Vec<_>>().join("\n\n"), &mut changes.maths);
         return (markdown, changes);
     }
     let Some(dom) = Dom::parse(&protected) else {
@@ -141,6 +175,77 @@ pub fn to_markdown_after(
     };
     let markdown = Walker::new(&dom, options, &mut changes, images, &kept).block(dom.body());
     (kept.restore(trim(&tidy_lines(&markdown)), &mut changes.maths), changes)
+}
+
+/// A field that holds Markdown already, typed where HTML is saved: the
+/// Markdown as it was typed. A field the note type shows as code is code,
+/// unless it starts with a fence. Its inline images are added to `images`,
+/// as [`to_markdown_after`] adds them.
+pub fn markdown_as_written(
+    html: &str,
+    options: &ConvertOptions,
+    images: &mut Vec<Vec<u8>>,
+) -> (String, Changes) {
+    if options.code_field && !starts_with_fence(html) {
+        return to_markdown_after(html, options, images);
+    }
+    let mut changes = Changes::default();
+    let page = without_sounds(&unmark(html), &mut changes);
+    // Which text is maths and which is code is read from the Markdown.
+    let kept = Kept::default();
+    let text = if let Some(dom) = Dom::parse(&page) {
+        written::written(&mut Walker::new(&dom, options, &mut changes, images, &kept), dom.body())
+    } else {
+        // HTML too costly to read as a browser would: its text, still Markdown.
+        changes.read_as_text += 1;
+        written::text(&strip_tags(&page))
+    };
+    let text = tidy_lines(&typed::finish(&text, options, &mut changes));
+    changes.count_code(&text);
+    (mochi::trim_blank_lines(&text).to_string(), changes)
+}
+
+/// The signs of Markdown in a field's text, but not in what the field shows
+/// as code already.
+pub(crate) fn markdown_signs(html: &str) -> Signs {
+    let Some(dom) = Dom::parse(html) else {
+        return typed::signs(&strip_tags(&divs_as_lines(html)).replace('\u{a0}', " "));
+    };
+    let (mut changes, mut images) = (Changes::default(), Vec::new());
+    let (media, kept) = (BTreeSet::new(), Kept::default());
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    typed::signs(&written::typed_text(
+        &Walker::new(&dom, &options, &mut changes, &mut images, &kept),
+        dom.body(),
+    ))
+}
+
+/// Whether a field has words or a picture, without reading it all: an
+/// editor leaves a break or a space in one emptied, and sounds are dropped.
+pub(crate) fn shows_something(html: &str) -> bool {
+    let html = without_sounds(html, &mut Changes::default());
+    let picture = html.as_bytes().windows(4).any(|tag| tag.eq_ignore_ascii_case(b"<img"));
+    picture || !strip_tags(&html).trim().is_empty()
+}
+
+/// Whether a field a note type shows as code reads as Markdown all the same,
+/// as one does that a template keeps in a `<pre>` for its lines: it holds a
+/// fence, or signs of Markdown and nothing of a program. Short words round
+/// a fence read as a program's own lines, so they aren't asked.
+pub(crate) fn is_markdown_in_pre(html: &str) -> bool {
+    let text = strip_tags(&divs_as_lines(html)).replace('\u{a0}', " ");
+    lines::holds_fence(&text) || typed::typed_markdown(&text)
+}
+
+/// Whether a field a note type shows as code is typed as a fence, so that
+/// it is Markdown and not the code itself: its first line opens one. A
+/// fence further in may be part of the code, in a comment say.
+pub(crate) fn starts_with_fence(html: &str) -> bool {
+    if !["```", "~~~"].iter().any(|mark| html.contains(mark)) {
+        return false;
+    }
+    let text = strip_tags(&divs_as_lines(html)).replace('\u{a0}', " ");
+    text.lines().find(|line| !line.trim().is_empty()).is_some_and(lines::holds_fence)
 }
 
 /// A field the note type shows as code: its lines and indents kept exactly.
@@ -211,43 +316,23 @@ fn divs_as_lines(html: &str) -> String {
 /// it is.
 fn tidy_lines(md: &str) -> String {
     let mut lines = Vec::new();
-    let mut fence = None;
+    let mut fences = Fences::default();
     let mut after_empty = false;
     for line in md.split('\n') {
-        if let Some(ticks) = fence {
-            if !closes_fence(line, ticks) {
+        match fences.read(line) {
+            Place::Inside => {
                 lines.push(line);
                 continue;
             }
-            fence = None;
-        } else {
-            if line.is_empty() && after_empty {
-                continue;
+            Place::Closes => {}
+            Place::Outside | Place::Opens => {
+                if line.is_empty() && after_empty {
+                    continue;
+                }
+                after_empty = line.is_empty();
             }
-            after_empty = line.is_empty();
-            fence = opens_fence(line);
         }
         lines.push(line.trim_end_matches([' ', '\t']));
     }
     lines.join("\n")
-}
-
-/// A line without its indent, quote marks and list markers.
-fn past_markers(line: &str) -> &str {
-    line.trim_start_matches(|c: char| matches!(c, ' ' | '>' | '-' | '.') || c.is_ascii_digit())
-}
-
-/// How many backticks open the fence `line` starts, if it starts one (its
-/// language never holds a backtick).
-fn opens_fence(line: &str) -> Option<usize> {
-    let rest = past_markers(line);
-    let ticks = rest.len() - rest.trim_start_matches('`').len();
-    (ticks >= 3 && !rest[ticks..].contains('`')).then_some(ticks)
-}
-
-/// Whether `line` closes a fence `ticks` backticks long.
-fn closes_fence(line: &str, ticks: usize) -> bool {
-    let rest = past_markers(line);
-    let n = rest.len() - rest.trim_start_matches('`').len();
-    n >= ticks && rest[n..].trim_matches([' ', '\t']).is_empty()
 }

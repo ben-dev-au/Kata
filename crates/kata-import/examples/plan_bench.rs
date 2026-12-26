@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The import's budgets: a made-up package the size of a big medical deck
 //! (35,000 notes of about 1 KB of fields, 70,000 cards, 600,000 answers),
-//! read and planned within 3 s, then imported within 25 s (10 s for the
+//! read and planned within 3 s, planned again as a choice is made within
+//! 1 s, then imported within 25 s (10 s for the
 //! cards, up to 15 s more for a history that long). Exits 1 if a budget is
 //! missed.
 //!
@@ -18,12 +19,13 @@ use std::time::Instant;
 use kata_core::clock::ManualClock;
 use kata_core::store::Library;
 use kata_import::apply::apply;
-use kata_import::plan::{self, Again};
+use kata_import::plan::{self, Again, Choices};
 use kata_import::{Limits, PackageFiles, anki};
 
 const NOTES: i64 = 35_000;
 const ANSWERS: i64 = 600_000;
 const PLAN_MS: f64 = 3_000.0;
+const AGAIN_MS: f64 = 1_000.0;
 const IMPORT_MS: f64 = 25_000.0;
 /// 1 January 2026; answers fall in the two years after it.
 const T0: i64 = 1_767_225_600_000;
@@ -143,6 +145,15 @@ fn main() -> ExitCode {
         &format!("reading {:.0} ms", reading.as_secs_f64() * 1_000.0),
     );
 
+    // Each choice made on the table plans the file again.
+    let index = plan::Index::new(&read);
+    let start = Instant::now();
+    let again = plan::build_with(&read, &index, &HashMap::new(), &Choices::default(), NOW);
+    let rows = again.table.rows(&Choices::default(), &again.collections);
+    let took = start.elapsed();
+    let again_ok =
+        report("planning them again", took.as_secs_f64(), AGAIN_MS, &format!("{} rows", rows.len()));
+
     let library =
         Mutex::new(Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(NOW))).unwrap());
     let mut files = PackageFiles::open(&path, &Limits::DEFAULT).unwrap();
@@ -156,7 +167,7 @@ fn main() -> ExitCode {
         IMPORT_MS,
         &format!("{} answers", summary.answers),
     );
-    if plan_ok && import_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if plan_ok && again_ok && import_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// Prints one timing against its budget; whether it was met.

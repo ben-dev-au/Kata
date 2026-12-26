@@ -7,15 +7,19 @@
 //! leaves whole batches only.
 
 mod fit;
+mod pictures;
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kata_core::CoreError;
-use kata_core::event::MAX_FIELD_BYTES;
-use kata_core::model::CardKind;
-use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES};
+use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
+use kata_core::ids::CollectionId;
+use kata_core::model::{CardKind, NewCard};
+use kata_core::store::media::stored_as;
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
 
 use crate::convert::escape::encode_uri;
 use crate::plan::{ImportPlan, PlannedCard, SkipWhy, Why};
@@ -67,6 +71,9 @@ pub struct ImportSummary {
     pub updated: u32,
     /// Answers that came in.
     pub answers: u32,
+    /// The collections new cards went to, each with its place in the plan's
+    /// list: one made may have another name than it was asked by.
+    pub collections: Vec<(usize, CollectionId)>,
     /// Answers dated after the import began, moved back to it.
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
@@ -95,19 +102,23 @@ pub fn apply<L: LibraryAccess>(
     let started_ms = library.with(|lib| Ok(lib.now_ms())).map_err(core_error)?;
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
-    let mut collection = plan.collection.clone();
-    let mut skipped = 0;
+    let mut collections = plan.collections.clone();
+    let (mut skipped, mut left) = (0, 0);
     let mut done = 0_u32;
-    for batch in plan.cards.chunks(BATCH) {
+    for (into, batch) in batches(plan) {
         if stop.load(Ordering::SeqCst) {
             summary.stopped_at = Some(done);
             break;
         }
         let mut cards = Vec::with_capacity(batch.len());
         let mut stopped = false;
-        for planned in batch {
+        for planned in &batch {
             match store.card(planned, &mut summary.not_kept)? {
                 Ready::Card(card) => cards.push(*card),
+                Ready::Left(card) => {
+                    left += 1;
+                    cards.push(*card);
+                }
                 Ready::TooLarge => skipped += 1,
                 Ready::Stopped => {
                     stopped = true;
@@ -121,9 +132,15 @@ pub fn apply<L: LibraryAccess>(
         }
         progress(Progress { done, total, stage: Stage::Media });
         if !cards.is_empty() {
-            let batch = ImportBatch { collection: collection.clone(), cards, started_ms };
+            let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
+            let batch = ImportBatch { collection, cards, started_ms };
             let report = library.with(|lib| lib.import_batch(&batch)).map_err(core_error)?;
-            collection = ImportCollection::Existing(report.collection);
+            if let (Some(at), Some(made)) = (into, report.collection) {
+                collections[at] = ImportCollection::Existing(made);
+                if !summary.collections.contains(&(at, made)) {
+                    summary.collections.push((at, made));
+                }
+            }
             summary.added += report.added;
             summary.updated += report.updated;
             summary.answers += report.reviews;
@@ -135,12 +152,175 @@ pub fn apply<L: LibraryAccess>(
     if skipped > 0 {
         summary.skipped.push((SkipWhy::TooLarge, skipped));
     }
+    if left > 0 {
+        summary.skipped.push((SkipWhy::Pictures, left));
+    }
     Ok(summary)
+}
+
+/// The plan's cards, up to [`BATCH`] at a time, each batch's new cards all
+/// going to one collection (its place in the plan's list): those already
+/// here first, then each collection's in turn, in the file's order.
+fn batches(plan: &ImportPlan) -> impl Iterator<Item = (Option<usize>, Vec<&PlannedCard>)> {
+    let mut by: BTreeMap<Option<usize>, Vec<&PlannedCard>> = BTreeMap::new();
+    for card in &plan.cards {
+        by.entry(card.into).or_default().push(card);
+    }
+    by.into_iter()
+        .flat_map(|(into, cards)| cards.chunks(BATCH).map(|b| (into, b.to_vec())).collect::<Vec<_>>())
+}
+
+/// What a package's images would be stored as, by name; none for one that
+/// can't be kept.
+pub type StoredNames = HashMap<String, Option<String>>;
+
+/// What writing `plan` puts back from Archived: collections first, then
+/// decks, each once. The package is opened, with `open`, only when that
+/// hangs on which pictures it holds; `names` keeps what each would be stored
+/// as, so asking again of the same file reads none twice.
+///
+/// # Errors
+/// Database errors.
+pub fn puts_back(
+    plan: &ImportPlan,
+    open: impl FnOnce() -> Option<PackageFiles>,
+    names: &mut StoredNames,
+    lib: &Library,
+) -> kata_core::Result<Vec<PutBack>> {
+    let add = |back: &mut Vec<PutBack>, mut found: Vec<PutBack>| {
+        found.retain(|f| !back.iter().any(|b| b.what == f.what));
+        back.append(&mut found);
+    };
+    let mut back = Vec::new();
+    // A card here that lacks a picture may be left as it is.
+    let (unsure, sure): (Vec<&PlannedCard>, Vec<&PlannedCard>) = plan
+        .cards
+        .iter()
+        .partition(|p| p.card.matched.is_some() && p.card.take_fields && !lacking(plan, p).is_empty());
+    let mut by: BTreeMap<Option<usize>, Vec<Cow<'_, ImportCard>>> = BTreeMap::new();
+    for planned in sure {
+        by.entry(planned.into).or_default().push(as_stored(plan, planned));
+    }
+    for (into, cards) in by {
+        let collection = into.map_or(ImportCollection::Nowhere, |at| plan.collections[at].clone());
+        add(&mut back, lib.import_puts_back(&collection, cards.iter().map(AsRef::as_ref))?);
+    }
+    let at_most: Vec<Cow<'_, ImportCard>> = unsure.iter().map(|planned| as_stored(plan, planned)).collect();
+    let nowhere = ImportCollection::Nowhere;
+    let mut most = back.clone();
+    add(&mut most, lib.import_puts_back(&nowhere, at_most.iter().map(AsRef::as_ref))?);
+    if most.len() > back.len() {
+        let mut files = open();
+        for planned in unsure.chunks(BATCH) {
+            let cards = planned
+                .iter()
+                .map(|planned| as_kept(plan, planned, files.as_mut(), names, lib))
+                .collect::<kata_core::Result<Vec<_>>>()?;
+            add(&mut back, lib.import_puts_back(&nowhere, &cards)?);
+            if back.len() == most.len() {
+                break;
+            }
+        }
+    }
+    back.sort_by_key(|b| !matches!(b.what, EntityRef::Collection(_)));
+    Ok(back)
+}
+
+/// The pictures a card names and its file doesn't hold.
+fn lacking<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Vec<&'p String> {
+    let gone = planned.images.iter().filter(|name| !plan.media.entries.contains_key(*name));
+    planned.missing.iter().chain(gone).collect()
+}
+
+/// A card here that lacks a picture, as it would be written: `names` keeps
+/// what each of the package's images would be stored as.
+fn as_kept(
+    plan: &ImportPlan,
+    planned: &PlannedCard,
+    mut files: Option<&mut PackageFiles>,
+    names: &mut StoredNames,
+    lib: &Library,
+) -> kata_core::Result<ImportCard> {
+    let mut card = planned.card.clone();
+    let mut missing: Vec<String> = lacking(plan, planned).into_iter().cloned().collect();
+    let mut links = HashMap::new();
+    for name in planned.images.iter().filter(|name| plan.media.entries.contains_key(*name)) {
+        // A file that couldn't be opened just now says nothing for next time.
+        if let (false, Some(files)) = (names.contains_key(name), files.as_deref_mut()) {
+            let bytes = files.media(&plan.media.entries[name], MEDIA_BYTES as u64).ok().flatten();
+            names.insert(name.clone(), bytes.and_then(|bytes| stored_as(&bytes)));
+        }
+        if let Some(Some(link)) = names.get(name) {
+            links.insert(encode_uri(name), link.clone());
+        } else {
+            missing.push(name.clone());
+        }
+    }
+    for (i, bytes) in planned.inline.iter().enumerate() {
+        links.extend(stored_as(bytes).map(|link| (format!("inline:{i}"), link)));
+    }
+    for field in fields_mut(&mut card.new) {
+        relink(field, &links, &HashSet::new());
+    }
+    if let Some(id) = card.matched {
+        card.take_fields = pictures::keep(&mut card.new, lib.card(id)?.as_ref(), &missing);
+    }
+    shorten(&mut card.new);
+    Ok(card)
+}
+
+/// Keeps a field too long for a card apart, under a name standing in for
+/// the file's.
+fn shorten(card: &mut NewCard) {
+    for field in fields_mut(card) {
+        if field.len() > MAX_FIELD_BYTES {
+            *field = kept_apart(field, &stand_in(0, "txt"));
+        }
+    }
+}
+
+/// A name standing in for a file not stored yet.
+fn stand_in(n: usize, ext: &str) -> String {
+    format!("media/{n:064}.{ext}")
+}
+
+/// A card already here as it would be written, with names standing in for
+/// the files not stored yet.
+fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportCard> {
+    let card = &planned.card;
+    let long = [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MAX_FIELD_BYTES);
+    let pictures = !planned.images.is_empty() || !planned.inline.is_empty();
+    if card.matched.is_none() || !card.take_fields || !(pictures || long) {
+        return Cow::Borrowed(card);
+    }
+    let kept = planned.images.iter().filter(|name| plan.media.entries.contains_key(*name));
+    let inline = (0..planned.inline.len()).map(|i| format!("inline:{i}"));
+    let names = kept.map(|name| encode_uri(name)).chain(inline).enumerate();
+    let links = names.map(|(n, name)| (name, stand_in(n, "png"))).collect();
+    let mut card = card.clone();
+    for field in fields_mut(&mut card.new) {
+        relink(field, &links, &HashSet::new());
+    }
+    shorten(&mut card.new);
+    Cow::Owned(card)
+}
+
+/// The fields that hold text.
+fn fields_mut(card: &mut NewCard) -> [&mut String; 3] {
+    [&mut card.front, &mut card.back, &mut card.extra]
+}
+
+/// What a card shows of a field too long for it, kept whole at `link`.
+fn kept_apart(field: &str, link: &str) -> String {
+    format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string()
 }
 
 /// A card made ready to write, or why not.
 enum Ready {
     Card(Box<ImportCard>),
+    /// One here left as it is, but for its answers: which of its pictures
+    /// go where can't be told.
+    Left(Box<ImportCard>),
     /// A cloze whose text can't be cut without losing a cloze, or a field
     /// past what a text file holds.
     TooLarge,
@@ -167,12 +347,15 @@ impl<L: LibraryAccess> Store<'_, L> {
     ) -> Result<Ready, ImportError> {
         let mut card = planned.card.clone();
         let mut links = HashMap::new();
+        let mut missing = planned.missing.clone();
         for name in &planned.images {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(Ready::Stopped);
             }
             if let Some(link) = self.image(name, not_kept)? {
                 links.insert(encode_uri(name), link);
+            } else {
+                missing.push(name.clone());
             }
         }
         let mut dropped = HashSet::new();
@@ -184,14 +367,21 @@ impl<L: LibraryAccess> Store<'_, L> {
                 Ok(link) => {
                     links.insert(format!("inline:{i}"), link);
                 }
-                Err(CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. }) => {
+                Err(e @ (CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. })) => {
                     dropped.insert(i);
+                    let why =
+                        if matches!(e, CoreError::InvalidInput(_)) { Why::NotAnImage } else { Why::TooLarge };
+                    not_kept.push((written_in(&planned.card.new), why));
                 }
                 Err(e) => return Err(core_error(e)),
             }
         }
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
             relink(field, &links, &dropped);
+        }
+        if let Some(id) = card.matched.filter(|_| card.take_fields && !missing.is_empty()) {
+            let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
+            card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
         }
         if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES
             || [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MEDIA_BYTES)
@@ -208,10 +398,11 @@ impl<L: LibraryAccess> Store<'_, L> {
                     Err(CoreError::FieldTooLarge { .. }) => return Ok(Ready::TooLarge),
                     Err(e) => return Err(core_error(e)),
                 };
-                *field = format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string();
+                *field = kept_apart(field, &link);
             }
         }
-        Ok(Ready::Card(Box::new(card)))
+        let left = planned.card.take_fields && !card.take_fields;
+        Ok(if left { Ready::Left(Box::new(card)) } else { Ready::Card(Box::new(card)) })
     }
 
     /// The link to the package image `name`, stored on first use; none,
@@ -260,6 +451,20 @@ impl<L: LibraryAccess> Store<'_, L> {
             Err(CoreError::FieldTooLarge { .. }) => Ok(Err(Why::TooLarge)),
             Err(e) => Err(core_error(e)),
         }
+    }
+}
+
+/// What a picture with no file of its own is listed as: by its card's first
+/// words.
+fn written_in(card: &NewCard) -> String {
+    let first = |field: &String| {
+        let marked = |word: &&str| ["![", "](", "src=", "<"].iter().any(|mark| word.contains(mark));
+        let words: Vec<&str> = field.split_whitespace().filter(|word| !marked(word)).take(8).collect();
+        (!words.is_empty()).then(|| words.join(" ").chars().take(60).collect::<String>())
+    };
+    match [&card.front, &card.back, &card.extra].into_iter().find_map(first) {
+        Some(words) => format!("a picture written into the card “{words}”"),
+        None => "a picture written into a card".to_string(),
     }
 }
 

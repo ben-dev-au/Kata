@@ -105,11 +105,17 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 fn how(args: &Args) -> Result<Option<ImportHow>, Failure> {
-    match (args.switch("add-new-only"), args.switch("replace")) {
-        (true, true) => Err(Failure::Usage("Choose `--add-new-only` or `--replace`, not both.".into())),
-        (true, false) => Ok(Some(ImportHow::AddNewOnly)),
-        (false, true) => Ok(Some(ImportHow::Replace)),
-        (false, false) => Ok(None),
+    let ways = [
+        ("add-new-only", ImportHow::AddNewOnly),
+        ("read-again", ImportHow::ReadAgain),
+        ("replace", ImportHow::Replace),
+    ];
+    let mut chosen = ways.into_iter().filter(|(switch, _)| args.switch(switch)).map(|(_, how)| how);
+    match (chosen.next(), chosen.next()) {
+        (_, Some(_)) => {
+            Err(Failure::Usage("Choose one of `--add-new-only`, `--read-again` and `--replace`.".into()))
+        }
+        (how, None) => Ok(how),
     }
 }
 

@@ -13,6 +13,7 @@ pub mod formatter_store;
 mod handlers;
 mod import_commands;
 pub mod import_session;
+pub mod import_table;
 pub mod import_view;
 pub mod launch;
 pub mod libraries;

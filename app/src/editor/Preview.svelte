@@ -8,11 +8,18 @@
   import { useApp } from "../nav/context";
   import { clozeNumbers } from "./cloze";
 
-  const { card }: { card: CardInput } = $props();
+  interface Props {
+    card: CardInput;
+    /** Whether the answer shows from the start. */
+    answered?: boolean;
+    failedSays?: string;
+  }
+
+  const { card, answered = false, failedSays = "Kata couldn't show this card. Go back to writing and try again." }: Props = $props();
   const { library } = useApp();
   let html = $state.raw<CardPreview | null>(null);
   let failed = $state(false);
-  let shown = $state(false);
+  let shown = $state((() => answered)());
   let asked = $state(0);
 
   interface Prompt {
@@ -60,13 +67,13 @@
 
   function ask(i: number) {
     asked = i;
-    shown = false;
+    shown = answered;
   }
 </script>
 
 <div class="preview" data-preview>
   {#if failed}
-    <p class="failed" role="alert">Kata couldn't show this card. Go back to writing and try again.</p>
+    <p class="failed" role="alert">{failedSays}</p>
   {:else if html}
     {#if prompts.length > 1}
       <div class="prompts" role="group" aria-label="Which card">

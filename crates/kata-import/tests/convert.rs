@@ -275,16 +275,17 @@ fn tidying_leaves_code_blocks_alone() {
 }
 
 #[test]
-fn an_image_inside_inline_code_is_neither_stored_nor_counted() {
+fn an_image_inside_inline_code_is_kept_after_it() {
     for html in [
         "<code>a<img src=\"heart.png\"></code>",
         "<code>a<img src=\"data:image/png;base64,aGVsbG8=\"></code>",
         "<span style=\"font-family: monospace\">a<img src=\"heart.png\"></span>",
     ] {
         let got = convert(html);
-        assert_eq!(got.markdown, "`a`", "{html}");
-        let stored = (got.changes.images, got.changes.linked.len(), got.inline_images.len());
-        assert_eq!(stored, (0, 0, 0), "{html}");
+        let link = if html.contains("data:") { "inline:0" } else { "heart.png" };
+        assert_eq!(got.markdown, format!("`a` ![]({link})"), "{html}");
+        assert_eq!(got.changes.images, 1, "{html}");
+        assert_eq!(got.changes.linked.len() + got.inline_images.len(), 1, "{html}");
     }
 }
 
@@ -830,4 +831,60 @@ fn a_link_round_a_heading_stays_a_link() {
         convert(r#"<a href="https://example.org"><h2>Title</h2></a>"#).markdown,
         "## [Title](https://example.org)"
     );
+}
+
+#[test]
+fn pictures_and_words_among_code_are_kept() {
+    let media = BTreeSet::from(["cell.png".to_string()]);
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    let read = |html: &str| {
+        let out = to_markdown(html, &options);
+        (out.markdown, out.changes.linked)
+    };
+    let linked = vec!["cell.png".to_string()];
+    assert_eq!(
+        read("<pre>a = 1<img src=\"cell.png\"></pre>"),
+        ("```\na = 1\n```\n\n![](cell.png)".to_string(), linked.clone())
+    );
+    let mono = "<div style=\"font-family: Menlo\">a = 1<br><img src=\"cell.png\"></div>";
+    let (markdown, found) = read(mono);
+    assert!(markdown.contains("a = 1") && markdown.contains("![](cell.png)"), "{markdown}");
+    assert_eq!(found, linked);
+    assert_eq!(
+        read("<div class=\"highlight\">Key point: <b>heaps</b><pre>a = 1</pre>and more</div>").0,
+        "Key point: **heaps**\n\n```\na = 1\n```\n\nand more"
+    );
+}
+
+#[test]
+fn code_keeps_its_lines_and_its_pictures() {
+    let media = BTreeSet::from(["cell.png".to_string()]);
+    let read = |html: &str, code_field: bool| {
+        let read = to_markdown(html, &ConvertOptions { media: &media, code_field, language_hint: None });
+        (read.markdown, read.changes.linked)
+    };
+    let mono = "style=\"font-family: Menlo, monospace\"";
+    let img = "<img src=\"cell.png\">";
+    for (html, shown) in [
+        (format!("see <code>a = 1{img}</code> end"), "see `a = 1` ![](cell.png) end"),
+        (format!("<font face=\"Courier New\">{img}</font>"), "![](cell.png)"),
+        (format!("<span {mono}>a = 1<br>b = 2{img}</span>"), "```\na = 1\nb = 2\n```\n\n![](cell.png)"),
+        (format!("<div {mono}># add<br>f(a){img}</div>"), "```\n# add\nf(a)\n```\n\n![](cell.png)"),
+        (format!("<ul><li><pre>a = 1{img}</pre></li></ul>"), "- ```\n  a = 1\n  ```\n\n  ![](cell.png)"),
+        (
+            format!("<table><tr><td><code>a<br>b</code>{img}</td></tr></table>"),
+            "| `a`<br>`b`![](cell.png) |\n| --- |",
+        ),
+        (
+            format!("<div class=\"highlight\"><pre>a</pre><pre>b{img}</pre></div>"),
+            "```\na\n```\n\n```\nb\n```\n\n![](cell.png)",
+        ),
+    ] {
+        assert_eq!(read(&html, false), (shown.to_string(), vec!["cell.png".to_string()]), "{html}");
+    }
+    let quoted = read(&format!("<blockquote><pre>a{img}</pre></blockquote>"), false).0;
+    assert_eq!(quoted, "> ```\n> a\n> ```\n>\n> ![](cell.png)");
+    let field = read(&format!("a = 1<br>{img}"), true);
+    assert_eq!(field, ("```\na = 1\n```\n\n![](cell.png)".to_string(), vec!["cell.png".to_string()]));
+    assert_eq!(read("<pre><div>a = 1</div><div>b = 2</div></pre>", false).0, "```\na = 1\nb = 2\n```");
 }

@@ -5,24 +5,25 @@
 //! cells; a row whose key a card here holds is skipped, however that card
 //! reads now (edited, or its long back or images stored apart).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kata_core::event::SourceMark;
-use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
-use kata_core::prompts::prompt_keys;
-use kata_core::store::{ImportCard, ImportCollection, SourceState};
+use kata_core::store::{ImportCard, SourceState};
 use sha2::{Digest, Sha256};
 
-use super::{
-    Example, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, dedupe, example,
-    examples_of,
-};
+use super::anki::Preview;
+use super::choices::{Choices, Said, TextAs};
+use super::places::{Here, Places};
+use super::shape::Shape;
+use super::table::{CardState, Filling, Row};
+use super::{ImportPlan, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, count, dedupe};
 use crate::convert::escape::escape;
-use crate::convert::{Changes, ConvertOptions, to_markdown_after};
-use crate::notes::{NoteKind, NotesSource};
+use crate::convert::{Changes, ConvertOptions, markdown_as_written, to_markdown_after};
+use crate::notes::{NoteCard, NoteKind, NotesSource};
 use crate::text::{Role, TextSource};
 
 /// The start of the keys of rows from a file named `name`, as
@@ -77,222 +78,397 @@ pub fn build_text(
     roles: &[Role],
     kind: CardKind,
     known: &HashMap<String, SourceState>,
+    choices: impl Into<Choices>,
 ) -> ImportPlan {
-    let header = if text.header { text.rows.first() } else { None };
-    let body = &text.rows[usize::from(text.header).min(text.rows.len())..];
+    let choices = choices.into();
     let prefix = row_prefix(&text.name);
-    let mut plan = TextPlan::new(text.source, &text.name, text.html, known);
-    for row in body {
-        let mut row_card = Row::default();
-        for (i, cell) in row.iter().enumerate() {
-            if cell.is_empty() {
-                continue;
-            }
-            match roles.get(i).copied().unwrap_or(Role::Skip) {
-                Role::Front => row_card.front.push(plan.cell(cell, &mut row_card.inline)),
-                Role::Back => row_card.back.push(plan.cell(cell, &mut row_card.inline)),
-                Role::Extra => {
-                    let name = header.and_then(|h| h.get(i)).map_or("", String::as_str);
-                    let markdown = plan.cell(cell, &mut row_card.inline);
-                    row_card.extra.push(if name.is_empty() {
-                        markdown
-                    } else {
-                        format!("**{}**\n\n{markdown}", escape(name))
-                    });
-                }
-                Role::Tags => row_card.tags.extend(
-                    cell.split(|c: char| c.is_whitespace() || c == ',')
-                        .filter(|t| !t.is_empty())
-                        .map(String::from),
-                ),
-                Role::Skip => {}
-            }
-        }
-        let front = row_card.front.join("\n\n");
-        let row_kind = if has_cloze(&front) { CardKind::Cloze } else { kind };
-        let new = NewCard {
-            kind: row_kind,
-            front,
-            back: row_card.back.join("\n\n"),
-            extra: row_card.extra.join("\n\n"),
-            tags: row_card.tags,
-        };
-        // The row's own cells, whatever each is taken for, so a column
-        // taken another way on the next import finds the same rows.
-        // Its tags, deck and the like are left out: retagging a card or
-        // renaming its deck where the file came from keeps the key.
-        let about = |i: usize| header.and_then(|h| h.get(i)).is_some_and(|n| crate::text::names_about(n));
-        let cells: Vec<&str> =
-            row.iter().enumerate().filter(|&(i, _)| !about(i)).map(|(_, c)| c.as_str()).collect();
-        let cells = &cells[..cells.iter().rposition(|c| !c.is_empty()).map_or(0, |last| last + 1)];
-        let key = prefix.as_deref().map(|p| row_key(p, cells.iter().map(|c| (0, *c))));
-        plan.card(new, row_card.inline, key);
+    let mut plan = TextPlan::new(text.source, &text.name, known, &choices);
+    for at in 0..body(text).len() {
+        let key = plan.apart(row_of(text, prefix.as_deref(), at));
+        let said = plan.said(&key.key);
+        let row = read_row(text, roles, kind, at, &said);
+        let as_deck = plan.as_deck(&key, |said| read_row(text, roles, kind, at, said));
+        plan.card(at, row, as_deck, key, &said);
     }
     plan.finish()
+}
+
+/// The card the row `at`, kept by `key` in the table, makes with these
+/// choices.
+///
+/// # Errors
+/// Why it can't be made into a card.
+pub fn preview_text(
+    text: &TextSource,
+    roles: &[Role],
+    kind: CardKind,
+    choices: &Choices,
+    at: usize,
+    key: &str,
+) -> Result<Preview, SkipWhy> {
+    if at >= body(text).len() {
+        return Err(SkipWhy::NoCards);
+    }
+    let said = said_of(choices, &deck_named(text.source, &text.name), key);
+    let row = read_row(text, roles, kind, at, &said);
+    let inline = row.inline.clone();
+    Ok(Preview { new: row.card(&said)?, images: Vec::new(), inline })
+}
+
+/// The rows below the header.
+fn body(text: &TextSource) -> &[Vec<String>] {
+    &text.rows[usize::from(text.header).min(text.rows.len())..]
+}
+
+/// A row's key for its choices, and whether the library can keep it: from
+/// the row's own cells, whatever each is taken for, so a column taken
+/// another way on the next import finds the same rows. Its tags, deck and
+/// the like are left out: retagging a card or renaming its deck where the
+/// file came from keeps the key. A pasted row goes by its place.
+fn row_of(text: &TextSource, prefix: Option<&str>, at: usize) -> (String, bool) {
+    let Some(prefix) = prefix else { return (format!("at:{at}"), false) };
+    let header = if text.header { text.rows.first() } else { None };
+    let about = |i: usize| header.and_then(|h| h.get(i)).is_some_and(|n| crate::text::names_about(n));
+    let cells: Vec<&str> =
+        body(text)[at].iter().enumerate().filter(|&(i, _)| !about(i)).map(|(_, c)| c.as_str()).collect();
+    let cells = &cells[..cells.iter().rposition(|c| !c.is_empty()).map_or(0, |last| last + 1)];
+    (row_key(prefix, cells.iter().map(|c| (0, *c))), true)
+}
+
+fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: &Said) -> Read {
+    let header = if text.header { text.rows.first() } else { None };
+    let mut sides: [Vec<String>; 3] = Default::default();
+    let read_as = said.text.unwrap_or(TextAs::Plain);
+    let mut read = Read { text: Some(read_as), ..Read::default() };
+    for (i, cell) in body(text)[at].iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
+        match roles.get(i).copied().unwrap_or(Role::Skip) {
+            Role::Front => sides[0].push(read.cell(text.html, cell)),
+            Role::Back => sides[1].push(read.cell(text.html, cell)),
+            Role::Extra => {
+                let name = header.and_then(|h| h.get(i)).map_or("", String::as_str);
+                let markdown = read.cell(text.html, cell);
+                sides[2].push(if name.is_empty() {
+                    markdown
+                } else {
+                    format!("**{}**\n\n{markdown}", escape(name))
+                });
+            }
+            Role::Tags => read.tags.extend(
+                cell.split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|t| !t.is_empty())
+                    .map(String::from),
+            ),
+            Role::Skip => {}
+        }
+    }
+    let [front, back, extra] = sides.map(|parts| parts.join("\n\n"));
+    let kind = if has_cloze(&front) { CardKind::Cloze } else { kind };
+    read.shape = Some(Shape { kind, front, back, extra });
+    read
 }
 
 /// The plan for the cards found in Markdown notes.
 #[must_use]
 #[allow(clippy::implicit_hasher, reason = "the library's lookups use the standard hasher")]
-pub fn build_notes(notes: &NotesSource, known: &HashMap<String, SourceState>) -> ImportPlan {
+pub fn build_notes(
+    notes: &NotesSource,
+    known: &HashMap<String, SourceState>,
+    choices: impl Into<Choices>,
+) -> ImportPlan {
+    let choices = choices.into();
     let prefix = row_prefix(&notes.name);
-    let mut plan = TextPlan::new("Markdown notes", &notes.name, None, known);
-    for c in &notes.cards {
-        let kind = match c.kind {
-            NoteKind::Basic => CardKind::Basic,
-            NoteKind::Reversed => CardKind::Reversed,
-            NoteKind::Cloze => CardKind::Cloze,
-        };
-        let key =
-            prefix.as_deref().map(|p| row_key(p, [(kind as u8, c.front.as_str()), (0, c.back.as_str())]));
-        let new = NewCard {
-            kind,
-            front: c.front.clone(),
-            back: c.back.clone(),
-            extra: String::new(),
-            tags: Vec::new(),
-        };
-        plan.card(new, Vec::new(), key);
+    let mut plan = TextPlan::new(NOTES, &notes.name, known, &choices);
+    for (at, note) in notes.cards.iter().enumerate() {
+        let key = plan.apart(note_key(note, prefix.as_deref(), at));
+        let said = plan.said(&key.key);
+        let as_deck = plan.as_deck(&key, |_| read_note(note));
+        plan.card(at, read_note(note), as_deck, key, &said);
     }
     // Paragraphs that held no card are prose, not cards left out.
     plan.finish()
 }
 
-/// One row's cells, gathered by role.
+/// What notes' cards are said to come from.
+const NOTES: &str = "Markdown notes";
+
+/// The card the notes' card `at`, kept by `key` in the table, makes with
+/// these choices.
+///
+/// # Errors
+/// Why it can't be made into a card.
+pub fn preview_notes(
+    notes: &NotesSource,
+    choices: &Choices,
+    at: usize,
+    key: &str,
+) -> Result<Preview, SkipWhy> {
+    let note = notes.cards.get(at).ok_or(SkipWhy::NoCards)?;
+    let said = said_of(choices, &deck_named(NOTES, &notes.name), key);
+    Ok(Preview { new: read_note(note).card(&said)?, images: Vec::new(), inline: Vec::new() })
+}
+
+fn note_kind(kind: NoteKind) -> CardKind {
+    match kind {
+        NoteKind::Basic => CardKind::Basic,
+        NoteKind::Reversed => CardKind::Reversed,
+        NoteKind::Cloze => CardKind::Cloze,
+    }
+}
+
+fn note_key(note: &NoteCard, prefix: Option<&str>, at: usize) -> (String, bool) {
+    let Some(prefix) = prefix else { return (format!("at:{at}"), false) };
+    let parts = [(note_kind(note.kind) as u8, note.front.as_str()), (0, note.back.as_str())];
+    (row_key(prefix, parts), true)
+}
+
+fn read_note(note: &NoteCard) -> Read {
+    let shape = Shape {
+        kind: note_kind(note.kind),
+        front: note.front.clone(),
+        back: note.back.clone(),
+        extra: String::new(),
+    };
+    Read { shape: Some(shape), ..Read::default() }
+}
+
+/// The one deck text goes to: its file's name, or its source's for pasted
+/// text.
+fn deck_named(source: &str, name: &str) -> Vec<String> {
+    vec![if name.is_empty() { source.to_string() } else { name.to_string() }]
+}
+
+fn said_of(choices: &Choices, deck: &[String], key: &str) -> Said {
+    let said = choices.at(deck);
+    match choices.cards.get(key) {
+        Some(row) => said.then(row),
+        None => said,
+    }
+}
+
+/// One row, or one of the notes' cards, read.
 #[derive(Default)]
-struct Row {
-    front: Vec<String>,
-    back: Vec<String>,
-    extra: Vec<String>,
+struct Read {
+    shape: Option<Shape>,
     tags: Vec<String>,
     inline: Vec<Vec<u8>>,
+    changes: Changes,
+    text: Option<TextAs>,
+}
+
+impl Read {
+    /// A cell as Markdown: HTML converted, and plain text kept as written,
+    /// or read as the Markdown it is.
+    fn cell(&mut self, html: Option<bool>, cell: &str) -> String {
+        let html = if html.unwrap_or_else(|| looks_like_html(cell)) {
+            Cow::Borrowed(cell)
+        } else {
+            let text = cell.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            Cow::Owned(text.replace('\n', "<br>"))
+        };
+        let media = BTreeSet::new();
+        let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+        let read = if self.text == Some(TextAs::Markdown) { markdown_as_written } else { to_markdown_after };
+        let (markdown, changes) = read(&html, &options, &mut self.inline);
+        self.changes.add(changes);
+        markdown
+    }
+
+    /// The card it makes, as `said`.
+    fn card(self, said: &Said) -> Result<NewCard, SkipWhy> {
+        let shape = self.shape.ok_or(SkipWhy::EmptyFront)?.asked(said.kind)?;
+        if shape.back.is_empty() && shape.kind != CardKind::Cloze {
+            return Err(SkipWhy::EmptyBack);
+        }
+        let mut tags = said.tags.offered(&self.tags);
+        tags.retain(|t| !said.tags.leaves_out(t));
+        let Shape { kind, front, back, extra } = shape;
+        Ok(NewCard { kind, front, back, extra, tags })
+    }
+}
+
+/// A card's front and back, lower-cased, and its written-in images, hashed:
+/// the same text with another image isn't a repeat.
+type Same = (String, String, u64);
+
+fn same(new: &NewCard, inline: u64) -> Same {
+    (new.front.to_lowercase(), new.back.to_lowercase(), inline)
+}
+
+/// What a row's choices, and the card made from it, are kept by.
+struct RowKey {
+    key: String,
+    /// Whether a row above had the same but for its number.
+    again: bool,
+    /// Whether the library can keep it.
+    kept: bool,
 }
 
 struct TextPlan<'a> {
     source: &'static str,
-    name: String,
-    /// Every cell HTML, none, or (`None`) each judged by what it holds.
-    html: Option<bool>,
+    /// The one deck its cards go to.
+    deck: Vec<String>,
     known: &'a HashMap<String, SourceState>,
-    /// Rows found here, by the collection holding their card: the plan
-    /// goes on in the one holding most.
-    here: BTreeMap<CollectionId, u32>,
-    /// Each card's front and back, lower-cased, and its written-in images,
-    /// hashed: the same text with another image isn't a repeat.
-    seen: HashSet<(String, String, u64)>,
+    choices: &'a Choices,
+    /// What the deck is told.
+    deck_said: Said,
+    /// Rows found here, by where their cards are: the plan goes on there.
+    here: Here,
+    table: Filling,
+    seen: HashSet<Same>,
+    /// How many rows so far have each key.
+    keys: HashMap<String, u32>,
     skips: Skips,
     content: Changes,
-    /// The changes of the cell being read, until its card is planned.
-    pending: Changes,
-    examples: BTreeMap<Example, Vec<usize>>,
     cards: Vec<PlannedCard>,
-    no_media: BTreeSet<String>,
 }
 
 impl<'a> TextPlan<'a> {
     fn new(
         source: &'static str,
         name: &str,
-        html: Option<bool>,
         known: &'a HashMap<String, SourceState>,
+        choices: &'a Choices,
     ) -> Self {
+        let deck = deck_named(source, name);
         TextPlan {
             source,
-            name: if name.is_empty() { source.to_string() } else { name.to_string() },
-            html,
+            deck_said: choices.at(&deck),
+            deck,
             known,
-            here: BTreeMap::new(),
+            choices,
+            here: Here::default(),
+            table: Filling::default(),
             seen: HashSet::new(),
+            keys: HashMap::new(),
             skips: Skips::default(),
             content: Changes::default(),
-            pending: Changes::default(),
-            examples: BTreeMap::new(),
             cards: Vec::new(),
-            no_media: BTreeSet::new(),
         }
     }
 
-    /// A cell as Markdown: HTML converted, plain text kept as written.
-    fn cell(&mut self, cell: &str, inline: &mut Vec<Vec<u8>>) -> String {
-        let html = if self.html.unwrap_or_else(|| looks_like_html(cell)) {
-            cell.to_string()
-        } else {
-            cell.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>")
-        };
-        let options = ConvertOptions { media: &self.no_media, code_field: false, language_hint: None };
-        let (markdown, changes) = to_markdown_after(&html, &options, inline);
-        self.pending.add(changes);
-        markdown
+    /// A row's key, told apart from those before it that share it: rows
+    /// that differ only in a cell the key leaves out, or not at all.
+    fn apart(&mut self, (key, kept): (String, bool)) -> RowKey {
+        let n = self.keys.entry(key.clone()).and_modify(|n| *n += 1).or_insert(1);
+        let again = *n > 1;
+        RowKey { key: if again { format!("{key}:{n}") } else { key }, again, kept }
     }
 
-    fn card(&mut self, new: NewCard, inline: Vec<Vec<u8>>, key: Option<String>) {
-        let changes = std::mem::take(&mut self.pending);
-        let sides = (new.front.clone(), new.back.clone());
-        let why = if new.front.is_empty() {
-            Some(SkipWhy::EmptyFront)
-        } else if new.back.is_empty() && new.kind != CardKind::Cloze {
-            Some(SkipWhy::EmptyBack)
-        } else if new.kind == CardKind::Cloze && prompt_keys(new.kind, &new.front).is_empty() {
-            Some(SkipWhy::NoCloze)
-        } else if !self.seen.insert((sides.0.to_lowercase(), sides.1.to_lowercase(), hashed(&inline))) {
-            Some(SkipWhy::Repeat)
-        } else if let Some(state) = key.as_ref().and_then(|k| self.known.get(k)) {
-            if state.deleted {
-                Some(SkipWhy::DeletedHere)
-            } else {
-                if let Some(c) = state.collection {
-                    *self.here.entry(c).or_insert(0) += 1;
-                }
-                Some(SkipWhy::AlreadyHere)
-            }
-        } else {
-            None
+    /// What the row kept by `key` is told.
+    fn said(&self, key: &str) -> Said {
+        let said = self.deck_said.clone();
+        match self.choices.cards.get(key) {
+            Some(row) => said.then(row),
+            None => said,
+        }
+    }
+
+    /// The text of a row told something of its own, as it would be without:
+    /// one the same as another still is, whatever is chosen for either.
+    fn as_deck(&self, key: &RowKey, read: impl FnOnce(&Said) -> Read) -> Option<Same> {
+        self.choices.cards.get(&key.key)?;
+        let read = read(&self.deck_said);
+        let inline = hashed(&read.inline);
+        read.card(&self.deck_said).ok().map(|new| same(&new, inline))
+    }
+
+    fn card(&mut self, at: usize, mut read: Read, as_deck: Option<Same>, key: RowKey, said: &Said) {
+        let RowKey { key, again, kept } = key;
+        let inline = std::mem::take(&mut read.inline);
+        let changes = std::mem::take(&mut read.changes);
+        let (tags, text) = (read.tags.clone(), read.text);
+        let file_kind = read.shape.as_ref().map_or(CardKind::Basic, |s| s.kind);
+        let made = read.card(said);
+        let text_of = as_deck.or_else(|| made.as_ref().ok().map(|new| same(new, hashed(&inline))));
+        let repeats = text_of.map_or(again, |text| !self.seen.insert(text));
+        if repeats {
+            return self.skips.add(SkipWhy::Repeat, 1);
+        }
+        let known = self.known.get(&key).filter(|_| kept);
+        if let Some(state) = known {
+            self.here.add(&self.deck, state);
+        }
+        let takes = known.is_none_or(|state| state.deleted && self.choices.restore);
+        let kind = match (known.filter(|_| !takes), &made) {
+            (Some(state), _) => state.kind,
+            (None, Ok(new)) => new.kind,
+            (None, Err(_)) => file_kind,
         };
+        let text = if takes { text } else { text.map(|_| TextAs::Plain) };
+        let why = match (known, &made) {
+            _ if !said.include => None,
+            (_, Err(why)) => Some(*why),
+            (Some(state), _) if !state.deleted => Some(SkipWhy::AlreadyHere),
+            (Some(_), _) if !self.choices.restore => Some(SkipWhy::DeletedHere),
+            _ => None,
+        };
+        let state = match (known, &made) {
+            (_, Err(why)) => CardState::Skipped(*why),
+            (Some(state), _) if state.deleted => CardState::Deleted,
+            (Some(_), _) => CardState::Same,
+            (None, _) => CardState::New,
+        };
+        let written = said.include && why.is_none();
+        let here = known.filter(|state| !state.deleted);
+        let row = Row {
+            key: key.clone(),
+            note: at,
+            source_type: None,
+            kind,
+            text,
+            state,
+            written,
+            takes,
+            here,
+            tags: &tags,
+        };
+        self.table.add(&self.deck, said, row);
         if let Some(why) = why {
             return self.skips.add(why, 1);
         }
-        let at = self.cards.len();
-        for kind in examples_of(&changes) {
-            example(&mut self.examples, kind, at);
-        }
-        self.content.add(changes);
+        let Some(new) = made.ok().filter(|_| written) else { return };
+        self.content.add(changes.once_a_card());
         let card = ImportCard {
             matched: None,
             take_fields: true,
             keep_edits: false,
-            deck: vec![self.name.clone()],
+            deck: self.deck.clone(),
             new,
-            source: key.map(|id| SourceMark { id, version: 0 }),
+            source: kept.then_some(SourceMark { id: key, version: 0 }),
             added: None,
             suspended: false,
             reviews: Vec::new(),
         };
-        self.cards.push(PlannedCard { card, images: Vec::new(), inline });
+        self.cards.push(PlannedCard { card, into: None, images: Vec::new(), missing: Vec::new(), inline });
     }
 
     fn finish(self) -> ImportPlan {
-        let TextPlan { source, name, skips, mut content, examples, cards, here, .. } = self;
-        let collection = here
-            .iter()
-            .max_by_key(|(id, n)| (**n, std::cmp::Reverse(**id)))
-            .map_or_else(|| ImportCollection::New(name.clone()), |(id, _)| ImportCollection::Existing(*id));
+        let TextPlan { source, deck, skips, mut content, mut cards, here, table, choices, .. } = self;
+        let mut places = Places::new([deck.as_slice()], choices, &here, &deck[0]);
+        if let Some(place) = places.decks.get(&deck) {
+            for planned in &mut cards {
+                planned.into = Some(place.into);
+                planned.card.deck.clone_from(&place.path);
+            }
+        }
+        let table = table.finish(&mut places);
         dedupe(&mut content.missing);
-        let total = u32::try_from(cards.len()).unwrap_or(u32::MAX);
+        let total = count(cards.len());
         let decks = if cards.is_empty() {
             Vec::new()
         } else {
-            vec![PlannedDeck { path: vec![name.clone()], name: name.clone(), cards: total, due: 0 }]
+            vec![PlannedDeck { name: deck[0].clone(), path: deck, cards: total }]
         };
         let progress = Progress { new: total, ..Progress::default() };
         let mut media = MediaPlan::default();
         media.not_kept.extend(content.missing.iter().map(|n| (n.clone(), super::Why::Missing)));
         ImportPlan {
             source: source.to_string(),
-            collection,
+            collections: places.collections,
+            table,
             decks,
             types: Vec::new(),
             content,
-            examples,
             progress,
             media,
             again: None,

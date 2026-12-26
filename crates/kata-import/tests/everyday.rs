@@ -25,7 +25,8 @@ fn reading(item: &Value) -> String {
         "text" => {
             let source = text::read(input.as_bytes(), item["name"].as_str().unwrap());
             let roles = text::guess_roles(&source.rows, source.header);
-            let planned = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
+            let planned =
+                plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), plan::Again::Update);
             let cards: Vec<String> = planned
                 .cards
                 .iter()

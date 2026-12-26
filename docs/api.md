@@ -75,7 +75,7 @@ The `kata` command does the same with `kata find "deck:Rust is:due" --limit 5`, 
 | `addCards` | `deck`, `cards` (at most 1,000), `draft` (`source`, `passage`) | The new cards' ids |
 | `editCard` | `id`, `edit` (any of `deck`, `kind`, `front`, `back`, `extra`, `choices`, `nice`, `tags`), `suggest` | `waits`: true when it went to Drafts, false when straight onto the card; `draft`: true when the card is itself a draft, which takes the change at once and stays one |
 | `addMedia` | `name`, `bytes` (base64) | The image's link for a field |
-| `import` | `path` (a full path), `how` (`update`, `replace` or `addNewOnly`) | What the import added and updated |
+| `import` | `path` (a full path), `how` (`update`, `replace`, `readAgain` or `addNewOnly`) | What the import added and updated. Rows of text, a sheet or Markdown notes that are here already stay as they are, whichever `how` |
 | `keep`, `discard` | `ids` | What was kept or discarded |
 | `deleteCards` | `ids` | Done; the cards go to Recently deleted |
 | `setTags` | `ids`, `add`, `remove` | Done |
@@ -123,7 +123,7 @@ kata card <id>                   one card (its id, or the first 8 characters or 
 kata add <deck> --front T --back T [--extra T] [--tags a,b] [--kind basic|reversed|cloze|typed]
 kata add <deck> --file F [--format md|csv|tsv|json]
 kata edit <id> [--front T] [--back T] [--extra T] [--tags a,b] [--kind K] [--deck D]
-kata import <file> [--add-new-only | --replace]
+kata import <file> [--add-new-only | --read-again | --replace]
 kata mcp                         Kata's MCP server, for an assistant to start
 ```
 

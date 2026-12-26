@@ -12,16 +12,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use kata_core::event::EntityRef;
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
-use kata_core::store::SourceState;
+use kata_core::store::{Library, SourceState};
 use kata_import::apply::{self, LibraryAccess};
 use kata_import::file::{self, Format, Source};
-use kata_import::plan::{self, ImportPlan};
-use kata_import::text;
+use kata_import::plan;
+use kata_import::text::{self, TextSource};
 use kata_import::{ImportError, Limits, PackageFiles};
 
 use crate::commands::CommandError;
+use crate::import_table::{CardAsView, CardRowView, Planned, Reading, TagView};
 use crate::import_view::{self, ColumnRole, ColumnsView, PlanOptions, PlanView, RunView};
 
 /// What an import is known by to the page.
@@ -83,10 +85,12 @@ struct Session {
     /// Its own scratch folder.
     dir: PathBuf,
     input: Mutex<Input>,
-    read: Mutex<Option<Source>>,
+    read: Mutex<Option<Reading>>,
     /// The latest plan built, with its version and the imports' writes
     /// count when it began.
-    plan: Mutex<Option<(u32, u32, Arc<ImportPlan>)>>,
+    plan: Mutex<Option<(u32, u32, Arc<Planned>)>>,
+    /// What the package's images would be stored as, once looked at.
+    names: Mutex<apply::StoredNames>,
     /// The last version handed out; each plan asked for takes the next.
     versions: AtomicU32,
     run: Mutex<Run>,
@@ -202,6 +206,7 @@ impl Imports {
             input: Mutex::new(input),
             read: Mutex::new(None),
             plan: Mutex::new(None),
+            names: Mutex::new(HashMap::new()),
             versions: AtomicU32::new(0),
             run: Mutex::new(Run::Waiting),
             stamp: Mutex::new(None),
@@ -358,71 +363,119 @@ impl Imports {
         let writes = self.writes.load(Ordering::SeqCst);
         let mut read = lock(&session.read);
         if read.is_none() {
-            *read = Some(self.read(&session)?);
+            *read = Some(Reading::new(self.read(&session)?));
         }
         let Some(read) = read.as_ref() else { unreachable!("read just above") };
-        let (plan, columns) = match read {
+        let names = library.with(|lib| collection_names(lib)).map_err(CommandError::from)?;
+        let choices = options.choices(&names);
+        let mut roles = Vec::new();
+        let (plan, columns) = match &read.source {
             Source::Package(package) => {
                 let prefix = plan::source_prefix(package.source);
                 let (known, now) = library
                     .with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))
                     .map_err(CommandError::from)?;
-                (plan::build(package, &known, options.again.into(), now), None)
+                let Some(index) = read.index() else { unreachable!("made with the package") };
+                (plan::build_with(package, index, &known, &choices, now), None)
             }
             Source::Text(source) => {
-                let header = source.header;
-                let rows: &[Vec<String>] = &source.rows;
-                let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-                let roles: Vec<text::Role> = match &options.roles {
+                roles = match &options.roles {
                     Some(roles) => roles.iter().map(|&r| r.into()).collect(),
-                    None => text::guess_roles(rows, header),
+                    None => text::guess_roles(&source.rows, source.header),
                 };
-                let kind = options.kind.unwrap_or(CardKind::Basic);
                 let known = known_rows(library, &source.name)?;
-                let plan = plan::build_text(source, &roles, kind, &known);
-                let names = if header {
-                    rows.first().cloned().unwrap_or_default()
-                } else {
-                    (1..=width).map(|i| format!("Column {i}")).collect()
-                };
-                let sample = rows.iter().skip(usize::from(header)).take(SAMPLE_ROWS).cloned().collect();
-                let columns = ColumnsView {
-                    names,
-                    roles: roles.into_iter().map(ColumnRole::from).collect(),
-                    sample,
-                    kind,
-                };
-                (plan, Some(columns))
+                let plan = plan::build_text(source, &roles, CardKind::Basic, &known, choices.clone());
+                (plan, Some(columns(source, &roles)))
             }
             Source::Notes(source) => {
                 let known = known_rows(library, &source.name)?;
-                let plan = plan::build_notes(source, &known);
-                (plan, None)
+                (plan::build_notes(source, &known, choices.clone()), None)
             }
         };
-        let package = match read {
-            Source::Package(p) => Some(p.as_ref()),
-            _ => None,
-        };
-        let view = import_view::plan_view(
-            &plan,
-            &session.name,
-            options.again,
-            package,
-            |id| collection_name(library, id),
-            columns,
-        );
+        let name = |id| names.get(&id).cloned().unwrap_or_default();
+        let view = import_view::plan_view(&plan, &choices, &session.name, options.again, name, columns);
         let comes_back = library
-            .with(|lib| lib.import_puts_back(&plan.collection, plan.cards.iter().map(|p| &p.card)))
+            .with(|lib| {
+                apply::puts_back(
+                    &plan,
+                    || self.files(&session).ok().flatten(),
+                    &mut lock(&session.names),
+                    lib,
+                )
+            })
             .map_err(CommandError::from)?
             .into_iter()
             .map(|b| b.name)
             .collect();
         let mut latest = lock(&session.plan);
         if latest.as_ref().is_none_or(|(v, _, _)| *v < version) {
-            *latest = Some((version, writes, Arc::new(plan)));
+            *latest = Some((version, writes, Arc::new(Planned { plan, choices, roles })));
         }
         Ok(PlanView { version, comes_back, ..view })
+    }
+
+    /// What `ask` makes of the file as read and its latest plan.
+    fn planned<T>(&self, id: ImportId, ask: impl FnOnce(&Reading, &Planned) -> T) -> Result<T, CommandError> {
+        let session = self.session(id)?;
+        let read = lock(&session.read);
+        let plan = lock(&session.plan).as_ref().map(|(_, _, plan)| Arc::clone(plan));
+        match (read.as_ref(), plan) {
+            (Some(read), Some(plan)) => Ok(ask(read, &plan)),
+            _ => Err(CommandError::BadInput { message: "no plan yet".into() }),
+        }
+    }
+
+    /// The rows of the cards in the deck at `path` itself, from the
+    /// `from`th, as the latest plan has them.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` with no plan yet.
+    pub fn cards<L: LibraryAccess>(
+        &self,
+        id: ImportId,
+        path: &[String],
+        from: usize,
+        count: usize,
+        library: &L,
+    ) -> Result<Vec<CardRowView>, CommandError> {
+        self.planned(id, |read, plan| read.cards(plan, path, from, count, library))?
+    }
+
+    /// One card as the latest plan brings it in, or leaves it here; none if
+    /// it can't come in.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` with no plan yet.
+    pub fn card<L: LibraryAccess>(
+        &self,
+        id: ImportId,
+        path: &[String],
+        key: &str,
+        library: &L,
+    ) -> Result<Option<CardAsView>, CommandError> {
+        self.planned(id, |read, plan| read.preview(plan, path, key, library))?
+    }
+
+    /// Every tag on a row of the latest plan's table, left out or not.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` with no plan yet.
+    pub fn tags(
+        &self,
+        id: ImportId,
+        path: &[String],
+        card: Option<&str>,
+    ) -> Result<Vec<TagView>, CommandError> {
+        self.planned(id, |_, plan| plan.tags(path, card))
+    }
+
+    /// The package's files, for its pictures.
+    fn files(&self, session: &Session) -> Result<Option<PackageFiles>, ImportError> {
+        let path = match &*lock(&session.input) {
+            Input::File(path) => Some(path.clone()),
+            Input::Receiving { .. } | Input::Text(_) => None,
+        };
+        opened(session.format, path.as_deref(), &self.limits)
     }
 
     fn read(&self, session: &Session) -> Result<Source, CommandError> {
@@ -454,7 +507,7 @@ impl Imports {
         library: Arc<L>,
     ) -> Result<(), CommandError> {
         let session = self.session(id)?;
-        let (latest, planned_at, plan) = lock(&session.plan)
+        let (latest, planned_at, planned) = lock(&session.plan)
             .clone()
             .ok_or_else(|| CommandError::BadInput { message: "no plan yet".into() })?;
         if latest != version {
@@ -489,7 +542,7 @@ impl Imports {
             if !matches!(*run, Run::Waiting) {
                 return Err(CommandError::BadInput { message: "already started".into() });
             }
-            let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
+            let total = u32::try_from(planned.plan.cards.len()).unwrap_or(u32::MAX);
             *run = Run::Running(RunView::Running { done: 0, total, stage: "media" });
             self.writing.fetch_add(1, Ordering::SeqCst);
             self.writes.fetch_add(1, Ordering::SeqCst);
@@ -497,19 +550,19 @@ impl Imports {
         let (writing, writes) = (Arc::clone(&self.writing), Arc::clone(&self.writes));
         let limits = self.limits;
         std::thread::spawn(move || {
-            let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
+            let total = u32::try_from(planned.plan.cards.len()).unwrap_or(u32::MAX);
             // A bug that panics ends the run as failed, never leaving it
             // running for ever; each batch is one transaction, so what came
             // in before it stays whole.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut files = match (session.format, &path) {
-                    (Format::Anki, Some(path)) => Some(PackageFiles::open(path, &limits)?),
-                    (Format::Mochi, Some(path)) => Some(PackageFiles::open_attachments(path, &limits)?),
-                    _ => None,
-                };
+                let mut files = opened(session.format, path.as_deref(), &limits)?;
                 let progress = |p| *lock(&session.run) = Run::Running(import_view::running(p));
-                apply::apply(&plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
+                apply::apply(&planned.plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
             }));
+            let names = match &result {
+                Ok(Ok(_)) => library.with(|lib| collection_names(lib)).unwrap_or_default(),
+                _ => HashMap::new(),
+            };
             // Let go before Done shows, so whoever waits on it has the
             // library to themselves.
             drop(library);
@@ -518,7 +571,11 @@ impl Imports {
             writes.fetch_add(1, Ordering::SeqCst);
             writing.fetch_sub(1, Ordering::SeqCst);
             *lock(&session.run) = Run::Done(match result {
-                Ok(Ok(done)) => RunView::Done { summary: import_view::summary(&done, total) },
+                Ok(Ok(done)) => RunView::Done {
+                    summary: import_view::summary(&done, total, |id| {
+                        names.get(&id).cloned().unwrap_or_default()
+                    }),
+                },
                 Ok(Err(e)) => RunView::Failed { message: e.to_string() },
                 Err(_) => RunView::Failed { message: PANICKED.into() },
             });
@@ -593,6 +650,15 @@ const NAME_CHARS: usize = 200;
 /// A file's size and modified time.
 type Stamp = (u64, Option<std::time::SystemTime>);
 
+/// The package at `path`, for a format whose pictures are read from it.
+fn opened(format: Format, path: Option<&Path>, limits: &Limits) -> Result<Option<PackageFiles>, ImportError> {
+    match (format, path) {
+        (Format::Anki, Some(path)) => PackageFiles::open(path, limits).map(Some),
+        (Format::Mochi, Some(path)) => PackageFiles::open_attachments(path, limits).map(Some),
+        _ => Ok(None),
+    }
+}
+
 fn stamp_of(path: &Path) -> Result<Stamp, CommandError> {
     let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;
     Ok((meta.len(), meta.modified().ok()))
@@ -607,24 +673,35 @@ fn known_rows<L: LibraryAccess>(
     file::known_rows(library, name).map_err(CommandError::from)
 }
 
-/// The name of collection `id`, archived ones included.
-fn collection_name<L: LibraryAccess>(library: &L, id: CollectionId) -> String {
-    library
-        .with(|lib| {
-            if let Some(c) = lib.collections()?.into_iter().find(|c| c.id == id) {
-                return Ok(c.name);
-            }
-            let archived =
-                lib.archived()?.into_iter().find(|a| a.what == kata_core::event::EntityRef::Collection(id));
-            Ok(archived.map_or_else(String::new, |a| a.name))
-        })
-        .unwrap_or_default()
+/// Every collection's name, archived ones included.
+fn collection_names(lib: &Library) -> kata_core::Result<HashMap<CollectionId, String>> {
+    let mut names: HashMap<CollectionId, String> =
+        lib.collections()?.into_iter().map(|c| (c.id, c.name)).collect();
+    names.extend(lib.archived()?.into_iter().filter_map(|a| match a.what {
+        EntityRef::Collection(id) => Some((id, a.name)),
+        _ => None,
+    }));
+    Ok(names)
+}
+
+/// A text file's columns, for the page to choose what each holds.
+fn columns(source: &TextSource, roles: &[text::Role]) -> ColumnsView {
+    let rows = &source.rows;
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    ColumnsView {
+        names: if source.header {
+            rows.first().cloned().unwrap_or_default()
+        } else {
+            (1..=width).map(|i| format!("Column {i}")).collect()
+        },
+        roles: roles.iter().map(|&role| ColumnRole::from(role)).collect(),
+        sample: rows.iter().skip(usize::from(source.header)).take(SAMPLE_ROWS).cloned().collect(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use kata_core::clock::ManualClock;
-    use kata_core::store::Library;
 
     use super::*;
 

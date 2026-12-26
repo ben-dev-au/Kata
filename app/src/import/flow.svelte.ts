@@ -2,7 +2,9 @@
 // One import, from choosing a file to its summary. The core reads and plans
 // it; nothing is written until Import. A plan is built again whenever a
 // choice changes; progress is asked for while it runs.
-import { CoreError, type AgainChoice, type CardKind, type ColumnRole, type CoreApi, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type PlanOptions } from "../core/api";
+import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type RowTag } from "../core/api";
+import { asPlanned, heldBy, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
+import { cameIn, letGo, recall, remember } from "./remember";
 
 export type Stage = "choose" | "reading" | "plan" | "importing" | "done";
 
@@ -23,6 +25,11 @@ export function problemOf(error: unknown): string {
   return "Kata couldn't read that. Try again.";
 }
 
+/** Notes where an import's cards went. */
+function finished(plan: ImportPlan | null, run: ImportRun): void {
+  if (plan !== null && run.state === "done") cameIn(plan, run.summary.collections, run.summary.stoppedAt === null);
+}
+
 /** An import left running when its screen closed, followed to its end;
  * the next Import screen on the same core takes it back. */
 interface Carried {
@@ -35,6 +42,13 @@ interface Carried {
 
 let carried: Carried | null = null;
 
+/** A plan asked for, and once answered, the plan. */
+interface Ask {
+  choices: Choices;
+  recalled: boolean;
+  plan: ImportPlan | null;
+}
+
 export class ImportFlow {
   stage: Stage = $state("choose");
   plan: ImportPlan | null = $state.raw(null);
@@ -46,7 +60,10 @@ export class ImportFlow {
   size = $state(0);
   /** The file's name while reading; empty for text. */
   reading = $state("");
-  options: PlanOptions = $state.raw({});
+  /** What the plan shown was built with. */
+  choices: Choices = $state.raw(NONE);
+  /** The plan started from what was chosen for this file last time. */
+  recalled = $state(false);
   /** Asked to stop; it stops after the batch being written. */
   stopping = $state(false);
   /** A plan is being built again; Import waits for it. */
@@ -60,8 +77,14 @@ export class ImportFlow {
   #generation = 0;
   /** Counts each plan asked for, so only the latest reply is shown. */
   #asked = 0;
-  /** The choices last asked for, which the next change builds on. */
-  #wanted: PlanOptions = {};
+  /** Each plan asked for that may yet be shown, and the one that is, by when it was asked for. One that fails goes. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shown reads it
+  readonly #asks = new Map<number, Ask>();
+  /** The file's plan with nothing chosen. */
+  #asRead: ImportPlan | null = null;
+  /** Which plan asked for is shown, and which last failed. */
+  #shown = 0;
+  #failed = -1;
   readonly #core: CoreApi;
   readonly #written: () => Promise<void>;
 
@@ -116,8 +139,8 @@ export class ImportFlow {
     this.reading = name;
     this.size = size;
     this.sent = 0;
-    this.options = {};
-    this.#wanted = {};
+    this.choices = NONE;
+    this.recalled = false;
     this.stage = "reading";
     let id: ImportId | null = null;
     try {
@@ -128,9 +151,14 @@ export class ImportFlow {
         return;
       }
       this.#id = id;
-      const plan = await this.#core.importPlan(id, {});
+      const plan = await this.#core.importPlan(id, toOptions(NONE));
       if (!current()) return;
-      this.plan = plan;
+      this.#asRead = plan;
+      const again = await this.#asLastTime(id, plan);
+      if (!current()) return;
+      this.plan = again.plan;
+      this.choices = again.choices;
+      this.recalled = again.choices !== NONE;
       this.stage = "plan";
     } catch (error) {
       if (!current()) {
@@ -143,40 +171,135 @@ export class ImportFlow {
     }
   }
 
-  /** Build the plan again with a choice changed; only the latest reply is shown. */
-  async choose(change: PlanOptions): Promise<void> {
-    const id = this.#id;
-    if (id === null || this.stage !== "plan") return;
-    const options = { ...this.#wanted, ...change };
-    this.#wanted = options;
-    const asked = ++this.#asked;
-    this.planning = true;
-    const latest = () => asked === this.#asked && id === this.#id && this.stage === "plan";
+  /** `plan` made again with what was chosen for its file last time, if anything was; without it, should it no longer do. */
+  async #asLastTime(id: ImportId, plan: ImportPlan): Promise<{ plan: ImportPlan; choices: Choices }> {
     try {
-      const plan = await this.#core.importPlan(id, options);
-      if (!latest()) return;
-      this.plan = plan;
-      this.options = options;
-      this.problem = "";
-    } catch (error) {
-      if (latest()) this.problem = problemOf(error);
-    } finally {
-      if (asked === this.#asked) this.planning = false;
+      const here = await this.#collections();
+      // What is kept on the device may be damaged: read inside here too.
+      const last = recall(plan, here);
+      if (last === null) return { plan, choices: NONE };
+      const again = await this.#core.importPlan(id, toOptions(last));
+      const choices = heldBy(asPlanned(last, again), again);
+      return { plan: again, choices: isAny(choices) ? choices : NONE };
+    } catch {
+      return { plan: await this.#core.importPlan(id, toOptions(NONE)), choices: NONE };
     }
   }
 
+  /** Every collection here, archived ones last. */
+  async #collections(): Promise<IntoCollection[]> {
+    const [live, archived] = await Promise.all([this.#core.collections(), this.#core.archived().catch(() => [])]);
+    return [...live, ...archived.flatMap(({ what, name }) => (what.kind === "collection" ? [{ id: what.id, name }] : []))];
+  }
+
+  /** Lets go of what was chosen last time. */
+  async startFresh(): Promise<void> {
+    await this.#change(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }), false);
+  }
+
+  /** Build the plan again with a choice changed; only the latest reply is shown. */
+  async choose(change: (choices: Choices) => Choices): Promise<void> {
+    await this.#change(change, this.#wanted.recalled);
+  }
+
+  /** What the next change builds on: the last asked for that hasn't failed. */
+  get #wanted(): Pick<Ask, "choices" | "recalled"> {
+    return [...this.#asks.values()].at(-1) ?? { choices: this.choices, recalled: this.recalled };
+  }
+
+  /** `recalled`: whether what was chosen last time is still among the choices. */
+  async #change(change: (choices: Choices) => Choices, recalled: boolean): Promise<void> {
+    const id = this.#id;
+    if (id === null || this.stage !== "plan") return;
+    const choices = change(this.#wanted.choices);
+    const asked = ++this.#asked;
+    const ask: Ask = { choices, recalled, plan: null };
+    this.#asks.set(asked, ask);
+    this.planning = true;
+    const current = () => id === this.#id && this.stage === "plan";
+    const latest = () => asked === this.#asked && current();
+    try {
+      ask.plan = await this.#core.importPlan(id, toOptions(choices));
+      if (!current() || (!latest() && this.#failed !== this.#asked)) return;
+      this.#showLast();
+      if (latest()) this.problem = "";
+    } catch (error) {
+      this.#asks.delete(asked);
+      if (!latest()) return;
+      this.problem = problemOf(error);
+      this.#failed = asked;
+      this.#showLast();
+    } finally {
+      // After one that failed, an earlier one may still change what is shown.
+      this.planning = [...this.#asks.values()].some((one) => one.plan === null);
+    }
+  }
+
+  /** Shows the last plan that could be made, letting go of any asked for before it. */
+  #showLast(): void {
+    const last = [...this.#asks].reverse().find(([, ask]) => ask.plan !== null);
+    if (last === undefined) return;
+    const [asked, ask] = last;
+    if (ask.plan === null || asked <= this.#shown) return;
+    this.#shown = asked;
+    this.plan = ask.plan;
+    this.choices = asPlanned(ask.choices, ask.plan);
+    // Let go of here, they don't come back with the file.
+    if (this.recalled && !ask.recalled) letGo(ask.plan.file);
+    this.recalled = ask.recalled;
+    ask.choices = this.choices;
+    for (const before of [...this.#asks.keys()].filter((one) => one < asked)) this.#asks.delete(before);
+  }
+
   again(choice: AgainChoice): Promise<void> {
-    return this.choose({ again: choice });
+    return this.choose((choices) => ({ ...choices, again: choice }));
+  }
+
+  /** Whether cards deleted here come back. */
+  restore(on: boolean): Promise<void> {
+    return this.choose((choices) => ({ ...choices, restore: on }));
+  }
+
+  /** The plan whose columns and fields a change starts from: once last time's choices are let go of, as the file has them. */
+  get #from(): ImportPlan | null {
+    return this.#wanted.recalled ? this.plan : this.#asRead;
   }
 
   role(column: number, role: ColumnRole): Promise<void> {
-    const roles = [...(this.#wanted.roles ?? this.plan?.columns?.roles ?? [])];
-    roles[column] = role;
-    return this.choose({ roles });
+    return this.choose((choices) => {
+      const roles = [...(choices.roles ?? this.#from?.columns?.roles ?? [])];
+      roles[column] = role;
+      return { ...choices, roles };
+    });
   }
 
-  kind(kind: CardKind): Promise<void> {
-    return this.choose({ kind });
+  /** Where the source type `type`'s field at `at` goes. */
+  field(type: string, at: number, side: FieldSide): Promise<void> {
+    return this.choose((choices) => {
+      const shown = this.#from?.types.find((t) => t.id === type)?.fields.map((f) => f.side) ?? [];
+      const sides = [...(choices.fields[type] ?? shown)];
+      sides[at] = side;
+      return { ...choices, fields: { ...choices.fields, [type]: sides } };
+    });
+  }
+
+  /** Cards of the deck at `path` itself, as last planned, from the `from`th. */
+  cards(path: readonly string[], from: number, count: number): Promise<CardRow[]> {
+    return this.#ask((id) => this.#core.importRows(id, [...path], from, count));
+  }
+
+  /** The card with this key as it will come in; `null` when it can't. */
+  look(path: readonly string[], key: string): Promise<CardAs | null> {
+    return this.#ask((id) => this.#core.importCard(id, [...path], key));
+  }
+
+  /** Every tag on the row, left out or not. */
+  tags(ref: RowRef): Promise<RowTag[]> {
+    return this.#ask((id) => this.#core.importTags(id, [...ref.path], ref.card));
+  }
+
+  #ask<T>(ask: (id: ImportId) => Promise<T>): Promise<T> {
+    return this.#id === null ? Promise.reject(new Error("the import was let go")) : ask(this.#id);
   }
 
   /** Writes the plan shown; pressed again while starting, the same start. */
@@ -190,7 +313,7 @@ export class ImportFlow {
   }
 
   async #start(): Promise<void> {
-    const plan = this.plan;
+    const { plan, choices } = this;
     if (this.#id === null || this.stage !== "plan" || this.planning || plan === null) return;
     this.problem = "";
     this.stopping = false;
@@ -211,13 +334,14 @@ export class ImportFlow {
         // Another import is writing, or wrote since this plan: the plan
         // is made again, and says why.
         const why = error.detail.message;
-        await this.choose({});
+        await this.choose((choices) => choices);
         this.problem = why;
         return;
       }
       this.problem = "Kata couldn't start the import. Try again.";
       return;
     }
+    remember(plan, choices);
     // Let go while starting: letting go stopped it, and the screen has moved on.
     if (generation !== this.#generation) return;
     this.run = { state: "running", done: 0, total: this.plan?.cards ?? 0, stage: "media" };
@@ -236,6 +360,7 @@ export class ImportFlow {
           this.run = run;
           if (run.state === "done") {
             this.summary = run.summary;
+            finished(this.plan, run);
             this.stage = "done";
             await this.#written();
           } else if (run.state === "failed") {
@@ -287,6 +412,7 @@ export class ImportFlow {
               return;
             }
             carried = null;
+            finished(mine.plan, run);
             await written();
             await core.importForget(id).catch(() => undefined);
           },
@@ -347,6 +473,7 @@ export class ImportFlow {
     }
     const id = this.#id;
     this.#id = null;
+    this.#asks.clear();
     this.planning = false;
     if (id !== null) await this.#core.importForget(id).catch(() => undefined);
   }

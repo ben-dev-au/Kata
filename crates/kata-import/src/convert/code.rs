@@ -34,6 +34,17 @@ pub(crate) fn fence(code: &str, language: &str) -> String {
     format!("{tick}{language}\n{code}\n{tick}")
 }
 
+/// The text as a code span, its backticks more than any run in it.
+pub(crate) fn span(text: &str) -> String {
+    match longest_run(text, '`') {
+        0 => format!("`{text}`"),
+        ticks => {
+            let tick = "`".repeat(ticks + 1);
+            format!("{tick} {text} {tick}")
+        }
+    }
+}
+
 /// The longest run of `c` in `s`.
 pub(crate) fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(|run| run.chars().count()).max().unwrap_or(0)
@@ -256,6 +267,46 @@ pub fn guess_language(code: &str) -> Option<&'static str> {
         }
     }
     best
+}
+
+/// Whether text in a code font reads as a program: a line ends as only
+/// code does, or it looks like some language and not like sentences.
+pub(super) fn is_program(text: &str) -> bool {
+    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let closes = |line: &str| line.starts_with([')', ']']) && line.chars().all(|c| ")],".contains(c));
+    if text.starts_with("#!") || lines.clone().any(|l| l.ends_with([';', '{', '}', '(']) || closes(l)) {
+        return true;
+    }
+    // A shell's comments look like headings, and may be sentences.
+    let mut said = lines.clone().filter(|line| !line.starts_with('#'));
+    if lines.clone().any(runs_a_command) && !said.any(is_sentence) {
+        return true;
+    }
+    let sentences = lines.clone().filter(|line| is_sentence(line)).count();
+    sentences * 2 <= lines.count() && guess_language(text).is_some()
+}
+
+/// Whether a line starts with a command a shell runs.
+fn runs_a_command(line: &str) -> bool {
+    const COMMANDS: [&str; 24] = [
+        "awk", "cat", "cd", "chmod", "cp", "curl", "docker", "echo", "export", "git", "grep", "kill", "ls",
+        "mkdir", "mv", "npm", "pip", "rm", "sed", "ssh", "sudo", "tar", "touch", "wget",
+    ];
+    let line = line.strip_prefix("$ ").unwrap_or(line);
+    line.split(' ').next().is_some_and(|first| COMMANDS.contains(&first)) && line.contains(' ')
+}
+
+/// Whether a line is words: three or more, with no sign of a program
+/// outside the code it holds between backticks. A colon may end it, and
+/// words like "where" and "from" may be in it, but not shouted.
+fn is_sentence(line: &str) -> bool {
+    let words: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" x ");
+    let shouted = |word: &&str| word.len() > 2 && word.chars().all(|c| c.is_ascii_uppercase());
+    let calls = || words.match_indices('(').any(|(i, _)| words[..i].ends_with(char::is_alphanumeric));
+    words.split_whitespace().filter(|word| word.contains(char::is_alphabetic)).count() >= 3
+        && !words.contains(['=', '{', '}', '[', ';', '<', '>', '|', '$'])
+        && !calls()
+        && words.split_whitespace().filter(shouted).count() < 2
 }
 
 #[cfg(test)]

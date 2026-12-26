@@ -48,6 +48,9 @@ import {
   type CollectionSummary,
   type CoreApi,
   type ImportId,
+  type CardAs,
+  type CardRow,
+  type RowTag,
   type ImportPlan,
   type ImportRun,
   type PlanOptions,
@@ -1697,8 +1700,8 @@ export class FakeCore implements CoreApi {
   }
 
   readonly #imports = new FakeImports();
-  /** The archived collection each import's plan restores, by import. */
-  readonly #importRestores = new Map<ImportId, string>();
+  /** The archived collections each import's plan restores, by import. */
+  readonly #importRestores = new Map<ImportId, readonly CollectionSummary[]>();
 
   importFile(file: File, sent?: (bytes: number) => void): Promise<ImportId> {
     return this.#imports.file(file, sent);
@@ -1718,22 +1721,33 @@ export class FakeCore implements CoreApi {
 
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
     try {
-      const plan = this.#imports.plan(id, options);
+      const plan = this.#imports.plan(id, options, this.#collections);
       // Joining an archived collection with cards to write restores it, as the core does.
-      const archived = plan.joins && plan.cards > 0 ? this.#collections.find((c) => c.name === plan.collection && this.#archivedCollections.has(c.id)) : undefined;
-      if (archived !== undefined) this.#importRestores.set(id, archived.id);
-      else this.#importRestores.delete(id);
-      return Promise.resolve(archived === undefined ? plan : { ...plan, comesBack: [archived.name] });
+      const joined = this.#imports.joins(id);
+      const restores = plan.cards === 0 ? [] : this.#collections.filter((c) => joined.has(c.id) && this.#archivedCollections.has(c.id));
+      this.#importRestores.set(id, restores);
+      return Promise.resolve({ ...plan, comesBack: restores.map((c) => c.name) });
     } catch (error) {
       return Promise.reject(error as Error);
     }
   }
 
+  importRows(id: ImportId, path: string[], from: number, count: number): Promise<CardRow[]> {
+    return this.#answer(() => this.#imports.cards(id, path, from, count));
+  }
+
+  importCard(id: ImportId, path: string[], key: string): Promise<CardAs | null> {
+    return this.#answer(() => this.#imports.card(id, path, key));
+  }
+
+  importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]> {
+    return this.#answer(() => this.#imports.tags(id, path, card));
+  }
+
   importStart(id: ImportId, version: number): Promise<void> {
     try {
       this.#imports.start(id, version);
-      const restores = this.#importRestores.get(id);
-      if (restores !== undefined) this.#archivedCollections.delete(restores);
+      for (const { id: restored } of this.#importRestores.get(id) ?? []) this.#archivedCollections.delete(restored);
       return Promise.resolve();
     } catch (error) {
       return Promise.reject(error as Error);

@@ -114,6 +114,27 @@ pub fn blank_clozes(text: &str, cut: bool) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `text` with each cloze as its answer, as a card shows it once answered:
+/// its markers gone, and its hint where the card shows one.
+#[must_use]
+pub fn fill_clozes(text: &str) -> Cow<'_, str> {
+    let clozes = scan(text);
+    if clozes.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let kept = if clozes.iter().any(|c| c.hint.is_some()) { kept_hints(text) } else { BTreeSet::new() };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (c, occurrence) in clozes.iter().zip(1u32..) {
+        out.push_str(&text[at..c.open_start]);
+        let end = c.hint.filter(|_| kept.contains(&occurrence)).unwrap_or(c.close_start);
+        out.push_str(&text[c.content_start..end]);
+        at = c.close_start + 2;
+    }
+    out.push_str(&text[at..]);
+    Cow::Owned(out)
+}
+
 /// How many times each cloze number occurs in a field.
 pub(crate) fn cloze_counts(text: &str) -> BTreeMap<u16, usize> {
     let mut counts = BTreeMap::new();
@@ -325,6 +346,15 @@ fn opener(text: &str, at: usize) -> Option<(usize, NonZeroU16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filled_field_reads_as_the_answered_card() {
+        assert_eq!(fill_clozes("no cloze"), "no cloze");
+        assert_eq!(fill_clozes("The {{c1::heart::organ}} beats {{c2::often}}."), "The heart beats often.");
+        // No hint in code: the `::` is the answer's own.
+        assert_eq!(fill_clozes("`{{c1::std::io}}`"), "`std::io`");
+        assert_eq!(fill_clozes("{{c1::a {{c2::b}} c}}"), "{{c1::a b c}}");
+    }
 
     fn numbers(text: &str) -> Vec<u16> {
         cloze_numbers(text).into_iter().map(NonZeroU16::get).collect()

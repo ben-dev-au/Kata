@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use common::{
     Entry, LEGACY_SCHEMA, basic_package, fixture, legacy_with, proto_media_list, read, read_bytes,
@@ -16,7 +16,10 @@ use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
 use kata_core::store::{ImportBatch, ImportCollection, Library, SourceState};
-use kata_import::plan::{self, Again, ImportPlan, Side, SkipWhy, TypeKind};
+use kata_import::plan::{
+    self, Added, Again, Choices, DeckRow, ImportPlan, RowChoice, Side, SkipWhy, TagChoice, TextAs, Tick,
+    TypeKind,
+};
 use kata_import::{Limits, Package, notes, text};
 
 /// 1 March 2027, after every answer in the fixtures.
@@ -28,8 +31,19 @@ fn library() -> Library {
 
 /// Writes the plan's cards, as Task 6 will in batches, leaving out media.
 fn import(lib: &mut Library, plan: &ImportPlan) {
-    let cards = plan.cards.iter().map(|c| c.card.clone()).collect();
-    lib.import_batch(&ImportBatch { collection: plan.collection.clone(), cards, started_ms: NOW }).unwrap();
+    for into in [None].into_iter().chain((0..plan.collections.len()).map(Some)) {
+        let cards: Vec<_> = plan.cards.iter().filter(|c| c.into == into).map(|c| c.card.clone()).collect();
+        if !cards.is_empty() {
+            let collection = into.map_or(ImportCollection::Nowhere, |at| plan.collections[at].clone());
+            lib.import_batch(&ImportBatch { collection, cards, started_ms: NOW }).unwrap();
+        }
+    }
+}
+
+/// The one collection the plan's decks go to.
+fn only(plan: &ImportPlan) -> &ImportCollection {
+    assert_eq!(plan.collections.len(), 1, "{:?}", plan.collections);
+    &plan.collections[0]
 }
 
 fn known(lib: &Library) -> HashMap<String, SourceState> {
@@ -63,7 +77,7 @@ fn changed_guids(old: &Package, new: &Package) -> Vec<String> {
 fn the_modern_fixture_plans() {
     let package = read("sample-modern.apkg");
     let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
-    assert_eq!(plan.collection, ImportCollection::New("sample-modern".into()));
+    assert_eq!(*only(&plan), ImportCollection::New("sample-modern".into()));
     // The image occlusion note is skipped and listed; the other 280 come in.
     assert_eq!(skipped(&plan, SkipWhy::ImageOcclusion), 1);
     assert_eq!(plan.cards.len(), 280);
@@ -124,8 +138,6 @@ fn the_modern_fixture_plans() {
     let entry = &package.media["paste-cell-wall.png"].entry;
     assert_eq!(plan.media.entries.iter().collect::<Vec<_>>(), [(&"paste-cell-wall.png".to_string(), entry)]);
     // Answered long before the import, many prompts are due.
-    assert!(plan.decks.iter().map(|d| d.due).sum::<u32>() > 0);
-    assert!(plan.progress.overdue > 0);
     // The source id is the note's guid.
     assert!(plan.cards.iter().all(|c| c.card.source.as_ref().is_some_and(|s| s.id.starts_with("anki:"))));
 }
@@ -185,7 +197,7 @@ fn importing_the_updated_file_under_update() {
     assert_eq!(plan.cards.iter().filter(|c| c.card.matched.is_some() && c.card.take_fields).count(), 7);
     assert_eq!(plan.cards.iter().filter(|c| c.card.matched.is_none()).count(), 12);
     let collection = known(&lib)[&format!("anki:{}", changed[0])].collection.unwrap();
-    assert_eq!(plan.collection, ImportCollection::Existing(collection));
+    assert_eq!(*only(&plan), ImportCollection::Existing(collection));
 
     let sides = |lib: &Library| {
         let c = lib.card(untouched).unwrap().unwrap();
@@ -226,6 +238,55 @@ fn under_replace_an_edited_card_takes_the_files_version_and_is_listed_first() {
     assert!(!known(&lib).values().any(|s| s.edited_since), "every card now holds the file's version");
 }
 
+/// Every card's content, by source id.
+fn contents(lib: &Library) -> BTreeMap<String, (CardKind, [String; 3], Vec<String>)> {
+    let cards = known(lib).into_iter().filter(|(_, s)| !s.deleted);
+    cards
+        .map(|(id, s)| {
+            let c = lib.card(s.card).unwrap().unwrap();
+            (id, (c.kind, [c.front, c.back, c.extra], c.tags))
+        })
+        .collect()
+}
+
+#[test]
+fn reading_every_card_again_mends_them_and_keeps_edits() {
+    let (mut lib, modern, _) = imported_modern();
+    let right = contents(&lib);
+    // One card an older reader brought in wrongly, from the same version of
+    // its note, and one edited here.
+    let (wrong, edited) = (&modern.notes[0].guid, &modern.notes[1].guid);
+    let (wrong, edited) = (card_from(&lib, wrong), card_from(&lib, edited));
+    let mut badly = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    let card = badly.cards.iter_mut().find(|c| c.card.matched == Some(wrong)).unwrap();
+    card.card.new.back = "run together".into();
+    import(&mut lib, &badly);
+    lib.edit_card(edited, vec![CardField::Back("my own answer".into())]).unwrap();
+    assert!(plan::build(&modern, &known(&lib), Again::Update, NOW).cards.is_empty(), "nothing changed in it");
+
+    let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    let again = plan.again.as_ref().unwrap();
+    assert_eq!((again.to_read, again.edited_in_kata.as_slice()), (279, [edited].as_slice()));
+    assert!(plan.cards.iter().all(|c| c.card.matched != Some(edited) && c.card.reviews.is_empty()));
+    import(&mut lib, &plan);
+    let now = contents(&lib);
+    let differ: Vec<_> = right.iter().filter(|(id, content)| now[*id] != **content).collect();
+    assert_eq!(differ.len(), 1);
+    assert_eq!(lib.card(edited).unwrap().unwrap().back, "my own answer");
+}
+
+#[test]
+fn an_older_file_read_again_takes_nothing_back() {
+    let mut lib = library();
+    let (modern, updated) = (read("sample-modern.apkg"), read("sample-updated.apkg"));
+    import(&mut lib, &plan::build(&updated, &HashMap::new(), Again::Update, NOW));
+    let before = contents(&lib);
+    let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    assert_eq!(plan.again.as_ref().unwrap().to_read, 280 - 8);
+    import(&mut lib, &plan);
+    assert_eq!(contents(&lib), before);
+}
+
 #[test]
 fn under_add_new_only_just_the_12_come_in() {
     let (mut lib, _, updated) = imported_modern();
@@ -264,7 +325,7 @@ fn a_first_import_has_no_again_choice() {
     let other = read_bytes(&one_note_package("other-guid", 5, 7), &Limits::DEFAULT).unwrap();
     let plan = plan::build(&other, &known(&lib), Again::Update, NOW);
     assert!(plan.again.is_none());
-    assert_eq!(plan.collection, ImportCollection::New("made-up".into()));
+    assert_eq!(*only(&plan), ImportCollection::New("made-up".into()));
 }
 
 /// Two note types, Basic (7) and Basic and reversed (8), and one note `guid`
@@ -352,7 +413,7 @@ fn another_files_same_deck_names_go_to_its_own_collection() {
 fn text_plan(name: &str, known: &HashMap<String, SourceState>) -> ImportPlan {
     let source = text::read(&std::fs::read(fixture(name)).unwrap(), name);
     let roles = text::guess_roles(&source.rows, source.header);
-    plan::build_text(&source, &roles, CardKind::Basic, known)
+    plan::build_text(&source, &roles, CardKind::Basic, known, Again::Update)
 }
 
 #[test]
@@ -364,7 +425,7 @@ fn the_quizlet_plan_skips_an_empty_back_and_a_repeat() {
     let first = &plan.cards[0].card;
     assert_eq!((first.new.front.as_str(), first.new.kind), ("photosynthesis", CardKind::Basic));
     assert!(first.source.as_ref().is_some_and(|s| s.id.starts_with("row:")), "a row is marked with its key");
-    assert_eq!(plan.collection, ImportCollection::New("quizlet-export".into()));
+    assert_eq!(*only(&plan), ImportCollection::New("quizlet-export".into()));
 }
 
 #[test]
@@ -389,11 +450,14 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
     assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len(), "each row its own key");
     let state = |collection, deleted| SourceState {
         card: CardId::new(),
+        kind: CardKind::Basic,
+        path: Vec::new().into(),
         collection,
         version: 0,
         answers_to: 0,
         edited_since: false,
         deleted,
+        tags: Vec::new(),
         undone: std::collections::HashSet::new(),
     };
     let (most, fewer) = (CollectionId::new(), CollectionId::new());
@@ -407,28 +471,32 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
     assert_eq!(again.cards.len(), first.cards.len() - 4);
     assert_eq!(skipped(&again, SkipWhy::AlreadyHere), 3);
     assert_eq!(skipped(&again, SkipWhy::DeletedHere), 1, "a row deleted here stays deleted");
-    assert!(matches!(again.collection, ImportCollection::Existing(c) if c == most));
+    let want = [most, fewer].map(ImportCollection::Existing);
+    assert_eq!(again.collections, want, "where new rows go, then where others stay");
 }
 
 #[test]
 fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
     let source = text::read(b"hola,hello\n", "");
     let roles = text::guess_roles(&source.rows, source.header);
-    let pasted = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
+    let pasted = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), Again::Update);
     assert!(pasted.cards[0].card.source.is_none(), "pasted text has no name to match by");
     let notes = notes::read("hola::hello\n\nadios::goodbye\n", "words.md");
-    let first = plan::build_notes(&notes, &HashMap::new());
+    let first = plan::build_notes(&notes, &HashMap::new(), Again::Update);
     let key = first.cards[0].card.source.as_ref().unwrap().id.clone();
     let state = SourceState {
         card: CardId::new(),
+        kind: CardKind::Basic,
+        path: Vec::new().into(),
         collection: None,
         version: 0,
         answers_to: 0,
         edited_since: false,
         deleted: false,
+        tags: Vec::new(),
         undone: std::collections::HashSet::new(),
     };
-    let again = plan::build_notes(&notes, &HashMap::from([(key, state)]));
+    let again = plan::build_notes(&notes, &HashMap::from([(key, state)]), Again::Update);
     assert_eq!((again.cards.len(), skipped(&again, SkipWhy::AlreadyHere)), (1, 1));
 }
 
@@ -436,7 +504,7 @@ fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
 fn the_notes_plan_reads() {
     let source =
         notes::read(&std::fs::read_to_string(fixture("obsidian-notes.md")).unwrap(), "obsidian-notes.md");
-    let plan = plan::build_notes(&source, &HashMap::new());
+    let plan = plan::build_notes(&source, &HashMap::new(), Again::Update);
     assert_eq!(plan.cards.len(), source.cards.len());
     assert!(plan.cards.iter().any(|c| c.card.new.kind == CardKind::Cloze));
 }
@@ -534,7 +602,7 @@ fn a_row_with_a_cloze_is_a_cloze_card_and_extras_keep_their_heading() {
         html: None,
     };
     let roles = [text::Role::Front, text::Role::Back, text::Role::Extra];
-    let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new());
+    let plan = plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), Again::Update);
     let cards: Vec<_> = plan.cards.iter().map(|c| (c.card.new.kind, c.card.new.extra.as_str())).collect();
     assert_eq!(cards, [(CardKind::Cloze, "**Note**\n\na capital"), (CardKind::Basic, "")]);
 }
@@ -561,7 +629,7 @@ fn only_answers_the_file_gained_come_in_and_not_under_add_new_only() {
 fn prose_paragraphs_are_not_called_empty_fronts() {
     let source = notes::read("Q::\n\nJust some prose here.", "n.md");
     assert_eq!(source.skipped, 1, "the prose");
-    let plan = plan::build_notes(&source, &HashMap::new());
+    let plan = plan::build_notes(&source, &HashMap::new(), Again::Update);
     assert_eq!(plan.skipped, [(SkipWhy::EmptyBack, 1)]);
 }
 
@@ -765,7 +833,13 @@ fn rows(rows: &[[&str; 2]]) -> text::TextSource {
 }
 
 fn plan_rows(source: &text::TextSource) -> ImportPlan {
-    plan::build_text(source, &[text::Role::Front, text::Role::Back], CardKind::Basic, &HashMap::new())
+    plan::build_text(
+        source,
+        &[text::Role::Front, text::Role::Back],
+        CardKind::Basic,
+        &HashMap::new(),
+        Again::Update,
+    )
 }
 
 #[test]
@@ -955,17 +1029,15 @@ fn a_file_imported_again_after_its_collection_was_deleted_comes_in() {
     let first = plan::build(&modern, &HashMap::new(), Again::Update, NOW);
     import(&mut lib, &first);
     let ImportCollection::Existing(collection) =
-        plan::build(&modern, &known(&lib), Again::Update, NOW).collection
+        *only(&plan::build(&modern, &known(&lib), Again::Update, NOW))
     else {
         panic!("imported once, the file joins its collection");
     };
     lib.delete(EntityRef::Collection(collection)).unwrap();
 
     let again = plan::build(&modern, &known(&lib), Again::Update, NOW);
-    assert!(matches!(again.collection, ImportCollection::New(_)), "{:?}", again.collection);
-    let cards = again.cards.iter().map(|c| c.card.clone()).collect();
-    lib.import_batch(&ImportBatch { collection: again.collection.clone(), cards, started_ms: NOW })
-        .expect("the import writes");
+    assert!(matches!(*only(&again), ImportCollection::New(_)), "{:?}", again.collections);
+    import(&mut lib, &again);
 }
 
 #[test]
@@ -995,7 +1067,7 @@ fn mochi_history_stays_when_hidden_groups_start_above_one() {
 fn a_notes_card_with_no_front_is_listed_however_it_starts() {
     for markdown in ["::Back", " ::Back", "?\nBack"] {
         let source = notes::read(markdown, "n.md");
-        let plan = plan::build_notes(&source, &HashMap::new());
+        let plan = plan::build_notes(&source, &HashMap::new(), Again::Update);
         assert_eq!(plan.skipped, [(SkipWhy::EmptyFront, 1)], "{markdown:?}");
     }
 }
@@ -1004,7 +1076,7 @@ fn a_notes_card_with_no_front_is_listed_however_it_starts() {
 fn a_row_keeps_its_key_whatever_its_columns_are_taken_for() {
     let source = text::read(b"Term,Definition,Notes\nhola,hello,informal\nadios,goodbye,\n", "words.csv");
     let keys = |roles: &[text::Role]| -> Vec<String> {
-        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new())
+        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new(), Again::Update)
             .cards
             .iter()
             .map(|c| c.card.source.as_ref().unwrap().id.clone())
@@ -1028,7 +1100,7 @@ fn a_tags_column_taken_another_way_keeps_its_rows_keys() {
     use text::Role::{Back, Extra, Front, Skip, Tags};
     let source = text::read(b"Front,Back,Tags\nq,a,t1\n", "words.csv");
     let key = |roles: &[text::Role]| {
-        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new()).cards[0]
+        plan::build_text(&source, roles, CardKind::Basic, &HashMap::new(), Again::Update).cards[0]
             .card
             .source
             .clone()
@@ -1045,7 +1117,7 @@ fn a_rows_deck_and_tags_are_not_part_of_its_key() {
     let key = |file: &str| -> String {
         let source = text::read(file.as_bytes(), "words.txt");
         let roles = text::guess_roles(&source.rows, source.header);
-        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new()).cards[0]
+        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), Again::Update).cards[0]
             .card
             .source
             .as_ref()
@@ -1067,4 +1139,660 @@ fn a_rows_deck_and_tags_are_not_part_of_its_key() {
     );
     let sheet = |tags: &str| key(&format!("Term,Definition,Tags\nhola,hello,{tags}\n"));
     assert_eq!(sheet("verb"), sheet("verb common"));
+}
+
+/// A made-up package: deck names by id, then notes as (guid, type id, deck
+/// id, tags, fields), each with one card per template of its type.
+fn made_up(decks: &[(i64, &str)], notes: &[(&str, i64, i64, &str, &[&str])]) -> Package {
+    let field = |name: &str| name.to_string();
+    let note_type =
+        |name: &str, fields: &[&str], cloze: bool, templates: &[(&str, &str)]| kata_import::NoteType {
+            name: name.into(),
+            fields: fields.iter().map(|f| field(f)).collect(),
+            templates: templates.iter().map(|(q, a)| template(q, a)).collect(),
+            css: String::new(),
+            cloze,
+        };
+    let types = BTreeMap::from([
+        (1, note_type("Basic", &["Front", "Back"], false, &[("{{Front}}", "{{Back}}")])),
+        (2, note_type("Cloze", &["Text", "Extra"], true, &[("{{cloze:Text}}", "{{cloze:Text}}{{Extra}}")])),
+        (
+            3,
+            note_type(
+                "Graded",
+                &["Question", "Answer", "Difficulty"],
+                false,
+                &[("{{Difficulty}} {{Question}}", "{{Difficulty}} {{Answer}}")],
+            ),
+        ),
+    ]);
+    Package {
+        source: kata_import::SourceKind::Anki,
+        name: "file".into(),
+        decks: decks.iter().map(|(id, name)| (*id, name.split("::").map(String::from).collect())).collect(),
+        types,
+        notes: (1..)
+            .zip(notes)
+            .map(|(id, (guid, mid, _, tags, fields))| kata_import::Note {
+                id,
+                guid: (*guid).into(),
+                mid: *mid,
+                modified_s: 5,
+                fields: fields.iter().map(|f| field(f)).collect(),
+                tags: tags.split_whitespace().map(String::from).collect(),
+            })
+            .collect(),
+        cards: (1..)
+            .zip(notes)
+            .map(|(id, (_, _, deck, _, _))| kata_import::SourceCard {
+                id,
+                note: id,
+                deck: *deck,
+                ord: 0,
+                state: kata_import::SourceState::New,
+                suspended: false,
+            })
+            .collect(),
+        reviews: (1..)
+            .zip(notes)
+            .map(|(card, _)| kata_import::SourceReview {
+                card,
+                at_ms: NOW - 1_000 - card,
+                grade: 3,
+                duration_ms: 1,
+                kind: 1,
+            })
+            .collect(),
+        media: BTreeMap::new(),
+        skipped: Vec::new(),
+    }
+}
+
+fn spanish() -> Package {
+    made_up(
+        &[(1, "Spanish"), (2, "Spanish::Verbs"), (3, "Rust")],
+        &[
+            ("hola", 1, 1, "greeting", &["hola", "hello"]),
+            ("ser", 1, 2, "verb hard", &["ser", "to be"]),
+            ("ir", 2, 2, "verb", &["{{c1::ir}} is to go", "irregular"]),
+            ("own", 3, 3, "", &["What is `own`?", "**One** owner", "Very hard"]),
+        ],
+    )
+}
+
+fn path(p: &str) -> Vec<String> {
+    p.split('/').filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+fn choose(rows: &[(&str, RowChoice)]) -> Choices {
+    Choices { decks: rows.iter().map(|(p, row)| (path(p), row.clone())).collect(), ..Choices::default() }
+}
+
+fn tags(list: &[(&str, TagChoice)]) -> RowChoice {
+    let tags = list.iter().map(|(t, c)| ((*t).to_string(), *c)).collect();
+    RowChoice { tags, ..RowChoice::default() }
+}
+
+fn planned<'p>(plan: &'p ImportPlan, guid: &str) -> &'p kata_import::plan::PlannedCard {
+    let id = format!("anki:{guid}");
+    plan.cards.iter().find(|c| c.card.source.as_ref().is_some_and(|s| s.id == id)).expect("planned")
+}
+
+fn row<'r>(rows: &'r [DeckRow], at: &str) -> &'r DeckRow {
+    rows.iter().find(|r| r.path == path(at)).expect("a row")
+}
+
+fn plan_with(choices: &Choices) -> (ImportPlan, Vec<DeckRow>) {
+    let plan = plan::build(&spanish(), &HashMap::new(), choices.clone(), NOW);
+    let rows = plan.table.rows(choices, &plan.collections);
+    (plan, rows)
+}
+
+#[test]
+fn a_row_for_everything_and_each_deck_adds_up() {
+    let (plan, rows) = plan_with(&Choices::default());
+    let shown: Vec<(String, u32, u32, u32, Tick)> =
+        rows.iter().map(|r| (r.path.join("/"), r.total, r.cards, r.own, r.tick)).collect();
+    let want = [
+        (String::new(), 4, 4, 0, Tick::On),
+        ("Rust".into(), 1, 1, 1, Tick::On),
+        ("Spanish".into(), 3, 3, 1, Tick::On),
+        ("Spanish/Verbs".into(), 2, 2, 2, Tick::On),
+    ];
+    assert_eq!(shown, want);
+    assert_eq!(plan.collections, [ImportCollection::New("file".into())]);
+    let all = row(&rows, "");
+    assert_eq!((all.collection.value, all.kind.value), (Some(0), None), "one collection, mixed kinds");
+    assert_eq!(row(&rows, "Rust").kind.value, Some(CardKind::Basic));
+    let names: Vec<&str> = row(&rows, "Spanish").tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["verb", "greeting", "hard"], "most used first");
+    let types = ["", "Spanish", "Spanish/Verbs", "Rust"].map(|at| row(&rows, at).types.join(" "));
+    assert_eq!(types, ["1 2 3", "1 2", "1 2", "3"], "the source types of the cards inside");
+}
+
+#[test]
+fn a_deck_and_a_card_can_each_differ_from_the_row_above() {
+    let kind = |kind| RowChoice { kind: Some(kind), ..RowChoice::default() };
+    let mut choices = choose(&[("", kind(CardKind::Typed)), ("Spanish/Verbs", kind(CardKind::Reversed))]);
+    choices.cards.insert("anki:ser".into(), kind(CardKind::Basic));
+    let (plan, rows) = plan_with(&choices);
+    let kinds = ["hola", "ser", "ir", "own"].map(|g| planned(&plan, g).card.new.kind);
+    assert_eq!(kinds, [CardKind::Typed, CardKind::Basic, CardKind::Reversed, CardKind::Typed]);
+    let cell = |at| {
+        let cell = &row(&rows, at).kind;
+        (cell.value, cell.set, cell.differ)
+    };
+    assert_eq!(cell(""), (Some(CardKind::Typed), true, 2));
+    assert_eq!(cell("Spanish"), (Some(CardKind::Typed), false, 2));
+    assert_eq!(cell("Spanish/Verbs"), (Some(CardKind::Reversed), true, 1));
+    assert_eq!(cell("Rust"), (Some(CardKind::Typed), false, 0));
+}
+
+#[test]
+fn a_tag_is_added_or_left_out_by_the_nearest_row() {
+    use TagChoice::{Add, Keep, Out};
+    let mut choices = choose(&[
+        ("", tags(&[("mine", Add)])),
+        ("Spanish", tags(&[("verb", Out), ("mine", Out)])),
+        ("Spanish/Verbs", tags(&[("mine", Keep)])),
+    ]);
+    choices.cards.insert("anki:ir".into(), tags(&[("verb", Keep), ("go", Add)]));
+    let (plan, rows) = plan_with(&choices);
+    let of = |guid| planned(&plan, guid).card.new.tags.clone();
+    assert_eq!(of("hola"), ["greeting"]);
+    assert_eq!(of("ser"), ["hard", "mine"]);
+    assert_eq!(of("ir"), ["verb", "go", "mine"]);
+    assert_eq!(of("own"), ["Very-hard", "mine"]);
+    let all = &row(&rows, "").tags[0];
+    assert_eq!((all.name.as_str(), all.added, all.tick), ("mine", Some(Added::Here), Tick::Some));
+    let menu = plan.table.tags(&choices, &path("Spanish"));
+    let verb = menu.iter().find(|t| t.name == "verb").unwrap();
+    assert_eq!((verb.cards, verb.tick), (2, Tick::Some), "left out on the deck, kept by one card");
+    let verbs = path("Spanish/Verbs");
+    let card = plan.table.card_tags(&choices, &verbs, plan.table.card(&verbs, "anki:ir").unwrap());
+    let added: Vec<_> = card.iter().map(|t| (t.name.as_str(), t.added)).collect();
+    assert_eq!(added, [("go", Some(Added::Here)), ("mine", Some(Added::Above)), ("verb", None)]);
+}
+
+#[test]
+fn an_unticked_deck_stays_out_and_a_card_inside_can_still_come() {
+    let include = |on| RowChoice { include: Some(on), ..RowChoice::default() };
+    let mut choices = choose(&[("Spanish", include(false))]);
+    choices.cards.insert("anki:ser".into(), include(true));
+    let (plan, rows) = plan_with(&choices);
+    assert_eq!(plan.cards.len(), 2);
+    let ticks =
+        ["", "Spanish", "Spanish/Verbs", "Rust"].map(|at| (row(&rows, at).cards, row(&rows, at).tick));
+    assert_eq!(ticks, [(2, Tick::Some), (1, Tick::Some), (1, Tick::Some), (1, Tick::On)]);
+    assert_eq!(plan.progress.answers, 2, "only their answers come");
+}
+
+#[test]
+fn a_chosen_text_and_fields_are_read_so() {
+    let text = |t| RowChoice { text: Some(t), ..RowChoice::default() };
+    let mut choices = choose(&[("Rust", text(TextAs::Markdown))]);
+    choices.fields.insert("3".into(), vec![Side::Back, Side::Front, Side::Extra]);
+    let (plan, rows) = plan_with(&choices);
+    let new = &planned(&plan, "own").card.new;
+    assert_eq!((new.front.as_str(), new.back.as_str()), ("**One** owner", "What is `own`?"));
+    assert_eq!((new.extra.as_str(), new.tags.len()), ("Very hard", 0));
+    let cell = row(&rows, "Rust").text.clone().unwrap();
+    assert_eq!((cell.value, cell.set), (Some(TextAs::Markdown), true));
+    let graded = plan.types.iter().find(|t| t.id == "3").unwrap();
+    assert_eq!(graded.fields[2], ("Difficulty".into(), Side::Extra));
+    // Left alone, Difficulty is a tag, not part of the question.
+    let (plan, _) = plan_with(&choose(&[("Rust", text(TextAs::Plain))]));
+    let new = &planned(&plan, "own").card.new;
+    assert_eq!((new.front.as_str(), new.back.as_str()), ("What is \\`own\\`?", "\\*\\*One\\*\\* owner"));
+    assert_eq!(new.tags, ["Very-hard"]);
+}
+
+#[test]
+fn each_top_deck_can_have_its_own_collection() {
+    let into = |name: &str| RowChoice {
+        collection: Some(ImportCollection::New(name.into())),
+        ..RowChoice::default()
+    };
+    let choices = choose(&[("Spanish", into("Spanish")), ("Rust", into("Rust"))]);
+    let (plan, rows) = plan_with(&choices);
+    let mut lib = library();
+    import(&mut lib, &plan);
+    let decks = lib.decks(&Day::utc(NOW)).unwrap();
+    let collections = lib.collections().unwrap();
+    let of = |deck: &str| {
+        let deck = decks.iter().find(|d| d.name == deck).unwrap();
+        collections.iter().find(|c| Some(c.id) == deck.collection).map(|c| c.name.clone())
+    };
+    assert_eq!(of("Rust").as_deref(), Some("Rust"));
+    assert_eq!(of("Spanish").as_deref(), Some("Spanish"));
+    assert_eq!(collections.len(), 2, "none made for the file itself: {collections:?}");
+    assert_eq!(row(&rows, "").collection, plan::Cell { value: None, set: false, differ: 0 });
+
+    // The file again, with a new note in a deck: it joins the others there.
+    let mut newer = spanish();
+    newer.notes.push(kata_import::Note { id: 9, guid: "estar".into(), ..newer.notes[1].clone() });
+    newer.cards.push(kata_import::SourceCard { id: 9, note: 9, ..newer.cards[1] });
+    let again = plan::build(&newer, &known(&lib), Again::Update, NOW);
+    import(&mut lib, &again);
+    assert_eq!(lib.collections().unwrap().len(), 2);
+    let verbs = lib.decks(&Day::utc(NOW)).unwrap().into_iter().filter(|d| d.name == "Verbs");
+    assert_eq!(verbs.map(|d| d.total).collect::<Vec<_>>(), [3]);
+}
+
+#[test]
+fn cards_deleted_here_come_back_only_when_asked() {
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW));
+    lib.delete_cards(&[card_from(&lib, "ser")]).unwrap();
+    let left = plan::build(&spanish(), &known(&lib), Again::Update, NOW);
+    assert_eq!((left.cards.len(), left.again.unwrap().deleted_in_kata), (0, 1));
+    let choices = Choices { restore: true, ..Choices::default() };
+    let back = plan::build(&spanish(), &known(&lib), choices, NOW);
+    assert_eq!((back.cards.len(), back.again.as_ref().unwrap().deleted_in_kata), (1, 1));
+    assert_eq!(planned(&back, "ser").card.reviews.len(), 1, "with its answers");
+    import(&mut lib, &back);
+    assert_eq!(live_cards(&lib), 4);
+}
+
+#[test]
+fn a_preview_is_the_card_the_import_writes() {
+    let kind = RowChoice { kind: Some(CardKind::Reversed), ..tags(&[("mine", TagChoice::Add)]) };
+    let choices = choose(&[("Spanish", kind)]);
+    let (plan, _) = plan_with(&choices);
+    let package = spanish();
+    let index = plan::Index::new(&package);
+    for (at, guid) in ["hola", "ser", "ir", "own"].into_iter().enumerate() {
+        let shown = plan::preview(&package, &index, &choices, at).unwrap();
+        assert_eq!(shown.new, planned(&plan, guid).card.new, "{guid}");
+    }
+}
+
+#[test]
+fn rows_of_text_take_the_same_choices() {
+    let source = rows(&[["uno", "one"], ["**dos**", "two"], ["{{c1::tres}}", "three"]]);
+    let roles = [text::Role::Front, text::Role::Back];
+    let build = |choices: &Choices| {
+        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let first = build(&Choices::default());
+    let deck = first.table.rows(&Choices::default(), &first.collections)[1].path.clone();
+    let key = first.table.cards(&deck)[0].key.clone();
+    let mut choices = Choices::default();
+    choices.decks.insert(
+        deck,
+        RowChoice {
+            text: Some(TextAs::Markdown),
+            kind: Some(CardKind::Typed),
+            ..tags(&[("numbers", TagChoice::Add)])
+        },
+    );
+    choices.cards.insert(key, RowChoice { include: Some(false), ..RowChoice::default() });
+    let plan = build(&choices);
+    let made: Vec<_> = plan.cards.iter().map(|c| c.card.new.clone()).collect();
+    assert_eq!(made.len(), 2, "the first is left out");
+    assert_eq!((made[0].front.as_str(), made[0].kind), ("**dos**", CardKind::Typed));
+    assert_eq!(
+        (made[1].front.as_str(), made[1].back.as_str(), made[1].extra.as_str()),
+        ("[…]", "tres", "three")
+    );
+    assert!(made.iter().all(|c| c.tags == ["numbers"]));
+    let made_key = &plan.cards[0].card.source.as_ref().unwrap().id;
+    let shown = plan::preview_text(&source, &roles, CardKind::Basic, &choices, 1, made_key).unwrap();
+    assert_eq!(shown.new, made[0]);
+}
+
+#[test]
+fn an_edit_made_after_the_plan_is_kept_and_each_part_that_differs_is_read() {
+    let (mut lib, modern, _) = imported_modern();
+    let right = contents(&lib);
+    let card = card_from(&lib, &modern.notes[0].guid);
+    let id = format!("anki:{}", modern.notes[0].guid);
+    // Whichever part an older Kata read badly, reading again mends it.
+    for change in 0..4 {
+        let mut badly = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+        let new = &mut badly.cards.iter_mut().find(|c| c.card.matched == Some(card)).unwrap().card.new;
+        match change {
+            0 => new.front.push_str(" badly"),
+            1 => new.extra.push_str(" badly"),
+            2 => new.tags.push("badly".into()),
+            _ => new.kind = if new.kind == CardKind::Typed { CardKind::Basic } else { CardKind::Typed },
+        }
+        import(&mut lib, &badly);
+        assert_ne!(contents(&lib)[&id], right[&id], "{change}");
+        let mended = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+        import(&mut lib, &mended);
+        assert_eq!(contents(&lib)[&id], right[&id], "{change}");
+    }
+    let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    lib.edit_card(card, vec![CardField::Back("my own answer".into())]).unwrap();
+    import(&mut lib, &plan);
+    assert_eq!(lib.card(card).unwrap().unwrap().back, "my own answer");
+}
+
+#[test]
+fn a_row_that_cant_come_in_given_twice_has_one_row_in_the_table() {
+    let plan = plan_rows(&rows(&[["uno", ""], ["uno", ""], ["dos", "two"]]));
+    let shown = plan.table.rows(&Choices::default(), &plan.collections);
+    let keys: Vec<&str> = plan.table.cards(&shown[1].path).iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!((skipped(&plan, SkipWhy::EmptyBack), skipped(&plan, SkipWhy::Repeat)), (1, 1));
+}
+
+/// The made-up package imported into collection "file", with its rows as
+/// planned again with `choices`.
+fn again_with(choices: &Choices, change: impl FnOnce(&mut Package)) -> (Library, ImportPlan, Vec<DeckRow>) {
+    let mut lib = library();
+    let mut package = spanish();
+    import(&mut lib, &plan::build(&package, &HashMap::new(), Again::Update, NOW));
+    change(&mut package);
+    let plan = plan::build(&package, &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(choices, &plan.collections);
+    (lib, plan, rows)
+}
+
+#[test]
+fn a_choice_shows_only_on_cards_it_reaches() {
+    let all = RowChoice {
+        kind: Some(CardKind::Typed),
+        text: Some(TextAs::Plain),
+        collection: Some(ImportCollection::New("Else".into())),
+        ..tags(&[("mine", TagChoice::Add), ("verb", TagChoice::Out)])
+    };
+    let choices = choose(&[("", all)]);
+    // "ser" is changed in the file, and "estar" is new to it.
+    let (lib, plan, rows) = again_with(&choices, |package| {
+        package.notes[1].modified_s = 9;
+        package.notes.push(kata_import::Note { id: 9, guid: "estar".into(), ..package.notes[1].clone() });
+        package.cards.push(kata_import::SourceCard { id: 9, note: 9, ..package.cards[1] });
+    });
+    let name = |at: &str| match row(&rows, at).collection.value.map(|c| &plan.collections[c]) {
+        Some(ImportCollection::New(name)) => name.clone(),
+        Some(ImportCollection::Existing(id)) => {
+            lib.collections().unwrap().into_iter().find(|c| c.id == *id).unwrap().name
+        }
+        other => format!("{other:?}"),
+    };
+    assert_eq!((name("Spanish/Verbs"), row(&rows, "Spanish/Verbs").fresh), ("Else".into(), 1));
+    assert_eq!((name("Rust"), row(&rows, "Rust").fresh), ("file".into(), 0), "its cards stay there");
+    let kinds = ["Spanish/Verbs", "Rust"].map(|at| (row(&rows, at).kind.value, row(&rows, at).takes));
+    assert_eq!(kinds, [(Some(CardKind::Typed), 2), (Some(CardKind::Basic), 0)]);
+    let text = ["Spanish/Verbs", "Rust"].map(|at| row(&rows, at).text.as_ref().and_then(|t| t.value));
+    assert_eq!(text, [Some(TextAs::Plain), None], "how one here was read isn't kept");
+    let names = |at: &str| -> Vec<String> { row(&rows, at).tags.iter().map(|t| t.name.clone()).collect() };
+    assert_eq!(names("Spanish/Verbs"), ["mine", "hard"]);
+    assert_eq!(names("Rust"), ["Very-hard"]);
+    let verbs = path("Spanish/Verbs");
+    let of = |guid: &str| {
+        let card = plan.table.card(&verbs, &format!("anki:{guid}")).unwrap();
+        let tags = plan.table.card_tags(&choices, &verbs, card);
+        let tags: Vec<_> = tags.into_iter().map(|t| (t.name, t.tick == Tick::On, t.added)).collect();
+        (card.takes, card.kind, tags)
+    };
+    assert_eq!(of("ir"), (false, CardKind::Cloze, vec![("verb".into(), true, None)]), "stays as it is");
+    let ser = vec![
+        ("mine".into(), true, Some(Added::Above)),
+        ("hard".into(), true, None),
+        ("verb".into(), false, None),
+    ];
+    assert_eq!(of("ser"), (true, CardKind::Typed, ser));
+}
+
+#[test]
+fn each_way_in_counts_the_cards_it_writes() {
+    let count = |again: Again| {
+        let mut lib = library();
+        let mut package = spanish();
+        import(&mut lib, &plan::build(&package, &HashMap::new(), Again::Update, NOW));
+        lib.edit_card(card_from(&lib, "hola"), vec![CardField::Back("mine".into())]).unwrap();
+        lib.edit_card(card_from(&lib, "ser"), vec![CardField::Back("mine".into())]).unwrap();
+        package.notes[1].modified_s = 9;
+        package.notes[2].modified_s = 9;
+        let plan = plan::build(&package, &known(&lib), again, NOW);
+        let counts = plan.again.clone().unwrap();
+        (plan.cards.len(), counts.to_update, counts.to_replace, counts.to_read)
+    };
+    // "hola" and "ser" edited here, "ser" and "ir" changed in the file.
+    assert_eq!(count(Again::Update), (1, 1, 3, 2));
+    assert_eq!(count(Again::Replace), (3, 1, 3, 2));
+    assert_eq!(count(Again::ReadAgain), (2, 1, 3, 2));
+}
+
+#[test]
+fn a_kind_no_card_inside_can_take_isnt_shown_as_taken() {
+    let kind = |kind| RowChoice { kind: Some(kind), ..RowChoice::default() };
+    let (_, rows) = plan_with(&choose(&[("", kind(CardKind::Cloze))]));
+    let shown = |at| (row(&rows, at).kind.value, row(&rows, at).kind.set);
+    assert_eq!(shown("Rust"), (Some(CardKind::Basic), false));
+    assert_eq!(shown(""), (Some(CardKind::Cloze), true), "one card takes it");
+}
+
+#[test]
+fn a_card_left_out_shows_the_kind_it_would_be() {
+    let package = made_up(
+        &[(1, "A")],
+        &[
+            ("lone", 1, 1, "", &["uno", ""]),
+            ("pair", 1, 1, "", &["dos", "two"]),
+            ("emptied", 1, 1, "", &["tres", "<div>&nbsp;<br></div>"]),
+            ("heard", 1, 1, "", &["cuatro", "[sound:cuatro.mp3]"]),
+        ],
+    );
+    let kinds = |include: bool| -> Vec<CardKind> {
+        let row =
+            RowChoice { kind: Some(CardKind::Reversed), include: Some(include), ..RowChoice::default() };
+        let plan = plan::build(&package, &HashMap::new(), choose(&[("A", row)]), NOW);
+        plan.table.cards(&path("A")).iter().map(|c| c.kind).collect()
+    };
+    assert_eq!(kinds(true), [CardKind::Basic, CardKind::Reversed, CardKind::Basic, CardKind::Basic]);
+    assert_eq!(kinds(false), kinds(true));
+}
+
+#[test]
+fn a_new_collection_takes_a_name_that_is_free() {
+    let choices = Choices { taken: ["file".to_string()].into(), ..Choices::default() };
+    let (plan, _) = plan_with(&choices);
+    assert_eq!(plan.collections, [ImportCollection::New("file 2".into())]);
+}
+
+#[test]
+fn a_chosen_card_is_found_wherever_the_file_has_it_now() {
+    let mut choices = Choices::default();
+    for key in ["anki:ser", "anki:gone"] {
+        choices.cards.insert(key.into(), RowChoice { include: Some(false), ..RowChoice::default() });
+    }
+    let (plan, _) = plan_with(&choices);
+    assert_eq!(plan.table.chosen_cards(&choices), [("anki:ser".to_string(), path("Spanish/Verbs"))]);
+}
+
+#[test]
+fn rows_that_differ_only_in_their_tags_are_told_apart_once_those_are_a_side() {
+    let source = text::read(b"front,back,tags\nrun,go fast,verb\nrun,go fast,noun\n", "words.csv");
+    let roles = [text::Role::Front, text::Role::Back, text::Role::Back];
+    let plan_of = |known: &HashMap<String, SourceState>, choices: &Choices| {
+        plan::build_text(&source, &roles, CardKind::Basic, known, choices.clone())
+    };
+    let plan = plan_of(&HashMap::new(), &Choices::default());
+    let deck = path("words");
+    let cards = plan.table.cards(&deck).to_vec();
+    assert_eq!((cards.len(), plan.cards.len()), (2, 2));
+    assert_ne!(cards[0].key, cards[1].key);
+    // Each is chosen for, and looked at, by itself.
+    let mut choices = Choices::default();
+    choices
+        .cards
+        .insert(cards[1].key.clone(), RowChoice { kind: Some(CardKind::Typed), ..RowChoice::default() });
+    let look = |at: usize| {
+        plan::preview_text(&source, &roles, CardKind::Basic, &choices, cards[at].note, &cards[at].key)
+            .unwrap()
+            .new
+    };
+    assert_eq!((look(0).kind, look(1).kind), (CardKind::Basic, CardKind::Typed));
+    assert!(look(1).back.contains("noun"));
+    // Both are known when the file comes again.
+    let mut lib = library();
+    import(&mut lib, &plan);
+    let known = lib.sources(&plan::row_prefix(&source.name).unwrap()).unwrap();
+    let again = plan_of(&known, &Choices::default());
+    assert_eq!((known.len(), again.cards.len(), skipped(&again, SkipWhy::AlreadyHere)), (2, 0, 2));
+}
+
+#[test]
+fn a_repeated_row_stays_one_whatever_the_first_is_told() {
+    let source = text::read(b"front,back\n**a**,b\n**a**,b\n", "words.csv");
+    let roles = [text::Role::Front, text::Role::Back];
+    let plan_of = |choices: &Choices| {
+        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let key = plan_of(&Choices::default()).table.cards(&path("words"))[0].key.clone();
+    for row in [
+        RowChoice { text: Some(TextAs::Markdown), ..RowChoice::default() },
+        RowChoice { kind: Some(CardKind::Typed), ..RowChoice::default() },
+        RowChoice { include: Some(false), ..RowChoice::default() },
+    ] {
+        let mut choices = Choices::default();
+        let brings = usize::from(row.include.is_none());
+        choices.cards.insert(key.clone(), row);
+        let plan = plan_of(&choices);
+        assert_eq!((plan.cards.len(), skipped(&plan, SkipWhy::Repeat)), (brings, 1));
+    }
+}
+
+#[test]
+fn a_deck_whose_cards_here_are_in_no_collection_shows_none() {
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW));
+    let card = card_from(&lib, "own");
+    let deck = lib.card(card).unwrap().unwrap().deck;
+    lib.move_deck(deck, None, None).unwrap();
+    let choices = Choices::default();
+    let plan = plan::build(&spanish(), &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(&choices, &plan.collections);
+    let rust = row(&rows, "Rust");
+    assert_eq!((rust.fresh, rust.collection.value), (0, None));
+}
+
+#[test]
+fn a_card_here_that_cant_be_made_any_more_is_neither_new_nor_written() {
+    for again in [Again::Update, Again::Replace, Again::ReadAgain] {
+        let (_, plan, rows) = again_with(&again.into(), |package| {
+            package.notes[1].modified_s = 9;
+            package.notes[1].fields[0] = String::new();
+        });
+        let counts = plan.again.clone().unwrap();
+        let written = match again {
+            Again::Update => counts.to_update,
+            Again::Replace => counts.to_replace,
+            _ => counts.to_read,
+        };
+        assert_eq!(written as usize, plan.cards.len(), "{again:?}");
+        assert_eq!(row(&rows, "Spanish/Verbs").fresh, 0, "{again:?}");
+        assert_eq!(skipped(&plan, SkipWhy::EmptyFront), 1);
+    }
+}
+
+#[test]
+fn a_card_that_stays_shows_the_tags_it_has_here() {
+    let all = RowChoice {
+        text: Some(TextAs::Markdown),
+        ..tags(&[("exam", TagChoice::Add), ("verb", TagChoice::Out)])
+    };
+    let choices = choose(&[("", all)]);
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), choices.clone(), NOW));
+    let plan = plan::build(&spanish(), &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(&choices, &plan.collections);
+    let verbs = row(&rows, "Spanish/Verbs");
+    let names: Vec<&str> = verbs.tags.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"exam") && !names.contains(&"verb"), "{names:?}");
+    // How its text was read isn't kept, so nothing is claimed.
+    assert!(verbs.text.is_none() && plan.table.cards(&verbs.path).iter().all(|c| c.text.is_none()));
+}
+
+#[test]
+fn a_deck_whose_cards_were_all_deleted_here_shows_where_it_would_go() {
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW));
+    lib.delete_cards(&[card_from(&lib, "own")]).unwrap();
+    let choices = Choices::default();
+    let plan = plan::build(&spanish(), &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(&choices, &plan.collections);
+    let rust = row(&rows, "Rust");
+    assert_eq!((rust.fresh, rust.collection.value), (0, row(&rows, "Spanish").collection.value));
+    assert!(rust.collection.value.is_some());
+}
+
+#[test]
+fn a_note_with_more_fields_than_its_type_still_plans() {
+    let mut package =
+        two_card_note("Basic", &["Front", "Back"], vec![template("{{Front}}", "{{Back}}")], &["chat", "cat"]);
+    package.notes[0].fields.push("left over".into());
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let new = &plan.cards[0].card.new;
+    assert_eq!((new.front.as_str(), new.back.as_str()), ("chat", "cat"));
+}
+
+#[test]
+fn an_edited_card_the_file_cannot_make_is_not_said_to_be_replaced() {
+    let note = |front: &str, modified: i64| {
+        package_of(&format!(
+            "INSERT INTO notes VALUES (1, 'g1', 7, {modified}, '', '{front}' || char(31) || 'cat');
+             INSERT INTO cards VALUES (10, 1, 1, 0, 0, 0);"
+        ))
+    };
+    let mut lib = library();
+    import(&mut lib, &plan::build(&note("chat", 5), &HashMap::new(), Again::Update, NOW));
+    let card = card_from(&lib, "g1");
+    lib.edit_card(card, vec![CardField::Back("my own answer".into())]).unwrap();
+    let listed = |front: &str| {
+        let plan = plan::build(&note(front, 6), &known(&lib), Again::Replace, NOW);
+        plan.again.unwrap().edited_in_kata
+    };
+    assert_eq!(listed("chaton"), [card]);
+    assert_eq!(listed(""), [], "it stays as it is");
+}
+
+#[test]
+fn a_cloze_note_with_no_cloze_left_out_shows_the_kind_it_would_be() {
+    let package = package_of(
+        "INSERT INTO notes VALUES (1, 'g1', 9, 5, '', 'no gap' || char(31) || '');
+         INSERT INTO cards VALUES (10, 1, 1, 0, 0, 0);
+         INSERT INTO notes VALUES (2, 'g2', 9, 5, '', 'a {{c1::gap}}' || char(31) || '');
+         INSERT INTO cards VALUES (20, 2, 1, 0, 0, 0);",
+    );
+    let kinds = |include: bool| {
+        let row =
+            RowChoice { kind: Some(CardKind::Reversed), include: Some(include), ..RowChoice::default() };
+        let choices = plan::Choices { decks: [(Vec::new(), row)].into(), ..plan::Choices::default() };
+        let plan = plan::build(&package, &HashMap::new(), choices, NOW);
+        let cards: Vec<CardKind> = plan.table.cards(&["Words".to_string()]).iter().map(|c| c.kind).collect();
+        cards
+    };
+    assert_eq!(kinds(true), [CardKind::Basic, CardKind::Reversed]);
+    assert_eq!(kinds(false), kinds(true));
+}
+
+#[test]
+fn rows_that_differ_only_in_their_tags_are_one_card_wherever_they_are() {
+    let source = |tags: &[&str]| text::TextSource {
+        source: "Spreadsheet",
+        name: "made-up".into(),
+        rows: [vec!["Front".into(), "Back".into(), "Tags".into()]]
+            .into_iter()
+            .chain(tags.iter().map(|t| vec!["chat".into(), "cat".into(), (*t).into()]))
+            .collect(),
+        separator: Some(text::Separator::Comma),
+        header: true,
+        html: None,
+    };
+    let plan_of = |tags: &[&str], known: &HashMap<String, SourceState>| {
+        let source = source(tags);
+        let roles = text::guess_roles(&source.rows, source.header);
+        plan::build_text(&source, &roles, CardKind::Basic, known, Again::Update)
+    };
+    let mut lib = library();
+    import(&mut lib, &plan_of(&["animals"], &HashMap::new()));
+    let prefix = plan::row_prefix("made-up").unwrap();
+    let again = plan_of(&["pets", "animals"], &lib.sources(&prefix).unwrap());
+    assert_eq!(again.cards.len(), 0);
 }

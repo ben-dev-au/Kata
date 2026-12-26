@@ -138,6 +138,8 @@ fn each_command(open: bool) {
     let sheet = folder.join("more.csv");
     std::fs::write(&sheet, "front,back\nNucleus,Holds DNA\n").unwrap();
     assert!(ok(folder, &["import", sheet.to_str().unwrap()]).contains("Added 1"));
+    let again = ok(folder, &["import", sheet.to_str().unwrap(), "--read-again"]);
+    assert!(!again.contains("Added 1"), "its row is here already: {again}");
     assert!(ok(folder, &["find", "Nucleus"]).contains("Nucleus"));
     assert!(ok(folder, &["find", "tag:organelle"]).contains("Golgi"), "Kata's search");
 }
@@ -221,7 +223,13 @@ fn a_short_id_that_matches_two_cards_says_so() {
 #[test]
 fn wrong_arguments_exit_2() {
     let dir = seeded();
-    for args in [&["frobnicate"][..], &["add"], &["add", "Biology", "--colour", "red"], &[]] {
+    for args in [
+        &["import", "a.apkg", "--read-again", "--replace"][..],
+        &["frobnicate"][..],
+        &["add"],
+        &["add", "Biology", "--colour", "red"],
+        &[],
+    ] {
         assert_eq!(kata(dir.path(), args, None).status.code(), Some(2), "{args:?}");
     }
 }

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use kata_core::model::CardKind;
 
 use super::{Side, TypeKind};
+use crate::convert::{Signs, is_markdown_in_pre, markdown_signs};
 use crate::package::{Note, NoteType};
 
 /// A note type, read.
@@ -21,6 +22,8 @@ pub(crate) struct Classified {
     pub sides: Vec<Side>,
     /// Fields the templates show as code.
     pub code: Vec<bool>,
+    /// Its fields hold Markdown, not only HTML.
+    pub markdown: bool,
 }
 
 /// The source's own types, by name, and the kind each one is.
@@ -33,8 +36,21 @@ const STOCK: [(&str, TypeKind); 6] = [
     ("Image Occlusion", TypeKind::ImageOcclusion),
 ];
 
+/// The kind of card a type makes; `questions` are its templates' fronts.
+fn card_kind(t: &NoteType, questions: &str) -> CardKind {
+    if t.cloze {
+        CardKind::Cloze
+    } else if questions.to_lowercase().contains("{{type:") {
+        CardKind::Typed
+    } else if t.templates.len() == 2 {
+        CardKind::Reversed
+    } else {
+        CardKind::Basic
+    }
+}
+
 /// `notes` are the type's notes, for telling image occlusion apart.
-pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Note>) -> Classified {
+pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> + Clone) -> Classified {
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
     let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
     let (q, a) = (questions.join("\n"), answers.join("\n"));
@@ -54,18 +70,8 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
 
     let io = t.name.to_lowercase().contains("image occlusion")
         || t.css.contains("image-occlusion")
-        || notes.any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
-    let kind = if io {
-        TypeKind::ImageOcclusion
-    } else if t.cloze {
-        TypeKind::Card(CardKind::Cloze)
-    } else if q.to_lowercase().contains("{{type:") {
-        TypeKind::Card(CardKind::Typed)
-    } else if t.templates.len() == 2 {
-        TypeKind::Card(CardKind::Reversed)
-    } else {
-        TypeKind::Card(CardKind::Basic)
-    };
+        || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
+    let kind = if io { TypeKind::ImageOcclusion } else { TypeKind::Card(card_kind(t, &q)) };
     let base = stock_name(&t.name);
     let stock = STOCK.iter().any(|(name, k)| *name == base && *k == kind);
 
@@ -119,15 +125,100 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
             }
         }
     }
-    if kind != TypeKind::ImageOcclusion
-        && !sides.contains(&Side::Front)
-        && let Some(first) = sides.first_mut()
-    {
-        *first = Side::Front;
+    if kind != TypeKind::ImageOcclusion {
+        if !sides.contains(&Side::Front)
+            && let Some(first) = sides.first_mut()
+        {
+            *first = Side::Front;
+        }
+        tag_fields(&t.fields, &mut sides);
     }
     let both = format!("{q}\n{a}");
-    let code = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
-    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code }
+    let mut code: Vec<bool> = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
+    let said = reads_markdown(t);
+    if said {
+        // A template that reads Markdown may keep it in a `<pre>` for its
+        // lines: only a field that isn't Markdown there is code.
+        for (i, code) in code.iter_mut().enumerate().filter(|(_, code)| **code) {
+            let signs = |n: &Note| match n.fields.get(i) {
+                Some(field) if is_markdown_in_pre(field) => Signs::Strong,
+                _ => Signs::None,
+            };
+            *code = !Judged::of(notes.clone(), signs).strong_in_most();
+        }
+    }
+    // A damaged note may hold more fields than its type has.
+    let shown = |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags));
+    let markdown = said || mostly_markdown(notes, |i| shown(i) && !code[i]);
+    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
+}
+
+/// Makes a field that says how hard a card is, or holds its tags, the card's
+/// tags, unless it's all a side of the card has.
+fn tag_fields(names: &[String], sides: &mut [Side]) {
+    for (i, name) in names.iter().enumerate() {
+        let shares = sides.iter().enumerate().any(|(at, side)| at != i && *side == sides[i]);
+        let spare = shares || matches!(sides[i], Side::Extra | Side::Out);
+        if spare && ["difficulty", "tags"].contains(&name.trim().to_lowercase().as_str()) {
+            sides[i] = Side::Tags;
+        }
+    }
+}
+
+/// Whether the type's name or templates say its fields are Markdown, as one
+/// that runs a Markdown reader over them does.
+fn reads_markdown(t: &NoteType) -> bool {
+    let said = |text: &str| {
+        // A style for pages made from Markdown says nothing of the fields.
+        let text = text.to_lowercase().replace("markdown-body", "");
+        ["markdown", "marked.parse", "marked.min.js", "showdown.", "new remarkable"]
+            .iter()
+            .any(|word| text.contains(word))
+    };
+    said(&t.name) || t.templates.iter().any(|x| said(&x.front) || said(&x.back))
+}
+
+/// Whether a type's notes read as Markdown, from the fields `read` picks:
+/// those that are a side of a card, and not code. Fences, backticks and bold need more
+/// than half the notes; headings and lists, which plain notes have too, need
+/// three quarters, and enough notes to be a habit.
+fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone, read: impl Fn(usize) -> bool) -> bool {
+    let judged = Judged::of(notes, |note| {
+        let fields = note.fields.iter().enumerate().filter(|&(i, _)| read(i));
+        fields.map(|(_, f)| markdown_signs(f)).max().unwrap_or(Signs::None)
+    });
+    judged.strong_in_most() || (judged.any >= HABIT && judged.any * 4 >= judged.notes * 3)
+}
+
+/// The fewest notes whose headings and lists say a type is Markdown.
+const HABIT: usize = 3;
+
+/// How many of a type's notes are read to tell whether it holds Markdown.
+const JUDGED: usize = 400;
+
+/// How many notes show signs of Markdown, from up to [`JUDGED`] of them
+/// spread over the file.
+struct Judged {
+    notes: usize,
+    strong: usize,
+    any: usize,
+}
+
+impl Judged {
+    fn of<'n>(notes: impl Iterator<Item = &'n Note> + Clone, signs: impl Fn(&Note) -> Signs) -> Judged {
+        let step = notes.clone().count().div_ceil(JUDGED).max(1);
+        let mut judged = Judged { notes: 0, strong: 0, any: 0 };
+        for signs in notes.step_by(step).map(signs) {
+            judged.notes += 1;
+            judged.strong += usize::from(signs == Signs::Strong);
+            judged.any += usize::from(signs != Signs::None);
+        }
+        judged
+    }
+
+    fn strong_in_most(&self) -> bool {
+        self.strong * 2 > self.notes
+    }
 }
 
 /// A type's name without the number or `+` the source adds to a copy.
