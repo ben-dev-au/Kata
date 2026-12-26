@@ -78,11 +78,13 @@ import {
   type Stats,
   type Workload,
 } from "./api";
+import { pictureNumbers } from "../card/picture";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
 import { fold, sortKey } from "./fake-fold";
 import { listedFront } from "./fake-fronts";
+import { pictureHtml, pictureWords } from "./fake-picture";
 import { eachTagOnce, passes, readRowPosition, rowPosition, sorted, type Listed } from "./fake-lists";
 import { inheritedDates, recent, sameThing, subtree, type Binned } from "./fake-organise";
 import { compareKeys, placeDecks, type Place } from "./fake-tree";
@@ -334,12 +336,24 @@ function html(text: string): string {
   return text === "" ? "" : `<p>${marked.replace(/\n/g, "<br>")}</p>`;
 }
 
+/** A card's fields as HTML: a picture card's front with its boxes over its picture. */
+function fieldsHtml(card: Pick<FakeCard, "kind" | "front" | "back" | "extra">): { frontHtml: string; backHtml: string; extraHtml: string } {
+  const frontHtml = card.kind === "picture" ? pictureHtml(card.front, html, escapeHtml) : html(card.front);
+  return { frontHtml, backHtml: html(card.back), extraHtml: html(card.extra) };
+}
+
+/** What a search reads of a card. */
+function searched(card: Pick<FakeCard, "kind" | "front" | "back" | "extra">): string {
+  return fold(`${card.kind === "picture" ? pictureWords(card.front) : card.front}\n${card.back}\n${card.extra}`);
+}
+
 /** The prompts a card asks, in card order. */
 function keysOf(kind: CardKind, front: string): string[] {
   if (kind === "reversed") {
     return ["front", "back"];
   }
-  return kind === "cloze" ? clozeNumbers(front).map((n) => `c${String(n)}`) : ["front"];
+  const asked = kind === "cloze" ? clozeNumbers(front) : kind === "picture" ? pictureNumbers(front) : null;
+  return asked?.map((n) => `c${String(n)}`) ?? ["front"];
 }
 
 /** Each prompt's schedule, as of `born`, for a card `progress` along and due or not; `n` spreads the times. */
@@ -389,7 +403,7 @@ function made(n: number, deck: string, deckName: string, born: number, drawn?: {
     changed: UNCHANGED,
     progress,
     prompts,
-    folded: fold(`${front}\n${back}\n${extra}`),
+    folded: searched({ kind, front, back, extra }),
     added: born,
     ...(tag === undefined ? {} : { tags: [tag] }),
   };
@@ -1032,9 +1046,7 @@ export class FakeCore implements CoreApi {
         id: card.id,
         deck: card.deck,
         kind: card.kind,
-        frontHtml: html(card.front),
-        backHtml: html(card.back),
-        extraHtml: html(card.extra),
+        ...fieldsHtml(card),
         state: this.#state(card, this.#hidden().has(card.deck)),
         suspended: card.suspended ?? false,
         tags: [...(card.tags ?? [])],
@@ -1550,7 +1562,7 @@ export class FakeCore implements CoreApi {
           changed: STAMPED.map(() => this.#changes),
           progress: "new",
           prompts: schedules(input.kind, input.front, "new", false, 0, Date.now()),
-          folded: fold(`${input.front}\n${input.back}\n${input.extra}`),
+          folded: searched(input),
           added: Date.now(),
           tags: [...(input.tags ?? [])],
         };
@@ -1877,9 +1889,7 @@ export class FakeCore implements CoreApi {
           id: card.id,
           deck: card.deck,
           kind: card.kind,
-          frontHtml: html(card.front),
-          backHtml: html(card.back),
-          extraHtml: html(card.extra),
+          ...fieldsHtml(card),
           choicesHtml: card.choices.map(html),
           tags: card.tags ?? [],
           version: version(card),
@@ -2045,7 +2055,7 @@ export class FakeCore implements CoreApi {
   previewCard(card: CardInput): Promise<CardPreview> {
     return this.#answer(() => {
       checkCard(card);
-      return { frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra), choicesHtml: card.choices.map(html) };
+      return { ...fieldsHtml(card), choicesHtml: card.choices.map(html) };
     });
   }
 
@@ -2170,7 +2180,7 @@ export class FakeCore implements CoreApi {
       changed: UNCHANGED,
       progress: "new",
       prompts: schedules(kind, front, "new", false, 0, Date.now()),
-      folded: fold(`${front}\n${back}`),
+      folded: searched({ kind, front, back, extra: "" }),
       added: Date.now(),
     };
     return card;
@@ -2705,7 +2715,7 @@ export class FakeCore implements CoreApi {
       prompts.set(key, card.prompts.get(key) ?? { due: null, last: null, reps: 0, strong: false });
     }
     this.#changes += 1;
-    Object.assign(card, next, { choices: [...next.choices], tags: [...next.tags], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: fold(`${next.front}\n${next.back}\n${next.extra}`) });
+    Object.assign(card, next, { choices: [...next.choices], tags: [...next.tags], prompts, edited: Date.now(), changed: changedNow(card.changed, differing(next, card), this.#changes), folded: searched(next) });
     card.progress = progressNow(card);
   }
 
@@ -2769,7 +2779,7 @@ export class FakeCore implements CoreApi {
         const found = this.#cardsById.get(card.id);
         return found ? this.#state(found) : "new";
       },
-      html: (card) => ({ frontHtml: html(card.front), backHtml: html(card.back), extraHtml: html(card.extra), choicesHtml: card.choices.map(html) }),
+      html: (card) => ({ ...fieldsHtml(card), choicesHtml: card.choices.map(html) }),
     };
   }
 

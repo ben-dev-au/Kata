@@ -4,7 +4,7 @@
 // read: a prompt due by then, or reviewed before then, or never reviewed.
 // A card answered since sits in none of those, so it never comes round.
 import { CoreError, MAX_PAGE, type CardKind, type CardState, type StudyMode, type StudyPage, type StudyPrompt, type StudyQuery } from "./api";
-import { answerKey, answerOf, shortAnswer, type Answer } from "./fake-answers";
+import { answerKey, answerOf, pictureAnswers, shortAnswer, type Answer } from "./fake-answers";
 
 /** Where one prompt stands. */
 export interface Schedule {
@@ -136,8 +136,9 @@ function options(item: Item, right: Answer, deckCards: readonly StudyCard[]): st
   const wrong: string[] = [];
   const own = item.card.kind === "multiple_choice" ? item.card.choices : [];
   const first = own.length === 0 ? 0 : seed % own.length;
-  for (const choice of [...own.slice(first), ...own.slice(0, first)]) {
-    const answer = shortAnswer([choice]);
+  // The other parts of the same picture are the likeliest mistakes.
+  const parts = item.card.kind === "picture" ? [...pictureAnswers(item.card.front).values()] : [];
+  for (const answer of [...[...own.slice(first), ...own.slice(0, first)].map((choice) => shortAnswer([choice])), ...parts]) {
     if (answer && wrong.length < WRONG_OPTIONS && !keys.has(answerKey(answer))) {
       keys.add(answerKey(answer));
       wrong.push(answer.text);

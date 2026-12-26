@@ -3,6 +3,7 @@
 // edited one per line, as text; the core gets them as a list, and only for
 // a multiple-choice card.
 import type { CardEdit, CardInput, CardKind, EditableCard } from "../core/api";
+import { pictureNumbers, readPicture } from "../card/picture";
 import { clozeNumbers } from "./cloze";
 
 /** The most wrong options a card keeps. */
@@ -37,6 +38,7 @@ export const KINDS: readonly KindLabels[] = [
   { kind: "cloze", name: "Cloze", front: "Text", back: "Back", note: "Select words, then press Cloze. Back is shown with the answer." },
   { kind: "typed", name: "Typed", front: "Question", back: "Answer", note: "Only right on the first try counts as right." },
   { kind: "multiple_choice", name: "Multiple choice", front: "Question", back: "Right answer", note: "Wrong options are kept on the card." },
+  { kind: "picture", name: "Picture", front: "Question", back: "Back", note: "Drag on the picture to cover a part. Each box is a question." },
 ];
 
 export function kindOf(kind: CardKind): KindLabels {
@@ -94,10 +96,13 @@ export function changesFrom(before: Draft, now: Draft): CardEdit {
   return edit;
 }
 
-/** Whether the card asks anything yet: a front, and a cloze on a cloze card. */
+/** Whether the card asks anything yet: a front, and a cloze on a cloze card, or a picture and a box on a picture card. */
 export function readyToAdd(draft: Draft): boolean {
   if (draft.front.trim() === "") {
     return false;
+  }
+  if (draft.kind === "picture") {
+    return readPicture(draft.front).image !== null && pictureNumbers(draft.front).length > 0;
   }
   return draft.kind !== "cloze" || clozeNumbers(draft.front).length > 0;
 }

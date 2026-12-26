@@ -54,6 +54,15 @@
   --highlight-ink: light-dark(#1C1F24, #FFF5CC);
   --highlight-edge: light-dark(#B89200, #C7A62E);
 
+  /* On a card's picture, which looks the same in the dark: paper, writing,
+     what covers a part, the edge of the part asked, and its highlight. */
+  --picture-paper: light-dark(#FFFFFF, #FFFFFF);
+  --picture-ink: light-dark(#1B1E22, #1B1E22);
+  --picture-cover: light-dark(#C9CCD0, #C9CCD0);
+  --picture-cover-edge: light-dark(#7D838C, #7D838C);
+  --picture-edge: light-dark(#B89200, #B89200);
+  --picture-mark: light-dark(#FFE04A, #FFE04A);
+
   /* Code. */
   --code: light-dark(#E7E8E5, #111215);
   --code-edge: light-dark(rgba(28,31,36,.10), rgba(255,255,255,.17));

@@ -9,7 +9,7 @@
   import { agoWords } from "../home/ago";
   import { cardColumns, COLUMN_NAMES, COLUMN_REM, type CardColumn } from "./card-columns";
   import { CARD_ORDERS, DECK_ORDER, risingNow, turned, type CardOrder, type OrderKey } from "./card-sort";
-  import { dueWords, knownWords } from "./card-words";
+  import { dueWords, frontWords, knownWords } from "./card-words";
   import { kindOf } from "../editor/draft";
   import { PageCache, type PageSource } from "./pages";
   import StateMark from "./StateMark.svelte";
@@ -208,7 +208,7 @@
         <button class="row" data-card={row.id} data-state={row.state} data-suspended={row.suspended || undefined} onclick={(e) => onopen(row, e.currentTarget)}>
           <StateMark state={row.suspended ? "suspended" : row.state} />
           <span class="text">
-            <span class="front" data-front dir="auto">{row.front || "(empty front)"}</span>
+            <span class="front" data-front dir="auto">{frontWords(row.front)}</span>
             <span class="sr">{row.suspended ? "Suspended" : STATE_NAMES[row.state]}. </span>
             {#if under !== ""}<span class="detail" data-row-detail><span data-row-deck dir="auto">{under}</span></span>{/if}
           </span>

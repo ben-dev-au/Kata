@@ -63,7 +63,7 @@ export interface DeckSummary {
 /** Where a card stands. Due wins: a mastered card that is due is due. */
 export type CardState = "new" | "learning" | "mastered" | "due";
 
-export type CardKind = "basic" | "reversed" | "cloze" | "typed" | "multiple_choice";
+export type CardKind = "basic" | "reversed" | "cloze" | "typed" | "multiple_choice" | "picture";
 
 /** What a list of cards can be sorted by, each from its least: the oldest, the soonest, the longest ago, the least known, A to Z. */
 export type CardSortKey = "added" | "due" | "studied" | "known" | "question";

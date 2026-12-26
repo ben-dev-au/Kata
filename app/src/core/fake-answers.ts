@@ -3,6 +3,7 @@
 // only: the app always asks the core. Both run the cases in
 // `typed-cases.json`, so they agree on those. Plain text here covers what
 // the fake's cards hold (plain lines, or one code span), not all Markdown.
+import { namesOf, pictureNumbers, readPicture } from "../card/picture";
 import { scanClozes } from "../editor/cloze";
 import type { Accents, CardKind } from "./api";
 import { fold } from "./fake-fold";
@@ -52,17 +53,33 @@ export function shortAnswer(fields: string[]): Answer | null {
   if (parts.length === 0 || parts.some((p) => p.text === "")) {
     return null;
   }
-  const answer: Answer = {
+  return ifShort({
     text: parts.map((p) => p.text).join(" … "),
     code: parts.length === 1 && (parts[0]?.code ?? false),
-  };
+  });
+}
+
+function ifShort(answer: Answer): Answer | null {
   const fits = !answer.text.includes("\n") && [...answer.text].length <= ANSWER_CHARS;
   return fits && answerKey(answer) !== "" ? answer : null;
 }
 
-/** The plain answer to prompt `key`: the other side, or a cloze's hidden text. */
+/** The answers a picture card's questions have: their boxes' names, words as written. */
+export function pictureAnswers(front: string): Map<number, Answer> {
+  const { boxes } = readPicture(front);
+  const answers = new Map<number, Answer>();
+  for (const number of pictureNumbers(front)) {
+    const answer = ifShort({ text: namesOf(boxes, number).join(" … "), code: false });
+    if (answer) {
+      answers.set(number, answer);
+    }
+  }
+  return answers;
+}
+
+/** The plain answer to prompt `key`: the other side, a cloze's hidden text, or the name of a picture's box. */
 export function answerOf(kind: CardKind, key: string, front: string, back: string): Answer | null {
-  if (key === "front" && kind !== "cloze") {
+  if (key === "front" && kind !== "cloze" && kind !== "picture") {
     return shortAnswer([back]);
   }
   if (key === "back" && kind === "reversed") {
@@ -71,6 +88,9 @@ export function answerOf(kind: CardKind, key: string, front: string, back: strin
   const cloze = /^c([1-9]\d*)$/.exec(key);
   if (cloze && kind === "cloze") {
     return shortAnswer(answersOf(front, Number(cloze[1])));
+  }
+  if (cloze && kind === "picture") {
+    return pictureAnswers(front).get(Number(cloze[1])) ?? null;
   }
   return null;
 }

@@ -224,6 +224,19 @@ function takeBoxes(line: string, take: (numbers: string, content: string | null,
   return out + line.slice(at);
 }
 
+/** `text` without its boxes, broken ones too, and the lines they leave empty: what a list may show. */
+export function withoutBoxes(text: string): string {
+  const kept: string[] = [];
+  for (const line of text.split("\n")) {
+    let had = false;
+    const rest = takeBoxes(line, () => (had = true));
+    if (!had || rest.trim() !== "") {
+      kept.push(rest);
+    }
+  }
+  return kept.join("\n");
+}
+
 /** `line` as a card's picture: a Markdown image and nothing else. */
 function imageOf(line: string): PictureCard["image"] {
   const found = IMAGE.exec(line.trim());

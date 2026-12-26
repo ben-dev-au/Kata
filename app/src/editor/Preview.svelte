@@ -3,7 +3,9 @@
      and it is asked as review asks it, one prompt at a time. -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import AskedNames from "../card/AskedNames.svelte";
   import CardHtml from "../card/CardHtml.svelte";
+  import { pictureNumbers } from "../card/picture";
   import type { CardInput, CardPreview } from "../core/api";
   import { useApp } from "../nav/context";
   import { clozeNumbers } from "./cloze";
@@ -24,15 +26,15 @@
 
   interface Prompt {
     label: string;
-    /** The cloze it asks, on a cloze card. */
+    /** The cloze it asks, on a cloze card, or the box on a picture card. */
     cloze: number | null;
     /** Asked from the back, on a reversed card's second prompt. */
     flipped: boolean;
   }
 
   const prompts = $derived.by((): Prompt[] => {
-    if (card.kind === "cloze") {
-      return clozeNumbers(card.front).map((n) => ({ label: `Card ${String(n)}`, cloze: n, flipped: false }));
+    if (card.kind === "cloze" || card.kind === "picture") {
+      return (card.kind === "cloze" ? clozeNumbers : pictureNumbers)(card.front).map((n) => ({ label: `Card ${String(n)}`, cloze: n, flipped: false }));
     }
     const first = { label: "Card 1", cloze: null, flipped: false };
     return card.kind === "reversed" ? [first, { label: "Card 2", cloze: null, flipped: true }] : [first];
@@ -52,8 +54,8 @@
     if (!html) {
       return "";
     }
-    const side = card.kind === "cloze" ? "" : prompt?.flipped ? html.frontHtml : html.backHtml;
-    return [card.kind === "multiple_choice" ? "" : side, card.kind === "cloze" ? html.backHtml : "", html.extraHtml].join("");
+    const side = card.kind === "multiple_choice" ? "" : prompt?.flipped ? html.frontHtml : html.backHtml;
+    return side + html.extraHtml;
   });
   /** The right answer among the wrong ones, in an order that doesn't give it away. */
   const options = $derived.by(() => {
@@ -95,8 +97,8 @@
         {/each}
       </ul>
     {/if}
-    {#if shown && answer !== ""}
-      <div class="answer" data-preview-answer><CardHtml html={answer} /></div>
+    {#if shown && (answer !== "" || card.kind === "picture")}
+      <div class="answer" data-preview-answer><AskedNames html={front} asked={prompt?.cloze ?? null} />{#if answer !== ""}<CardHtml html={answer} />{/if}</div>
     {/if}
     <button class="show" onclick={() => (shown = !shown)}>{shown ? "Hide answer" : "Show answer"}</button>
   {/if}

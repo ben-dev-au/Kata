@@ -6,7 +6,7 @@ import type { EditableCard } from "../core/api";
 import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd } from "./draft";
 
 test("each_type_has_its_names", () => {
-  expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice"]);
+  expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice", "Picture"]);
   expect(kindOf("cloze").front).toBe("Text");
   expect(kindOf("multiple_choice").back).toBe("Right answer");
   expect(kindOf("typed").back).toBe("Answer");

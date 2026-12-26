@@ -4,14 +4,17 @@
 // than the first (crates/kata-render/src/sanitise.rs). Keep the two lists
 // the same. One thing more here: an image shows only from the library's own
 // (`media/<name>`, turned into the `kata-media` address); any other goes.
-// The core adds its cloze wrappers after ammonia runs (removing any a card
-// wrote itself), so their class and three attributes are allowed here.
+// The core adds its cloze wrappers and a picture's boxes after ammonia runs
+// (removing any a card wrote itself), so theirs are allowed here, checked.
 import createDOMPurify, { type Config, type UponSanitizeAttributeHookEvent } from "dompurify";
 import { imageAddress } from "./media";
 
 const TAGS = ["a", "abbr", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "input", "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "section", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul", "var"];
 
 const CLOZE_ATTRIBUTES = ["data-cloze", "data-first", "data-hint"];
+
+/** A picture card's box, which the core writes as it does a cloze's wrapper. */
+const BOX_ATTRIBUTES = ["data-box", "data-form", "data-at", "data-turn", "data-points", "data-covers", "data-name"];
 
 const TAG_ATTRIBUTES: Record<string, readonly string[]> = {
   a: ["href", "title", "id"],
@@ -21,7 +24,7 @@ const TAG_ATTRIBUTES: Record<string, readonly string[]> = {
   input: ["checked", "disabled", "type"],
   li: ["id"],
   ol: ["start"],
-  span: ["data-math-style", "class", ...CLOZE_ATTRIBUTES],
+  span: ["data-math-style", "class", ...CLOZE_ATTRIBUTES, ...BOX_ATTRIBUTES],
   code: ["class"],
   sup: ["id"],
   td: ["align"],
@@ -32,12 +35,14 @@ const GENERIC = new Set(["lang", "dir"]);
 
 const MATH = "kata-math";
 const CLOZE = "kata-cloze";
+const PICTURE = "kata-picture";
+const BOX = "kata-box";
 const TOKENS = ["comment", "keyword", "string", "number", "function", "type", "variable", "property", "tag", "punctuation"].map((t) => `tok-${t}`);
 const LANGUAGES = ["bash", "c", "cpp", "csharp", "css", "go", "html", "java", "javascript", "json", "kotlin", "lua", "markdown", "php", "python", "ruby", "rust", "sql", "swift", "toml", "tsx", "typescript", "yaml"].map((l) => `language-${l}`);
 
 const CLASSES: Record<string, ReadonlySet<string>> = {
-  span: new Set([...TOKENS, MATH, CLOZE]),
-  div: new Set([MATH, CLOZE]),
+  span: new Set([...TOKENS, MATH, CLOZE, BOX]),
+  div: new Set([MATH, CLOZE, PICTURE]),
   code: new Set(LANGUAGES),
 };
 
@@ -56,6 +61,21 @@ function scheme(url: string): string | undefined {
 /** Whether a URL with no scheme names another host (`//host`), `\` read as `/`. */
 function networkPath(url: string): boolean {
   return /^[/\\]{2}/.test(asRead(url));
+}
+
+/** Whether `value` is numbers alone, `count` allows how many, each from `least` to `most`. */
+function numbers(value: string, count: (n: number) => boolean, least: number, most: number): boolean {
+  const all = value.split(" ");
+  return count(all.length) && all.every((n) => /^-?\d{1,5}(\.\d{1,20})?$/.test(n) && Number(n) >= least && Number(n) <= most);
+}
+
+/** Kept percent-encoded, for `hintText` to read; `undefined` for text that can't be. */
+function encoded(value: string): string | undefined {
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The attribute's kept value, or `undefined` to drop it. */
@@ -86,17 +106,26 @@ function judge(tag: string, name: string, value: string): string | undefined {
     case "data-cloze":
       return /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535 ? value : undefined;
     case "data-first":
+    case "data-covers":
       return "";
+    case "data-box":
+      return /^[1-9]\d*( [1-9]\d*)*$/.test(value) && numbers(value, () => true, 1, 65535) ? value : undefined;
+    case "data-form":
+      return ["rect", "ellipse", "polygon", "text"].includes(value) ? value : undefined;
+    case "data-at":
+      return numbers(value, (n) => n === 4, -100, 300) ? value : undefined;
+    case "data-turn":
+      return numbers(value, (n) => n === 1, -360, 360) ? value : undefined;
+    case "data-points":
+      return numbers(value, (n) => n >= 6 && n % 2 === 0, 0, 100) ? value : undefined;
+    case "data-name":
+      return encoded(value);
     case "data-hint":
       // Kept percent-encoded: DOMPurify drops any attribute holding `-->`,
       // `]>` or `</style`, or reading as an address with an unknown scheme
       // (`note: river`), which a hint may well say. `hintText` reads it. Half
       // a character (only script can make one) can't be encoded: no hint.
-      try {
-        return encodeURIComponent(value);
-      } catch {
-        return undefined;
-      }
+      return encoded(value);
     default:
       return value;
   }
@@ -140,7 +169,7 @@ const CONFIG: Config = {
   KEEP_CONTENT: true,
 };
 
-/** A cloze hint as written, from the `data-hint` that `sanitise` kept. */
+/** A cloze hint or a box's name as written, from the attribute that `sanitise` kept. */
 export function hintText(kept: string): string {
   try {
     return decodeURIComponent(kept);

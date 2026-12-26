@@ -8,11 +8,13 @@
   interface Props {
     kind: CardKind;
     deck: string;
+    /** For cards written as rows of text, which a picture card can't be. */
+    rows?: boolean;
     onkind: (kind: CardKind) => void;
     ondeck: (deck: string) => void;
   }
 
-  const { kind, deck, onkind, ondeck }: Props = $props();
+  const { kind, deck, rows = false, onkind, ondeck }: Props = $props();
   const { library } = useApp();
   // In the core's order, as Home lists them.
   const decks = $derived(library.decks);
@@ -21,7 +23,7 @@
 <label class="pick"
   ><span>Card type</span>
   <select value={kind} onchange={(e) => onkind(e.currentTarget.value as CardKind)}>
-    {#each KINDS as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
+    {#each KINDS.filter((k) => !rows || k.kind !== "picture") as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
   </select></label
 >
 <label class="pick"
