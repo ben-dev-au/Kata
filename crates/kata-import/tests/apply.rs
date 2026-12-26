@@ -873,6 +873,49 @@ fn bold_around_a_picture_and_its_words_keeps_it() {
             );
         }
     }
+    // One run of it around two pictures too.
+    let two = format!("Femur bone<br>{CELL_IMG}<br>The aorta<br>{LEAF_IMG}");
+    let (_, now, left) = kept_through((&two, "b"), BOTH, (&format!("<b>{two}</b>"), "c"));
+    assert_eq!((now[1].as_str(), left), ("c", 0), "{now:?}");
+}
+
+#[test]
+fn a_star_without_its_pair_is_a_sign() {
+    // Typed backticks make a field Markdown, where a star is as typed.
+    for (was, now) in [
+        ("A* search", "A search"),
+        ("T", "T*"),
+        ("C*-algebra", "C-algebra"),
+        ("p = 0.04*", "p = 0.04**"),
+        ("x**2", "x*2"),
+        ("int *p", "int p"),
+    ] {
+        for (was, now) in [(was, now), (now, was)] {
+            let (before, now, left) = kept_through(
+                (&format!("`k` {was} {CELL_IMG}"), "b"),
+                BOTH,
+                (&format!("`k` {now} <img src=\"new.png\">"), "b"),
+            );
+            assert_eq!((now, left), (before, 1), "{was}");
+        }
+    }
+}
+
+#[test]
+fn marks_after_code_or_maths_and_lines_added_to_it_keep_a_picture() {
+    for (was, now) in [
+        ("The curve \\(x\\)", "The curve \\(x\\)."),
+        ("What is \\(x\\)", "What is \\(x\\)?"),
+        ("Here \\(x\\), as drawn", "Here \\(x\\) as drawn"),
+        ("Output of <code>f()</code>", "Output of <code>f()</code>:"),
+        ("<pre>let a = 1;<br>let b = 2;</pre>", "<pre>let a = 1;<br>let c = 3;<br>let b = 2;</pre>"),
+    ] {
+        for (was, now) in [(was, now), (now, was)] {
+            let (_, now, left) =
+                kept_through((&format!("{was} {CELL_IMG}"), "b"), BOTH, (&format!("{now} {CELL_IMG}"), "c"));
+            assert_eq!((now[1].as_str(), left, now[0].contains("CELL")), ("c", 0, true), "{was}");
+        }
+    }
 }
 
 #[test]

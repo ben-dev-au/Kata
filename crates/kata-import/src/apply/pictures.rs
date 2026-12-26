@@ -143,6 +143,8 @@ struct Slot {
     target: String,
     before: (bool, String),
     after: (bool, String),
+    /// The words on each side, whichever way they are written.
+    loosely: [Vec<String>; 2],
 }
 
 /// A field's pictures, and its text between them.
@@ -169,21 +171,28 @@ impl Field {
             });
         }
         found.sort_by_key(|&(at, ..)| at);
-        let mut words = Vec::with_capacity(found.len() + 1);
-        let mut from = 0;
-        for &(at, len, _) in &found {
-            words.push(field[from..at].to_string());
-            from = at + len;
-        }
-        words.push(field[from..].to_string());
         let last = found.len();
+        let between = |text: &str| {
+            let mut parts = Vec::with_capacity(last + 1);
+            let mut from = 0;
+            for &(at, len, _) in &found {
+                parts.push(text[from..at].to_string());
+                from = at + len;
+            }
+            parts.push(text[from..].to_string());
+            parts
+        };
+        let (words, marked) = (between(field), between(&mark_pairs(field)));
+        let sides = |parts: &[String], i: usize| {
+            [plain(&parts[i], i > 0, true), plain(&parts[i + 1], true, i + 1 < last)]
+        };
         let slots = found
             .into_iter()
             .enumerate()
-            .map(|(i, (.., target))| Slot {
-                target,
-                before: (i == 0, plain(&words[i], i > 0, true)),
-                after: (i + 1 == last, plain(&words[i + 1], true, i + 1 < last)),
+            .map(|(i, (.., target))| {
+                let [before, after] = sides(&words, i);
+                let loosely = sides(&marked, i).map(|text| loosely(&text));
+                Slot { target, before: (i == 0, before), after: (i + 1 == last, after), loosely }
             })
             .collect();
         Field { slots, words }
@@ -230,12 +239,7 @@ fn alone(fields: &[Field; 3]) -> HashMap<Around<'_>, Option<&Slot>> {
 /// each side the same as they were written, or, read loosely, its own with
 /// none in place of another, which no other's `here` could have become.
 fn stays(name: &Slot, stored: &Slot, here: &[&Slot], several: bool) -> bool {
-    let sides = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| loosely(text));
-    let now = sides(name);
-    let changes = |slot: &Slot| {
-        let was = sides(slot);
-        [0, 1].map(|side| may_be(&now[side], &was[side], several))
-    };
+    let changes = |slot: &Slot| [0, 1].map(|side| may_be(&name.loosely[side], &slot.loosely[side], several));
     let as_written = [(&name.before.1, &stored.before.1), (&name.after.1, &stored.after.1)]
         .map(|(now, was)| now.split_whitespace().eq(was.split_whitespace()));
     let own = changes(stored);
@@ -254,10 +258,45 @@ fn may_be(now: &[String], was: &[String], several: bool) -> bool {
     !(several && fewer.is_empty() && !more.is_empty()) && fewer.iter().all(|word| rest.any(|one| one == word))
 }
 
-/// The words of `text` whichever way they are written: bold, coloured, as a
-/// cloze, with curly quotes, a capital first or the marks that end a part of
-/// a sentence. In code and maths, and after a backslash, a mark is a sign
-/// like any other.
+/// `text` with each star that makes words bold or italic as a [`PAIRED`],
+/// which is as long. Stars that find no pair were typed as themselves.
+fn mark_pairs(text: &str) -> String {
+    let mut marked = text.as_bytes().to_vec();
+    // The stars not yet closed, each as where its run ends and how many.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        if c != '*' {
+            at += whole(&text[at..]).max(c.len_utf8());
+            continue;
+        }
+        let mut run = text[at..].len() - text[at..].trim_start_matches('*').len();
+        let touches = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+        let end = at + run;
+        if touches(text[..at].chars().next_back()) {
+            while run > 0 {
+                let Some((to, stars)) = open.pop() else { break };
+                let pairs = stars.min(run);
+                marked[to - pairs..to].fill(PAIRED as u8);
+                marked[end - run..end - run + pairs].fill(PAIRED as u8);
+                run -= pairs;
+                if stars > pairs {
+                    open.push((to - pairs, stars - pairs));
+                }
+            }
+        }
+        if run > 0 && touches(text[end..].chars().next()) {
+            open.push((end, run));
+        }
+        at = end;
+    }
+    String::from_utf8(marked).unwrap_or_else(|_| text.to_string())
+}
+
+/// The words of `text`, its stars paired by [`mark_pairs`], whichever way
+/// they are written: bold, coloured, as a cloze, with curly quotes, a capital
+/// first or the marks that end a part of a sentence. In code and maths, and
+/// after a backslash, a mark is a sign like any other.
 fn loosely(text: &str) -> Vec<String> {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
@@ -268,23 +307,18 @@ fn loosely(text: &str) -> Vec<String> {
             if c == '\\' {
                 plain.push_str(taken);
             } else {
-                // Code or maths is one word, and read as it stands.
-                plain.push(AS_IT_STANDS);
-                plain.extend(taken.chars().map(|c| if c.is_whitespace() { AS_IT_STANDS } else { c }));
-            }
-            rest = after;
-        } else if c == '*' {
-            // One typed as itself has a backslash, or a space on each side.
-            let after = rest.trim_start_matches('*');
-            let spaced = |c: Option<char>| c.is_some_and(char::is_whitespace);
-            if spaced(plain.chars().next_back()) && spaced(after.chars().next()) {
-                plain.push_str(&rest[..rest.len() - after.len()]);
+                // Each word of code or maths is read as it stands.
+                for (i, word) in taken.split_whitespace().enumerate() {
+                    plain.push_str(if i > 0 { " " } else { "" });
+                    plain.extend([AS_IT_STANDS].into_iter().chain(word.chars()).chain([AS_IT_STANDS]));
+                }
             }
             rest = after;
         } else if let Some(after) = past_mark(rest) {
             rest = after;
         } else {
             match c {
+                PAIRED => {}
                 '\u{2018}' | '\u{2019}' => plain.push('\''),
                 '\u{201c}' | '\u{201d}' => plain.push('"'),
                 '\u{2026}' => plain.push_str("..."),
@@ -295,10 +329,7 @@ fn loosely(text: &str) -> Vec<String> {
     }
     plain
         .split_whitespace()
-        .map(|word| {
-            let whole = word.contains(AS_IT_STANDS);
-            if whole { word } else { word.trim_end_matches(['.', ',', ':', ';', '?']) }
-        })
+        .map(|word| word.trim_end_matches(['.', ',', ':', ';', '?']))
         .filter(|word| !word.is_empty())
         .map(|word| {
             // `Aa` and `AA`, or `KRAS` and `Kras`, are two things.
@@ -311,8 +342,11 @@ fn loosely(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Marks a word that is code or maths; no card's text holds one.
+/// Around each word of code or maths; no card's text holds one.
 const AS_IT_STANDS: char = '\u{1}';
+
+/// A star that makes words bold or italic; no card's text holds one.
+const PAIRED: char = '\u{2}';
 
 /// How much of the start of `text` is taken as it stands: code or maths, or
 /// a sign after a backslash.
