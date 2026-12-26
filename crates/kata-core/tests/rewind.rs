@@ -317,7 +317,7 @@ fn rewind_past_an_import_that_updated_a_card_leaves_it_unedited() {
     let first =
         lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
-    let here = ImportCollection::Existing(first.collection);
+    let here = ImportCollection::Existing(first.collection.unwrap());
     lib.at(T0 + HOUR_MS);
     let point = lib.now_point();
     lib.at(T0 + 2 * HOUR_MS);
@@ -351,7 +351,7 @@ fn importing_again_after_a_rewind_brings_its_answers_back() {
     let first =
         lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
-    let here = ImportCollection::Existing(first.collection);
+    let here = ImportCollection::Existing(first.collection.unwrap());
     let mut with_answers = from_file(here, Some(id), "One", 1);
     // Only its answers: so they alone decide whether the deck comes back.
     with_answers.cards[0].take_fields = false;
@@ -399,7 +399,8 @@ fn an_answer_given_back_keeps_its_time_and_comes_back_once() {
     let first =
         lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
-    let mut with_answers = from_file(ImportCollection::Existing(first.collection), Some(id), "One", 1);
+    let mut with_answers =
+        from_file(ImportCollection::Existing(first.collection.unwrap()), Some(id), "One", 1);
     with_answers.cards[0].take_fields = false;
     let answer =
         ImportReview { key: PromptKey::Front, grade: Grade::Good, at_ms: T0 - DAY_MS, duration_ms: 4_000 };
@@ -428,7 +429,7 @@ fn rewind_past_an_import_keeps_an_edit_made_before_the_point() {
     let first =
         lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
-    let here = ImportCollection::Existing(first.collection);
+    let here = ImportCollection::Existing(first.collection.unwrap());
     lib.at(T0 + HOUR_MS);
     lib.lib.edit_card(id, vec![CardField::Front("Mine".into())]).unwrap();
     lib.at(T0 + 2 * HOUR_MS);
@@ -1053,7 +1054,7 @@ fn undoing_a_rewind_past_an_edit_made_back_keeps_the_card_edited() {
     let first =
         lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
-    let here = ImportCollection::Existing(first.collection);
+    let here = ImportCollection::Existing(first.collection.unwrap());
     lib.at(T0 + HOUR_MS);
     let point = lib.now_point();
     lib.at(T0 + 2 * HOUR_MS);
@@ -1078,7 +1079,7 @@ fn rewind_past_an_edit_made_back_still_leaves_the_card_unedited() {
     let first =
         lib.lib.import_batch(&from_file(ImportCollection::New("File".into()), None, "One", 1)).unwrap();
     let id = only_card(&lib);
-    let here = ImportCollection::Existing(first.collection);
+    let here = ImportCollection::Existing(first.collection.unwrap());
     lib.at(T0 + HOUR_MS);
     let point = lib.now_point();
     lib.at(T0 + 2 * HOUR_MS);

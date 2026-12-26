@@ -23,7 +23,8 @@ pub use walk::decode_base64;
 use dom::Dom;
 use escape::{space, trim};
 use lines::{Fences, Place};
-use maths::{Kept, protect, strip_tags, tag_end, unmark, without_sounds};
+pub(crate) use maths::strip_tags;
+use maths::{Kept, protect, tag_end, unmark, without_sounds};
 use walk::{Walker, stated_language};
 
 /// The most one image written into a field may hold.

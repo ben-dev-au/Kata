@@ -8,14 +8,15 @@
 
 mod fit;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kata_core::CoreError;
-use kata_core::event::MAX_FIELD_BYTES;
+use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
+use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
-use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES};
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
 
 use crate::convert::escape::encode_uri;
 use crate::plan::{ImportPlan, PlannedCard, SkipWhy, Why};
@@ -67,6 +68,8 @@ pub struct ImportSummary {
     pub updated: u32,
     /// Answers that came in.
     pub answers: u32,
+    /// The collections new cards went to.
+    pub collections: Vec<CollectionId>,
     /// Answers dated after the import began, moved back to it.
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
@@ -95,17 +98,17 @@ pub fn apply<L: LibraryAccess>(
     let started_ms = library.with(|lib| Ok(lib.now_ms())).map_err(core_error)?;
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
-    let mut collection = plan.collection.clone();
+    let mut collections = plan.collections.clone();
     let mut skipped = 0;
     let mut done = 0_u32;
-    for batch in plan.cards.chunks(BATCH) {
+    for (into, batch) in batches(plan) {
         if stop.load(Ordering::SeqCst) {
             summary.stopped_at = Some(done);
             break;
         }
         let mut cards = Vec::with_capacity(batch.len());
         let mut stopped = false;
-        for planned in batch {
+        for planned in &batch {
             match store.card(planned, &mut summary.not_kept)? {
                 Ready::Card(card) => cards.push(*card),
                 Ready::TooLarge => skipped += 1,
@@ -121,9 +124,15 @@ pub fn apply<L: LibraryAccess>(
         }
         progress(Progress { done, total, stage: Stage::Media });
         if !cards.is_empty() {
-            let batch = ImportBatch { collection: collection.clone(), cards, started_ms };
+            let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
+            let batch = ImportBatch { collection, cards, started_ms };
             let report = library.with(|lib| lib.import_batch(&batch)).map_err(core_error)?;
-            collection = ImportCollection::Existing(report.collection);
+            if let (Some(at), Some(made)) = (into, report.collection) {
+                collections[at] = ImportCollection::Existing(made);
+                if !summary.collections.contains(&made) {
+                    summary.collections.push(made);
+                }
+            }
             summary.added += report.added;
             summary.updated += report.updated;
             summary.answers += report.reviews;
@@ -136,6 +145,41 @@ pub fn apply<L: LibraryAccess>(
         summary.skipped.push((SkipWhy::TooLarge, skipped));
     }
     Ok(summary)
+}
+
+/// The plan's cards, up to [`BATCH`] at a time, each batch's new cards all
+/// going to one collection (its place in the plan's list): those already
+/// here first, then each collection's in turn, in the file's order.
+fn batches(plan: &ImportPlan) -> impl Iterator<Item = (Option<usize>, Vec<&PlannedCard>)> {
+    let mut by: BTreeMap<Option<usize>, Vec<&PlannedCard>> = BTreeMap::new();
+    for card in &plan.cards {
+        by.entry(card.into).or_default().push(card);
+    }
+    by.into_iter()
+        .flat_map(|(into, cards)| cards.chunks(BATCH).map(|b| (into, b.to_vec())).collect::<Vec<_>>())
+}
+
+/// What writing `plan` puts back from Archived: collections first, then
+/// decks, each once.
+///
+/// # Errors
+/// Database errors.
+pub fn puts_back(plan: &ImportPlan, lib: &Library) -> kata_core::Result<Vec<PutBack>> {
+    let mut back: Vec<PutBack> = Vec::new();
+    let mut by: BTreeMap<Option<usize>, Vec<&ImportCard>> = BTreeMap::new();
+    for planned in &plan.cards {
+        by.entry(planned.into).or_default().push(&planned.card);
+    }
+    for (into, cards) in by {
+        let collection = into.map_or(ImportCollection::Nowhere, |at| plan.collections[at].clone());
+        for found in lib.import_puts_back(&collection, cards)? {
+            if !back.iter().any(|b| b.what == found.what) {
+                back.push(found);
+            }
+        }
+    }
+    back.sort_by_key(|b| !matches!(b.what, EntityRef::Collection(_)));
+    Ok(back)
 }
 
 /// A card made ready to write, or why not.

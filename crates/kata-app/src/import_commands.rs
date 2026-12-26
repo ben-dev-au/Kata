@@ -16,6 +16,7 @@ use tauri::{Manager, Runtime, WindowEvent};
 
 use crate::commands::CommandError;
 use crate::import_session::{ImportId, Imports};
+use crate::import_table::{CardAsView, CardRowView, TagView};
 use crate::import_view::{PlanOptions, PlanView, RunView};
 use crate::state::Shared;
 
@@ -136,6 +137,43 @@ pub async fn import_plan(
     let imports = Arc::clone(&imports);
     let library = AppLibrary(Arc::clone(&shared));
     blocking(move || imports.plan(id, &options, &library)).await
+}
+
+/// A page of the cards in one of the table's decks.
+#[tauri::command]
+pub async fn import_cards(
+    imports: tauri::State<'_, Arc<Imports>>,
+    id: ImportId,
+    path: Vec<String>,
+    from: usize,
+    count: usize,
+) -> Result<Vec<CardRowView>, CommandError> {
+    let imports = Arc::clone(&imports);
+    blocking(move || imports.cards(id, &path, from, count)).await
+}
+
+/// One card as it will come in.
+#[tauri::command]
+pub async fn import_card(
+    imports: tauri::State<'_, Arc<Imports>>,
+    id: ImportId,
+    path: Vec<String>,
+    key: String,
+) -> Result<Option<CardAsView>, CommandError> {
+    let imports = Arc::clone(&imports);
+    blocking(move || imports.card(id, &path, &key)).await
+}
+
+/// Every tag on one of the table's rows, for its menu.
+#[tauri::command]
+pub async fn import_tags(
+    imports: tauri::State<'_, Arc<Imports>>,
+    id: ImportId,
+    path: Vec<String>,
+    card: Option<String>,
+) -> Result<Vec<TagView>, CommandError> {
+    let imports = Arc::clone(&imports);
+    blocking(move || imports.tags(id, &path, card.as_deref())).await
 }
 
 #[tauri::command]

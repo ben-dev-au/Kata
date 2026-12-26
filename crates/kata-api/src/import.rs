@@ -71,9 +71,9 @@ pub fn import_with<L: LibraryAccess>(access: &L, path: &Path, how: ImportHow) ->
         }
         Source::Text(source) => {
             let roles = text::guess_roles(&source.rows, source.header);
-            plan::build_text(source, &roles, CardKind::Basic, &file::known_rows(access, &source.name)?)
+            plan::build_text(source, &roles, CardKind::Basic, &file::known_rows(access, &source.name)?, again)
         }
-        Source::Notes(source) => plan::build_notes(source, &file::known_rows(access, &source.name)?),
+        Source::Notes(source) => plan::build_notes(source, &file::known_rows(access, &source.name)?, again),
     };
     let mut files = match format {
         Format::Anki => Some(PackageFiles::open(path, &limits).map_err(|e| unreadable(&e))?),

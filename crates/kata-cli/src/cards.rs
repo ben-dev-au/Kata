@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use kata_api::{ApiError, CardInput};
 use kata_core::model::CardKind;
-use kata_import::plan::{self, ImportPlan};
+use kata_import::plan::{self, Again, ImportPlan};
 use kata_import::{notes, text};
 
 /// What a file's cards are written in.
@@ -76,12 +76,12 @@ pub fn read(bytes: &[u8], format: Format, kind: CardKind) -> Result<(Vec<CardInp
         Format::Notes => {
             let markdown = std::str::from_utf8(bytes)
                 .map_err(|_| ApiError::BadInput("The Markdown isn't UTF-8 text.".into()))?;
-            plan::build_notes(&notes::read(markdown, &name), &HashMap::new())
+            plan::build_notes(&notes::read(markdown, &name), &HashMap::new(), Again::Update)
         }
         Format::Csv | Format::Tsv => {
             let source = text::read(bytes, &name);
             let roles = text::guess_roles(&source.rows, source.header);
-            plan::build_text(&source, &roles, kind, &HashMap::new())
+            plan::build_text(&source, &roles, kind, &HashMap::new(), Again::Update)
         }
     };
     cards_of(plan)

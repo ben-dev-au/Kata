@@ -14,6 +14,8 @@ rusqlite = { workspace = true, features = ["collation", "hooks", "limits", "trac
 html5ever.workspace = true
 # The library's card types and the cards already imported, which a plan matches.
 kata-core.workspace = true
+# The clozes in a field, found as the card shows them.
+kata-render.workspace = true
 quick-xml.workspace = true
 ruzstd.workspace = true
 serde_json.workspace = true

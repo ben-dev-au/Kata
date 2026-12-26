@@ -377,7 +377,7 @@ fn import_file(path: &Path, clock: &ManualClock, batches: &[Vec<ImportCard>]) ->
     for cards in batches {
         let batch = ImportBatch { collection: collection.clone(), cards: cards.clone(), started_ms: started };
         let report = lib.import_batch(&batch).unwrap();
-        collection = ImportCollection::Existing(report.collection);
+        collection = ImportCollection::Existing(report.collection.unwrap());
     }
     start.elapsed()
 }

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What the Import screens are sent: a plan's counts and examples, how an
+//! What the Import screens are sent: a plan's counts and table, how an
 //! import is going, and what it wrote. Never a path, and never the plan's
-//! cards beyond a few examples.
+//! cards but by a page of the table.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use kata_core::model::CardKind;
+use kata_core::ids::CollectionId;
 use kata_core::store::ImportCollection;
 use kata_import::apply::{ImportSummary, Progress, Stage};
-use kata_import::plan::{Again, Example, ImportPlan, PlannedCard, Side, SkipWhy, TypeKind, Why};
+use kata_import::plan::{self, Again, Choices, ImportPlan, SkipWhy, TypeKind, Why};
 use kata_import::text::Role;
-use kata_import::{Note, Package};
 use serde::{Deserialize, Serialize};
+
+use crate::import_table::{DeckRowView, FieldSide, RowOptions};
 
 /// How a file's cards that are already here come in again (decision 85).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,15 +71,54 @@ impl From<Role> for ColumnRole {
     }
 }
 
-/// The choices a plan is built with: how cards already here come in, and
-/// for text, what each column holds and the kind of card a row makes.
+/// The choices a plan is built with. Only what was chosen is sent: a row
+/// unnamed here follows the one above it, then the file.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanOptions {
     #[serde(default)]
     pub again: AgainChoice,
+    /// Cards deleted here come back, as new cards.
+    #[serde(default)]
+    pub restore: bool,
+    /// For text, what each column holds.
     pub roles: Option<Vec<ColumnRole>>,
-    pub kind: Option<CardKind>,
+    /// By the deck's path in the file, top first; the empty path is everything.
+    #[serde(default)]
+    pub decks: Vec<DeckOptions>,
+    /// By the card's key.
+    #[serde(default)]
+    pub cards: HashMap<String, RowOptions>,
+    /// Where each source type's fields go, by the type's id.
+    #[serde(default)]
+    pub fields: BTreeMap<String, Vec<FieldSide>>,
+}
+
+/// What was chosen on a deck's row.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeckOptions {
+    pub path: Vec<String>,
+    pub row: RowOptions,
+}
+
+impl PlanOptions {
+    /// These as the planner takes them. `here` says whether a collection is
+    /// still in the library: one gone since it was chosen is no choice.
+    pub fn choices(&self, here: impl Fn(CollectionId) -> bool) -> Choices {
+        let row = |row: &RowOptions| row.choice(&here);
+        Choices {
+            again: self.again.into(),
+            restore: self.restore,
+            decks: self.decks.iter().map(|d| (d.path.clone(), row(&d.row))).collect(),
+            cards: self.cards.iter().map(|(key, card)| (key.clone(), row(card))).collect(),
+            fields: self
+                .fields
+                .iter()
+                .map(|(id, sides)| (id.clone(), sides.iter().map(|&s| s.into()).collect()))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,16 +130,14 @@ pub struct PlanView {
     pub file: String,
     /// Where the cards come from, in words: "Anki", "Mochi", "Quizlet"…
     pub source: String,
-    /// The collection the cards go to.
-    pub collection: String,
-    /// Whether that collection is one already here.
-    pub joins: bool,
+    /// The collections its decks go to; the table's rows name them by place.
+    pub collections: Vec<IntoView>,
     /// Cards that will be written, new and matched.
     pub cards: u32,
-    pub decks: Vec<DeckView>,
+    /// The table: everything, then each deck after the one it's in.
+    pub rows: Vec<DeckRowView>,
     pub types: Vec<TypeView>,
     pub content: ContentView,
-    pub examples: Vec<ExampleSet>,
     pub progress: ProgressView,
     pub media: MediaView,
     /// Present only when the file matches cards already here.
@@ -116,16 +154,17 @@ pub struct PlanView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DeckView {
-    pub path: Vec<String>,
+pub struct IntoView {
     pub name: String,
-    pub cards: u32,
-    pub due: u32,
+    /// None for one the import makes.
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeView {
+    /// What its fields' choices are sent by.
+    pub id: String,
     pub name: String,
     /// A card kind, or `imageOcclusion` (left out, decision 91).
     pub kind: String,
@@ -139,61 +178,16 @@ pub struct TypeView {
 #[serde(rename_all = "camelCase")]
 pub struct FieldView {
     pub name: String,
-    /// `front`, `back`, `extra` or `out`.
-    pub side: &'static str,
+    pub side: FieldSide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentView {
-    pub code_blocks: u32,
-    pub code_stated: u32,
-    pub code_from_deck: u32,
-    pub code_guessed: u32,
-    pub maths: u32,
-    pub colour: u32,
-    pub kept_html: u32,
-    pub sounds: u32,
+    /// Cards that had a video, web page or script, which don't come in.
     pub removed: u32,
-    pub images: u32,
-    pub links: u32,
+    /// Fields too tangled to convert, kept as plain text.
     pub read_as_text: u32,
-    pub missing: Vec<String>,
-}
-
-/// Up to six cards that show one kind of change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExampleSet {
-    pub what: &'static str,
-    pub cards: Vec<ExampleCard>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExampleCard {
-    /// The source's own fields, as text; empty for text, whose rows are
-    /// shown in the columns instead.
-    pub before: Vec<SourceField>,
-    /// The card as it comes in, for `previewCard`.
-    pub after: AfterCard,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SourceField {
-    pub name: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AfterCard {
-    pub kind: CardKind,
-    pub front: String,
-    pub back: String,
-    pub extra: String,
-    pub deck: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -204,7 +198,6 @@ pub struct ProgressView {
     pub learning: u32,
     pub suspended: u32,
     pub partly_suspended: u32,
-    pub overdue: u32,
     pub answers: u32,
 }
 
@@ -268,8 +261,6 @@ pub struct ColumnsView {
     pub roles: Vec<ColumnRole>,
     /// The first few rows, for choosing roles by.
     pub sample: Vec<Vec<String>>,
-    /// The kind of card a row without a cloze makes.
-    pub kind: CardKind,
 }
 
 /// How an import is going.
@@ -297,6 +288,8 @@ pub struct SummaryView {
     pub added: u32,
     pub updated: u32,
     pub answers: u32,
+    /// The collections new cards went to.
+    pub collections: Vec<IntoView>,
     pub moved_from_future: u32,
     pub not_kept: Vec<NotKept>,
     pub skipped: Vec<Count<SkipView>>,
@@ -318,12 +311,17 @@ pub fn running(progress: Progress) -> RunView {
     }
 }
 
+fn existing(id: CollectionId, name: impl Fn(CollectionId) -> String) -> IntoView {
+    IntoView { name: name(id), id: Some(id.to_string()) }
+}
+
 #[must_use]
-pub fn summary(done: &ImportSummary, total: u32) -> SummaryView {
+pub fn summary(done: &ImportSummary, total: u32, name: impl Fn(CollectionId) -> String) -> SummaryView {
     SummaryView {
         added: done.added,
         updated: done.updated,
         answers: done.answers,
+        collections: done.collections.iter().map(|&id| existing(id, &name)).collect(),
         moved_from_future: done.moved_from_future,
         not_kept: not_kept(&done.not_kept),
         skipped: skipped(&done.skipped),
@@ -347,47 +345,23 @@ fn not_kept(list: &[(String, Why)]) -> Vec<NotKept> {
 }
 
 fn skipped(list: &[(SkipWhy, u32)]) -> Vec<Count<SkipView>> {
-    list.iter()
-        .map(|&(why, count)| Count {
-            why: match why {
-                SkipWhy::ImageOcclusion => SkipView::ImageOcclusion,
-                SkipWhy::TooLarge => SkipView::TooLarge,
-                SkipWhy::NoCards => SkipView::NoCards,
-                SkipWhy::BadId => SkipView::BadId,
-                SkipWhy::EmptyFront => SkipView::EmptyFront,
-                SkipWhy::EmptyBack => SkipView::EmptyBack,
-                SkipWhy::NoCloze => SkipView::NoCloze,
-                SkipWhy::Repeat => SkipView::Repeat,
-                SkipWhy::AlreadyHere => SkipView::AlreadyHere,
-                SkipWhy::DeletedHere => SkipView::DeletedHere,
-            },
-            count,
-        })
-        .collect()
+    list.iter().map(|&(why, count)| Count { why: why.into(), count }).collect()
 }
 
-const fn example_name(example: Example) -> &'static str {
-    match example {
-        Example::Code => "code",
-        Example::Maths => "maths",
-        Example::Colour => "colour",
-        Example::KeptHtml => "keptHtml",
-        Example::Sound => "sound",
-        Example::Removed => "removed",
-        Example::MissingImage => "missingImage",
-        Example::ReadAsText => "readAsText",
-        Example::Custom => "custom",
-        Example::Styled => "styled",
-        Example::PartlySuspended => "partlySuspended",
-    }
-}
-
-const fn side_name(side: Side) -> &'static str {
-    match side {
-        Side::Front => "front",
-        Side::Back => "back",
-        Side::Extra => "extra",
-        Side::Out => "out",
+impl From<SkipWhy> for SkipView {
+    fn from(why: SkipWhy) -> SkipView {
+        match why {
+            SkipWhy::ImageOcclusion => SkipView::ImageOcclusion,
+            SkipWhy::TooLarge => SkipView::TooLarge,
+            SkipWhy::NoCards => SkipView::NoCards,
+            SkipWhy::BadId => SkipView::BadId,
+            SkipWhy::EmptyFront => SkipView::EmptyFront,
+            SkipWhy::EmptyBack => SkipView::EmptyBack,
+            SkipWhy::NoCloze => SkipView::NoCloze,
+            SkipWhy::Repeat => SkipView::Repeat,
+            SkipWhy::AlreadyHere => SkipView::AlreadyHere,
+            SkipWhy::DeletedHere => SkipView::DeletedHere,
+        }
     }
 }
 
@@ -400,85 +374,39 @@ fn kind_name(kind: TypeKind) -> String {
     }
 }
 
-/// What the page is told of `plan`. `package` gives the examples' own
-/// fields; `collection_name` names an existing collection the plan joins.
+/// What the page is told of `plan`, made with `choices`. `name` names a
+/// collection already here.
 pub fn plan_view(
     plan: &ImportPlan,
+    choices: &Choices,
     file: &str,
     chosen: AgainChoice,
-    package: Option<&Package>,
-    collection_name: impl FnOnce(kata_core::ids::CollectionId) -> String,
+    name: impl Fn(CollectionId) -> String,
     columns: Option<ColumnsView>,
 ) -> PlanView {
-    let (collection, joins) = match &plan.collection {
-        ImportCollection::New(name) => (name.clone(), false),
-        ImportCollection::Existing(id) => (collection_name(*id), true),
-    };
-    let notes = package.map_or_else(HashMap::new, |p| examples_notes(plan, p));
-    let c = &plan.content;
     PlanView {
         version: 0,
         file: file.to_string(),
         source: plan.source.clone(),
-        collection,
-        joins,
+        collections: plan
+            .collections
+            .iter()
+            .filter_map(|into| match into {
+                ImportCollection::New(name) => Some(IntoView { name: name.clone(), id: None }),
+                ImportCollection::Existing(id) => Some(existing(*id, &name)),
+                ImportCollection::Nowhere => None,
+            })
+            .collect(),
         cards: u32::try_from(plan.cards.len()).unwrap_or(u32::MAX),
-        decks: plan
-            .decks
-            .iter()
-            .map(|d| DeckView { path: d.path.clone(), name: d.name.clone(), cards: d.cards, due: d.due })
-            .collect(),
-        types: plan
-            .types
-            .iter()
-            .map(|t| TypeView {
-                name: t.name.clone(),
-                kind: kind_name(t.kind),
-                stock: t.stock,
-                styled: t.styled,
-                notes: t.notes,
-                fields: t
-                    .fields
-                    .iter()
-                    .map(|(name, side)| FieldView { name: name.clone(), side: side_name(*side) })
-                    .collect(),
-            })
-            .collect(),
-        content: ContentView {
-            code_blocks: c.code_blocks,
-            code_stated: c.code_stated,
-            code_from_deck: c.code_from_deck,
-            code_guessed: c.code_guessed,
-            maths: c.maths,
-            colour: c.colour,
-            kept_html: c.kept_html,
-            sounds: c.sounds,
-            removed: c.removed,
-            images: c.images,
-            links: c.links,
-            read_as_text: c.read_as_text,
-            missing: c.missing.clone(),
-        },
-        examples: plan
-            .examples
-            .iter()
-            .map(|(&what, cards)| ExampleSet {
-                what: example_name(what),
-                cards: cards
-                    .iter()
-                    .filter_map(|&i| plan.cards.get(i))
-                    .map(|planned| example(planned, package, &notes))
-                    .collect(),
-            })
-            .filter(|set| !set.cards.is_empty())
-            .collect(),
+        rows: plan.table.rows(choices, &plan.collections).iter().map(DeckRowView::from).collect(),
+        types: plan.types.iter().map(type_view).collect(),
+        content: ContentView { removed: plan.content.removed, read_as_text: plan.content.read_as_text },
         progress: ProgressView {
             new: plan.progress.new,
             review: plan.progress.review,
             learning: plan.progress.learning,
             suspended: plan.progress.suspended,
             partly_suspended: plan.progress.partly_suspended,
-            overdue: plan.progress.overdue,
             answers: plan.progress.answers,
         },
         media: MediaView {
@@ -503,52 +431,18 @@ pub fn plan_view(
     }
 }
 
-/// The notes behind the example cards, by their source id: found once,
-/// for the few dozen examples at most.
-fn examples_notes<'a>(plan: &ImportPlan, package: &'a Package) -> HashMap<String, &'a Note> {
-    let wanted: std::collections::HashSet<&str> = plan
-        .examples
-        .values()
-        .flatten()
-        .filter_map(|&i| plan.cards.get(i)?.card.source.as_ref().map(|s| s.id.as_str()))
-        .collect();
-    let prefix = kata_import::plan::source_prefix(package.source);
-    package
-        .notes
-        .iter()
-        .filter_map(|note| {
-            let id = if note.guid.starts_with(prefix) {
-                note.guid.clone()
-            } else {
-                format!("{prefix}{}", note.guid)
-            };
-            wanted.contains(id.as_str()).then_some((id, note))
-        })
-        .collect()
-}
-
-fn example(planned: &PlannedCard, package: Option<&Package>, notes: &HashMap<String, &Note>) -> ExampleCard {
-    let card = &planned.card;
-    let before = card.source.as_ref().and_then(|s| notes.get(&s.id)).map_or_else(Vec::new, |note| {
-        let names = package.and_then(|p| p.types.get(&note.mid)).map_or(&[][..], |t| t.fields.as_slice());
-        note.fields
+fn type_view(t: &plan::PlannedType) -> TypeView {
+    TypeView {
+        id: t.id.clone(),
+        name: t.name.clone(),
+        kind: kind_name(t.kind),
+        stock: t.stock,
+        styled: t.styled,
+        notes: t.notes,
+        fields: t
+            .fields
             .iter()
-            .enumerate()
-            .filter(|(_, text)| !text.trim().is_empty())
-            .map(|(i, text)| SourceField {
-                name: names.get(i).cloned().unwrap_or_else(|| format!("Field {}", i + 1)),
-                text: text.clone(),
-            })
-            .collect()
-    });
-    ExampleCard {
-        before,
-        after: AfterCard {
-            kind: card.new.kind,
-            front: card.new.front.clone(),
-            back: card.new.back.clone(),
-            extra: card.new.extra.clone(),
-            deck: card.deck.clone(),
-        },
+            .map(|(name, side)| FieldView { name: name.clone(), side: (*side).into() })
+            .collect(),
     }
 }

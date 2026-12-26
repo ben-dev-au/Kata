@@ -2055,6 +2055,7 @@ dependencies = [
  "flate2",
  "html5ever",
  "kata-core",
+ "kata-render",
  "peak_alloc",
  "quick-xml",
  "rusqlite",

@@ -122,11 +122,13 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
             }
         }
     }
-    if kind != TypeKind::ImageOcclusion
-        && !sides.contains(&Side::Front)
-        && let Some(first) = sides.first_mut()
-    {
-        *first = Side::Front;
+    if kind != TypeKind::ImageOcclusion {
+        if !sides.contains(&Side::Front)
+            && let Some(first) = sides.first_mut()
+        {
+            *first = Side::Front;
+        }
+        tag_fields(&t.fields, &mut sides);
     }
     let both = format!("{q}\n{a}");
     let mut code: Vec<bool> = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
@@ -144,6 +146,18 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
     }
     let markdown = said || mostly_markdown(notes, |i| !code[i] && sides[i] != Side::Out);
     Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
+}
+
+/// Makes a field that says how hard a card is, or holds its tags, the card's
+/// tags, unless it's all a side of the card has.
+fn tag_fields(names: &[String], sides: &mut [Side]) {
+    for (i, name) in names.iter().enumerate() {
+        let shares = sides.iter().enumerate().any(|(at, side)| at != i && *side == sides[i]);
+        let spare = shares || matches!(sides[i], Side::Extra | Side::Out);
+        if spare && ["difficulty", "tags"].contains(&name.trim().to_lowercase().as_str()) {
+            sides[i] = Side::Tags;
+        }
+    }
 }
 
 /// Whether the type's name or templates say its fields are Markdown, as one

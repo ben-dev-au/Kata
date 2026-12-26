@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The kind of card a source's fields make: the one the source has, or the
+//! one the person chose, with its sides filled to suit.
+
+use std::num::NonZeroU16;
+
+use kata_core::ids::PromptKey;
+use kata_core::model::CardKind;
+use kata_core::prompts::prompt_keys;
+use kata_render::{all_cloze_answers, blank_clozes, fill_clozes};
+
+use super::SkipWhy;
+
+/// A card's kind and sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Shape {
+    pub kind: CardKind,
+    pub front: String,
+    pub back: String,
+    pub extra: String,
+}
+
+impl Shape {
+    /// The card `self` makes when the kind chosen for it is `asked`. A cloze
+    /// needs a cloze in its front, so one asked of a card without is no
+    /// change; a reversed card needs a back to ask from. A cloze card made
+    /// another kind asks with its blanks, and answers with the whole text
+    /// (or, typed, with what was hidden).
+    pub fn asked(self, asked: Option<CardKind>) -> Result<Shape, SkipWhy> {
+        if self.front.is_empty() {
+            return Err(SkipWhy::EmptyFront);
+        }
+        let has_cloze = !prompt_keys(CardKind::Cloze, &self.front).is_empty();
+        match (self.kind, asked) {
+            (CardKind::Cloze, None | Some(CardKind::Cloze)) if !has_cloze => Err(SkipWhy::NoCloze),
+            (CardKind::Cloze, None | Some(CardKind::Cloze)) => Ok(Shape { kind: CardKind::Cloze, ..self }),
+            (_, Some(CardKind::Cloze)) if has_cloze => Ok(Shape { kind: CardKind::Cloze, ..self }),
+            (_, None | Some(CardKind::Cloze)) => Ok(self),
+            (CardKind::Cloze, Some(kind)) if has_cloze => Ok(self.uncloze(kind)),
+            (_, Some(CardKind::Reversed)) if self.back.is_empty() => {
+                Ok(Shape { kind: CardKind::Basic, ..self })
+            }
+            (_, Some(kind)) => Ok(Shape { kind, ..self }),
+        }
+    }
+
+    fn uncloze(self, kind: CardKind) -> Shape {
+        let answer = if kind == CardKind::Typed {
+            all_cloze_answers(&self.front).into_values().flatten().collect::<Vec<_>>().join(", ")
+        } else {
+            fill_clozes(&self.front).into_owned()
+        };
+        let front = blank_clozes(&self.front, false).into_owned();
+        Shape { kind, front, back: answer, extra: join_two(self.back, self.extra) }
+    }
+}
+
+/// The prompt that a source card, the `ord`th its type makes, answers on a
+/// Kata card of `kind`. `first` is the lowest its note has, and `cloze`
+/// whether its type is a cloze: made another kind, its first card's answers
+/// go to the front.
+pub(super) fn prompt_for(kind: CardKind, ord: u32, first: u32, cloze: bool) -> Option<PromptKey> {
+    match (kind, ord) {
+        (CardKind::Cloze, n) => n
+            .checked_add(1)
+            .and_then(|n| u16::try_from(n).ok())
+            .and_then(NonZeroU16::new)
+            .map(PromptKey::Cloze),
+        (_, n) if cloze => (n == first).then_some(PromptKey::Front),
+        (_, 0) => Some(PromptKey::Front),
+        (CardKind::Reversed, 1) => Some(PromptKey::Back),
+        _ => None,
+    }
+}
+
+pub(super) fn join_two(a: String, b: String) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (_, true) => a,
+        (true, false) => b,
+        (false, false) => format!("{a}\n\n{b}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(kind: CardKind, front: &str, back: &str, extra: &str) -> Shape {
+        Shape { kind, front: front.into(), back: back.into(), extra: extra.into() }
+    }
+
+    #[test]
+    fn a_kind_is_taken_only_by_a_card_that_can_be_it() {
+        use CardKind::{Basic, Cloze, Reversed, Typed};
+        let pair = shape(Basic, "uno", "one", "");
+        assert_eq!(pair.clone().asked(Some(Reversed)).unwrap().kind, Reversed);
+        assert_eq!(pair.clone().asked(Some(Typed)).unwrap().kind, Typed);
+        assert_eq!(pair.clone().asked(Some(Cloze)).unwrap(), pair, "no cloze in it");
+        let lone = shape(Basic, "uno", "", "note");
+        assert_eq!(lone.clone().asked(Some(Reversed)).unwrap(), lone, "nothing to ask back");
+        let hidden = shape(Basic, "{{c1::uno}} is one", "number", "note");
+        assert_eq!(hidden.asked(Some(Cloze)).unwrap(), shape(Cloze, "{{c1::uno}} is one", "number", "note"));
+    }
+
+    #[test]
+    fn a_cloze_made_another_kind_asks_with_its_blanks() {
+        let cloze = || shape(CardKind::Cloze, "{{c2::Ada}} wrote {{c1::notes::what}}", "", "1843");
+        for kind in [CardKind::Basic, CardKind::Reversed] {
+            let got = cloze().asked(Some(kind)).unwrap();
+            assert_eq!(got, shape(kind, "[…] wrote […]", "Ada wrote notes", "1843"));
+        }
+        let typed = cloze().asked(Some(CardKind::Typed)).unwrap();
+        assert_eq!(typed, shape(CardKind::Typed, "[…] wrote […]", "notes, Ada", "1843"));
+    }
+
+    #[test]
+    fn a_cloze_type_with_no_cloze_comes_in_only_as_another_kind() {
+        let none = || shape(CardKind::Cloze, "plain", "", "note");
+        assert_eq!(none().asked(None), Err(SkipWhy::NoCloze));
+        assert_eq!(none().asked(Some(CardKind::Cloze)), Err(SkipWhy::NoCloze));
+        assert_eq!(none().asked(Some(CardKind::Basic)).unwrap().kind, CardKind::Basic);
+        assert_eq!(shape(CardKind::Basic, "", "b", "").asked(None), Err(SkipWhy::EmptyFront));
+    }
+
+    #[test]
+    fn answers_follow_the_kind_a_card_becomes() {
+        let cloze = PromptKey::cloze(3).unwrap();
+        assert_eq!(prompt_for(CardKind::Cloze, 2, 1, true), Some(cloze));
+        assert_eq!(prompt_for(CardKind::Basic, 1, 1, true), Some(PromptKey::Front));
+        assert_eq!(prompt_for(CardKind::Basic, 2, 1, true), None);
+        assert_eq!(prompt_for(CardKind::Reversed, 1, 0, false), Some(PromptKey::Back));
+        assert_eq!(prompt_for(CardKind::Basic, 1, 0, false), None);
+        assert_eq!(prompt_for(CardKind::Cloze, u32::MAX, 0, true), None);
+    }
+}
