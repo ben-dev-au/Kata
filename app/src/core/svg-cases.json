@@ -12,5 +12,14 @@
   ["<svgs/>", false],
   ["<html><svg/></html>", false],
   ["words <svg/>", false],
-  ["<!-- <svg/>", false]
+  ["<!-- <svg/>", false],
+  ["<svg xmlns=\"\"/>", true],
+  ["<svg data-note=\" xmlns='urn:x'\"/>", true],
+  ["<s:svg data-note=\">\" xmlns:s=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<a.b:svg xmlns:axb=\"urn:x\" xmlns:a.b=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<!DOCTYPE svg [<!-- it's -->]><svg xmlns=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<SVG xmlns=\"http://www.w3.org/2000/svg\"/>", false],
+  ["<!DOCTYPE svg><!DOCTYPE svg><svg/>", false],
+  ["<svg data-a=\">\" xmlns=\"urn:x\"/>", false],
+  ["<svg><g></svg>", false]
 ]

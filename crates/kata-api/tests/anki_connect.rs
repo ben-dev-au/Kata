@@ -410,6 +410,33 @@ fn a_picture_that_isnt_kept_never_shows_an_earlier_one_of_its_name() {
 }
 
 #[test]
+fn a_picture_refused_with_an_error_never_shows_an_earlier_one_of_its_name() {
+    let k = kata();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.svg");
+    let large = dir.path().join("large.png");
+    let mut bytes = PNG.to_vec();
+    bytes.resize(kata_core::store::MEDIA_BYTES + 1, 0);
+    std::fs::write(&large, bytes).unwrap();
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let sent = [
+        json!({ "filename": "cell.svg", "path": missing.to_str().unwrap() }),
+        json!({ "filename": "cell.svg", "path": large.to_str().unwrap() }),
+        json!({ "filename": "cell.svg", "data": "not base64!" }),
+        json!({ "filename": "cell.svg", "url": "https://example.com/cell.svg" }),
+        json!({ "filename": "cell.svg" }),
+    ];
+    for (i, later) in sent.into_iter().enumerate() {
+        let first = kata_api::base64::encode(b"<svg><rect/></svg>");
+        k.ok("storeMediaFile", json!({ "filename": "cell.svg", "data": first }));
+        assert_ne!(k.error("storeMediaFile", later), "");
+        let front = format!("Q{i}");
+        let id = k.ok("addNote", json!({ "note": basic("Notes", &front, r#"a <img src="cell.svg">"#) }));
+        assert!(!k.card(&id).back.contains("](media/"), "{i}: {}", k.card(&id).back);
+    }
+}
+
+#[test]
 fn obsidian_delete_notes_go_to_recently_deleted() {
     let k = kata();
     k.ok("createDeck", json!({ "deck": "Notes" }));

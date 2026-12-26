@@ -371,18 +371,28 @@ pub fn is_one(bytes: &[u8]) -> bool {
     name[..end].rsplit(|&b| b == b':').next() == Some(b"svg")
 }
 
+/// How long the quoted value, comment or instruction `rest` starts with is,
+/// where a document type says nothing of its own. Zero for none; no length
+/// for one that never ends.
+fn unread(rest: &[u8]) -> Option<usize> {
+    match *rest.first()? {
+        quote @ (b'"' | b'\'') => Some(rest[1..].iter().position(|&b| b == quote)? + 2),
+        b'<' if rest.starts_with(b"<!--") => Some(find(&rest[4..], b"-->")? + 7),
+        b'<' if rest.starts_with(b"<?") => Some(find(rest, b"?>")? + 2),
+        _ => Some(0),
+    }
+}
+
 /// Where the document type `bytes` start with ends. Its own entities, if it
-/// has any, are in square brackets. What is in quotes, a comment or an
-/// instruction ends nothing.
+/// has any, are in square brackets.
 fn doctype_end(bytes: &[u8]) -> Option<usize> {
     let mut at = 0;
     let mut in_brackets = false;
     loop {
         let rest = &bytes[at..];
+        let past = unread(rest)?;
         at += match *rest.first()? {
-            quote @ (b'"' | b'\'') => rest[1..].iter().position(|&b| b == quote)? + 2,
-            b'<' if rest.starts_with(b"<!--") => find(&rest[4..], b"-->")? + 7,
-            b'<' if rest.starts_with(b"<?") => find(rest, b"?>")? + 2,
+            _ if past > 0 => past,
             b'[' => {
                 in_brackets = true;
                 1
@@ -427,6 +437,21 @@ fn says_only_words(words: &str) -> bool {
         })
 }
 
+/// What follows each `<!ENTITY` a document type gives.
+fn entities(doctype: &str) -> impl Iterator<Item = &str> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let rest = doctype.as_bytes().get(at..)?;
+            let given = rest.starts_with(b"<!ENTITY");
+            at += if given { "<!ENTITY".len() } else { unread(rest)?.max(1) };
+            if given {
+                return doctype.get(at..);
+            }
+        }
+    })
+}
+
 /// `text` with the words its document type gives a name in place of that
 /// name: older drawing programs write a picture's namespaces and styles so.
 /// None when that has no end.
@@ -436,7 +461,7 @@ fn with_names(text: &str) -> Option<Cow<'_, str>> {
         return Some(Cow::Borrowed(text));
     };
     let mut names = HashMap::new();
-    for entity in text[start..end].split("<!ENTITY").skip(1).take(MOST_NAMES) {
+    for entity in entities(&text[start..end]).take(MOST_NAMES) {
         let Some((name, rest)) = entity.trim_start().split_once(|c: char| c.is_ascii_whitespace()) else {
             continue;
         };

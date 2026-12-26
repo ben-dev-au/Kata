@@ -386,6 +386,15 @@ fn a_doctype_does_not_end_inside_a_value_a_comment_or_an_instruction() {
     }
 }
 
+#[test]
+fn a_name_given_in_a_comment_or_an_instruction_is_not_given() {
+    for gone in ["<!-- <!ENTITY c \"red\"> -->", "<?note <!ENTITY c \"red\">?>", "<!ENTITY é \"é\">"] {
+        let given =
+            format!("<!DOCTYPE svg [{gone}<!ENTITY c \"blue\">]><svg {NS}><rect fill=\"&c;\"/></svg>");
+        assert_eq!(cleaned(&given), format!("<svg {NS}><rect fill=\"blue\"/></svg>"), "{gone}");
+    }
+}
+
 /// The pictures the page's stand-in for the core is checked with too.
 #[test]
 fn the_shared_cases_are_kept_or_refused_as_they_say() {
