@@ -227,7 +227,7 @@ impl<'a> Walker<'a> {
     }
 
     /// The first element below `id` (in document order) that `found` picks.
-    fn find(&self, id: Id, found: impl Fn(Id) -> bool) -> Option<Id> {
+    pub(super) fn find(&self, id: Id, found: impl Fn(Id) -> bool) -> Option<Id> {
         self.dom.descendants(id).into_iter().find(|&n| found(n))
     }
 

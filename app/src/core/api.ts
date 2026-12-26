@@ -754,6 +754,14 @@ export interface IntoCollection {
   id: string | null;
 }
 
+/** A collection an import's new cards went to. */
+export interface WentInto {
+  name: string;
+  id: string;
+  /** Its place in the plan's list, where it may have had no id yet or another name. */
+  at: number;
+}
+
 /** A value on a row of the import's table. */
 export interface TableCell<T> {
   /** `null` when the cards inside hold more than one. */
@@ -885,7 +893,7 @@ export interface ImportSummary {
   updated: number;
   answers: number;
   /** The collections new cards went to. */
-  collections: IntoCollection[];
+  collections: WentInto[];
   movedFromFuture: number;
   notKept: NotKept[];
   skipped: { why: SkipWhy; count: number }[];

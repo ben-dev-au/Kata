@@ -41,6 +41,18 @@ fn list_marker(text: &str) -> Option<usize> {
     ends(&text[len..]).then_some(len)
 }
 
+/// Whether `line` is a rule across the page: three marks or more, with or
+/// without space between them.
+pub(super) fn is_break(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    let Some(mark @ ('-' | '*' | '_')) = marks.next() else { return false };
+    let mut more = 0;
+    marks.all(|c| {
+        more += 1;
+        c == mark
+    }) && more >= 2
+}
+
 /// Whether a marker just before `text` is a word of its own.
 fn ends(text: &str) -> bool {
     text.is_empty() || text.starts_with([' ', '\t'])
@@ -199,13 +211,6 @@ impl Fences {
     pub(super) fn closing(self) -> Option<String> {
         self.open.filter(|f| f.quotes == 0 && f.column == 0).map(|f| f.mark.to_string().repeat(f.len))
     }
-}
-
-/// The lines of `text` outside any fence.
-pub(super) fn outside_fences(text: &str) -> String {
-    let mut fences = Fences::default();
-    let outside: Vec<&str> = text.split('\n').filter(|line| fences.read(line) == Place::Outside).collect();
-    outside.join("\n")
 }
 
 /// Whether some line of `text` opens a fence.

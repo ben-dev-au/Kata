@@ -37,10 +37,10 @@
   {#if summary.collections.length > 0}
     <h3>Where they went</h3>
     <ul class="went">
-      {#each summary.collections as { id: into, name } (into ?? name)}
+      {#each summary.collections as { id: into, name } (into)}
         <li>
           <span dir="auto">{name}</span>
-          {#if into !== null}<button type="button" class="pill" aria-label="Open {name}" onclick={(e) => onopen(into, e.currentTarget)} data-open-collection>Open</button>{/if}
+          <button type="button" class="pill" aria-label="Open {name}" onclick={(e) => onopen(into, e.currentTarget)} data-open-collection>Open</button>
         </li>
       {/each}
     </ul>

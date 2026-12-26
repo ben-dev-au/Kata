@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::escape::{entity_like, space, trim};
-use super::lines::{Fences, Lead, Place, holds_fence};
+use super::lines::{Fences, Lead, Place, holds_fence, is_break};
 use super::{Changes, ConvertOptions, code, mochi};
 
 /// A `<` typed as text: outside code it must not open a tag.
@@ -194,12 +194,7 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
 fn ends_a_paragraph(line: &str, after_words: bool) -> bool {
     let line = trim(line);
     let all = |mark: char| !line.is_empty() && line.chars().all(|c| c == mark);
-    // A rule's marks may have space between them.
-    let rule = |mark: char| {
-        let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
-        marks.clone().count() >= 3 && marks.all(|c| c == mark)
-    };
-    ['-', '*', '_'].into_iter().any(rule) || (after_words && (all('-') || all('=')))
+    is_break(line) || (after_words && (all('-') || all('=')))
 }
 
 /// Whether `line` is the rule under a table's first row.

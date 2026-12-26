@@ -844,7 +844,7 @@ fn a_field_of_tags_says_nothing_of_markdown() {
 fn a_rule_of_spaced_marks_ends_a_paragraph() {
     for typed in ["a `x &lt;b&gt;<br>RULE<br>y` b", "a \\(x<br>RULE<br>y\\) b"] {
         let with = |rule: &str| written(&typed.replace("RULE", rule)).replace(rule, "RULE");
-        for rule in ["_ _ _", "__  _"] {
+        for rule in ["_ _ _", "__  _", "- - -", "* * *"] {
             assert_eq!(with(rule), with("___"), "{typed}");
         }
         assert_ne!(with("_ _"), with("___"), "two marks are no rule: {typed}");
@@ -855,7 +855,10 @@ fn a_rule_of_spaced_marks_ends_a_paragraph() {
 fn a_line_of_spaces_in_a_typed_fence_is_kept() {
     let fence = |line: &str| written(&format!("<div>```</div><div>a</div>{line}<div>b</div><div>```</div>"));
     assert_eq!(fence("<div><br></div>"), "```\na\n\nb\n```");
-    assert_eq!(fence("<div> </div>"), "```\na\n\nb\n```");
+    for spaces in ["<div> </div>", "<div><span> </span></div>", "<div><b> </b> </div>"] {
+        assert_eq!(fence(spaces), "```\na\n\nb\n```", "{spaces}");
+    }
+    assert!(fence("<div> <img src=\"cell.png\"></div>").contains("cell.png"));
     // Between blocks the source's own spacing is no line.
     assert_eq!(fence("\n"), "```\na\nb\n```");
 }
@@ -870,14 +873,34 @@ fn code_over_lines_in_a_heading_or_a_link_stays_in_it() {
 }
 
 #[test]
-fn a_program_holding_a_fence_in_its_text_stays_code() {
+fn short_words_round_a_fence_a_template_shows_as_code_are_markdown() {
     let front = "<pre class=\"markdown\">{{Front}}</pre>";
-    let program =
-        "def show(i):<br>&nbsp; &nbsp; text = '''<br>```<br>x = 1<br>```<br>'''<br>&nbsp; &nbsp; print(text)";
-    let code = planned(&package("Code", front, &[(program, "b"); 3]));
-    let typed = &code.cards[0].card.new.front;
-    assert!(typed.starts_with("````") && typed.contains("def show(i):"), "{typed}");
-    let prose = "Say what this prints out:<br>```python<br>def show(i):<br>&nbsp; &nbsp; print(i)<br>```";
-    let notes = planned(&package("Code", front, &[(prose, "b"); 3]));
-    assert!(notes.cards[0].card.new.front.starts_with("Say what this prints out:\n```python\n"));
+    for (before, after) in [
+        ("Input:", "Output:"),
+        ("## Closures", "Prints:"),
+        ("Use `git rebase`:", "Then:"),
+        ("- Question:", "- Answer:"),
+        ("INNER JOIN vs LEFT JOIN", "both;"),
+    ] {
+        let field = format!("{before}<br>```<br>3 4<br>```<br>{after}<br>```<br>7<br>```");
+        let plan = planned(&package("Code", front, &[(field.as_str(), "b"); 3]));
+        assert_eq!(plan.cards[0].card.new.front, field.replace("<br>", "\n"));
+    }
+}
+
+#[test]
+fn a_line_in_a_code_font_in_a_heading_or_a_link_is_code() {
+    let mono = "style=\"font-family: Courier New\"";
+    assert_eq!(written(&format!("<h3><p {mono}>__init__</p></h3>")), "### `__init__`");
+    assert_eq!(written(&format!("<h2><div {mono}>x = a*b*c</div></h2>")), "## `x = a*b*c`");
+    assert_eq!(
+        written(&format!(
+            "<a href=\"https://example.com/x\"><div {mono}>a = $x</div><div {mono}>b</div></a>"
+        )),
+        "[`a = $x` `b`](https://example.com/x)"
+    );
+    assert_eq!(
+        written("<h2>Run<pre><code class=\"language-python\">a = 1\nb = 2</code></pre></h2>"),
+        "## Run `a = 1` `b = 2`"
+    );
 }

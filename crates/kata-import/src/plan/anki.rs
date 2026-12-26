@@ -23,7 +23,9 @@ use super::{
     SkipWhy, Skips, TypeKind, Why, count, deck_name, dedupe, field_tags, source_prefix,
 };
 use crate::convert::escape::escape;
-use crate::convert::{Changes, ConvertOptions, language_from_deck, markdown_as_written, to_markdown_after};
+use crate::convert::{
+    Changes, ConvertOptions, language_from_deck, markdown_as_written, strip_tags, to_markdown_after,
+};
 use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned};
 
 /// Images Kata keeps, by extension, up to [`IMAGE_BYTES`].
@@ -635,6 +637,12 @@ fn standing(note: &Note, state: Option<&SourceState>) -> CardState {
     }
 }
 
+/// Whether a field has words or a picture: an editor leaves a break or a
+/// space in one emptied.
+fn shows_something(field: &str) -> bool {
+    field.contains("<img") || !strip_tags(field).trim().is_empty()
+}
+
 /// The kind a card that isn't written would be, without reading it all.
 fn likely_kind(from: &From) -> CardKind {
     let has = |side: Side, held: fn(&str) -> bool| {
@@ -644,7 +652,7 @@ fn likely_kind(from: &From) -> CardKind {
     match from.said.kind {
         Some(CardKind::Cloze) if !has_cloze() => from.kind,
         Some(CardKind::Reversed | CardKind::Typed)
-            if !(has(Side::Back, |field| !field.trim().is_empty()) || from.is_cloze() && has_cloze()) =>
+            if !(has(Side::Back, shows_something) || from.is_cloze() && has_cloze()) =>
         {
             CardKind::Basic
         }

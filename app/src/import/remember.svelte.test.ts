@@ -2,10 +2,11 @@
 // A file imported again starts from what was chosen for it, where that
 // still holds, and never gets stuck on it.
 import { beforeEach, expect, test, vi } from "vitest";
-import { CoreError, type ImportId, type PlanOptions } from "../core/api";
+import { CoreError, type ImportId, type ImportPlan, type PlanOptions } from "../core/api";
 import { FakeCore } from "../core/fake";
-import { EVERYTHING, set, setOn, tick, type RowRef } from "./choices";
+import { EVERYTHING, NONE, set, setOn, tick, type RowRef } from "./choices";
 import { ImportFlow } from "./flow.svelte";
+import { cameIn, recall, remember } from "./remember";
 
 const BONES: RowRef = { path: ["Made-up anatomy", "Bones"], card: null };
 const file = (name = "made-up.apkg") => new File(["made-up"], name);
@@ -333,4 +334,64 @@ test("a deck none of whose cards came in is still sent where it was", async () =
   const again = await choosing(core);
   expect(setOn(again.choices, EVERYTHING)).toEqual({});
   expect(setOn(again.choices, BONES).collection).toBeDefined();
+});
+
+/** A plan of the decks "A" and "B", each of two cards, going to `into` by its place in `collections`. */
+function planned(collections: { id: string | null; name: string }[], into: [a: number, b: number], fresh: [a: number, b: number] = [2, 2]): ImportPlan {
+  const row = (path: string[], value: number | null, isNew: number, total: number) => ({ path, fresh: isNew, total, collection: { value, set: false, differ: 0 } });
+  const rows = [row([], into[0] === into[1] ? into[0] : null, fresh[0] + fresh[1], 4), row(["A"], into[0], fresh[0], 2), row(["B"], into[1], fresh[1], 2)];
+  return { file: "made-up.apkg", rows, collections, columns: null, again: {}, types: [], cardsAt: [] } as unknown as ImportPlan;
+}
+
+const A = { path: ["A"], card: null };
+const B = { path: ["B"], card: null };
+
+test("two new collections of names alike are told apart once an import is stopped", () => {
+  const choices = set(set(NONE, A, "collection", { name: "Study" }), B, "collection", { name: "Study 2" });
+  const plan = planned([{ id: null, name: "Study" }, { id: null, name: "Study 2" }], [0, 1]);
+  remember(plan, choices);
+  // Another took "Study" as it began.
+  const went = [{ id: "a", name: "Study 2", at: 0 }, { id: "b", name: "Study 2 2", at: 1 }];
+  cameIn(plan, went, false);
+  const again = recall(plan, [{ id: "other", name: "Study" }, ...went]) ?? NONE;
+  expect([setOn(again, A), setOn(again, B)]).toEqual([{ collection: { id: "a" } }, { collection: { id: "b" } }]);
+});
+
+test("a new collection isn't taken for one here with its name and a number", () => {
+  const choices = set(set(NONE, A, "collection", { id: "bio-2" }), B, "collection", { name: "Biology" });
+  const here = [{ id: "bio-2", name: "Biology 2" }];
+  const plan = planned([...here, { id: null, name: "Biology" }], [0, 1]);
+  remember(plan, choices);
+  cameIn(plan, [{ id: "bio-2", name: "Biology 2", at: 0 }], false);
+  expect(setOn(recall(plan, here) ?? NONE, B)).toEqual({ collection: { name: "Biology" } });
+});
+
+test("once a stopped import is finished, its decks are where their cards are", () => {
+  const choices = set(set(NONE, A, "collection", { name: "Study" }), B, "collection", { name: "Other" });
+  const first = planned([{ id: null, name: "Study" }, { id: null, name: "Other" }], [0, 1]);
+  remember(first, choices);
+  cameIn(first, [{ id: "s", name: "Study", at: 0 }], false);
+  const here = [{ id: "s", name: "Study" }, { id: "o", name: "Other" }];
+  const rest = planned([{ id: "s", name: "Study" }, { id: null, name: "Other" }], [0, 1], [0, 2]);
+  const again = recall(rest, here.slice(0, 1)) ?? NONE;
+  expect(setOn(again, A)).toEqual({ collection: { id: "s" } });
+  remember(rest, again);
+  cameIn(rest, [{ id: "o", name: "Other", at: 1 }], true);
+  expect(recall(rest, here)).toBeNull();
+});
+
+test("everything's collection is let go once cards inside went elsewhere", () => {
+  const choices = set(set(set(NONE, EVERYTHING, "collection", { name: "Study" }), A, "collection", { name: "Mine" }), B, "collection", { name: "Other" });
+  const plan = planned([{ id: null, name: "Mine" }, { id: null, name: "Other" }], [0, 1]);
+  remember(plan, choices);
+  cameIn(plan, [{ id: "m", name: "Mine", at: 0 }, { id: "o", name: "Other", at: 1 }], true);
+  expect(recall(plan, [])).toBeNull();
+});
+
+test("a collection a stopped import made and since deleted is made again", () => {
+  const plan = planned([{ id: null, name: "Study" }], [0, 0]);
+  remember(plan, set(NONE, EVERYTHING, "collection", { name: "Study" }));
+  cameIn(plan, [{ id: "s", name: "Study", at: 0 }], false);
+  expect(setOn(recall(plan, [{ id: "s", name: "Study" }]) ?? NONE, EVERYTHING)).toEqual({ collection: { id: "s" } });
+  expect(setOn(recall(plan, []) ?? NONE, EVERYTHING)).toEqual({ collection: { name: "Study" } });
 });

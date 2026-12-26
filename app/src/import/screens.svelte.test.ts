@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The plan and summary show whatever a file holds: names given twice, and
 // answers moved back from the future.
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import type { ImportId, ImportPlan, ImportSummary, NotKept, PlanOptions } from "../core/api";
@@ -21,7 +21,7 @@ const SUMMARY: ImportSummary = {
   added: 3,
   updated: 0,
   answers: 12,
-  collections: [{ id: "1", name: "Languages" }, { id: "2", name: "Rust" }],
+  collections: [{ id: "1", name: "Languages", at: 0 }, { id: "2", name: "Rust", at: 1 }],
   movedFromFuture: 4,
   notKept: TWICE,
   skipped: [
@@ -243,14 +243,22 @@ test("a tag's box shows the press until its tags are read again, and goes back i
   const tags = core.importTags.bind(core);
   let answer: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (answer = resolve));
-  core.importTags = async (...of) => held.then(() => tags(...of));
+  let read = false;
+  core.importTags = async (...of) => {
+    await held;
+    const found = await tags(...of);
+    read = true;
+    return found;
+  };
   box().click();
   await vi.waitFor(() => expect(flow.planning).toBe(false));
   flushSync();
   expect(box().checked, "until its tags are read").toBe(false);
   answer();
-  await vi.waitFor(() => expect(setOn(flow.choices, menu.ref).tags).toEqual({ muscle: "out" }));
+  await vi.waitFor(() => expect(read).toBe(true));
+  await tick();
   flushSync();
+  expect(setOn(flow.choices, menu.ref).tags).toEqual({ muscle: "out" });
   expect(box().checked).toBe(false);
   void unmount(view);
   close();

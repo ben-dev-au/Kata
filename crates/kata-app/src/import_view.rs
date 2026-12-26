@@ -172,6 +172,17 @@ pub struct IntoView {
     pub id: Option<String>,
 }
 
+/// A collection an import's new cards went to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WentIntoView {
+    pub name: String,
+    pub id: String,
+    /// Its place in the plan's list, where it may have had no id yet or
+    /// another name.
+    pub at: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeView {
@@ -305,7 +316,7 @@ pub struct SummaryView {
     pub updated: u32,
     pub answers: u32,
     /// The collections new cards went to.
-    pub collections: Vec<IntoView>,
+    pub collections: Vec<WentIntoView>,
     pub moved_from_future: u32,
     pub not_kept: Vec<NotKept>,
     pub skipped: Vec<Count<SkipView>>,
@@ -337,7 +348,11 @@ pub fn summary(done: &ImportSummary, total: u32, name: impl Fn(CollectionId) -> 
         added: done.added,
         updated: done.updated,
         answers: done.answers,
-        collections: done.collections.iter().map(|&id| existing(id, &name)).collect(),
+        collections: done
+            .collections
+            .iter()
+            .map(|&(at, id)| WentIntoView { name: name(id), id: id.to_string(), at })
+            .collect(),
         moved_from_future: done.moved_from_future,
         not_kept: not_kept(&done.not_kept),
         skipped: skipped(&done.skipped),

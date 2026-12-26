@@ -132,10 +132,12 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const offered = new Set([...source.tags, ...side("tags").split(/[\s,]+/).filter((t) => t !== ""), ...said.add]);
   const tags = [...offered].map((name) => ({ name, kept: !said.out.has(name) }));
   input.tags = tags.filter((t) => t.kept).map((t) => t.name);
-  const unmade = input.front === "" ? "emptyFront" : input.back === "" && input.kind !== "cloze" ? "emptyBack" : null;
-  const stays = !takes && source.here !== undefined;
-  // A package's card that stays isn't read; a row of text always is.
-  const why = source.why ?? (stays && source.type !== null ? null : unmade);
+  // A package's card that stays isn't read, and one with no back comes in; a row of text always is, and needs one.
+  const isText = source.type === null;
+  const lacksBack = isText && input.back === "" && input.kind !== "cloze";
+  const unmade = input.front === "" ? "emptyFront" : lacksBack ? "emptyBack" : null;
+  const why = source.why ?? (!isText && !takes && source.here !== undefined ? null : unmade);
+  const stays = source.here !== undefined && (!takes || why !== null);
   if (stays) {
     Object.assign(input, source.here);
     tags.splice(0, tags.length, ...(source.here?.tags ?? []).map((name) => ({ name, kept: true })));
@@ -308,8 +310,8 @@ export function cardRow(card: MadeCard, chosen: Chosen): CardRow {
 }
 
 export function cardAs(card: MadeCard): CardAs | null {
-  if (card.why !== null) return null;
   const { kind, front, back, extra, choices, tags = [] } = card.input;
-  const stays = !card.takes && card.source.here !== undefined;
+  const stays = card.source.here !== undefined && (!card.takes || card.why !== null);
+  if (card.why !== null && !stays) return null;
   return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length };
 }

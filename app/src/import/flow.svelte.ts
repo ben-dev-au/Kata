@@ -27,7 +27,7 @@ export function problemOf(error: unknown): string {
 
 /** Notes where an import's cards went. */
 function finished(plan: ImportPlan | null, run: ImportRun): void {
-  if (plan !== null && run.state === "done") cameIn(plan.file, run.summary.collections, run.summary.stoppedAt === null);
+  if (plan !== null && run.state === "done") cameIn(plan, run.summary.collections, run.summary.stoppedAt === null);
 }
 
 /** An import left running when its screen closed, followed to its end;

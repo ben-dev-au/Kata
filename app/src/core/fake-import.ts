@@ -19,7 +19,7 @@ import {
   type ImportRun,
   type ImportSummary,
   type IntoChoice,
-  type IntoCollection,
+  type WentInto,
   type NotKept,
   type PlanOptions,
   type RowTag,
@@ -63,8 +63,10 @@ interface FakeImport {
   written: number;
   stop: boolean;
   /** The library's ids for the plan's collections and decks, as they are made. */
-  collections: Map<number, IntoCollection>;
+  collections: Map<number, WentInto>;
   decks: Map<string, string>;
+  /** The cards written, by their keys, as the library has them. */
+  made: Map<string, CardInput>;
   summary: ImportSummary | null;
 }
 
@@ -180,7 +182,7 @@ export class FakeImports {
       this.forget(oldest);
     }
     const id = this.#next++;
-    this.#imports.set(id, { name, text, planned: null, versions: 0, run: { state: "waiting" }, written: 0, stop: false, collections: new Map(), decks: new Map(), summary: null });
+    this.#imports.set(id, { name, text, planned: null, versions: 0, run: { state: "waiting" }, written: 0, stop: false, collections: new Map(), decks: new Map(), made: new Map(), summary: null });
     return id;
   }
 
@@ -421,6 +423,7 @@ export class FakeImports {
       const { into, there } = placeOf(places, source.path);
       const deck = await this.#deck(found, into, there, target);
       const card = input.back.length > 2_000 ? { ...input, back: this.#keep(input.back) } : input;
+      found.made.set(source.key, card);
       byDeck.set(deck, [...(byDeck.get(deck) ?? []), card]);
     }
     for (const [deck, cards] of byDeck) await target.addCards(deck, cards);
@@ -430,10 +433,10 @@ export class FakeImports {
   /** The library's id for the plan's collection at `into`, made the first time it's needed. */
   async #collection(found: FakeImport, into: number, target: ImportTarget): Promise<string> {
     const known = found.collections.get(into);
-    if (known !== undefined && known.id !== null) return known.id;
+    if (known !== undefined) return known.id;
     const planned = found.planned?.plan.collections[into];
     const id = planned?.id ?? (await target.createCollection(planned?.name ?? ""));
-    found.collections.set(into, { id, name: planned?.name ?? "" });
+    found.collections.set(into, { id, name: planned?.name ?? "", at: into });
     return id;
   }
 
@@ -466,7 +469,7 @@ export class FakeImports {
     const { plan, cards } = found.planned;
     const added = cards.filter((c) => c.written).slice(0, found.written).filter((c) => c.state === "new").length;
     if (found.name !== "" && found.written > 0) {
-      const written = cards.filter((c) => c.written).slice(0, found.written).map((c): [string, CardHere] => [c.source.key, c.input]);
+      const written = cards.filter((c) => c.written).slice(0, found.written).map((c): [string, CardHere] => [c.source.key, found.made.get(c.source.key) ?? c.input]);
       this.#cameIn.set(found.name, new Map([...(this.#cameIn.get(found.name) ?? []), ...written]));
       const went = [...found.planned.places.decks].flatMap(([deck, { into, there }]): [string, Spot][] => {
         const made = found.collections.get(into)?.id;

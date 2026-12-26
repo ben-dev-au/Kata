@@ -1042,3 +1042,50 @@ fn what_an_import_restores_is_what_it_writes_to_whichever_pictures_it_lacks() {
     let (was, now, says, updated) = twice(&whole, &fewer, Again::Update.into());
     assert_eq!((now.front, says, updated), (was.front, 0, 0));
 }
+
+#[test]
+fn answers_for_a_side_left_out_for_want_of_a_picture_come_back_with_it() {
+    use kata_core::ids::PromptKey;
+    use kata_core::model::{Grade, NewCard};
+    let dir = tempfile::tempdir().unwrap();
+    let whole = note("a <img src=\"cell.png\">", "b", 5, &[("cell.png", CELL)]);
+    let lib = library(dir.path());
+    let (one, mut files) = package(dir.path(), &whole);
+    run(&plan::build(&one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let card = first(&lib);
+    let mut lib = lib.lock().unwrap();
+    let review =
+        |key, at_ms| kata_core::store::ImportReview { key, grade: Grade::Good, at_ms, duration_ms: 900 };
+    // Left as it was, one-sided, with the back's answer.
+    let left = kata_core::store::ImportCard {
+        matched: Some(card.id),
+        take_fields: false,
+        keep_edits: true,
+        deck: Vec::new(),
+        new: NewCard {
+            kind: kata_core::model::CardKind::Reversed,
+            front: "a".into(),
+            back: "b".into(),
+            extra: String::new(),
+            tags: Vec::new(),
+        },
+        source: None,
+        added: None,
+        suspended: false,
+        reviews: vec![review(PromptKey::Front, NOW - 9_000), review(PromptKey::Back, NOW - 8_000)],
+    };
+    let batch = |card| kata_core::store::ImportBatch {
+        collection: kata_core::store::ImportCollection::Nowhere,
+        cards: vec![card],
+        started_ms: NOW,
+    };
+    lib.import_batch(&batch(left.clone())).unwrap();
+    let prompts = |lib: &Library| {
+        let card = lib.card(card.id).unwrap().unwrap();
+        card.prompts.iter().map(|(key, s)| (*key, s.reps)).collect::<Vec<_>>()
+    };
+    assert_eq!(prompts(&lib), [(PromptKey::Front, 1)]);
+    let whole = kata_core::store::ImportCard { take_fields: true, reviews: Vec::new(), ..left };
+    lib.import_batch(&batch(whole)).unwrap();
+    assert_eq!(prompts(&lib), [(PromptKey::Front, 1), (PromptKey::Back, 1)]);
+}

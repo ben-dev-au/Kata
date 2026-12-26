@@ -9,7 +9,7 @@
 //! [`super::typed::finish`] writes out once it has read which are code.
 
 use super::code::fence;
-use super::dom::{Dom, Id};
+use super::dom::Id;
 use super::escape::{space, trim};
 use super::lines::{Fences, Place, holds_fence};
 use super::typed::{AND, CODE, Format, IMAGE, LESS, bracketed_whole, formatted, plain, typed_markdown};
@@ -340,7 +340,7 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
     let mut tried = 0;
     let typed = lines.typed;
     while let Some(&n) = kids.get(k) {
-        if k >= tried && !typed && !lines.cell && w.mono_line(n) && !lines.in_code() {
+        if k >= tried && !typed && w.mono_line(n) && !lines.in_code() {
             let (run, past) = w.mono_run(&kids[k..]);
             tried = k + past;
             if code_lines(w, &run, lines) {
@@ -357,17 +357,29 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
 
 /// Lines pasted in a code font, as one block of code; not when they hold a
 /// typed fence, which says itself which of them are code, or read as
-/// Markdown typed in that font.
+/// Markdown typed in that font. Where no block fits, each is a span.
 fn code_lines(w: &mut Walker<'_>, run: &[Id], lines: &mut Lines) -> bool {
     let text = run.iter().map(|&n| w.mono_text(n)).collect::<Vec<_>>().join("\n");
     if holds_fence(&text) || typed_markdown(&text) || trim(&text).is_empty() {
         return false;
     }
-    let language = w.language_from_deck_or_guess(&text);
-    lines.block(&fence(text.trim_matches('\n'), language.unwrap_or("")));
+    if lines.cell {
+        spans(&text, lines);
+    } else {
+        let language = w.language_from_deck_or_guess(&text);
+        lines.block(&fence(text.trim_matches('\n'), language.unwrap_or("")));
+    }
     let pictures: Vec<String> = run.iter().flat_map(|&n| w.pictures_in(n)).collect();
     lines.pictures(&pictures);
     true
+}
+
+/// Each line of `text` as a span of code on a line of its own.
+fn spans(text: &str, lines: &mut Lines) {
+    for line in text.split('\n').filter(|line| !trim(line).is_empty()) {
+        lines.line();
+        lines.push(&format!("{CODE}{line}{CODE}"));
+    }
 }
 
 /// An element the page shows as a block of code: the words beside it, the
@@ -430,7 +442,7 @@ fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     if lines.in_code() {
         // What the editor puts in code is only its text and its lines, one
         // of which may be nothing but spaces.
-        if block && is_blank_line(w.dom, n) {
+        if block && is_blank_line(w, n) {
             lines.push("\n");
             lines.broke = true;
         } else {
@@ -444,11 +456,12 @@ fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     }
 }
 
-/// Whether all the block `n` holds is spaces, on one line.
-fn is_blank_line(dom: &Dom, n: Id) -> bool {
-    let spaces = |&k: &Id| dom.text(k).is_some_and(|t| t.chars().all(|c| matches!(c, ' ' | '\t')));
-    let kids = dom.children(n);
-    !kids.is_empty() && kids.iter().all(spaces)
+/// Whether all the block `n` holds is spaces, on one line, in a format or not.
+fn is_blank_line(w: &Walker<'_>, n: Id) -> bool {
+    let text = w.dom.text_lines(n, is_block);
+    !text.is_empty()
+        && text.chars().all(|c| matches!(c, ' ' | '\t'))
+        && w.find(n, |d| w.dom.tag(d) == Some("img")).is_none()
 }
 
 /// The lines of a heading or a link's words, as the one they are.
@@ -462,6 +475,11 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     match dom.tag(n) {
         // A `<pre>` round Markdown's own fence only keeps its lines.
         Some("pre") if holds_fence(&dom.text_lines(n, is_block)) => walk(w, n, lines, depth + 1),
+        Some("pre") if lines.cell => {
+            lines.line();
+            code(w, n, lines, depth);
+            lines.line();
+        }
         Some("pre") => code_block(w, n, lines),
         _ if w.highlighted(n) => code_block(w, n, lines),
         Some("table") => {
@@ -610,10 +628,7 @@ fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     }
     let pictures = w.pictures_in(n);
     if text.contains('\n') && lines.cell {
-        for line in text.split('\n').filter(|line| !trim(line).is_empty()) {
-            lines.line();
-            lines.push(&format!("{CODE}{line}{CODE}"));
-        }
+        spans(text, lines);
     } else if text.contains('\n') {
         lines.edge();
         // The line before may have opened a fence of its own.

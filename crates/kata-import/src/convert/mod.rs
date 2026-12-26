@@ -222,12 +222,11 @@ pub(crate) fn markdown_signs(html: &str) -> Signs {
 
 /// Whether a field a note type shows as code reads as Markdown all the same,
 /// as one does that a template keeps in a `<pre>` for its lines: it holds a
-/// fence with no program round it, or signs of Markdown and nothing of a
-/// program.
+/// fence, or signs of Markdown and nothing of a program. Short words round
+/// a fence read as a program's own lines, so they aren't asked.
 pub(crate) fn is_markdown_in_pre(html: &str) -> bool {
     let text = strip_tags(&divs_as_lines(html)).replace('\u{a0}', " ");
-    (lines::holds_fence(&text) && !code::is_program(&lines::outside_fences(&text)))
-        || typed::typed_markdown(&text)
+    lines::holds_fence(&text) || typed::typed_markdown(&text)
 }
 
 /// Whether a field a note type shows as code is typed as a fence, so that

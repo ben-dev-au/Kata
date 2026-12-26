@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // What was chosen for a file, kept on this device, so importing it again
 // starts from there instead of undoing it.
-import type { ImportPlan, IntoChoice, IntoCollection, RowChoice } from "../core/api";
+import type { ImportPlan, IntoChoice, IntoCollection, RowChoice, WentInto } from "../core/api";
 import { readSetting, writeSetting } from "../settings/stored";
-import { intoNamed, isAny, isNumbered, namedCollections, NONE, rowId, type Choices, type RowRef } from "./choices";
+import { intoNamed, isAny, isNumbered, namedCollections, NONE, rowAt, rowId, type Choices, type RowRef } from "./choices";
 
 const KEY = "kata.import.choices";
 /** Files kept, the latest first. */
@@ -11,7 +11,8 @@ const MOST = 20;
 
 interface Kept {
   file: string;
-  rows: (RowRef & { row: RowChoice })[];
+  /** `made`: the name its collection was asked by, for one a stopped import made. */
+  rows: (RowRef & { row: RowChoice; made?: string })[];
   fields: Choices["fields"];
   /** What each column holds, by its heading: another file of the same name may have others. */
   columns?: { names: string[]; roles: NonNullable<Choices["roles"]> };
@@ -28,7 +29,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const isWords = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string");
 
 function isRow(value: unknown): boolean {
-  return isObject(value) && isWords(value["path"]) && (value["card"] === null || typeof value["card"] === "string") && isObject(value["row"]);
+  return isObject(value) && isWords(value["path"]) && (value["card"] === null || typeof value["card"] === "string") && isObject(value["row"]) && (value["made"] === undefined || typeof value["made"] === "string");
 }
 
 /** Whether `value`, read from the device, is what was kept for a file: it may be damaged. */
@@ -67,30 +68,48 @@ export function letGo(file: string, storage?: Storage): void {
   keep(all(storage).filter((k) => k.file !== name), storage);
 }
 
-/** Which of `made`, the collections new cards went to, a deck sent to `into` went to: a new one may have got a number since, its name taken. */
-function wentTo(into: IntoChoice, made: readonly IntoCollection[], named: ReadonlySet<string>): string | null {
-  if ("id" in into) return made.find((c) => c.id === into.id)?.id ?? null;
-  const found = made.find((c) => c.name === into.name) ?? made.find((c) => isNumbered(c.name, into.name) && !named.has(c.name));
-  return found?.id ?? null;
+/** The place in the plan's list of the collection a deck was sent `into`. A new one may have a number there, its name taken. */
+function placeOf(into: IntoChoice, { collections }: ImportPlan, named: ReadonlySet<string>): number {
+  if ("id" in into) return collections.findIndex((c) => c.id === into.id);
+  const made = (is: (name: string) => boolean) => collections.findIndex((c) => c.id === null && is(c.name));
+  const own = made((name) => name === into.name);
+  return own >= 0 ? own : made((name) => isNumbered(name, into.name) && !named.has(name));
 }
 
-/** The file's import ended, its new cards in `made`. In `whole`, its decks are from now on where their cards are, wherever they are moved, so where those were sent is let go; stopped, they go on to the collections made for them. */
-export function cameIn(file: string, made: readonly IntoCollection[], whole: boolean, storage?: Storage): void {
-  const name = lasting(file);
+/** Whether the deck at `path` has no card here though its file is in: none was here before, and none went to a collection in `ids`. */
+function isStillOut(path: readonly string[], { rows }: ImportPlan, ids: ReadonlyMap<number, string>): boolean {
+  const deck = rowAt(rows, path);
+  const inside = rows.filter((row) => path.every((name, i) => row.path[i] === name));
+  return deck !== undefined && deck.fresh === deck.total && !inside.some(({ collection: { value } }) => value !== null && ids.has(value));
+}
+
+/** The import of `plan` ended, its new cards in `went`. In `whole`, its decks are from now on where their cards are, wherever they are moved, so where they were sent is let go, but for a deck none of whose cards could come in; stopped, they go on to the collections made for them. */
+export function cameIn(plan: ImportPlan, went: readonly WentInto[], whole: boolean, storage?: Storage): void {
+  const name = lasting(plan.file);
+  const ids = new Map(went.map(({ at, id }) => [at, id]));
   const kept = all(storage).map((k): Kept => {
     if (k.file !== name) return k;
     const named = new Set(namedCollections(k.rows));
     const rows = k.rows.flatMap((r) => {
       const { collection, ...rest } = r.row;
-      const id = collection === undefined ? null : wentTo(collection, made, named);
-      if (id === null) return [r];
-      if (!whole) return [{ ...r, row: { ...rest, collection: { id } } }];
-      return Object.keys(rest).length > 0 ? [{ ...r, row: rest }] : [];
+      if (collection === undefined) return [r];
+      const id = ids.get(placeOf(collection, plan, named));
+      if (!whole) return [id === undefined || "id" in collection ? r : { ...r, row: { ...rest, collection: { id } }, made: collection.name }];
+      if (id === undefined && isStillOut(r.path, plan, ids)) return [r];
+      return Object.keys(rest).length > 0 ? [{ path: r.path, card: r.card, row: rest }] : [];
     });
     const { begun, ...others } = k;
     return { ...others, ...(whole || begun === undefined ? {} : { begun }), rows };
   });
   keep(kept.filter((k) => k.rows.length > 0 || Object.keys(k.fields).length > 0 || k.columns !== undefined), storage);
+}
+
+/** The collection a kept row sends its deck to, of those `here`. */
+function sentTo({ row: { collection }, made }: Kept["rows"][number], here: readonly IntoCollection[]): IntoChoice | undefined {
+  if (collection === undefined) return undefined;
+  if ("name" in collection) return intoNamed(collection.name, here);
+  // Made by an import that was stopped, and deleted since: it's made again.
+  return made === undefined || here.some((c) => c.id === collection.id) ? collection : intoNamed(made, here);
 }
 
 /** What was chosen last time for the file `plan` read, where it still fits; `null` for nothing. Where its cards are now is for the next plan to say (`asPlanned`). A package counts only when its cards are here, or its import was begun and not finished. `here`: the library's collections, archived ones too. */
@@ -101,10 +120,9 @@ export function recall(plan: ImportPlan, here: readonly IntoCollection[], storag
   const decks = new Set(plan.rows.map((row) => rowId({ path: row.path, card: null })));
   const rows = kept.rows
     .filter((r) => r.card !== null || decks.has(rowId({ path: r.path, card: null })))
-    .map(({ path, card, row }) => {
-      const { collection } = row;
-      // Made by the import that was stopped, it's here by its name now.
-      const into = collection !== undefined && "name" in collection ? intoNamed(collection.name, here) : collection;
+    .map((kept) => {
+      const { path, card, row } = kept;
+      const into = sentTo(kept, here);
       return { path, card, row: into === undefined ? row : { ...row, collection: into } };
     });
   const fields = Object.fromEntries(Object.entries(kept.fields).filter(([id, sides]) => plan.types.find((t) => t.id === id)?.fields.length === sides.length));

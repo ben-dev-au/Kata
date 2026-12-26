@@ -564,7 +564,7 @@ fn the_table_takes_what_the_page_sends_and_sends_its_rows() {
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
     let into: Vec<&str> = summary.collections.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(into, ["Languages"]);
-    assert!(summary.collections[0].id.is_some(), "for its Open button");
+    assert!(!summary.collections[0].id.is_empty(), "for its Open button");
 }
 
 #[test]
@@ -630,7 +630,7 @@ fn a_new_collection_is_shown_by_the_name_it_will_get() {
     assert_eq!(plan.rows[0].collection.value, Some(0));
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
-    assert_eq!(summary.collections[0].name, "Medicine 2");
+    assert_eq!((summary.collections[0].name.as_str(), summary.collections[0].at), ("Medicine 2", 0));
 }
 
 #[test]
