@@ -2,11 +2,11 @@
 //! The import's table as the page sends and is sent it: what was chosen on
 //! a row, a deck's row, a page of cards, and one card as it will come in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
-use kata_core::store::ImportCollection;
+use kata_core::store::{ImportCollection, free_name};
 use kata_import::file::Source;
 use kata_import::plan::{
     self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
@@ -104,15 +104,18 @@ pub struct RowOptions {
 }
 
 impl RowOptions {
-    /// As the planner takes it; `here` as in `PlanOptions::choices`.
-    pub(crate) fn choice(&self, here: impl Fn(CollectionId) -> bool) -> RowChoice {
+    /// As the planner takes it. `here` holds the library's collections by
+    /// name: one gone since it was chosen is no choice, and a new one takes
+    /// a name none of them has.
+    pub(crate) fn choice(&self, here: &HashMap<CollectionId, String>) -> RowChoice {
+        let taken = |name: &str| here.values().any(|n| n == name);
         RowChoice {
             include: self.include,
             collection: self.collection.as_ref().and_then(|into| match into {
-                IntoOption::Id(id) => here(*id).then_some(ImportCollection::Existing(*id)),
+                IntoOption::Id(id) => here.contains_key(id).then_some(ImportCollection::Existing(*id)),
                 IntoOption::Name(name) => {
                     let name = name.trim();
-                    (!name.is_empty()).then(|| ImportCollection::New(name.to_string()))
+                    (!name.is_empty()).then(|| ImportCollection::New(free_name(name, taken)))
                 }
             }),
             kind: self.kind,
@@ -168,6 +171,10 @@ pub struct DeckRowView {
     pub total: u32,
     pub cards: u32,
     pub own: u32,
+    /// Those not here yet, which go to its collection.
+    pub fresh: u32,
+    /// Those that take the type, text and tags chosen.
+    pub takes: u32,
     pub tick: TickView,
     pub collection: CellView<usize>,
     pub kind: CellView<CardKind>,
@@ -185,6 +192,8 @@ impl From<&DeckRow> for DeckRowView {
             total: row.total,
             cards: row.cards,
             own: row.own,
+            fresh: row.fresh,
+            takes: row.takes,
             tick: row.tick.into(),
             collection: CellView::of(&row.collection, |c| c),
             kind: CellView::of(&row.kind, |k| k),
@@ -218,6 +227,8 @@ pub struct CardRowView {
     pub kind: CardKind,
     pub text: Option<TextView>,
     pub included: bool,
+    /// Whether it takes what's chosen; one that doesn't stays as it is here.
+    pub takes: bool,
     pub state: StateView,
     /// Why it can't come in, for one skipped.
     pub why: Option<SkipView>,
@@ -305,6 +316,7 @@ impl Reading {
                     kind: card.kind,
                     text: card.text.map(TextView::from),
                     included: card.included,
+                    takes: card.takes,
                     state,
                     why,
                     tag_count: u32::try_from(tags.len()).unwrap_or(u32::MAX),

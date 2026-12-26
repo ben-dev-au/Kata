@@ -786,8 +786,12 @@ export interface DeckRow {
   cards: number;
   /** Those in no deck inside it. */
   own: number;
+  /** Those not here yet, which go to its collection; the others stay where they are. */
+  fresh: number;
+  /** Those that take the type, text and tags chosen; the others stay as they are here. */
+  takes: number;
   tick: Tick;
-  /** The place of a collection in the plan's list. */
+  /** The place of a collection in the plan's list: where its new cards go, or, when none are new, where its cards are. */
   collection: TableCell<number>;
   kind: TableCell<CardKind>;
   /** `null` for a source with only one way to read its text. */
@@ -809,6 +813,8 @@ export interface CardRow {
   kind: CardKind;
   text: TextAs | null;
   included: boolean;
+  /** Whether it takes what is chosen; one that doesn't stays as it is here. */
+  takes: boolean;
   /** How it stands to the library; `skipped` can't come in as things are chosen. */
   state: "new" | "changed" | "same" | "deleted" | "skipped";
   why: SkipWhy | null;
@@ -847,19 +853,21 @@ export interface ImportPlan {
   file: string;
   /** Where the cards come from, in words: "Anki", "Mochi", "Quizlet"… */
   source: string;
-  /** The collections its decks go to; the table's rows name them by place. */
+  /** The collections its decks go to, then any others its cards here are in; the table's rows name them by place. */
   collections: IntoCollection[];
   /** Cards that will be written, new and already here. */
   cards: number;
   /** The table: everything, then each deck after the one it is in. */
   rows: DeckRow[];
+  /** The deck each card with a choice of its own is in, by the card's key. */
+  cardsAt: { key: string; path: string[] }[];
   types: SourceType[];
   /** Cards that had a video, web page or script, which don't come in; and fields too tangled to convert, kept as plain text. */
   content: { removed: number; readAsText: number };
   progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; answers: number };
   media: { images: number; sounds: number; keptBytes: number; notKept: NotKept[] };
   /** Only when the file matches cards already here: what each way in would change. */
-  again: { same: number; changed: number; toRead: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
+  again: { same: number; changed: number; toRead: number; toUpdate: number; toReplace: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
   /** The way in this plan was built for. */
   chosen: AgainChoice;
   /** The archived collection and decks the import adds to or updates, top first; importing restores them. */

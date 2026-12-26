@@ -47,6 +47,8 @@
 
 {#if flow.problem}<p class="problem" role="alert" data-plan-problem>{flow.problem}</p>{/if}
 
+{#if !importing}<p class="visually-hidden" role="status">{label ?? "Nothing to import"}</p>{/if}
+
 <div class="foot" data-import-foot>
   {#if importing}
     <div class="going">
@@ -196,6 +198,8 @@
 
   :global(.app:not(.wide)) .go {
     flex: 1;
+    min-width: 0;
+    white-space: normal;
   }
 
   :global(.app:not(.wide)) .link {

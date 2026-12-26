@@ -103,10 +103,10 @@ pub struct DeckOptions {
 }
 
 impl PlanOptions {
-    /// These as the planner takes them. `here` says whether a collection is
-    /// still in the library: one gone since it was chosen is no choice.
-    pub fn choices(&self, here: impl Fn(CollectionId) -> bool) -> Choices {
-        let row = |row: &RowOptions| row.choice(&here);
+    /// These as the planner takes them; `here` as in [`RowOptions::choice`].
+    #[must_use]
+    pub fn choices(&self, here: &HashMap<CollectionId, String>) -> Choices {
+        let row = |row: &RowOptions| row.choice(here);
         Choices {
             again: self.again.into(),
             restore: self.restore,
@@ -117,6 +117,7 @@ impl PlanOptions {
                 .iter()
                 .map(|(id, sides)| (id.clone(), sides.iter().map(|&s| s.into()).collect()))
                 .collect(),
+            taken: here.values().cloned().collect(),
         }
     }
 }
@@ -130,12 +131,16 @@ pub struct PlanView {
     pub file: String,
     /// Where the cards come from, in words: "Anki", "Mochi", "Quizlet"…
     pub source: String,
-    /// The collections its decks go to; the table's rows name them by place.
+    /// The collections its decks go to, then any others its cards here are
+    /// in; the table's rows name them by place.
     pub collections: Vec<IntoView>,
     /// Cards that will be written, new and matched.
     pub cards: u32,
     /// The table: everything, then each deck after the one it's in.
     pub rows: Vec<DeckRowView>,
+    /// The deck each card with a choice of its own is in, for choices kept
+    /// from an earlier export.
+    pub cards_at: Vec<CardAt>,
     pub types: Vec<TypeView>,
     pub content: ContentView,
     pub progress: ProgressView,
@@ -150,6 +155,13 @@ pub struct PlanView {
     /// The archived collection and decks the import adds to or updates,
     /// which it puts back from Archived, top first.
     pub comes_back: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAt {
+    pub key: String,
+    pub path: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -225,6 +237,9 @@ pub struct AgainView {
     pub changed: u32,
     /// Cards made again from the file under Read again.
     pub to_read: u32,
+    /// Cards that take the file's version under Update, and under Replace.
+    pub to_update: u32,
+    pub to_replace: u32,
     pub added: u32,
     pub new_answers: u32,
     pub edited_in_kata: u32,
@@ -399,6 +414,12 @@ pub fn plan_view(
             .collect(),
         cards: u32::try_from(plan.cards.len()).unwrap_or(u32::MAX),
         rows: plan.table.rows(choices, &plan.collections).iter().map(DeckRowView::from).collect(),
+        cards_at: plan
+            .table
+            .chosen_cards(choices)
+            .into_iter()
+            .map(|(key, path)| CardAt { key, path })
+            .collect(),
         types: plan.types.iter().map(type_view).collect(),
         content: ContentView { removed: plan.content.removed, read_as_text: plan.content.read_as_text },
         progress: ProgressView {
@@ -419,6 +440,8 @@ pub fn plan_view(
             same: a.same,
             changed: a.changed,
             to_read: a.to_read,
+            to_update: a.to_update,
+            to_replace: a.to_replace,
             added: a.added,
             new_answers: a.new_answers,
             edited_in_kata: u32::try_from(a.edited_in_kata.len()).unwrap_or(u32::MAX),

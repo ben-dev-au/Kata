@@ -4,6 +4,7 @@
 // and writes one batch each time the screen asks how it's going.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openTopic } from "./open-settings";
+import { setTextSize } from "./text-size";
 
 interface Fake {
   pauseImportAfter(batches: number): void;
@@ -209,7 +210,7 @@ test("importing_again_into_an_archived_collection_says_it_restores_it_then_does"
   await choose(page, "made-up anatomy.apkg");
   await expect(row(page, "").locator("[data-cell=collection]")).toContainText("made-up anatomy");
   await expect(top(page).locator("[data-comes-back]")).toHaveText("Importing restores made-up anatomy from Archived.");
-  await importAll(page, "Add 2, update 3");
+  await importAll(page, "Add 2, update 2");
   await top(page).getByRole("button", { name: "Done" }).click();
   await expect(page.locator("[data-page=home] [data-deck] [data-name]", { hasText: /^Made-up anatomy$/ }).first()).toBeVisible();
   const archived = await page.evaluate(() => (window as unknown as { kataFake: { archived(): Promise<unknown[]> } }).kataFake.archived());
@@ -229,9 +230,12 @@ test("a_matching_file_asks_how_to_bring_it_in", async ({ page }) => {
 test("changing_the_way_in_updates_the_counts", async ({ page }) => {
   const again = await chooseAgain(page);
   const go = top(page).locator("[data-import-go]");
-  await expect(go).toHaveText("Add 2, update 3");
+  await expect(go).toHaveText("Add 2, update 2");
   await again.locator("[data-way=readAgain]").click();
   await expect(go).toHaveText("Add 2, read 21 again");
+  // One changed in the file was edited here: only Replace writes it.
+  await again.locator("[data-way=replace]").click();
+  await expect(go).toHaveText("Add 2, update 3");
   await again.locator("[data-way=addNewOnly]").click();
   await expect(again.locator("[data-way=addNewOnly]")).toHaveAttribute("aria-pressed", "true");
   await expect(again.locator("[data-way=update]")).toHaveAttribute("aria-pressed", "false");
@@ -311,4 +315,86 @@ test("done_leaves_settings_on_a_mac_as_back_does", async ({ page }) => {
   await top(page).getByRole("button", { name: /^Import 2 cards/ }).click();
   await top(page).getByRole("button", { name: "Done" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "home");
+});
+
+test("a_deck_many_levels_in_still_shows_its_name", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up deep.apkg");
+  let path = "Made-up anatomy/Muscles";
+  for (let level = 3; level <= 12; level += 1) {
+    await row(page, path).locator("[data-open-deck]").click();
+    path += `/Made-up level ${String(level)}`;
+    await expect(row(page, path)).toBeVisible();
+  }
+  const phone = (page.viewportSize()?.width ?? 0) < 760;
+  if (phone) await page.setViewportSize({ width: 320, height: 640 });
+  const name = row(page, path).locator("[data-open-deck] b");
+  await expect.poll(async () => (await name.boundingBox())?.width ?? 0).toBeGreaterThan(40);
+});
+
+test("the_table_fits_the_page_at_twice_the_text_size", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  if ((page.viewportSize()?.width ?? 0) < 760) await page.setViewportSize({ width: 320, height: 640 });
+  await setTextSize(page, "200%");
+  await expect(row(page, "Made-up anatomy/Bones")).toBeVisible();
+  // Once the page has slid in.
+  await expect.poll(() => top(page).evaluate((el) => el.getBoundingClientRect().left - (el.parentElement?.getBoundingClientRect().left ?? 0))).toBe(0);
+  // The table scrolls inside itself; the page doesn't go sideways.
+  const over = await top(page).evaluate((el) => {
+    const edge = document.documentElement.clientWidth;
+    return [...el.querySelectorAll("*")].filter((x) => x.closest("[data-import-table] .scroll, .visually-hidden") === null && x.getBoundingClientRect().right > edge + 1).map((x) => `${x.tagName}.${x.className.toString()}`);
+  });
+  expect(over).toEqual([]);
+  const name = await row(page, "Made-up anatomy/Bones").locator("[data-open-deck] b").boundingBox();
+  expect(name?.width ?? 0).toBeGreaterThan(60);
+});
+
+test("words_selected_in_a_menu_past_its_edge_leave_it_open", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await row(page, "").locator("[data-cell=tags]").click();
+  const menu = page.locator("[data-row-menu=tags]");
+  await menu.locator("[data-add-tag]").fill("term-1");
+  const field = await menu.locator("[data-add-tag]").boundingBox();
+  if (field === null) throw new Error("the field has no box");
+  await page.mouse.move(field.x + field.width / 2, field.y + field.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(4, 4, { steps: 4 });
+  await page.mouse.up();
+  await expect(menu).toBeVisible();
+  await expect(menu.locator("[data-add-tag]")).toHaveValue("term-1");
+  await page.mouse.click(4, 4);
+  await expect(menu).toHaveCount(0);
+});
+
+test("focus_goes_on_when_what_held_it_is_gone", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "large made-up deck.apkg");
+  // A tag added and unticked again: its line goes.
+  await row(page, "").locator("[data-cell=tags]").click();
+  const menu = page.locator("[data-row-menu=tags]");
+  await menu.locator("[data-add-tag]").fill("term-1");
+  await menu.locator("[data-add-tag]").press("Enter");
+  await menu.getByRole("checkbox", { name: "term-1" }).focus();
+  await page.keyboard.press("Space");
+  await expect(menu.getByRole("checkbox", { name: "term-1" })).toHaveCount(0);
+  await expect(menu.getByRole("heading")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  // The last of a deck's cards: the button that showed them goes.
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  const cards = top(page).locator("[data-card-row]");
+  const more = top(page).locator("[data-more-cards]").first();
+  // The top deck, open from the start, shows 50 of its own below.
+  for (const [shown, now] of [[50, 150], [150, 250], [250, 350], [350, 400]] as const) {
+    await expect(cards).toHaveCount(50 + shown);
+    await more.click();
+    await expect(cards).toHaveCount(50 + now);
+    await expect(cards.nth(shown).locator("[data-look]")).toBeFocused();
+  }
+  // A card's look, closed.
+  await cards.nth(1).locator("[data-look]").click();
+  await top(page).locator("[data-card-look]").getByRole("button", { name: "Close" }).click();
+  await expect(cards.nth(1).locator("[data-look]")).toBeFocused();
 });

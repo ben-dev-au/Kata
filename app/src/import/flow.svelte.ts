@@ -3,7 +3,7 @@
 // it; nothing is written until Import. A plan is built again whenever a
 // choice changes; progress is asked for while it runs.
 import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type RowTag } from "../core/api";
-import { NONE, toOptions, type Choices, type RowRef } from "./choices";
+import { asPlanned, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
 import { cameIn, recall, remember } from "./remember";
 
 export type Stage = "choose" | "reading" | "plan" | "importing" | "done";
@@ -161,10 +161,14 @@ export class ImportFlow {
 
   /** `plan` made again with what was chosen for its file last time, if anything was; without it, should it no longer do. */
   async #asLastTime(id: ImportId, plan: ImportPlan): Promise<{ plan: ImportPlan; choices: Choices }> {
-    const choices = recall(plan, await this.#core.collections().catch(() => []));
-    if (choices === null) return { plan, choices: NONE };
+    const here = await this.#core.collections().catch(() => []);
     try {
-      return { plan: await this.#core.importPlan(id, toOptions(choices)), choices };
+      // What is kept on the device may be damaged: read inside here too.
+      const last = recall(plan, here);
+      if (last === null) return { plan, choices: NONE };
+      const again = await this.#core.importPlan(id, toOptions(last));
+      const choices = asPlanned(last, again);
+      return { plan: again, choices: isAny(choices) ? choices : NONE };
     } catch {
       return { plan: await this.#core.importPlan(id, toOptions(NONE)), choices: NONE };
     }
@@ -189,7 +193,8 @@ export class ImportFlow {
       const plan = await this.#core.importPlan(id, toOptions(choices));
       if (!latest()) return;
       this.plan = plan;
-      this.choices = choices;
+      this.choices = asPlanned(choices, plan);
+      this.#wanted = this.choices;
       this.problem = "";
     } catch (error) {
       if (!latest()) return;
@@ -286,7 +291,7 @@ export class ImportFlow {
       this.problem = "Kata couldn't start the import. Try again.";
       return;
     }
-    remember(plan.file, this.choices);
+    remember(plan, this.choices);
     // Let go while starting: letting go stopped it, and the screen has moved on.
     if (generation !== this.#generation) return;
     this.run = { state: "running", done: 0, total: this.plan?.cards ?? 0, stage: "media" };

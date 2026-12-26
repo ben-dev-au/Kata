@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
 
-use super::choices::{Choices, RowChoice, Said, TagChoice, TextAs};
-use super::places::Places;
+use super::choices::{Choices, RowChoice, Said, TagChoice, TagRules, TextAs};
+use super::places::{Places, place_in};
 use super::{SkipWhy, count};
 
 /// How a card in the file stands to the library.
@@ -42,8 +43,18 @@ pub struct TableCard {
     pub state: CardState,
     /// Whether this import writes it.
     pub written: bool,
+    /// Whether it takes what's chosen for it; one that doesn't stays the
+    /// card it is here.
+    pub takes: bool,
     /// Its tags, those left out included, by place in the table's names.
     tags: Vec<(u32, bool)>,
+}
+
+impl TableCard {
+    /// Whether it comes in as a card not here yet, or could.
+    fn is_fresh(&self) -> bool {
+        self.takes && !matches!(self.state, CardState::Changed | CardState::Same)
+    }
 }
 
 /// A value a row shows.
@@ -92,8 +103,14 @@ pub struct DeckRow {
     pub cards: u32,
     /// Those in no deck inside it.
     pub own: u32,
+    /// Those not here yet, which go to its collection; the others stay
+    /// where they are.
+    pub fresh: u32,
+    /// Those that take the type, text and tags chosen.
+    pub takes: u32,
     pub tick: Tick,
-    /// The place of a collection in the plan's list.
+    /// The place of a collection in the plan's list: where its new cards
+    /// go, or, when none are new, where its cards are.
     pub collection: Cell<usize>,
     pub kind: Cell<CardKind>,
     pub text: Option<Cell<TextAs>>,
@@ -116,6 +133,8 @@ pub struct Table {
     decks: BTreeMap<Vec<String>, Vec<TableCard>>,
     /// Where each deck goes, by its place in the plan's collections.
     into: BTreeMap<Vec<String>, usize>,
+    /// Where the cards here already are, by the same.
+    stay: BTreeMap<Vec<String>, Vec<usize>>,
 }
 
 /// A table being filled.
@@ -123,6 +142,7 @@ pub struct Table {
 pub(super) struct Filling {
     table: Table,
     ids: HashMap<String, u32>,
+    stay: BTreeMap<Vec<String>, Vec<CollectionId>>,
 }
 
 /// A card before its tags are numbered.
@@ -134,18 +154,22 @@ pub(super) struct Row<'a> {
     pub text: Option<TextAs>,
     pub state: CardState,
     pub written: bool,
+    pub takes: bool,
+    /// The collection it's in, for one here already.
+    pub here: Option<CollectionId>,
     /// The tags the file gives it.
     pub tags: &'a [String],
 }
 
 impl Filling {
     pub fn add(&mut self, path: &[String], said: &Said, row: Row) {
-        let tags = said
-            .tags
+        let plain = TagRules::default();
+        let rules = if row.takes { &said.tags } else { &plain };
+        let tags = rules
             .offered(row.tags)
             .into_iter()
             .map(|tag| {
-                let kept = !said.tags.leaves_out(&tag);
+                let kept = !rules.leaves_out(&tag);
                 let next = u32::try_from(self.ids.len()).unwrap_or(u32::MAX);
                 let id = *self.ids.entry(tag.clone()).or_insert_with(|| {
                     self.table.names.push(tag);
@@ -154,9 +178,12 @@ impl Filling {
                 (id, kept)
             })
             .collect();
-        let Row { key, note, source_type, kind, text, state, written, .. } = row;
-        let card =
-            TableCard { key, note, source_type, kind, text, included: said.include, state, written, tags };
+        if let Some(here) = row.here {
+            put(self.stay.entry(path.to_vec()).or_default(), here);
+        }
+        let Row { key, note, source_type, kind, text, state, written, takes, .. } = row;
+        let included = said.include;
+        let card = TableCard { key, note, source_type, kind, text, included, state, written, takes, tags };
         if let Some(cards) = self.table.decks.get_mut(path) {
             cards.push(card);
         } else {
@@ -164,7 +191,11 @@ impl Filling {
         }
     }
 
-    pub fn finish(mut self, places: &Places) -> Table {
+    pub fn finish(mut self, places: &mut Places) -> Table {
+        for (path, ids) in self.stay {
+            let at = |id| place_in(&mut places.collections, &ImportCollection::Existing(id));
+            self.table.stay.insert(path, ids.into_iter().map(at).collect());
+        }
         self.table.into = places.decks.iter().map(|(path, place)| (path.clone(), place.into)).collect();
         self.table
     }
@@ -175,6 +206,41 @@ impl Filling {
     }
 }
 
+/// What cards come in as, together.
+#[derive(Default)]
+struct Shown {
+    collections: Vec<usize>,
+    kinds: Vec<CardKind>,
+    texts: Vec<TextAs>,
+    /// By the tag's place: the cards it's on, and those of them keeping it.
+    tags: HashMap<u32, (u32, u32)>,
+}
+
+impl Shown {
+    fn card(&mut self, card: &TableCard) {
+        put(&mut self.kinds, card.kind);
+        if let Some(text) = card.text {
+            put(&mut self.texts, text);
+        }
+        for &(id, kept) in &card.tags {
+            let counts = self.tags.entry(id).or_default();
+            counts.0 += 1;
+            counts.1 += u32::from(kept);
+        }
+    }
+
+    fn add(&mut self, other: &Shown) {
+        other.collections.iter().for_each(|&c| put(&mut self.collections, c));
+        other.kinds.iter().for_each(|&k| put(&mut self.kinds, k));
+        other.texts.iter().for_each(|&t| put(&mut self.texts, t));
+        for (id, counts) in &other.tags {
+            let mine = self.tags.entry(*id).or_default();
+            mine.0 += counts.0;
+            mine.1 += counts.1;
+        }
+    }
+}
+
 /// What a deck's cards add up to.
 #[derive(Default)]
 struct Sum {
@@ -182,12 +248,13 @@ struct Sum {
     written: u32,
     own: u32,
     on: u32,
-    collections: Vec<usize>,
-    kinds: Vec<CardKind>,
-    texts: Vec<TextAs>,
+    fresh: u32,
+    takes: u32,
     types: BTreeSet<i64>,
-    /// By the tag's place: the cards it's on, and those of them keeping it.
-    tags: HashMap<u32, (u32, u32)>,
+    /// The cards that take what's chosen, and where those new here go.
+    taking: Shown,
+    /// The rest, as they are here.
+    staying: Shown,
 }
 
 impl Sum {
@@ -196,16 +263,16 @@ impl Sum {
         self.own += 1;
         self.written += u32::from(card.written);
         self.on += u32::from(card.included);
-        put(&mut self.kinds, card.kind);
-        if let Some(text) = card.text {
-            put(&mut self.texts, text);
-        }
+        self.fresh += u32::from(card.is_fresh());
+        self.takes += u32::from(card.takes);
         self.types.extend(card.source_type);
-        for &(id, kept) in &card.tags {
-            let counts = self.tags.entry(id).or_default();
-            counts.0 += 1;
-            counts.1 += u32::from(kept);
-        }
+        if card.takes { &mut self.taking } else { &mut self.staying }.card(card);
+    }
+
+    /// The cards a row speaks for: those that take what's chosen on it, or
+    /// all of them when none do.
+    fn shown(&self) -> &Shown {
+        if self.takes > 0 { &self.taking } else { &self.staying }
     }
 
     /// Adds a deck inside this one.
@@ -213,15 +280,11 @@ impl Sum {
         self.total += other.total;
         self.written += other.written;
         self.on += other.on;
-        other.collections.iter().for_each(|&c| put(&mut self.collections, c));
-        other.kinds.iter().for_each(|&k| put(&mut self.kinds, k));
-        other.texts.iter().for_each(|&t| put(&mut self.texts, t));
+        self.fresh += other.fresh;
+        self.takes += other.takes;
         self.types.extend(&other.types);
-        for (id, counts) in &other.tags {
-            let mine = self.tags.entry(*id).or_default();
-            mine.0 += counts.0;
-            mine.1 += counts.1;
-        }
+        self.taking.add(&other.taking);
+        self.staying.add(&other.staying);
     }
 }
 
@@ -254,7 +317,10 @@ impl Table {
             for card in cards {
                 sum.card(card);
             }
-            sum.collections.extend(self.into.get(path));
+            if sum.fresh > 0 {
+                sum.taking.collections.extend(self.into.get(path));
+            }
+            sum.staying.collections.extend(self.stay.get(path).into_iter().flatten());
         }
         // Deepest first, so each deck is whole before it's added to the one it's in.
         let mut paths: Vec<&[String]> = sums.keys().copied().collect();
@@ -282,18 +348,26 @@ impl Table {
         let own = choices.decks.get(path);
         let said = choices.at(path);
         let place = |wanted: &ImportCollection| collections.iter().position(|c| c == wanted);
+        let shown = sum.shown();
         let mut tags = self.tags_of(sum, choices, path);
         tags.retain(|t| t.tick != Tick::Off);
         let tag_count = count(tags.len());
         tags.truncate(ROW_TAGS);
+        let collection = if sum.fresh > 0 {
+            choices.collection(path).and_then(place).or_else(|| single(&sum.taking.collections))
+        } else {
+            single(&sum.staying.collections)
+        };
         DeckRow {
             path: path.to_vec(),
             total: sum.total,
             cards: sum.written,
             own: sum.own,
+            fresh: sum.fresh,
+            takes: sum.takes,
             tick: tick(sum.on, sum.total),
             collection: Cell {
-                value: choices.collection(path).and_then(place).or_else(|| single(&sum.collections)),
+                value: collection,
                 set: own.is_some_and(|r| r.collection.is_some()),
                 differ: differ.count(path, |row| {
                     let chosen = choices.collection(path)?;
@@ -301,12 +375,16 @@ impl Table {
                 }),
             },
             kind: Cell {
-                value: said.kind.or_else(|| single(&sum.kinds)),
+                // One no card inside can be isn't what they come in as.
+                value: said
+                    .kind
+                    .filter(|kind| sum.takes > 0 && shown.kinds.contains(kind))
+                    .or_else(|| single(&shown.kinds)),
                 set: own.is_some_and(|r| r.kind.is_some()),
                 differ: differ.count(path, |row| Some(row.kind? != said.kind?)),
             },
-            text: (!sum.texts.is_empty()).then(|| Cell {
-                value: said.text.or_else(|| single(&sum.texts)),
+            text: (!shown.texts.is_empty()).then(|| Cell {
+                value: said.text.filter(|_| sum.takes > 0).or_else(|| single(&shown.texts)),
                 set: own.is_some_and(|r| r.text.is_some()),
                 differ: differ.count(path, |row| Some(row.text? != said.text?)),
             }),
@@ -336,7 +414,7 @@ impl Table {
         sum.card(card);
         let mut tags = self.tags_of(&sum, choices, path);
         // What its deck adds is added above it.
-        let own = choices.cards.get(&card.key);
+        let own = choices.cards.get(&card.key).filter(|_| card.takes);
         for tag in &mut tags {
             let here = own.is_some_and(|r| r.tags.get(&tag.name) == Some(&TagChoice::Add));
             tag.added = if here { Some(Added::Here) } else { tag.added.map(|_| Added::Above) };
@@ -348,9 +426,10 @@ impl Table {
     fn tags_of(&self, sum: &Sum, choices: &Choices, path: &[String]) -> Vec<RowTag> {
         let adds = |depth: usize, tag: &str| {
             let row = choices.decks.get(&path[..depth]);
-            row.is_some_and(|r| r.tags.get(tag) == Some(&TagChoice::Add))
+            sum.takes > 0 && row.is_some_and(|r| r.tags.get(tag) == Some(&TagChoice::Add))
         };
         let mut tags: Vec<RowTag> = sum
+            .shown()
             .tags
             .iter()
             .map(|(&id, &(cards, kept))| {
@@ -375,6 +454,19 @@ impl Table {
     #[must_use]
     pub fn cards(&self, path: &[String]) -> &[TableCard] {
         self.decks.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// The deck each card with a choice of its own is in, by the card's key.
+    #[must_use]
+    pub fn chosen_cards(&self, choices: &Choices) -> Vec<(String, Vec<String>)> {
+        if choices.cards.is_empty() {
+            return Vec::new();
+        }
+        let chosen = |card: &&TableCard| choices.cards.contains_key(&card.key);
+        let found = |(path, cards): (&Vec<String>, &Vec<TableCard>)| -> Vec<(String, Vec<String>)> {
+            cards.iter().filter(chosen).map(|card| (card.key.clone(), path.clone())).collect()
+        };
+        self.decks.iter().flat_map(found).collect()
     }
 
     /// The card in the deck at `path` with this key.
@@ -425,7 +517,8 @@ impl<'c> Differ<'c> {
             .collect();
         if !choices.cards.is_empty() {
             for (path, cards) in &table.decks {
-                rows.extend(cards.iter().filter_map(|c| Some((path.as_slice(), choices.cards.get(&c.key)?))));
+                let cards = cards.iter().filter(|c| c.takes);
+                rows.extend(cards.filter_map(|c| Some((path.as_slice(), choices.cards.get(&c.key)?))));
             }
         }
         Differ { rows }

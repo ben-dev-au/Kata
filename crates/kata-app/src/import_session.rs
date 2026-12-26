@@ -364,7 +364,7 @@ impl Imports {
         }
         let Some(read) = read.as_ref() else { unreachable!("read just above") };
         let names = library.with(|lib| collection_names(lib)).map_err(CommandError::from)?;
-        let choices = options.choices(|id| names.contains_key(&id));
+        let choices = options.choices(&names);
         let mut roles = Vec::new();
         let (plan, columns) = match &read.source {
             Source::Package(package) => {

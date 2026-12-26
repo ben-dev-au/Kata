@@ -2,8 +2,8 @@
 // What each press on the import's table sends the core: only what was set,
 // with a row's choice taking the place of those inside it where it must.
 import { expect, test } from "vitest";
-import type { DeckRow, PlanOptions } from "../core/api";
-import { addTag, EVERYTHING, namedCollections, NONE, oneForEach, set, setAbove, setOn, tick, tickTag, toOptions, type RowRef } from "./choices";
+import type { DeckRow, ImportPlan, PlanOptions } from "../core/api";
+import { addTag, asPlanned, EVERYTHING, namedCollections, NONE, oneForEach, set, setAbove, setOn, tick, tickTag, toOptions, type RowRef } from "./choices";
 
 const deck = (...path: string[]): RowRef => ({ path, card: null });
 const card = (key: string, ...path: string[]): RowRef => ({ path, card: key });
@@ -76,4 +76,16 @@ test("one collection for each top deck joins one here by its name", () => {
   const each = oneForEach(NONE, rows, [{ id: "7", name: "C" }]);
   expect(decks(toOptions(each))).toEqual({ A: { collection: { name: "A" } }, C: { collection: { id: "7" } } });
   expect(namedCollections(set(each, deck("A", "B"), "collection", { name: "A" }))).toEqual(["A"]);
+});
+
+test("a card's choice is its own wherever the file has it, and goes when the file lacks it", () => {
+  const kept = set(set(NONE, card("anki:a", "Old"), "kind", "typed"), card("anki:gone", "Old"), "kind", "typed");
+  const plan = { rows: [], collections: [], cardsAt: [{ key: "anki:a", path: ["New", "Verbs"] }] } as unknown as ImportPlan;
+  const now = asPlanned(kept, plan);
+  expect(setOn(now, card("anki:a", "New", "Verbs"))).toEqual({ kind: "typed" });
+  expect(toOptions(now).cards).toEqual({ "anki:a": { kind: "typed" } });
+  // Its new deck is above it: ticking that one off and on clears what the card said.
+  const out = tick(tick(now, card("anki:a", "New", "Verbs"), false), deck("New"), true);
+  expect(toOptions(out).cards).toEqual({ "anki:a": { kind: "typed" } });
+  expect(toOptions(set(now, card("anki:a", "New", "Verbs"), "kind", undefined))).toEqual(toOptions(NONE));
 });

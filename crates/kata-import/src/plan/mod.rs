@@ -162,6 +162,10 @@ pub struct AgainCounts {
     pub same: u32,
     /// Matched cards the file has a newer version of.
     pub changed: u32,
+    /// Matched cards that take the file's version under [`Again::Update`].
+    pub to_update: u32,
+    /// The same under [`Again::Replace`].
+    pub to_replace: u32,
     /// Matched cards [`Again::ReadAgain`] makes again from the file.
     pub to_read: u32,
     /// Cards new to the library.
@@ -195,7 +199,7 @@ pub struct PlannedCard {
 pub struct ImportPlan {
     /// The app it came from, as the screen names it.
     pub source: String,
-    /// The collections its decks go to.
+    /// The collections its decks go to, then any others its cards here are in.
     pub collections: Vec<ImportCollection>,
     /// Every deck and card the file holds, with what each comes in as.
     pub table: Table,

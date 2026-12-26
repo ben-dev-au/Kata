@@ -181,9 +181,9 @@ impl From<'_> {
     }
 
     /// How its fields are read; none when the source has only one way.
-    fn text(&self, source: SourceKind) -> Option<TextAs> {
+    fn text(&self, source: SourceKind, chosen: Option<TextAs>) -> Option<TextAs> {
         let worked_out = if self.t.markdown { TextAs::Markdown } else { TextAs::Plain };
-        (source == SourceKind::Anki).then(|| self.said.text.unwrap_or(worked_out))
+        (source == SourceKind::Anki).then(|| chosen.unwrap_or(worked_out))
     }
 }
 
@@ -275,15 +275,19 @@ impl<'a> Reader<'a> {
         };
         let mut read =
             Read { note, t, id, kind: made_kind(type_kind, &cards), cards, path, said, fields: None };
-        let written = match self.known.get(&read.id) {
-            None => true,
-            Some(state) if state.deleted => self.choices.restore,
-            Some(state) => takes_fields(self.choices.again, note, state),
-        };
-        if read.said.include && written {
+        if read.said.include && self.takes(note, &read.id) {
             read.fields = Some(fields(self.package, self.index, &self.from(&read)));
         }
         Ok(read)
+    }
+
+    /// Whether the card with this id takes the file's fields, as chosen.
+    fn takes(&self, note: &Note, id: &str) -> bool {
+        match self.known.get(id) {
+            None => true,
+            Some(state) if state.deleted => self.choices.restore,
+            Some(state) => takes_fields(self.choices.again, note, state),
+        }
     }
 
     fn from<'r>(&'r self, read: &'r Read) -> From<'r> {
@@ -381,14 +385,21 @@ impl<'a> Planner<'a> {
         };
         let mut tags = read.note.tags.clone();
         tags.extend(tag_fields(self.package, &from));
+        let takes = reader.takes(read.note, &read.id);
+        let here = state.filter(|state| !state.deleted);
         let row = Row {
             key: read.id.clone(),
             note: at,
             source_type: Some(read.note.mid),
-            kind: became.kind.unwrap_or_else(|| likely_kind(&from)),
-            text: from.text(self.package.source),
+            kind: match state.filter(|_| !takes) {
+                Some(state) => state.kind,
+                None => became.kind.unwrap_or_else(|| likely_kind(&from)),
+            },
+            text: from.text(self.package.source, read.said.text.filter(|_| takes)),
             state: became.state,
             written: became.written,
+            takes,
+            here: here.and_then(|state| state.collection),
             tags: &tags,
         };
         self.table.add(&read.path, &read.said, row);
@@ -484,7 +495,10 @@ impl<'a> Planner<'a> {
         } else {
             self.counts.same += 1;
         }
-        self.counts.to_read += u32::from(takes_fields(Again::ReadAgain, from.note, state));
+        let counted = |again| u32::from(takes_fields(again, from.note, state));
+        self.counts.to_update += counted(Again::Update);
+        self.counts.to_replace += counted(Again::Replace);
+        self.counts.to_read += counted(Again::ReadAgain);
         if self.choices.again == Again::AddNewOnly {
             return made;
         }
@@ -567,14 +581,14 @@ impl<'a> Planner<'a> {
             mut cards,
             ..
         } = self;
-        let places = Places::new(table.decks(), choices, &here, &package.name);
+        let mut places = Places::new(table.decks(), choices, &here, &package.name);
         for planned in cards.iter_mut().filter(|p| p.card.matched.is_none()) {
             if let Some(place) = places.decks.get(&planned.card.deck) {
                 planned.into = Some(place.into);
                 planned.card.deck.clone_from(&place.path);
             }
         }
-        let table = table.finish(&places);
+        let table = table.finish(&mut places);
         dedupe(&mut content.missing);
         dedupe(&mut content.linked);
         let media = media(package, &content);
@@ -622,9 +636,16 @@ fn standing(note: &Note, state: Option<&SourceState>) -> CardState {
 
 /// The kind a card that isn't written would be, without reading it all.
 fn likely_kind(from: &From) -> CardKind {
-    let mut front = from.sides.iter().zip(&from.note.fields).filter(|(side, _)| **side == Side::Front);
+    let has = |side: Side, held: fn(&str) -> bool| {
+        from.sides.iter().zip(&from.note.fields).any(|(s, field)| *s == side && held(field))
+    };
     match from.said.kind {
-        Some(CardKind::Cloze) if !front.any(|(_, field)| field.contains("{{c")) => from.kind,
+        Some(CardKind::Cloze) if !has(Side::Front, |field| field.contains("{{c")) => from.kind,
+        Some(CardKind::Reversed | CardKind::Typed)
+            if !from.is_cloze() && !has(Side::Back, |field| !field.trim().is_empty()) =>
+        {
+            CardKind::Basic
+        }
         Some(kind) => kind,
         None => from.kind,
     }
@@ -660,7 +681,7 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
             continue;
         }
         let options = ConvertOptions { media: &index.media, code_field: t.code[i], language_hint: hint };
-        let (markdown, field_changes) = match (package.source, from.text(package.source)) {
+        let (markdown, field_changes) = match (package.source, from.text(package.source, from.said.text)) {
             (SourceKind::Mochi, _) => crate::convert::mochi::to_markdown(html, &options),
             (SourceKind::Anki, Some(TextAs::Markdown)) => markdown_as_written(html, &options, &mut inline),
             (SourceKind::Anki, _) => to_markdown_after(html, &options, &mut inline),

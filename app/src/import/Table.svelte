@@ -49,10 +49,13 @@
   const all = $derived(plan.rows[0]);
   const columns = $derived((["collection", "kind", "text", "tags"] as const).filter((c) => c !== "text" || all?.text !== null));
 
-  // A file of one deck opens on what is in it.
+  // A file of one deck opens on what is in it, once: from then on it's as it was left.
+  let begun = false;
   $effect.pre(() => {
     const [only, ...others] = decks;
-    if (only && others.length === 0 && only.inside.length > 0 && open.size === 0) open.add(only.id);
+    if (begun || only === undefined) return;
+    begun = true;
+    if (others.length === 0 && only.inside.length > 0) open.add(only.id);
   });
 
   const toggle = (id: string) => (open.has(id) ? open.delete(id) : open.add(id));
@@ -74,7 +77,9 @@
   /** The next column over, or the one before. */
   function slide(way: 1 | -1) {
     const [name, ...rest] = [...scroller.querySelectorAll<HTMLElement>("[role=columnheader]")];
-    const stops = rest.map((head) => head.offsetLeft - (name?.offsetWidth ?? 0));
+    // The names stay put, unless the text is too large for the rest beside them.
+    const pinned = name !== undefined && getComputedStyle(name).position === "sticky" ? name.offsetWidth : 0;
+    const stops = [0, ...rest.map((head) => head.offsetLeft - pinned)];
     const at = scroller.scrollLeft;
     const to = way > 0 ? stops.find((s) => s > at + 4) : stops.reverse().find((s) => s < at - 4);
     if (to !== undefined) scroller.scrollTo({ left: to, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
@@ -86,6 +91,15 @@
     return () => sized.disconnect();
   });
 
+  function toCard(key: string) {
+    scroller.querySelector<HTMLElement>(`[data-card-row="${CSS.escape(key)}"] [data-look]`)?.focus();
+  }
+
+  /** How many rows inside differ, in words. */
+  const differs = (cell: TableCell<unknown>) => (cell.differ === 0 ? "" : `${n(cell.differ)} ${cell.differ === 1 ? "differs" : "differ"}`);
+  /** A cell's value read out, with what is marked beside it. */
+  const spoken = (words: string, ...marks: string[]) => [words, ...marks.filter((mark) => mark !== "")].join(", ");
+
   const named = (row: DeckRow) => row.path.at(-1) ?? "Everything";
   /** A row's name with where it is, read out: "Past, in Verbs". */
   const full = (row: DeckRow) => (row.path.length > 1 ? `${named(row)}, in ${row.path.at(-2) ?? ""}` : named(row));
@@ -93,7 +107,7 @@
 
 {#snippet value(cell: TableCell<unknown>, words: string)}
   <span class="words" dir="auto">{cell.value === null ? "Mixed" : words}</span>
-  {#if cell.differ > 0}<small>{n(cell.differ)} {cell.differ === 1 ? "differs" : "differ"}</small>{/if}
+  {#if cell.differ > 0}<small>{differs(cell)}</small>{/if}
 {/snippet}
 
 {#snippet chips(tags: readonly RowTag[], count: number)}
@@ -110,17 +124,21 @@
 {/snippet}
 
 {#snippet box(ref: RowRef, state: Tick, name: string, disabled = false)}
-  <TickBox tick={state} label="Bring in {name}" {disabled} settled={[plan.version, flow.planning]} ontick={(on) => void flow.choose((choices) => tick(choices, ref, on))} />
+  <TickBox tick={state} label="Bring in {name}" {disabled} planning={flow.planning} ontick={(on) => void flow.choose((choices) => tick(choices, ref, on))} />
 {/snippet}
 
 {#snippet deckRow(row: DeckRow, ref: RowRef, deck: Deck | null)}
   {@const off = row.tick === "off"}
+  {@const stays = off || row.takes === 0}
   {@const name = full(row)}
   {@const own = setOn(flow.choices, ref)}
   {@const into = row.collection.value === null ? null : plan.collections[row.collection.value]}
+  {@const isNew = into?.id === null && (row.collection.set || deck === null)}
+  {@const intoWords = into?.name ?? "Mixed"}
+  {@const kindWords = row.kind.value === null ? "Mixed" : kindOf(row.kind.value).name}
   {@const tagWords = row.tags.map((t) => t.name).join(", ")}
-  <div class="row" class:all={deck === null} class:top={row.path.length === 1} class:off role="row" data-row={row.path.join("/")}>
-    <div class="cell name" role="cell" style:--depth={Math.max(0, row.path.length - 1)}>
+  <div class="row" class:all={deck === null} class:top={row.path.length === 1} class:deep={row.path.length > 3} class:off role="row" data-row={row.path.join("/")}>
+    <div class="cell name" role="rowheader" style:--depth={Math.max(0, row.path.length - 1)}>
       {@render box(ref, row.tick, name)}
       {#if deck && row.total > 0}
         <button type="button" class="open" aria-expanded={open.has(deck.id)} aria-label="{name}: {deck.inside.length > 0 ? `${plural(deck.inside.length, "deck")} inside` : "its cards"}" data-open-deck onclick={() => toggle(deck.id)}>
@@ -129,18 +147,18 @@
         </button>
       {:else}<b class="open">{named(row)}</b>{/if}
     </div>
-    <div class="cell number" role="cell" title="{n(row.cards)} of {plural(row.total, "card")} come in" data-row-cards>{n(off ? row.total : row.cards)}</div>
-    {#snippet collection()}<Icon name="folder" />{@render value(row.collection, into?.name ?? "")}{#if row.collection.set && row.collection.differ === 0 && into?.id === null}<em>New</em>{/if}{/snippet}
-    {@render cell(ref, "collection", name, null, off, own.collection !== undefined, into?.name ?? "Mixed", collection)}
+    <div class="cell number" role="cell" title="{n(row.cards)} of {plural(row.total, "card")} come in" data-row-cards>{n(row.cards)}</div>
+    {#snippet collection()}<Icon name="folder" />{@render value(row.collection, into?.name ?? "")}{#if isNew && row.collection.differ === 0}<em>New</em>{/if}{/snippet}
+    {@render cell(ref, "collection", name, null, off || row.fresh === 0, own.collection !== undefined, spoken(intoWords, isNew ? "New" : "", differs(row.collection)), collection)}
     {#snippet kind()}{@render value(row.kind, row.kind.value === null ? "" : kindOf(row.kind.value).name)}{/snippet}
-    {@render cell(ref, "kind", name, null, off, own.kind !== undefined, row.kind.value === null ? "Mixed" : kindOf(row.kind.value).name, kind)}
+    {@render cell(ref, "kind", name, null, stays, own.kind !== undefined, spoken(kindWords, differs(row.kind)), kind)}
     {#if row.text}
       {@const text = row.text}
       {#snippet reads()}{@render value(text, text.value === null ? "" : TEXT_WORDS[text.value])}{/snippet}
-      {@render cell(ref, "text", name, null, off, own.text !== undefined, text.value === null ? "Mixed" : TEXT_WORDS[text.value], reads)}
+      {@render cell(ref, "text", name, null, stays, own.text !== undefined, spoken(text.value === null ? "Mixed" : TEXT_WORDS[text.value], differs(text)), reads)}
     {:else if columns.includes("text")}<div class="cell" role="cell"></div>{/if}
     {#snippet tags()}{@render chips(row.tags, row.tagCount)}{/snippet}
-    {@render cell(ref, "tags", name, null, off, false, row.tagCount === 0 ? "none" : `${tagWords}${row.tagCount > row.tags.length ? ` and ${n(row.tagCount - row.tags.length)} more` : ""}`, tags)}
+    {@render cell(ref, "tags", name, null, stays, false, row.tagCount === 0 ? "none" : `${tagWords}${row.tagCount > row.tags.length ? ` and ${n(row.tagCount - row.tags.length)} more` : ""}`, tags)}
   </div>
 {/snippet}
 
@@ -149,7 +167,7 @@
   {#if open.has(deck.id)}
     {#each deck.inside as inside (inside.id)}{@render deckRows(inside)}{/each}
     {#if deck.row.own > 0}
-      <CardPages {flow} path={deck.row.path} own={deck.row.own}>
+      <CardPages {flow} path={deck.row.path} own={deck.row.own} onmore={(first) => toCard(first.key)}>
         {#snippet row(card)}{@render cardRow(card, deck)}{/snippet}
         {#snippet rest(next, more, failed)}
           <div class="row more" role="row">
@@ -169,26 +187,30 @@
   {@const name = card.front === "" ? "A card with nothing on the front" : card.front}
   {@const skipped = card.state === "skipped"}
   {@const off = !card.included || skipped}
+  {@const stays = off || !card.takes}
   {@const own = setOn(flow.choices, ref)}
   <div class="row card" class:off role="row" data-card-row={card.key}>
-    <div class="cell name" role="cell" style:--depth={deck.row.path.length}>
+    <div class="cell name" role="rowheader" style:--depth={deck.row.path.length}>
       {@render box(ref, card.included && !skipped ? "on" : "off", name, skipped)}
       <button type="button" class="open" aria-expanded={looking === id} onclick={() => (looking = looking === id ? null : id)} data-look><span class="line" dir="auto">{name}</span></button>
     </div>
     <div class="cell number" role="cell"></div>
     <div class="cell state" role="cell" data-card-state>{stateWords(card, plan)}</div>
     {#snippet kind()}<span class="words">{kindOf(card.kind).name}</span>{/snippet}
-    {@render cell(ref, "kind", name, card, !card.included || card.why === "imageOcclusion", own.kind !== undefined, kindOf(card.kind).name, kind)}
+    {@render cell(ref, "kind", name, card, !card.included || !card.takes || card.why === "imageOcclusion", own.kind !== undefined, kindOf(card.kind).name, kind)}
     {#if card.text !== null}
       {@const words = TEXT_WORDS[card.text]}
       {#snippet reads()}<span class="words">{words}</span>{/snippet}
-      {@render cell(ref, "text", name, card, off, own.text !== undefined, words, reads)}
+      {@render cell(ref, "text", name, card, stays, own.text !== undefined, words, reads)}
     {:else if columns.includes("text")}<div class="cell" role="cell"></div>{/if}
     {#snippet tags()}{@render chips(card.tags, card.tagCount)}{/snippet}
-    {@render cell(ref, "tags", name, card, off, false, card.tagCount === 0 ? "none" : card.tags.map((t) => t.name).join(", "), tags)}
+    {@render cell(ref, "tags", name, card, stays, false, card.tagCount === 0 ? "none" : card.tags.map((t) => t.name).join(", "), tags)}
   </div>
   {#if looking === id}
-    <div class="under" role="row"><div class="held" role="cell"><CardLook {flow} path={deck.row.path} card={card.key} onclose={() => (looking = null)} /></div></div>
+    <div class="under" role="row"><div class="held" role="cell"><CardLook {flow} path={deck.row.path} card={card.key} onclose={() => {
+      looking = null;
+      toCard(card.key);
+    }} /></div></div>
   {/if}
 {/snippet}
 
@@ -283,7 +305,8 @@
     left: 0;
     z-index: 1;
     gap: 0.625rem;
-    padding-inline: calc(1rem + var(--depth, 0) * 1.375rem) 0.5rem;
+    /* Set in only so far, so a deck many levels in still has room for its name. */
+    padding-inline: calc(1rem + min(var(--depth, 0), 4) * 1.375rem) 0.5rem;
     background: var(--surface);
   }
 
@@ -484,8 +507,12 @@
     display: flex;
   }
 
-  .off :is(.number, .open, .value, .state) {
+  .off .value {
     opacity: 0.5;
+  }
+
+  .off .open {
+    color: var(--muted);
   }
 
   .more .name {
@@ -615,7 +642,7 @@
 
   :global(.app:not(.wide)) .name {
     gap: 0.5rem;
-    padding-inline: calc(0.75rem + min(var(--depth, 0), 4) * 0.75rem) 0.25rem;
+    padding-inline: calc(0.75rem + min(var(--depth, 0), 3) * min(0.75rem, 2.5cqi)) 0.25rem;
     box-shadow: 1px 0 0 var(--rule);
   }
 
@@ -625,5 +652,42 @@
 
   :global(.app:not(.wide)) .collection .value > :global(.icon) {
     display: none;
+  }
+
+  /* Many levels in, or little room for the text's size: the name needs it more than how many decks are inside. */
+  :global(.app:not(.wide)) .deep .open small {
+    display: none;
+  }
+
+  @container (max-width: 20rem) {
+    .open small {
+      display: none;
+    }
+  }
+
+  /* Text so large there's no room beside the names: they take the width, and go by with the rest. */
+  @container (max-width: 14rem) {
+    :global(.app:not(.wide)) :is(.scroll, .side) {
+      --pin: 100cqi;
+    }
+
+    :global(.app:not(.wide)) .scroll {
+      --last: 100cqi;
+      scroll-padding-inline-start: 0;
+    }
+
+    :global(.app:not(.wide)) .name {
+      position: static;
+      box-shadow: none;
+    }
+
+    .name::after {
+      display: none;
+    }
+
+    :global(.app:not(.wide)) .side.back {
+      left: 0;
+      background: linear-gradient(to left, transparent, var(--surface) 40%);
+    }
   }
 </style>

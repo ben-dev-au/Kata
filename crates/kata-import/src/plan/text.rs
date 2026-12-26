@@ -292,6 +292,8 @@ struct TextPlan<'a> {
     /// Each card's front and back, lower-cased, and its written-in images,
     /// hashed: the same text with another image isn't a repeat.
     seen: HashSet<(String, String, u64)>,
+    /// The keys of the table's rows, each row's own.
+    keys: HashSet<String>,
     skips: Skips,
     content: Changes,
     cards: Vec<PlannedCard>,
@@ -314,6 +316,7 @@ impl<'a> TextPlan<'a> {
             here: Here::default(),
             table: Filling::default(),
             seen: HashSet::new(),
+            keys: HashSet::new(),
             skips: Skips::default(),
             content: Changes::default(),
             cards: Vec::new(),
@@ -335,16 +338,27 @@ impl<'a> TextPlan<'a> {
         let (tags, text) = (read.tags.clone(), read.text);
         let file_kind = read.shape.as_ref().map_or(CardKind::Basic, |s| s.kind);
         let made = read.card(said);
-        if let Ok(new) = &made
-            && !self.seen.insert((new.front.to_lowercase(), new.back.to_lowercase(), hashed(&inline)))
-        {
+        let repeats = match &made {
+            Ok(new) => {
+                !self.seen.insert((new.front.to_lowercase(), new.back.to_lowercase(), hashed(&inline)))
+            }
+            Err(_) => self.keys.contains(&key),
+        };
+        if repeats {
             return self.skips.add(SkipWhy::Repeat, 1);
         }
+        self.keys.insert(key.clone());
         let known = self.known.get(&key).filter(|_| kept);
         if let Some(state) = known {
             self.here.add(&self.deck, state);
         }
-        let kind = made.as_ref().map_or(file_kind, |new| new.kind);
+        let takes = known.is_none_or(|state| state.deleted && self.choices.restore);
+        let kind = match (known.filter(|_| !takes), &made) {
+            (Some(state), _) => state.kind,
+            (None, Ok(new)) => new.kind,
+            (None, Err(_)) => file_kind,
+        };
+        let text = if takes { text } else { text.map(|_| TextAs::Plain) };
         let why = match (known, &made) {
             _ if !said.include => None,
             (_, Err(why)) => Some(*why),
@@ -359,8 +373,19 @@ impl<'a> TextPlan<'a> {
             (None, _) => CardState::New,
         };
         let written = said.include && why.is_none();
-        let row =
-            Row { key: key.clone(), note: at, source_type: None, kind, text, state, written, tags: &tags };
+        let here = known.filter(|state| !state.deleted).and_then(|state| state.collection);
+        let row = Row {
+            key: key.clone(),
+            note: at,
+            source_type: None,
+            kind,
+            text,
+            state,
+            written,
+            takes,
+            here,
+            tags: &tags,
+        };
         self.table.add(&self.deck, said, row);
         if let Some(why) = why {
             return self.skips.add(why, 1);
@@ -383,14 +408,14 @@ impl<'a> TextPlan<'a> {
 
     fn finish(self) -> ImportPlan {
         let TextPlan { source, deck, skips, mut content, mut cards, here, table, choices, .. } = self;
-        let places = Places::new([deck.as_slice()], choices, &here, &deck[0]);
+        let mut places = Places::new([deck.as_slice()], choices, &here, &deck[0]);
         if let Some(place) = places.decks.get(&deck) {
             for planned in &mut cards {
                 planned.into = Some(place.into);
                 planned.card.deck.clone_from(&place.path);
             }
         }
-        let table = table.finish(&places);
+        let table = table.finish(&mut places);
         dedupe(&mut content.missing);
         let total = count(cards.len());
         let decks = if cards.is_empty() {

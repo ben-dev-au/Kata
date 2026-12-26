@@ -5,7 +5,7 @@
   import type { FieldSide, ImportPlan, SourceType } from "../core/api";
   import { kindOf } from "../editor/draft";
   import Icon from "../nav/Icon.svelte";
-  import { rowAt, set } from "./choices";
+  import { rowAt, set, setAbove, setOn } from "./choices";
   import type { ImportFlow } from "./flow.svelte";
   import Follow from "./Follow.svelte";
   import type { OpenMenu } from "./menu";
@@ -15,6 +15,7 @@
   const { flow, plan, menu, done }: { flow: ImportFlow; plan: ImportPlan; menu: OpenMenu; done: () => void } = $props();
   const row = $derived(menu.card === null ? rowAt(plan.rows, menu.ref.path) : undefined);
   const now = $derived(menu.card?.kind ?? row?.kind.value ?? null);
+  const asked = $derived(setOn(flow.choices, menu.ref).kind ?? setAbove(flow.choices, menu.ref, "kind")?.value);
   const types = $derived(plan.types.filter((t) => t.fields.length > 0 && row?.types.includes(t.id)));
 </script>
 
@@ -41,7 +42,7 @@
   />
 {/each}
 <Follow {flow} row={menu.ref} column="kind" words={(kind) => kindOf(kind).name} otherwise="Back to how it was in {plan.source}" {done} />
-{#if now === "cloze"}<p class="note">Only a card with a cloze in it can be Cloze. Others keep their own type.</p>{/if}
+{#if now === "cloze" || asked === "cloze"}<p class="note">Only a card with a cloze in it can be Cloze. Others keep their own type.</p>{/if}
 {#if types.length > 0}
   <div class="fields">
     <p class="group">Where each field goes</p>

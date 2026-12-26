@@ -1723,7 +1723,7 @@ export class FakeCore implements CoreApi {
     try {
       const plan = this.#imports.plan(id, options, this.#collections);
       // Joining an archived collection with cards to write restores it, as the core does.
-      const joined = new Set(plan.collections.map((c) => c.id));
+      const joined = this.#imports.joins(id);
       const restores = plan.cards === 0 ? [] : this.#collections.filter((c) => joined.has(c.id) && this.#archivedCollections.has(c.id));
       this.#importRestores.set(id, restores);
       return Promise.resolve({ ...plan, comesBack: restores.map((c) => c.name) });

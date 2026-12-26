@@ -607,3 +607,27 @@ fn a_package_card_is_shown_as_its_import_writes_it() {
     }
     assert_eq!(seen, plan.rows[0].total);
 }
+
+#[test]
+fn a_new_collection_is_shown_by_the_name_it_will_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    library.lock().unwrap().create_collection("Medicine").unwrap();
+    let id = chosen(&imports, "Medicine.csv", b"uno,one\ndos,two\n");
+    let names = |view: &kata_app::import_view::PlanView| -> Vec<String> {
+        view.collections.iter().map(|c| c.name.clone()).collect()
+    };
+    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
+    assert_eq!(names(&plan), ["Medicine 2"]);
+    // Asked for by name all the same (an archived one the page doesn't list).
+    let asked = options(serde_json::json!({
+        "decks": [{ "path": [], "row": { "collection": { "name": "Medicine" } } }],
+    }));
+    let plan = imports.plan(id, &asked, library.as_ref()).unwrap();
+    assert_eq!(names(&plan), ["Medicine 2"]);
+    assert_eq!(plan.rows[0].collection.value, Some(0));
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
+    assert_eq!(summary.collections[0].name, "Medicine 2");
+}

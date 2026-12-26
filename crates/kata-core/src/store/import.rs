@@ -117,6 +117,17 @@ pub struct BatchReport {
     pub moved_from_future: u32,
 }
 
+/// `name`, or the first of `name 2`, `name 3`... that isn't `taken`.
+pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut free = name.to_string();
+    let mut n = 1_u32;
+    while taken(&free) {
+        n += 1;
+        free = format!("{name} {n}");
+    }
+    free
+}
+
 /// What the library holds from one source id.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SourceState {
@@ -497,11 +508,7 @@ impl Library {
             .prepare_cached("SELECT name FROM collections WHERE live = 1")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        // One of the first `taken.len() + 1` names is always free.
-        Ok((1..=taken.len() + 1)
-            .map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") })
-            .find(|candidate| !taken.contains(candidate))
-            .unwrap_or_else(|| name.to_string()))
+        Ok(free_name(name, |candidate| taken.contains(candidate)))
     }
 
     /// The deck at `path` in `collection`: a live one already there, one made

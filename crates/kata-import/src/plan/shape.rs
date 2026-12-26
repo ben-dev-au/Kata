@@ -23,7 +23,7 @@ pub(super) struct Shape {
 impl Shape {
     /// The card `self` makes when the kind chosen for it is `asked`. A cloze
     /// needs a cloze in its front, so one asked of a card without is no
-    /// change; a reversed card needs a back to ask from. A cloze card made
+    /// change; a reversed or typed card needs a back. A cloze card made
     /// another kind asks with its blanks, and answers with the whole text
     /// (or, typed, with what was hidden).
     pub fn asked(self, asked: Option<CardKind>) -> Result<Shape, SkipWhy> {
@@ -37,7 +37,7 @@ impl Shape {
             (_, Some(CardKind::Cloze)) if has_cloze => Ok(Shape { kind: CardKind::Cloze, ..self }),
             (_, None | Some(CardKind::Cloze)) => Ok(self),
             (CardKind::Cloze, Some(kind)) if has_cloze => Ok(self.uncloze(kind)),
-            (_, Some(CardKind::Reversed)) if self.back.is_empty() => {
+            (_, Some(CardKind::Reversed | CardKind::Typed)) if self.back.is_empty() => {
                 Ok(Shape { kind: CardKind::Basic, ..self })
             }
             (_, Some(kind)) => Ok(Shape { kind, ..self }),
@@ -98,6 +98,7 @@ mod tests {
         assert_eq!(pair.clone().asked(Some(Cloze)).unwrap(), pair, "no cloze in it");
         let lone = shape(Basic, "uno", "", "note");
         assert_eq!(lone.clone().asked(Some(Reversed)).unwrap(), lone, "nothing to ask back");
+        assert_eq!(lone.clone().asked(Some(Typed)).unwrap(), lone, "nothing to type");
         let hidden = shape(Basic, "{{c1::uno}} is one", "number", "note");
         assert_eq!(hidden.asked(Some(Cloze)).unwrap(), shape(Cloze, "{{c1::uno}} is one", "number", "note"));
     }

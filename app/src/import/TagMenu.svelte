@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A row's tags: add one to every card in it, or untick those to leave out. -->
 <script lang="ts">
+  import { flushSync } from "svelte";
   import { MAX_TAG, type ImportPlan, type RowTag } from "../core/api";
   import { typedTags } from "../editor/tags";
   import { lowerText } from "../core/sort-key";
@@ -15,6 +16,7 @@
   let failed = $state(false);
   let typed = $state("");
   let tooLong = $state(false);
+  let form: HTMLFormElement;
   const latest = new Latest();
   const byName = $derived(new Map(tags?.map((t) => [t.name, t])));
   const lines = $derived(tags?.map((t) => ({ id: t.name, name: t.name })) ?? []);
@@ -24,8 +26,12 @@
     latest.run(
       flow.tags(menu.ref),
       (found) => {
+        const inside = form.closest("dialog")?.contains(document.activeElement);
         tags = found;
         failed = false;
+        flushSync();
+        // The line in focus may have gone with its tag; the heading doesn't bring up a keyboard.
+        if (inside === true && document.activeElement === document.body) form.closest("dialog")?.querySelector("h3")?.focus();
       },
       () => (failed = true),
     );
@@ -44,7 +50,7 @@
   }
 </script>
 
-<form onsubmit={add}>
+<form bind:this={form} onsubmit={add}>
   <input bind:value={typed} placeholder="Add a tag" aria-label="Add a tag" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" data-add-tag />
   <button type="submit">Add</button>
 </form>

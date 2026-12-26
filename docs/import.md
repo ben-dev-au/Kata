@@ -54,7 +54,8 @@ Planning writes nothing. It is built again whenever a choice changes. The plan i
 - A tag added on a row and left out further in is left out there.
 - Fields are chosen once for each card type, for the whole file.
 - Only a card with a cloze in it can be Cloze. Others keep their own type.
-- A deck sent to a different collection from the deck it is in comes out of it, as a top deck.
+- A deck sent to a different collection from the deck it is in comes out of it, as a top deck. If the collection holds another of its name from the same file, it is told apart by a number ("Verbs 2").
+- A card already here stays in its deck. It takes a type, text or tag chosen only when this import writes its fields; until then its row shows it as it is, and can't be set.
 
 Press a card to see how it will look with things as they are chosen. Its pictures show once it is imported: until then they are only in the file.
 

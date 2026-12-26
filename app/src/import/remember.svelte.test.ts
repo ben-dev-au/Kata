@@ -91,10 +91,46 @@ test("choices kept that no longer plan are let go, and the file still opens", as
   expect(again.problem).toBe("");
 });
 
-test.each(["not json", "{}", '[null, 3, {"file": 4}]'])("what is kept but damaged is ignored: %s", async (kept) => {
+test.each(["not json", "{}", '[null, 3, {"file": 4}]', '[{"file":"words.csv","rows":[null,{}],"fields":{}}]', '[{"file":"words.csv","rows":[{"path":["words"],"card":null,"row":null}],"fields":{"1":3}}]'])("what is kept but damaged is ignored: %s", async (kept) => {
   localStorage.setItem("kata.import.choices", kept);
   const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
   await flow.chooseFile(new File(["Term,Definition\nhola,hello\n"], "words.csv"));
   expect(flow.stage).toBe("plan");
   expect(flow.recalled).toBe(false);
+});
+
+test("a new collection is kept by the name it was given, so a stopped import goes on to it", async () => {
+  const core = new FakeCore();
+  const study = await core.createCollection("Study");
+  await core.setArchived("collection", study, true);
+  const flow = await choosing(core, "large.apkg");
+  await flow.choose((c) => set(c, EVERYTHING, "collection", { name: "Study" }));
+  expect(flow.plan?.collections.map((c) => c.name)).toEqual(["Study 2"]);
+  expect(setOn(flow.choices, EVERYTHING)).toEqual({ collection: { name: "Study 2" } });
+  core.pauseImportAfter(1);
+  await flow.start();
+  await vi.waitFor(() => expect(flow.run?.state === "running" && flow.run.done).toBe(500), { timeout: 5_000 });
+  await flow.stop();
+  await vi.waitFor(() => expect(flow.stage).toBe("done"), { timeout: 5_000 });
+  const again = await choosing(core, "large.apkg");
+  const made = (await core.collections()).find((c) => c.name === "Study 2");
+  expect(setOn(again.choices, EVERYTHING)).toEqual({ collection: { id: made?.id } });
+});
+
+test("what each column holds is kept only for a file with the same headings", async () => {
+  const core = new FakeCore();
+  const csv = (heads: string) => new File([`${heads}\nhola,hello\n`], "words.csv");
+  const read = async (heads: string) => {
+    const flow = new ImportFlow(core, () => Promise.resolve());
+    await flow.chooseFile(csv(heads));
+    return flow;
+  };
+  const flow = await read("Term,Definition");
+  await flow.role(0, "back");
+  await flow.role(1, "front");
+  await importing(flow);
+  expect((await read("Term,Definition")).plan?.columns?.roles).toEqual(["back", "front"]);
+  const other = await read("Question,Answer");
+  expect(other.recalled).toBe(false);
+  expect(other.plan?.columns?.roles).toEqual(["front", "back"]);
 });

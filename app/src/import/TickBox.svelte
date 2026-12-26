@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A row's box: whether its cards come in. It shows what the plan says, so
-     a press that comes to nothing is put back. -->
+     a press that comes to nothing is put back; until the plan is made
+     again, it shows the press. -->
 <script lang="ts">
   import type { Tick } from "../core/api";
 
@@ -8,23 +9,28 @@
     tick: Tick;
     label: string;
     disabled?: boolean;
-    /** Changes with each plan, and when one stops being made. */
-    settled: unknown;
+    /** A plan is being made again. */
+    planning: boolean;
     ontick: (on: boolean) => void;
   }
 
-  const { tick, label, disabled = false, settled, ontick }: Props = $props();
+  const { tick, label, disabled = false, planning, ontick }: Props = $props();
   let box: HTMLInputElement;
+  let pressed = false;
 
   $effect(() => {
-    void settled;
+    if (planning && pressed) return;
+    pressed = false;
     box.checked = tick === "on";
     box.indeterminate = tick === "some";
   });
 </script>
 
 <label class="around">
-  <input bind:this={box} class="tick-box" type="checkbox" aria-label={label} {disabled} data-tick-row onchange={(e) => ontick(e.currentTarget.checked)} />
+  <input bind:this={box} class="tick-box" type="checkbox" aria-label={label} {disabled} data-tick-row onchange={(e) => {
+      pressed = true;
+      ontick(e.currentTarget.checked);
+    }} />
 </label>
 
 <style>

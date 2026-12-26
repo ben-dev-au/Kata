@@ -2,7 +2,7 @@
 // What has been chosen for an import, row by row: for everything, for a
 // deck, or for one card. A row holds only what was set on it; the core
 // follows the rows above for the rest.
-import type { AgainChoice, ColumnRole, DeckRow, FieldSide, IntoChoice, IntoCollection, PlanOptions, RowChoice, TagChoice } from "../core/api";
+import type { AgainChoice, ColumnRole, DeckRow, FieldSide, ImportPlan, IntoChoice, IntoCollection, PlanOptions, RowChoice, TagChoice } from "../core/api";
 
 /** A row of the table: the deck at `path` (none for everything), or the card in it with the key `card`. */
 export interface RowRef {
@@ -25,10 +25,9 @@ export const NONE: Choices = { rows: new Map(), fields: {} };
 /** The row for everything. */
 export const EVERYTHING: RowRef = { path: [], card: null };
 
-/** One name for each row: no deck's name holds a control character. */
+/** One name for each row: no deck's name holds a control character. A card goes by its key, wherever the file has it. */
 export function rowId(ref: RowRef): string {
-  const deck = ref.path.join("\u0000");
-  return ref.card === null ? deck : `${deck}\u0001${ref.card}`;
+  return ref.card === null ? ref.path.join("\u0000") : `\u0001${ref.card}`;
 }
 
 /** What is set on `ref` itself. */
@@ -137,6 +136,28 @@ export function namedCollections(choices: Choices): string[] {
 /** The deck's row at `path`. */
 export function rowAt(rows: readonly DeckRow[], path: readonly string[]): DeckRow | undefined {
   return rows.find((row) => row.path.length === path.length && row.path.every((name, i) => path[i] === name));
+}
+
+/** `choices` as `plan`, made with them, has them: each new collection by the name it will get, and each card in the deck the file has it in now. */
+export function asPlanned(choices: Choices, plan: ImportPlan): Choices {
+  const at = new Map(plan.cardsAt.map(({ key, path }) => [key, path]));
+  const rows = [...choices.rows.values()].flatMap((ref) => {
+    if (ref.card !== null) {
+      const path = at.get(ref.card);
+      return path === undefined ? [] : [{ ...ref, path }];
+    }
+    const { collection } = ref.row;
+    const shown = rowAt(plan.rows, ref.path);
+    if (collection === undefined || !("name" in collection) || shown === undefined || shown.fresh === 0) return [ref];
+    const into = shown.collection.value === null ? undefined : plan.collections[shown.collection.value];
+    return into?.id === null ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
+  });
+  return { ...choices, rows: new Map(rows.map((ref) => [rowId(ref), ref])) };
+}
+
+/** Whether anything is set on any row, field or column. */
+export function isAny({ rows, fields, roles }: Choices): boolean {
+  return rows.size > 0 || Object.keys(fields).length > 0 || roles !== undefined;
 }
 
 /** What the core is sent. */

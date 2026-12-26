@@ -2,9 +2,9 @@
 // The plan and summary show whatever a file holds: names given twice, and
 // answers moved back from the future.
 import { flushSync, mount, unmount } from "svelte";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
-import type { ImportPlan, ImportSummary, NotKept } from "../core/api";
+import type { ImportId, ImportPlan, ImportSummary, NotKept, PlanOptions } from "../core/api";
 import { ImportFlow } from "./flow.svelte";
 import Plan from "./Plan.svelte";
 import Summary from "./Summary.svelte";
@@ -55,4 +55,83 @@ test("the summary shows names given twice, and answers moved from the future", (
   open[1]?.click();
   expect(opened).toEqual(["2"]);
   void unmount(view);
+});
+
+/** The plan's screen for `file`, as the app shows it. */
+async function shown(file: File): Promise<{ core: FakeCore; flow: ImportFlow; target: HTMLElement; close: () => void }> {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  await flow.chooseFile(file);
+  const target = document.createElement("div");
+  document.body.append(target);
+  const props = {
+    flow,
+    get plan() {
+      return flow.plan as ImportPlan;
+    },
+  };
+  const view = mount(Plan, { target, props });
+  flushSync();
+  return { core, flow, target, close: () => void unmount(view).then(() => target.remove()) };
+}
+
+const deckAt = (target: HTMLElement, path: string) => target.querySelector<HTMLElement>(`[data-row="${path}"]`);
+
+test("a file with a row that can't come in given twice still shows its cards", async () => {
+  const { target, close } = await shown(new File(["Term,Definition\nuno,\nuno,\ndos,two\n"], "words.csv"));
+  deckAt(target, "words")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
+  await vi.waitFor(() => expect(target.querySelectorAll("[data-card-row]")).toHaveLength(2));
+  expect(target.querySelector("[data-skipped=repeat]")?.textContent).toContain("1 row the same as one above");
+  close();
+});
+
+test("a file's only deck starts open, and closes when asked", async () => {
+  const { target, close } = await shown(new File(["made-up"], "made-up.apkg"));
+  const only = deckAt(target, "Made-up anatomy")?.querySelector<HTMLElement>("[data-open-deck]");
+  expect(only?.getAttribute("aria-expanded")).toBe("true");
+  only?.click();
+  flushSync();
+  expect(only?.getAttribute("aria-expanded")).toBe("false");
+  expect(deckAt(target, "Made-up anatomy/Bones")).toBeNull();
+  close();
+});
+
+test("a box shows what was pressed while the plan is made again, and goes back if it can't be", async () => {
+  const { core, target, close } = await shown(new File(["made-up"], "made-up.apkg"));
+  const real = core.importPlan.bind(core);
+  let go: (well: boolean) => void = () => undefined;
+  core.importPlan = (id: ImportId, options: PlanOptions) =>
+    new Promise((resolve, reject) => {
+      go = (well) => (well ? void real(id, options).then(resolve) : reject(new Error("no")));
+    });
+  const box = deckAt(target, "Made-up anatomy/Bones")?.querySelector<HTMLInputElement>("[data-tick-row]");
+  box?.click();
+  flushSync();
+  expect(box?.checked).toBe(false);
+  go(false);
+  await vi.waitFor(() => expect(box?.checked).toBe(true));
+  box?.click();
+  flushSync();
+  go(true);
+  await vi.waitFor(() => expect(target.querySelector("[data-import-go]")?.textContent).toBe("Import 16 cards"));
+  expect(box?.checked).toBe(false);
+  close();
+});
+
+test("a deck whose cards stay as they are can't be set to what they wouldn't take", async () => {
+  const { flow, target, close } = await shown(new File(["made-up"], "made-up.apkg"));
+  await flow.start();
+  await vi.waitFor(() => expect(flow.stage).toBe("done"), { timeout: 5_000 });
+  await flow.chooseFile(new File(["made-up"], "made-up.apkg"));
+  await flow.again("addNewOnly");
+  flushSync();
+  const cell = (path: string, column: string) => deckAt(target, path)?.querySelector<HTMLButtonElement>(`[data-cell=${column}]`);
+  // The two new cards are in the top deck and Bones; Muscles has none.
+  expect(["collection", "kind", "text", "tags"].map((c) => cell("Made-up anatomy/Muscles", c)?.disabled)).toEqual([true, true, true, true]);
+  expect(["collection", "kind", "text", "tags"].map((c) => cell("Made-up anatomy/Bones", c)?.disabled)).toEqual([false, false, false, false]);
+  await flow.again("readAgain");
+  flushSync();
+  expect(cell("Made-up anatomy/Muscles", "kind")?.disabled).toBe(false);
+  expect(cell("Made-up anatomy/Muscles", "collection")?.disabled).toBe(true);
+  close();
 });

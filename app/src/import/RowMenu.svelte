@@ -9,6 +9,8 @@
   import type { ImportFlow } from "./flow.svelte";
   import KindMenu from "./KindMenu.svelte";
   import { COLUMN_WORDS, type OpenMenu } from "./menu";
+  import { rowAt } from "./choices";
+  import { plural } from "./words";
   import TagMenu from "./TagMenu.svelte";
   import TextMenu from "./TextMenu.svelte";
 
@@ -22,6 +24,8 @@
   let left = $state(0);
   let top = $state(0);
   let keyboard = $state(0);
+  /** The press began on the ground outside: one that began in the menu, selecting words, may end there. */
+  let outside = false;
 
   /** Under the cell, or over it where there's no room below. */
   function place() {
@@ -57,10 +61,18 @@
   }
 
   const done = () => dialog.close();
+
+  /** What of a deck's cards a choice here doesn't reach. */
+  const stays = $derived.by(() => {
+    const row = menu.card === null ? rowAt(plan.rows, menu.ref.path) : undefined;
+    if (row === undefined) return "";
+    if (menu.column === "collection") return row.fresh < row.total ? "Cards already here stay where they are. This is for new ones." : "";
+    return row.takes < row.total ? `For the ${plural(row.takes, "card")} this import can write. The rest stay as they are here.` : "";
+  });
 </script>
 
 <!-- A press on the ground outside closes it, as Escape does. -->
-<dialog bind:this={dialog} aria-labelledby="{id}-title" onclose={closed} onclick={(e) => e.target === dialog && done()} data-row-menu={menu.column} style:--left="{left}px" style:--top="{top}px" style:--keyboard="{keyboard}px">
+<dialog bind:this={dialog} aria-labelledby="{id}-title" onclose={closed} onpointerdown={(e) => (outside = e.target === dialog)} onclick={(e) => e.target === dialog && outside && done()} data-row-menu={menu.column} style:--left="{left}px" style:--top="{top}px" style:--keyboard="{keyboard}px">
   <div class="body">
     <h3 bind:this={title} id="{id}-title" tabindex="-1"><b>{COLUMN_WORDS[menu.column]}</b> <span dir="auto">{menu.name}</span></h3>
     {#if menu.column === "collection"}
@@ -72,6 +84,7 @@
     {:else}
       <TagMenu {flow} {plan} {menu} />
     {/if}
+    {#if stays !== ""}<p class="note" data-stays>{stays}</p>{/if}
     {#if flow.problem}<p class="problem" role="alert">{flow.problem}</p>{/if}
     <button type="button" class="close" onclick={done}>Done</button>
   </div>

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use kata_core::MAX_DECK_LEVELS;
 use kata_core::ids::CollectionId;
-use kata_core::store::{ImportCollection, SourceState};
+use kata_core::store::{ImportCollection, SourceState, free_name};
 
 use super::choices::Choices;
 
@@ -81,7 +81,7 @@ pub(super) struct Places {
 
 impl Places {
     /// Places every deck in `paths`, and those above each, for a file whose
-    /// own new collection would be called `name`.
+    /// own new collection would be called `name`, or the next name free.
     pub fn new<'p>(
         paths: impl IntoIterator<Item = &'p [String]>,
         choices: &Choices,
@@ -97,19 +97,21 @@ impl Places {
             }
         }
         let usual = most(&here.collections)
-            .map_or_else(|| ImportCollection::New(name.to_string()), ImportCollection::Existing);
+            .map_or_else(|| ImportCollection::New(choices.free(name)), ImportCollection::Existing);
         let spots = here.spots();
         let mut collections: Vec<ImportCollection> = Vec::new();
-        let mut index = |wanted: &ImportCollection| {
-            collections.iter().position(|c| c == wanted).unwrap_or_else(|| {
-                collections.push(wanted.clone());
-                collections.len() - 1
-            })
-        };
         let mut decks: BTreeMap<Vec<String>, Place> = BTreeMap::new();
         // Top decks taken by one of the file's, so another of the same name
         // coming out of its parent is told apart from it.
         let mut tops: HashSet<(usize, String)> = HashSet::new();
+        // Those here from an earlier import, wherever they come in the file.
+        let held: HashSet<(CollectionId, &str)> = spots
+            .values()
+            .filter_map(|(collection, here)| match here.as_ref() {
+                [top] => Some((*collection, top.as_str())),
+                _ => None,
+            })
+            .collect();
         // Shallowest first, so a deck's parent is always placed before it.
         for (depth, path) in all {
             let chosen = choices.collection(path);
@@ -117,13 +119,16 @@ impl Places {
                 chosen.is_none_or(|c| *c == ImportCollection::Existing(*collection))
             });
             let place = if let Some((collection, here)) = known {
-                Place { into: index(&ImportCollection::Existing(*collection)), path: here.to_vec() }
+                Place {
+                    into: place_in(&mut collections, &ImportCollection::Existing(*collection)),
+                    path: here.to_vec(),
+                }
             } else {
                 let above = decks.get(&path[..depth - 1]);
                 let into = match (chosen, above) {
-                    (Some(chosen), _) => index(chosen),
+                    (Some(chosen), _) => place_in(&mut collections, chosen),
                     (None, Some(above)) => above.into,
-                    (None, None) => index(&usual),
+                    (None, None) => place_in(&mut collections, &usual),
                 };
                 let last = path[depth - 1].clone();
                 match above.filter(|above| above.into == into) {
@@ -131,7 +136,13 @@ impl Places {
                         Place { into, path: above.path.iter().cloned().chain([last]).collect() }
                     }
                     Some(_) => Place { into, path: path.to_vec() },
-                    None => Place { into, path: vec![free(&tops, into, &last)] },
+                    None => {
+                        let taken = |name: &str| {
+                            tops.contains(&(into, name.to_string()))
+                                || matches!(collections[into], ImportCollection::Existing(id) if held.contains(&(id, name)))
+                        };
+                        Place { into, path: vec![free_name(&last, taken)] }
+                    }
                 }
             };
             if let [top] = place.path.as_slice() {
@@ -143,15 +154,12 @@ impl Places {
     }
 }
 
-/// `name`, or `name 2`, `name 3`… when another of the file's decks has it.
-fn free(tops: &HashSet<(usize, String)>, into: usize, name: &str) -> String {
-    let mut free = name.to_string();
-    let mut n = 1;
-    while tops.contains(&(into, free.clone())) {
-        n += 1;
-        free = format!("{name} {n}");
-    }
-    free
+/// The place of `wanted` in `collections`, joining them if it's new there.
+pub(super) fn place_in(collections: &mut Vec<ImportCollection>, wanted: &ImportCollection) -> usize {
+    collections.iter().position(|c| c == wanted).unwrap_or_else(|| {
+        collections.push(wanted.clone());
+        collections.len() - 1
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +252,16 @@ mod tests {
         let chosen = [("A/Verbs", new("Grammar")), ("B/Verbs", new("Grammar"))];
         let got = placed(&["A/Verbs", "B/Verbs", "B/Verbs/Past"], &chosen, &Here::default());
         assert_eq!(got, ["Grammar: Verbs", "Grammar: Verbs 2", "Grammar: Verbs 2/Past"]);
+    }
+
+    #[test]
+    fn a_deck_coming_out_stays_apart_from_one_that_came_out_before() {
+        let one = CollectionId::new();
+        let two = CollectionId::new();
+        let here = here(&[("B/Verbs", one, "Verbs"), ("A", two, "A"), ("B", two, "B")]);
+        let into = ImportCollection::Existing(one);
+        let got = placed(&["A/Verbs", "B/Verbs"], &[("A/Verbs", into)], &here);
+        assert_eq!(got, [format!("{one}: Verbs 2"), format!("{one}: Verbs")]);
     }
 
     #[test]

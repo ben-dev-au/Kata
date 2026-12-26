@@ -3,10 +3,10 @@
 //! one card. A row says only what it was given; anything it leaves unsaid
 //! follows the nearest row above that says it, then the file.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kata_core::model::CardKind;
-use kata_core::store::ImportCollection;
+use kata_core::store::{ImportCollection, free_name};
 
 use super::{Again, Side};
 
@@ -54,6 +54,8 @@ pub struct Choices {
     pub cards: HashMap<String, RowChoice>,
     /// Where each source type's fields go, by the type's id (`PlannedType::id`).
     pub fields: HashMap<String, Vec<Side>>,
+    /// The names collections here have, which a new one can't take.
+    pub taken: HashSet<String>,
 }
 
 impl From<Again> for Choices {
@@ -66,6 +68,12 @@ impl Choices {
     /// What the deck at `path` is told, by its own row and those above it.
     pub(super) fn at(&self, path: &[String]) -> Said {
         (0..=path.len()).filter_map(|depth| self.decks.get(&path[..depth])).fold(Said::default(), Said::then)
+    }
+
+    /// What a new collection asked for as `name` is called.
+    #[must_use]
+    pub fn free(&self, name: &str) -> String {
+        free_name(name, |name| self.taken.contains(name))
     }
 
     /// The nearest collection chosen for the deck at `path`.

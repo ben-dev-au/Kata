@@ -19,7 +19,12 @@ export interface SourceCard {
   text: TextAs | null;
   state: CardRow["state"];
   why?: SkipWhy;
+  /** Edited here since it came in. */
+  edited?: boolean;
 }
+
+/** Whether a card standing so takes the file's version, for one way in. */
+export type Takes = (state: CardRow["state"], edited: boolean) => boolean;
 
 /** A card as it comes in. */
 export interface MadeCard {
@@ -31,6 +36,8 @@ export interface MadeCard {
   why: SkipWhy | null;
   /** Its tags, those left out included. */
   tags: { name: string; kept: boolean }[];
+  /** Whether it takes what is chosen; one that doesn't stays as it is here. */
+  takes: boolean;
   /** Whether the import writes it. */
   written: boolean;
 }
@@ -92,9 +99,14 @@ export class Chosen {
   }
 }
 
-/** `source` as `chosen` makes it, its fields going to `sides`. */
-export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, writes: (state: CardRow["state"]) => boolean): MadeCard {
-  const said = chosen.said(source.path, source.key);
+const NOTHING = new Chosen({});
+
+/** `source` as `chosen` makes it, its fields going to `sides`. One that takes none of it stays as the file has it, as the library's own cards aren't looked up here. */
+export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, takesFile: Takes): MadeCard {
+  const back = source.state === "deleted" && chosen.options.restore === true;
+  const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
+  const { include } = chosen.said(source.path, source.key);
+  const said = (takes ? chosen : NOTHING).said(source.path, source.key);
   const side = (wanted: FieldSide) => source.fields.filter((text, i) => sides[i] === wanted && text !== "").join("\n\n");
   const input: CardInput = { kind: source.kind, front: side("front"), back: side("back"), extra: side("extra"), choices: [] };
   const hasCloze = input.front.search(CLOZE) >= 0;
@@ -103,18 +115,38 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
       input.back = input.front.replace(CLOZE, "$1");
       input.front = blanked(input.front);
     }
-    input.kind = said.kind ?? source.kind;
+    const oneSided = input.back === "" && (said.kind === "reversed" || said.kind === "typed");
+    input.kind = oneSided ? "basic" : (said.kind ?? source.kind);
   }
   const offered = new Set([...source.tags, ...side("tags").split(/[\s,]+/).filter((t) => t !== ""), ...said.add]);
   const tags = [...offered].map((name) => ({ name, kept: !said.out.has(name) }));
   input.tags = tags.filter((t) => t.kept).map((t) => t.name);
   const why = source.why ?? (input.front === "" ? "emptyFront" : input.back === "" && input.kind !== "cloze" ? "emptyBack" : null);
-  const state = why === null ? (source.state === "deleted" && chosen.options.restore === true ? "new" : source.state) : "skipped";
-  return { source, input, included: said.include, text: source.text === null ? null : (said.text ?? source.text), state, why, tags, written: said.include && writes(state) };
+  const state = why === null ? (back ? "new" : source.state) : "skipped";
+  return { source, input, included: include, text: source.text === null ? null : (said.text ?? source.text), state, why, tags, takes, written: include && takes && why === null };
 }
 
 function same(a: IntoChoice, b: IntoChoice): boolean {
   return "id" in a ? "id" in b && a.id === b.id : "name" in b && a.name === b.name;
+}
+
+/** A deck of the library: the collection it is in, and its path there. */
+export interface Spot {
+  id: string;
+  there: string[];
+}
+
+/** `name`, or the first of `name 2`, `name 3`… that isn't taken. */
+export function freeName(name: string, taken: (name: string) => boolean): string {
+  for (let n = 1; ; n += 1) {
+    const free = n === 1 ? name : `${name} ${String(n)}`;
+    if (!taken(free)) return free;
+  }
+}
+
+function placeIn(collections: IntoChoice[], wanted: IntoChoice): number {
+  const at = collections.findIndex((c) => same(c, wanted));
+  return at < 0 ? collections.push(wanted) - 1 : at;
 }
 
 /** Where each deck goes: its collection's place in `collections`, and its path there. */
@@ -123,17 +155,25 @@ export interface Places {
   decks: Map<string, { path: string[]; into: number; there: string[] }>;
 }
 
-/** Each deck where it was told to go, else where its parent goes, else to `usual`. One going elsewhere than its parent comes out of it. */
-export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoChoice): Places {
+/** Each deck where it was told to go, else where its cards `here` are, else where its parent goes, else to `usual`. One going elsewhere than its parent comes out of it, apart from any of its name there. */
+export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoChoice, here: ReadonlyMap<string, Spot>): Places {
   const places: Places = { collections: [], decks: new Map() };
   const all = new Map(paths.flatMap((path) => path.map((_, i) => path.slice(0, i + 1))).map((path) => [key(path), path]));
   for (const path of [...all.values()].sort((a, b) => a.length - b.length)) {
-    const wanted = chosen.collection(path) ?? usual;
-    let into = places.collections.findIndex((c) => same(c, wanted));
-    if (into < 0) into = places.collections.push(wanted) - 1;
+    const told = chosen.collection(path);
+    const known = here.get(key(path));
+    if (known !== undefined && (told === undefined || same(told, { id: known.id }))) {
+      places.decks.set(key(path), { path, into: placeIn(places.collections, { id: known.id }), there: known.there });
+      continue;
+    }
     const above = places.decks.get(key(path.slice(0, -1)));
+    const into = told === undefined && above !== undefined ? above.into : placeIn(places.collections, told ?? usual);
     const name = path.at(-1) ?? "";
-    places.decks.set(key(path), { path, into, there: above?.into === into ? [...above.there, name] : [name] });
+    const wanted = places.collections[into];
+    const taken = (top: string) =>
+      [...places.decks.values()].some((d) => d.into === into && d.there.length === 1 && d.there[0] === top) ||
+      [...here.values()].some((s) => wanted !== undefined && same(wanted, { id: s.id }) && s.there.length === 1 && s.there[0] === top);
+    places.decks.set(key(path), { path, into, there: above?.into === into ? [...above.there, name] : [freeName(name, taken)] });
   }
   return places;
 }
@@ -149,10 +189,21 @@ function only<T>(values: readonly T[]): T | null {
   return first === undefined || rest.length > 0 ? null : first;
 }
 
+/** The cards a row speaks for: those that take what is chosen on it, or all of them when none do. */
+function shown(cards: readonly MadeCard[]): readonly MadeCard[] {
+  const taking = cards.filter((c) => c.takes);
+  return taking.length > 0 ? taking : cards;
+}
+
+/** Whether a card comes in as one not here yet, or could. */
+const isFresh = (card: MadeCard): boolean => card.takes && card.state !== "changed" && card.state !== "same";
+
 const RANK = { here: 0, above: 1 } as const;
 
 /** Every tag on `cards`, for the row at `path`, or the card's in it with the key `card`. */
-export function tagsOf(cards: readonly MadeCard[], chosen: Chosen, path: readonly string[], card: string | null): RowTag[] {
+export function tagsOf(all: readonly MadeCard[], chosen: Chosen, path: readonly string[], card: string | null): RowTag[] {
+  const cards = shown(all);
+  const takes = cards.some((c) => c.takes);
   const counts = new Map<string, { cards: number; kept: number }>();
   for (const { tags } of cards) {
     for (const { name, kept } of tags) {
@@ -161,7 +212,7 @@ export function tagsOf(cards: readonly MadeCard[], chosen: Chosen, path: readonl
     }
   }
   const own = card === null ? chosen.row(path) : chosen.card(card);
-  const adds = (row: RowChoice | undefined, tag: string) => row?.tags?.[tag] === "add";
+  const adds = (row: RowChoice | undefined, tag: string) => takes && row?.tags?.[tag] === "add";
   const up = path.map((_, i) => chosen.row(path.slice(0, i)));
   if (card !== null) up.push(chosen.row(path));
   return [...counts]
@@ -172,18 +223,23 @@ export function tagsOf(cards: readonly MadeCard[], chosen: Chosen, path: readonl
 const within = (path: readonly string[], other: readonly string[]): boolean => path.every((name, i) => other[i] === name);
 
 /** The table's rows: everything's, then each deck after the one it is in. */
-export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chosen): DeckRow[] {
+export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chosen, here: ReadonlyMap<string, Spot>): DeckRow[] {
   const paths = [[], ...[...places.decks.values()].map((d) => d.path)].sort((a, b) => (key(a) < key(b) ? -1 : 1));
   const set = [
     ...(chosen.options.decks ?? []).map(({ path, row }) => ({ path, row })),
-    ...cards.flatMap(({ source }) => {
+    ...cards.filter((c) => c.takes).flatMap(({ source }) => {
       const row = chosen.card(source.key);
       return row === undefined ? [] : [{ path: source.path, row }];
     }),
   ];
   return paths.map((path) => {
     const inside = cards.filter((c) => within(path, c.source.path));
-    const said = chosen.said(path, null);
+    const fresh = inside.filter(isFresh);
+    const staying = inside.flatMap((c) => (c.source.state === "new" || c.source.state === "deleted" ? [] : [here.get(key(c.source.path))?.id])).filter((id) => id !== undefined);
+    const speaks = shown(inside);
+    const takes = inside.filter((c) => c.takes).length;
+    const said = (takes > 0 ? chosen : NOTHING).said(path, null);
+    const kinds = speaks.map((c) => c.input.kind);
     const cell = <T>(value: T | null, isSet: boolean, differs: (row: RowChoice) => boolean): TableCell<T> => ({
       value,
       set: isSet,
@@ -191,16 +247,20 @@ export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chose
     });
     const wanted = chosen.collection(path);
     const into = wanted === undefined ? -1 : places.collections.findIndex((c) => same(c, wanted));
+    const stays = only(staying);
+    const collection = fresh.length === 0 ? (stays === null ? null : placeIn(places.collections, { id: stays })) : into >= 0 ? into : only(fresh.map((c) => placeOf(places, c.source.path).into));
     const tags = tagsOf(inside, chosen, path, null).filter((t) => t.tick !== "off");
     return {
       path,
       total: inside.length,
       cards: inside.filter((c) => c.written).length,
       own: inside.filter((c) => c.source.path.length === path.length).length,
+      fresh: fresh.length,
+      takes,
       tick: ticked(inside.filter((c) => c.included).length, inside.length),
-      collection: cell(into >= 0 ? into : only(inside.map((c) => placeOf(places, c.source.path).into)), chosen.row(path)?.collection !== undefined, (row) => wanted !== undefined && row.collection !== undefined && !same(row.collection, wanted)),
-      kind: cell(said.kind ?? only(inside.map((c) => c.input.kind)), chosen.row(path)?.kind !== undefined, (row) => said.kind !== undefined && row.kind !== undefined && row.kind !== said.kind),
-      text: inside.every((c) => c.text === null) ? null : cell(said.text ?? only(inside.map((c) => c.text)), chosen.row(path)?.text !== undefined, (row) => said.text !== undefined && row.text !== undefined && row.text !== said.text),
+      collection: cell(collection, chosen.row(path)?.collection !== undefined, (row) => wanted !== undefined && row.collection !== undefined && !same(row.collection, wanted)),
+      kind: cell(said.kind !== undefined && kinds.includes(said.kind) ? said.kind : only(kinds), chosen.row(path)?.kind !== undefined, (row) => said.kind !== undefined && row.kind !== undefined && row.kind !== said.kind),
+      text: inside.every((c) => c.text === null) ? null : cell(said.text ?? only(speaks.map((c) => c.text)), chosen.row(path)?.text !== undefined, (row) => said.text !== undefined && row.text !== undefined && row.text !== said.text),
       types: [...new Set(inside.flatMap((c) => (c.source.type === null ? [] : [c.source.type])))].sort(),
       tags: tags.slice(0, ROW_TAGS),
       tagCount: tags.length,
@@ -221,6 +281,7 @@ export function cardRow(card: MadeCard, chosen: Chosen): CardRow {
     kind: card.input.kind,
     text: card.text,
     included: card.included,
+    takes: card.takes,
     state: card.state,
     why: card.why,
     tags: tags.slice(0, ROW_TAGS),

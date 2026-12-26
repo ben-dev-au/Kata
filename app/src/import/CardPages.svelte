@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
+  import { flushSync, untrack, type Snippet } from "svelte";
   import { MAX_IMPORT_CARDS, type CardRow } from "../core/api";
   import type { ImportFlow } from "./flow.svelte";
   import { Latest } from "./latest";
@@ -20,13 +20,17 @@
     row: Snippet<[CardRow]>;
     /** Below the cards: how many more there are to show, and what shows them; or that they couldn't be read. */
     rest: Snippet<[next: number, more: () => void, failed: boolean]>;
+    /** More were asked for and are drawn, from this one: the button that asked may be gone. */
+    onmore: (first: CardRow) => void;
   }
 
-  const { flow, path, own, row, rest }: Props = $props();
+  const { flow, path, own, row, rest, onmore }: Props = $props();
   let cards = $state.raw<readonly CardRow[]>([]);
   let most = $state(PAGE);
   let failed = $state(false);
   const latest = new Latest();
+  /** How many showed when more were asked for. */
+  let asked: number | null = null;
 
   async function read(count: number): Promise<CardRow[]> {
     const starts = Array.from({ length: Math.ceil(count / MAX_IMPORT_CARDS) }, (_, i) => i * MAX_IMPORT_CARDS);
@@ -42,6 +46,11 @@
         (found) => {
           cards = found;
           failed = false;
+          const first = asked === null ? undefined : found[asked];
+          asked = null;
+          if (first === undefined) return;
+          flushSync();
+          onmore(first);
         },
         () => (failed = true),
       );
@@ -50,11 +59,16 @@
   });
 
   const left = $derived(own - cards.length);
+
+  function more() {
+    asked = cards.length;
+    most = cards.length + PAGE * 2;
+  }
 </script>
 
 {#each cards as card (card.key)}{@render row(card)}{/each}
 {#if failed}
   {@render rest(0, () => undefined, true)}
 {:else if cards.length > 0 && left > 0}
-  {@render rest(Math.min(PAGE * 2, left), () => (most = cards.length + PAGE * 2), false)}
+  {@render rest(Math.min(PAGE * 2, left), more, false)}
 {/if}

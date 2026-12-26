@@ -16,12 +16,12 @@ export const FORMATS = "Anki, Mochi, Quizlet, CSV, Excel or Markdown notes";
 /** What the file picker offers. */
 export const ACCEPT = ".apkg,.colpkg,.mochi,.csv,.tsv,.txt,.xlsx,.md";
 
-/** The cards each way in adds, updates and reads again, as the plan counts them. */
+/** The cards each way in adds, updates and reads again, as the plan counts them: one edited here only where it is written over. */
 export function againCounts(plan: ImportPlan, choice: AgainChoice): { add: number; update: number; read: number } {
   const again = plan.again;
   if (again === null) return { add: plan.cards, update: 0, read: 0 };
-  const updates = choice === "update" || choice === "replace";
-  return { add: again.added, update: updates ? again.changed : 0, read: choice === "readAgain" ? again.toRead : 0 };
+  const update = choice === "update" ? again.toUpdate : choice === "replace" ? again.toReplace : 0;
+  return { add: again.added, update, read: choice === "readAgain" ? again.toRead : 0 };
 }
 
 /** The Import button's words; `null` when there is nothing to import. */

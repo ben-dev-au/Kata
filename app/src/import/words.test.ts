@@ -12,6 +12,7 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
     collections: [{ id: null, name: "made-up" }],
     cards,
     rows: [],
+    cardsAt: [],
     types: [],
     content: { removed: 0, readAsText: 0 },
     progress: { new: 0, review: 0, learning: 0, suspended: 0, partlySuspended: 0, answers: 0 },
@@ -24,7 +25,7 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
   };
 }
 
-const AGAIN = { same: 10, changed: 3, toRead: 13, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
+const AGAIN = { same: 10, changed: 3, toRead: 13, toUpdate: 3, toReplace: 3, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
 
 test("the_import_button_says_what_it_writes", () => {
   expect(importLabel(plan(1))).toBe("Import 1 card");
@@ -39,8 +40,18 @@ test("the_import_button_says_what_it_writes", () => {
   expect(importLabel(plan(0, { ...AGAIN, added: 0 }, "addNewOnly"))).toBeNull();
 });
 
+test("a_card_edited_here_counts_where_it_is_written_and_not_where_it_stays", () => {
+  // Three changed in the file, one of them edited here, and one more edited alone.
+  const edited = { ...AGAIN, added: 0, toUpdate: 2, toReplace: 4, editedInKata: 2 };
+  expect(importLabel(plan(2, edited))).toBe("Update 2 cards");
+  expect(importLabel(plan(4, edited, "replace"))).toBe("Update 4 cards");
+  const alone = { ...edited, changed: 0, toUpdate: 0, toReplace: 1 };
+  expect(importLabel(plan(0, alone))).toBeNull();
+  expect(importLabel(plan(1, alone, "replace"))).toBe("Update 1 card");
+});
+
 test("an_import_of_only_new_reviews_still_offers_its_button", () => {
-  const answersOnly = { ...AGAIN, added: 0, changed: 0, newAnswers: 4 };
+  const answersOnly = { ...AGAIN, added: 0, changed: 0, toUpdate: 0, toReplace: 0, newAnswers: 4 };
   expect(importLabel(plan(2, answersOnly))).toBe("Bring in 4 reviews");
   expect(importLabel(plan(1, { ...answersOnly, newAnswers: 1 }, "replace"))).toBe("Bring in 1 review");
   expect(importLabel(plan(0, { ...answersOnly, newAnswers: 0 }))).toBeNull();
