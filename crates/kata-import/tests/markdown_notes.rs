@@ -95,7 +95,10 @@ fn formatting_from_ankis_buttons_becomes_markdown_outside_code() {
     assert_eq!(written("a <b>bold</b> and <i>slanted</i> word"), "a **bold** and *slanted* word");
     assert_eq!(written("```<br>let <b>x</b> = 1;<br>```"), "```\nlet x = 1;\n```");
     assert_eq!(written("`a <b>b</b>`"), "`a b`");
-    assert_eq!(written("x<sup>2</sup> <span style=\"color: red\">red</span>"), "x<sup>2</sup> red");
+    assert_eq!(
+        written("x<sup>2</sup> <span style=\"color: red\">red</span> <u>line</u>"),
+        "x<sup>2</sup> **red** <u>line</u>"
+    );
 }
 
 #[test]
@@ -144,6 +147,16 @@ fn a_hostile_field_reads_quickly() {
         "<div>".repeat(3_000),
         "$ &lt;a ".repeat(60_000),
         "<ul><li>".repeat(2_000),
+        "$$ a ".repeat(60_000),
+        "\\( a ".repeat(60_000),
+        "![a](b ".repeat(60_000),
+        "\\".repeat(400_000),
+        "[".repeat(400_000),
+        "- ".repeat(200_000),
+        "$a\\".repeat(100_000),
+        format!("{}$\\)", "\\( ".repeat(100_000)),
+        "$<b>".repeat(20_000),
+        "<code>a</code>`".repeat(40_000),
     ] {
         let started = std::time::Instant::now();
         let _ = written(&html);
@@ -169,9 +182,13 @@ fn a_type_whose_template_reads_markdown_is_markdown() {
 
 #[test]
 fn a_type_most_of_whose_notes_are_markdown_is_markdown() {
-    let notes =
-        [("What is a `heap`?", "A **tree**"), ("Uses?", "- queues<br>- sorting"), ("Who?", "Williams")];
-    assert!(planned(&package("Basic", "{{Front}}", &notes)).types[0].markdown);
+    let read = |notes: &[(&str, &str)]| planned(&package("Basic", "{{Front}}", notes)).types[0].markdown;
+    assert!(read(&[("What is a `heap`?", "A **tree**"), ("Uses?", "`sort`"), ("Who?", "Williams")]));
+    // Lists and headings are typed as plain text too, so they need most notes.
+    let lists = [("a", "- b<br>- c"), ("d", "- e<br>- f"), ("g", "# h"), ("i", "j")];
+    assert!(read(&lists));
+    assert!(!read(&lists[1..]));
+    assert!(!read(&[("ir", "- ir<br>- irse"), ("__init__", "what a class runs")]));
 }
 
 #[test]
@@ -212,4 +229,163 @@ fn a_fields_own_noncharacters_never_pass_for_the_readers_marks() {
         let (markdown, _) = converted(&format!("{mark}b <img src=\"cell.png\" alt=\"{mark}b\">"));
         assert_eq!(markdown, "\u{fffd}b ![\u{fffd}b](cell.png)", "{mark}");
     }
+}
+
+#[test]
+fn code_with_comments_isnt_taken_for_headings() {
+    let code = "# adds two<br>def add(a):<br>&nbsp; &nbsp; return a + 2";
+    let fence = "```python\n# adds two\ndef add(a):\n    return a + 2\n```";
+    for front in [
+        "<pre><code>{{Front}}</code></pre>",
+        "<pre><code>{{Front}}</code></pre><script>markdownit()</script>",
+    ] {
+        let plan = planned(&package("Python code", front, &[(code, "adds")]));
+        assert_eq!(plan.cards[0].card.new.front, fence, "{front}");
+    }
+    let pre = format!("<pre>{code}</pre>");
+    assert!(!planned(&package("Basic", "{{Front}}", &[(&pre, "x"), (&pre, "y")])).types[0].markdown);
+}
+
+#[test]
+fn nested_blocks_round_many_lines_stay_small() {
+    let lines = "a\n".repeat(200_000);
+    for open in ["<ul><li>", "<blockquote>", "<b><i>", "<ol><li><b>"] {
+        let html = format!("{}{lines}", open.repeat(95));
+        let started = std::time::Instant::now();
+        let out = written(&html);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{open} {:?}", started.elapsed());
+        assert!(out.len() < lines.len() * 20, "{open} {}", out.len());
+    }
+}
+
+#[test]
+fn what_the_editor_adds_in_a_typed_fence_is_only_text() {
+    assert_eq!(written("```<br><code>x = 1</code><br>```"), "```\nx = 1\n```");
+    assert_eq!(written("```<br><a href=\"https://example.org\">docs</a><br>```"), "```\ndocs\n```");
+    assert_eq!(written("```<ul><li>one</li><li>two</li></ul>```"), "```\none\ntwo\n```");
+    assert_eq!(
+        written("<div>```python</div><pre>a = 1\nb = 2</pre><div>```</div>"),
+        "```python\na = 1\nb = 2\n```"
+    );
+    assert_eq!(
+        written("<code>```js<br>let a = 1;<br>let b = 2;<br>```</code>"),
+        "```js\nlet a = 1;\nlet b = 2;\n```"
+    );
+    assert_eq!(written("<code>let a = 1;<br>let b = 2;</code>"), "```\nlet a = 1;\nlet b = 2;\n```");
+    assert_eq!(
+        written("<ul><li>x<br>```<br>a:<br><br>- b<br>```</li></ul>"),
+        "- x\n  ```\n  a:\n  \n  - b\n  ```"
+    );
+    assert_eq!(written("~~~<br>if a &lt;b&gt; c<br><br><br>d<br>~~~"), "~~~\nif a <b> c\n\n\nd\n~~~");
+    assert_eq!(
+        written("```<br><div>grep '\\['</div><div>grep '\\]'</div>```"),
+        "```\ngrep '\\['\ngrep '\\]'\n```"
+    );
+}
+
+#[test]
+fn dollars_that_arent_maths_dont_hide_a_tag() {
+    assert_eq!(written("costs $5 for a List&lt;T&gt; and $6"), "costs $5 for a List\\<T> and $6");
+    assert_eq!(written("the pid is $$<br>a Map&lt;K&gt;"), "the pid is $$\na Map\\<K>");
+    assert_eq!(written("`a &lt;b&gt;<br>c` and &lt;d&gt;"), "`a <b>\nc` and \\<d>");
+    assert_eq!(written("\\(a $b &lt;T&gt;\\)"), "\\(a $b \\<T>\\)");
+    assert_eq!(written("\\(<code>\\)&lt;T&gt;</code>"), "\\(`\\)<T>`");
+    // An address is linked up to the next space, and would take the escape.
+    assert_eq!(written("https://example.org/List&lt;T&gt;"), "https://example.org/List \\<T>");
+    // An escape typed already isn't undone by another.
+    assert_eq!(written("\\&lt;b&gt; \\&amp;lt;"), "\\<b> \\&lt;");
+}
+
+#[test]
+fn bold_shows_where_a_marker_couldnt() {
+    assert_eq!(written("<b>Note:</b>text"), "<b>Note:</b>text");
+    assert_eq!(written("<b>注意：</b>文字"), "<b>注意：</b>文字");
+    assert_eq!(written("<b>a</b><b>b</b>"), "**a**<b>b</b>");
+    assert_eq!(written("<b>Use `git add` first</b>"), "**Use `git add` first**");
+    assert_eq!(written("<b>one<br>- two</b>"), "**one**\n- **two**");
+    assert_eq!(written("<b>**a**</b>"), "<b>**a**</b>");
+}
+
+#[test]
+fn a_picture_typed_as_markdown_is_brought_in() {
+    let (markdown, changes) = converted("![Cell](cell.png) ![](gone.png) <br>```<br>![x](code.png)<br>```");
+    assert_eq!(markdown, "![Cell](cell.png) ![](gone.png)\n```\n![x](code.png)\n```");
+    assert_eq!(
+        (changes.linked, changes.missing),
+        (vec!["cell.png".to_string()], vec!["gone.png".to_string()])
+    );
+}
+
+#[test]
+fn html_lists_keep_their_numbers_and_everything_in_them() {
+    assert_eq!(written("<ol start=\"3\"><li>a</li><li>b</li></ol>"), "3. a\n4. b");
+    assert_eq!(written("<ol><li>a</li><ol><li>b</li></ol><li>c</li></ol>"), "1. a\n   1. b\n2. c");
+    assert_eq!(
+        written("<ul><li>a</li><br><img src=\"cell.png\"><script>x()</script></ul>"),
+        "- a\n  ![](cell.png)"
+    );
+    assert_eq!(written("<ul>loose<li>a</li></ul>"), "- loose\n- a");
+}
+
+#[test]
+fn a_table_keeps_the_markdown_in_its_cells() {
+    let html = "<table><tr><td>**a**</td><td>b</td></tr><tr><td>`c`</td><td>x&lt;y&gt;</td></tr></table>";
+    assert_eq!(written(html), "| **a** | b |\n| --- | --- |\n| `c` | x\\<y> |");
+}
+
+#[test]
+fn text_too_deep_or_costly_to_walk_opens_no_tag() {
+    let hostile = "&lt;img src=x onerror=y()&gt;";
+    let deep = format!("{}{hostile}", "<ul>".repeat(260));
+    let attributes: Vec<String> = (0..1_100).map(|i| format!("a{i}=1")).collect();
+    let costly = format!("<p {}>{hostile}</p>", attributes.join(" "));
+    for html in [deep, costly] {
+        assert!(written(&html).contains("\\<img src=x"), "{}", &html[..20]);
+    }
+}
+
+#[test]
+fn a_block_of_code_counts_once() {
+    let (_, changes) = converted("<pre><code class=\"language-rust\">fn a() {}</code></pre>");
+    assert_eq!((changes.code_blocks, changes.code_stated), (1, 1));
+}
+
+#[test]
+fn a_field_of_many_code_elements_is_judged_quickly() {
+    let field = "<code>a</code> ".repeat(60_000);
+    let package = package("Basic", "{{Front}}", &[(&field, "b"), (&field, "c")]);
+    let started = std::time::Instant::now();
+    assert!(!planned(&package).types[0].markdown);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_fence_left_open_ends_with_what_it_is_in() {
+    assert_eq!(written("<ul><li>```<br>a</li></ul>b &lt;T&gt;"), "- ```\n  a\n  ```\n\nb \\<T>");
+    assert_eq!(written("<blockquote>```<br>a</blockquote>&lt;T&gt;"), "> ```\n> a\n> ```\n\n\\<T>");
+    assert_eq!(written("&gt; ```<br>&gt; &lt;a&gt;<br>&lt;T&gt;"), "> ```\n> <a>\n\\<T>");
+    // One in a list inside a list ends where it says.
+    assert_eq!(
+        written("<ul><li>a<ul><li>b<pre>c</pre>&lt;T&gt;</li></ul></li></ul>"),
+        "- a\n  - b\n    ```\n    c\n    ```\n    \\<T>"
+    );
+    // Backticks after words on their line open nothing.
+    assert_eq!(written("a <i>```<br>b &lt;T&gt;</i>"), "a ```\nb \\<T>");
+}
+
+#[test]
+fn code_by_an_element_shows_beside_typed_signs() {
+    assert_eq!(written("`<code>a</code>`"), "`a`");
+    assert_eq!(written("<code>a &lt;b&gt;</code>` b"), "`a <b>`\\` b");
+    assert_eq!(written("\\<code>a</code>"), "\\\\`a`");
+    assert_eq!(written("<b><code>a</code></b>b"), "<b>`a`</b>b");
+}
+
+#[test]
+fn indented_code_is_told_from_an_indented_line() {
+    let indent = "&nbsp; &nbsp; ";
+    assert_eq!(written(&format!("a<br><br>{indent}&lt;b&gt;")), "a\n\n    <b>");
+    assert_eq!(written(&format!("a<br>{indent}&lt;b&gt;")), "a\n    \\<b>");
+    assert_eq!(written(&format!("- a<br><br>{indent}&lt;b&gt;")), "- a\n\n    \\<b>");
+    assert_eq!(written(&format!("{indent}```<br>&lt;b&gt;")), "    ```\n\\<b>");
 }

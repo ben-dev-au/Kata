@@ -5,80 +5,210 @@
 //! buttons added (bold, lists, pictures) becomes Markdown too, except in
 //! code, where only the text is kept.
 //!
-//! The field is walked once, with a mark standing in for whatever is
-//! written one way in code and another outside it, and a second pass over
-//! the lines, which knows which parts are code, writes each mark out.
+//! This walks the page into lines, leaving marks that
+//! [`super::typed::finish`] writes out once it has read which are code.
 
-use std::collections::HashMap;
-
+use super::code::fence;
 use super::dom::Id;
-use super::escape::{entity_like, trim};
-use super::maths::{AS_WRITTEN, OPEN};
+use super::escape::{space, trim};
+use super::lines::{Fences, Place, holds_fence};
+use super::typed::{AND, CODE, Format, IMAGE, LESS, Signs, formatted, plain, signs};
 use super::walk::{MAX_DEPTH, Walker, is_block, is_dropped};
-use super::{closes_fence, opens_fence};
 
-/// A `<` typed as text: outside code it must not open a tag.
-const LESS: char = '\u{fdd4}';
-/// A `&` typed as text: outside code it must not open an entity.
-const AND: char = '\u{fdd5}';
-/// A marker from the editor's buttons, left out in code: which one follows,
-/// as a digit.
-const MARK: char = '\u{fdd6}';
+/// How many lists and quotes deep a line is marked: past this, a field of
+/// nested ones would put more marks than words on every line.
+const MAX_NEST: usize = 8;
 
-const MARKS: [&str; 7] = ["**", "*", "~~", "<sub>", "</sub>", "<sup>", "</sup>"];
-
-/// The Markdown the field below `body` holds.
+/// The Markdown the field below `body` holds, its marks not yet written.
 pub(super) fn written(walker: &mut Walker<'_>, body: Id) -> String {
     let mut lines = Lines::default();
     walk(walker, body, &mut lines, 0);
-    finish(&lines.out)
+    lines.out
 }
 
-#[derive(Default)]
+/// Text that isn't a page, as [`written`] gives it.
+pub(super) fn text(text: &str) -> String {
+    let mut lines = Lines::default();
+    lines.text(text);
+    lines.out
+}
+
+/// A list item or quote being written: what its first line starts with, if
+/// that isn't written yet, and what every later one does.
+struct Nest {
+    first: Option<String>,
+    rest: String,
+}
+
 struct Lines {
     out: String,
-    /// A block ended here: what comes next starts a line.
-    ended: bool,
+    nest: Vec<Nest>,
+    /// How deep the nest is, with what is around these lines.
+    deep: usize,
+    /// Directly inside a list item, whose blocks sit together: a blank line
+    /// would space the whole list out.
+    item: bool,
+    /// Where the words of the line being written start, and any that these
+    /// lines carry on from.
+    start: usize,
+    before: String,
+    /// How many line breaks the text ends with, and how many must come
+    /// before anything else is written.
+    breaks: usize,
+    gap: usize,
+    /// Nothing is written yet, here or in the item being written, so no
+    /// break belongs before what comes next.
+    fresh: bool,
     /// The last thing written was a `<br>`, so the source's own line break
     /// after it is the same one.
     broke: bool,
+    /// The fence the finished lines leave open, and how deep it was opened.
+    fences: Fences,
+    fence_depth: usize,
+    /// Formatting already around these lines.
+    active: Vec<Format>,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Lines {
+            out: String::new(),
+            nest: Vec::new(),
+            deep: 0,
+            item: false,
+            start: 0,
+            before: String::new(),
+            breaks: 0,
+            gap: 0,
+            fresh: true,
+            broke: false,
+            fences: Fences::default(),
+            fence_depth: 0,
+            active: Vec::new(),
+        }
+    }
 }
 
 impl Lines {
-    /// Starts a line, unless one is starting already.
-    fn line(&mut self) {
-        if !self.out.is_empty() && !self.out.ends_with('\n') {
-            self.out.push('\n');
-        }
-        self.ended = false;
+    /// Lines of their own, with the formatting and nesting around them.
+    fn apart_from(&self) -> Lines {
+        Lines { deep: self.deep, active: self.active.clone(), ..Lines::default() }
     }
 
-    /// Starts a line with a blank one before it.
-    fn apart(&mut self) {
-        self.line();
-        if !self.out.is_empty() && !self.out.ends_with("\n\n") {
-            self.out.push('\n');
+    /// Lines that carry on from these, for [`Lines::join`].
+    fn on(&self) -> Lines {
+        // Only a short line is all markers, so only one of those can still
+        // open a fence.
+        let line = &self.out[self.start..];
+        let line = if line.len() > 32 { "words" } else { line };
+        let before = if self.breaks > 0 { String::new() } else { format!("{}{line}", self.before) };
+        Lines {
+            before,
+            item: self.item,
+            breaks: self.breaks,
+            gap: self.gap,
+            fresh: self.fresh,
+            broke: self.broke,
+            ..self.apart_from()
         }
+    }
+
+    /// Puts back lines that carried on, their text now `text`.
+    fn join(&mut self, on: &Lines, text: &str) {
+        self.gap = 0;
+        self.push(text);
+        self.gap = on.gap;
+        self.broke = on.broke;
+    }
+
+    /// What comes next starts a line.
+    fn line(&mut self) {
+        self.gap = self.gap.max(1);
+    }
+
+    /// What comes next has a blank line before it.
+    fn apart(&mut self) {
+        self.gap = 2;
+    }
+
+    /// A block's edge: a line in a list item, a blank line elsewhere.
+    fn edge(&mut self) {
+        if self.item { self.line() } else { self.apart() }
+    }
+
+    /// Ends the line being written.
+    fn newline(&mut self) {
+        if self.fresh {
+            return;
+        }
+        if self.breaks > 0 {
+            self.lead();
+        }
+        let before = std::mem::take(&mut self.before);
+        let line = &self.out[self.start..];
+        let place =
+            if before.is_empty() { self.fences.read(line) } else { self.fences.read(&(before + line)) };
+        if place == Place::Opens {
+            self.fence_depth = self.nest.len();
+        }
+        self.out.push('\n');
+        self.breaks += 1;
+        self.start = self.out.len();
+    }
+
+    /// Writes the breaks still owed.
+    fn settle(&mut self) {
+        if self.gap > 0 && self.breaks == 0 {
+            self.newline();
+        }
+        // In code a paragraph is a line.
+        while self.gap > self.breaks && !self.fresh && !self.fences.open() {
+            self.newline();
+        }
+        self.gap = 0;
+    }
+
+    /// Starts a line with the markers of the items and quotes it is in.
+    fn lead(&mut self) {
+        for nest in &mut self.nest {
+            match nest.first.take() {
+                Some(first) => self.out.push_str(&first),
+                None => self.out.push_str(&nest.rest),
+            }
+        }
+        self.start = self.out.len();
     }
 
     fn push(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
+        for (i, piece) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.settle();
+                self.newline();
+            }
+            if piece.is_empty() {
+                continue;
+            }
+            self.settle();
+            if self.breaks > 0 || self.fresh {
+                self.lead();
+            }
+            self.out.push_str(piece);
+            self.breaks = 0;
+            self.fresh = false;
         }
-        if self.ended {
-            self.line();
-        }
-        self.out.push_str(text);
         self.broke = false;
     }
 
     /// Text as it was typed.
     fn text(&mut self, text: &str) {
-        let text = if self.broke { text.strip_prefix('\n').unwrap_or(text) } else { text };
-        // The source's own spacing between blocks isn't a line.
-        if self.ended && trim(text).is_empty() {
+        // The source's own spacing between blocks isn't a line, nor is its
+        // break after a `<br>` or a block.
+        if self.gap > 0 && trim(text).is_empty() {
             return;
         }
+        let text = if self.broke || self.gap > 0 { text.strip_prefix('\n').unwrap_or(text) } else { text };
+        // Space before an item's first word would move all of it in.
+        let text = if self.fresh && self.deep > 0 { text.trim_start_matches(space) } else { text };
         let typed: String = text
             .chars()
             .map(|c| match c {
@@ -93,13 +223,49 @@ impl Lines {
 
     /// A block of its own, already Markdown.
     fn block(&mut self, markdown: &str) {
-        let markdown = trim(markdown);
-        if markdown.is_empty() {
-            return;
-        }
-        self.apart();
+        self.edge();
         self.push(markdown);
-        self.push("\n\n");
+        self.edge();
+    }
+
+    /// Whether what is written next is inside a typed fence.
+    fn in_code(&mut self) -> bool {
+        if self.gap > 0 && self.breaks == 0 {
+            self.newline();
+        }
+        self.fences.open()
+    }
+
+    /// Starts a list item or a quote.
+    fn enter(&mut self, first: Option<String>, rest: String) {
+        self.settle();
+        self.nest.push(Nest { first, rest });
+        self.deep += 1;
+        self.fresh = true;
+    }
+
+    /// Ends the item or quote being written, and any fence left open in it.
+    fn leave(&mut self) {
+        // An item with nothing in it still shows its marker.
+        if self.nest.last().is_some_and(|n| n.first.is_some()) {
+            self.lead();
+            self.breaks = 0;
+        }
+        self.fresh = false;
+        if self.breaks == 0 {
+            self.newline();
+        }
+        if self.fences.open() && self.fence_depth >= self.nest.len() {
+            if let Some(closing) = self.fences.closing() {
+                self.lead();
+                self.out.push_str(&closing);
+                self.breaks = 0;
+                self.newline();
+            }
+            self.fences = Fences::default();
+        }
+        self.nest.pop();
+        self.deep -= 1;
     }
 }
 
@@ -108,291 +274,228 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
         return lines.text(&w.dom.text_content(el, true));
     }
     for n in w.dom.children(el).to_vec() {
-        if let Some(text) = w.dom.text(n) {
-            lines.text(text);
-            continue;
+        node(w, n, lines, depth);
+    }
+}
+
+fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
+    if let Some(text) = w.dom.text(n) {
+        return lines.text(text);
+    }
+    let Some(any) = w.dom.any_tag(n) else { return };
+    if is_dropped(any) {
+        w.changes.removed += 1;
+        return;
+    }
+    let tag = w.dom.tag(n);
+    match tag {
+        Some("br") => {
+            lines.push("\n");
+            lines.broke = true;
+            return;
         }
-        let Some(any) = w.dom.any_tag(n) else { continue };
-        if is_dropped(any) {
-            w.changes.removed += 1;
-            continue;
+        Some("img") => {
+            if let Some(image) = w.image(n) {
+                lines.push(&image.replacen('!', &IMAGE.to_string(), 1));
+            }
+            return;
         }
-        let tag = w.dom.tag(n);
-        match tag {
-            Some("br") => {
-                lines.push("\n");
-                lines.broke = true;
+        _ => {}
+    }
+    let block = tag.is_some_and(|t| is_block(t) || t == "tr");
+    if block {
+        lines.line();
+    }
+    if lines.in_code() {
+        // What the editor puts in code is only its text and its lines.
+        walk(w, n, lines, depth + 1);
+    } else {
+        element(w, n, lines, depth);
+    }
+    if block {
+        lines.line();
+    }
+}
+
+/// An element outside any fence.
+fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
+    let dom = w.dom;
+    match dom.tag(n) {
+        // A `<pre>` round Markdown's own fence only keeps its lines.
+        Some("pre") if holds_fence(&dom.text_content(n, true)) => walk(w, n, lines, depth + 1),
+        Some("pre") => {
+            if !trim(&dom.text_content(n, true)).is_empty() {
+                let code = w.blocks(&[n]);
+                lines.block(&code);
             }
-            Some("img") => {
-                if let Some(image) = w.image(n) {
-                    lines.push(&image);
-                }
-            }
-            // A `<pre>` round Markdown's own fence only keeps its lines.
-            Some("pre") if w.dom.text_content(n, true).contains("```") => {
-                lines.line();
-                walk(w, n, lines, depth + 1);
-                lines.ended = true;
-            }
-            Some("pre" | "table") => {
-                let block = w.blocks(&[n]);
-                lines.block(&block);
-            }
-            Some("ul" | "ol") => {
-                let list = list(w, n, depth + 1);
-                lines.block(&list);
-            }
-            Some("hr") => lines.block("---"),
-            Some("blockquote") => {
-                let inner = inside(w, n, depth + 1);
-                let quoted: Vec<String> = trim(&inner).split('\n').map(|l| format!("> {l}")).collect();
-                lines.block(&quoted.join("\n"));
-            }
-            Some(h @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6")) => {
+        }
+        Some("table") => {
+            let table = w.table_of(n, &mut |w, cell| {
+                let mut inner = lines.apart_from();
+                walk(w, cell, &mut inner, depth + 1);
+                inner.out
+            });
+            lines.apart();
+            lines.push(&table);
+            lines.apart();
+        }
+        Some("ul" | "ol") => {
+            lines.edge();
+            list(w, n, lines, depth + 1);
+            // The next line would carry on the list's last one.
+            lines.apart();
+        }
+        Some("hr") => lines.block("---"),
+        Some("blockquote") => {
+            lines.edge();
+            nested(lines, None, "> ".to_string(), |lines| walk(w, n, lines, depth + 1));
+            lines.apart();
+        }
+        Some(h @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6")) => {
+            let mut inner = lines.apart_from();
+            walk(w, n, &mut inner, depth + 1);
+            let text = trim(&inner.out).replace('\n', " ");
+            if !text.is_empty() {
                 let level = usize::from(h.as_bytes()[1] - b'0');
-                let inner = inside(w, n, depth + 1);
-                lines.block(&format!("{} {}", "#".repeat(level), trim(&inner).replace('\n', " ")));
+                lines.block(&format!("{} {text}", "#".repeat(level)));
             }
-            Some("p") => {
-                lines.apart();
-                walk(w, n, lines, depth + 1);
-                lines.apart();
+        }
+        Some("p") => {
+            lines.edge();
+            walk(w, n, lines, depth + 1);
+            lines.edge();
+        }
+        Some("a") => link(w, n, lines, depth),
+        Some("code" | "kbd" | "tt") => code(w, n, lines, depth),
+        Some("b" | "strong") => format(w, n, lines, depth, &[Format::Bold]),
+        Some("i" | "em") => format(w, n, lines, depth, &[Format::Italic]),
+        Some("s" | "strike" | "del") => format(w, n, lines, depth, &[Format::Strike]),
+        Some("u") => format(w, n, lines, depth, &[Format::Underline]),
+        Some("sub") => format(w, n, lines, depth, &[Format::Sub]),
+        Some("sup") => format(w, n, lines, depth, &[Format::Sup]),
+        Some("span" | "font")
+            if w.mono(n) && signs(&dom.text_content(n, true).replace('\u{a0}', " ")) == Signs::None =>
+        {
+            code(w, n, lines, depth);
+        }
+        Some("span" | "font" | "mark") => {
+            let style = w.style(n);
+            if style.coloured && !trim(&dom.text_content(n, false)).is_empty() {
+                w.changes.colour += 1;
             }
-            Some(t) if is_block(t) => {
+            let mut formats = Vec::new();
+            if style.bold || style.coloured {
+                formats.push(Format::Bold);
+            }
+            if style.italic {
+                formats.push(Format::Italic);
+            }
+            format(w, n, lines, depth, &formats);
+        }
+        _ => walk(w, n, lines, depth + 1),
+    }
+}
+
+/// Writes an item or quote through `inside`; past [`MAX_NEST`], as lines.
+fn nested(lines: &mut Lines, first: Option<String>, rest: String, inside: impl FnOnce(&mut Lines)) {
+    if lines.deep >= MAX_NEST {
+        lines.line();
+        inside(lines);
+        return lines.line();
+    }
+    let item = std::mem::replace(&mut lines.item, first.is_some());
+    lines.enter(first, rest);
+    inside(lines);
+    lines.leave();
+    lines.item = item;
+    lines.gap = 1;
+}
+
+/// A list's items. Whatever else sits in the list belongs to the item
+/// before it, or to one of its own.
+fn list(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
+    let mut number = (w.dom.tag(el) == Some("ol")).then(|| w.list_start(el));
+    let mut items: Vec<Vec<Id>> = Vec::new();
+    for &n in w.dom.children(el) {
+        let blank = w.dom.text(n).is_some_and(|t| trim(t).is_empty());
+        match items.last_mut() {
+            _ if blank => {}
+            Some(item) if w.dom.tag(n) != Some("li") => item.push(n),
+            _ => items.push(vec![n]),
+        }
+    }
+    for item in items {
+        let marker = number.map_or_else(|| "- ".to_string(), |n| format!("{n}. "));
+        number = number.map(|n| n.saturating_add(1).min(999_999_999));
+        let rest = " ".repeat(marker.len());
+        nested(lines, Some(marker), rest, |lines| {
+            for n in item {
+                match w.dom.tag(n) {
+                    Some("li") => walk(w, n, lines, depth + 1),
+                    Some("br") => {}
+                    _ => node(w, n, lines, depth),
+                }
                 lines.line();
-                walk(w, n, lines, depth + 1);
-                lines.ended = true;
             }
-            Some("a") if w.web_link(n).is_some() => {
-                let href = w.web_link(n).unwrap_or_default();
-                let inner = inside(w, n, depth + 1);
-                // An address the editor linked by itself is the address typed.
-                if trim(&w.dom.text_content(n, false)) == href || trim(&inner).is_empty() {
-                    lines.push(href);
-                } else {
-                    w.changes.links += 1;
-                    lines.push(&format!("[{inner}]({href})"));
-                }
-            }
-            Some("code" | "kbd" | "tt") => {
-                let span = w.code_span(n);
-                lines.push(&span);
-            }
-            Some("b" | "strong") => marked(w, n, lines, depth, (0, 0)),
-            Some("i" | "em") => marked(w, n, lines, depth, (1, 1)),
-            Some("s" | "strike" | "del") => marked(w, n, lines, depth, (2, 2)),
-            Some("sub") => marked(w, n, lines, depth, (3, 4)),
-            Some("sup") => marked(w, n, lines, depth, (5, 6)),
-            _ => walk(w, n, lines, depth + 1),
+        });
+    }
+}
+
+/// A link's words and address; an address the editor linked by itself is
+/// the address typed.
+fn link(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
+    let Some(href) = w.web_link(n) else { return walk(w, n, lines, depth + 1) };
+    let shown = w.dom.text_content(n, false);
+    let shown = trim(&shown);
+    if shown == href || shown == href.trim_end_matches('/') {
+        return lines.text(shown);
+    }
+    let mut inner = lines.apart_from();
+    walk(w, n, &mut inner, depth + 1);
+    let words = trim(&inner.out).replace('\n', " ");
+    let words = if words.is_empty() { href.to_string() } else { words };
+    w.changes.links += 1;
+    lines.push(&format!("[{words}]({href})"));
+}
+
+/// An element that shows code: a span, or a fence over several lines. One
+/// holding a typed fence is that fence.
+fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
+    let text = w.dom.text_content(n, true).replace('\u{a0}', " ");
+    let text = text.trim_matches('\n');
+    if holds_fence(text) {
+        walk(w, n, lines, depth + 1);
+    } else if text.contains('\n') {
+        lines.edge();
+        // The line before may have opened a fence of its own.
+        if lines.in_code() {
+            lines.text(text);
+            lines.line();
+        } else {
+            lines.block(&fence(text, ""));
+        }
+    } else if !trim(text).is_empty() {
+        lines.push(&format!("{CODE}{text}{CODE}"));
+    }
+}
+
+/// `n`'s text in `formats`, those it isn't in already.
+fn format(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize, formats: &[Format]) {
+    let formats: Vec<Format> = formats.iter().copied().filter(|f| !lines.active.contains(f)).collect();
+    if formats.is_empty() {
+        return walk(w, n, lines, depth + 1);
+    }
+    let mut on = lines.on();
+    on.active.extend(&formats);
+    walk(w, n, &mut on, depth + 1);
+    let mut text = std::mem::take(&mut on.out);
+    let shown = plain(&text.replace(CODE, "`"));
+    if !trim(&shown).is_empty() {
+        let typed = |c| c == Some('*') || c == Some('~');
+        let tag = w.needs_tag(n, &shown) || typed(w.beside(n, false)) || typed(w.beside(n, true));
+        for f in formats {
+            text = formatted(&text, f, tag);
         }
     }
-}
-
-/// What is below `el`, as lines of its own.
-fn inside(w: &mut Walker<'_>, el: Id, depth: usize) -> String {
-    let mut lines = Lines::default();
-    walk(w, el, &mut lines, depth);
-    lines.out
-}
-
-/// `n`'s text between two markers. Text over several lines, or holding
-/// Markdown's own marks already, goes in without them.
-fn marked(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize, (open, close): (usize, usize)) {
-    let inner = inside(w, n, depth + 1);
-    let (lead, mid, trail) = super::escape::split_space(&inner);
-    if mid.is_empty() || mid.contains(['\n', '*', '`', '~']) {
-        return lines.push(&inner);
-    }
-    lines.push(&format!("{lead}{MARK}{open}{mid}{MARK}{close}{trail}"));
-}
-
-/// An HTML list, each item's later lines indented under it.
-fn list(w: &mut Walker<'_>, el: Id, depth: usize) -> String {
-    if depth >= MAX_DEPTH {
-        return w.dom.text_content(el, true);
-    }
-    let ordered = w.dom.tag(el) == Some("ol");
-    let mut out = Vec::new();
-    let mut number = 0;
-    for item in w.dom.elements(el).collect::<Vec<_>>() {
-        let nested = matches!(w.dom.tag(item), Some("ul" | "ol"));
-        let inner = if nested { list(w, item, depth + 1) } else { inside(w, item, depth + 1) };
-        // Its own lines sit together: a blank one would space the list out.
-        let inner = trim(&inner).replace("\n\n- ", "\n- ").replace("\n\n1. ", "\n1. ");
-        let marker = match (nested, ordered) {
-            (true, _) => "  ".to_string(),
-            (false, true) => {
-                number += 1;
-                format!("{number}. ")
-            }
-            (false, false) => "- ".to_string(),
-        };
-        out.push(format!("{marker}{}", inner.replace('\n', &format!("\n{}", " ".repeat(marker.len())))));
-    }
-    out.join("\n")
-}
-
-/// The walked text with each mark written as its place calls for.
-fn finish(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut fence = None;
-    // Whether a `$$` block runs on from the line before.
-    let mut maths = false;
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        match fence {
-            Some(ticks) => {
-                code(line, &mut out);
-                if closes_fence(line, ticks) {
-                    fence = None;
-                }
-            }
-            None => match opens_fence(line) {
-                Some(ticks) => {
-                    fence = Some(ticks);
-                    code(line, &mut out);
-                }
-                None => prose(line, &mut maths, &mut out),
-            },
-        }
-    }
-    out
-}
-
-/// Code: the text alone, its maths left as the field wrote it.
-fn code(text: &str, out: &mut String) {
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            LESS => out.push('<'),
-            AND => out.push('&'),
-            MARK => {
-                chars.next();
-            }
-            OPEN => out.push(AS_WRITTEN),
-            c => out.push(c),
-        }
-    }
-}
-
-/// A line outside any fence: its code spans as code, its maths as it is,
-/// and the rest with no `<` or `&` that would open a tag or an entity.
-fn prose(line: &str, maths: &mut bool, out: &mut String) {
-    let spans = code_spans(line);
-    let mut dollars = line.matches('$').count();
-    let mut inline = false;
-    let mut at = 0;
-    while let Some(c) = line[at..].chars().next() {
-        if let Some(&end) = spans.get(&at) {
-            code(&line[at..end], out);
-            dollars -= line[at..end].matches('$').count();
-            at = end;
-            continue;
-        }
-        let rest = &line[at + c.len_utf8()..];
-        at += c.len_utf8();
-        match c {
-            '$' if rest.starts_with('$') => {
-                *maths = !*maths;
-                dollars -= 2;
-                at += 1;
-                out.push_str("$$");
-            }
-            '$' => {
-                dollars -= 1;
-                inline = !inline && dollars > 0 && !rest.starts_with(char::is_whitespace);
-                out.push('$');
-            }
-            LESS => {
-                if !*maths && !inline && opens_tag(rest) {
-                    out.push('\\');
-                }
-                out.push('<');
-            }
-            AND => {
-                if !*maths && !inline && entity_like(rest) {
-                    out.push('\\');
-                }
-                out.push('&');
-            }
-            MARK => {
-                let which = rest.chars().next().and_then(|d| d.to_digit(10)).unwrap_or(0) as usize;
-                at += 1;
-                out.push_str(MARKS.get(which).copied().unwrap_or_default());
-            }
-            c => out.push(c),
-        }
-    }
-}
-
-/// Whether Markdown would read `<` and then `rest` as a tag. An address in
-/// angle brackets is a link, as it was typed.
-fn opens_tag(rest: &str) -> bool {
-    let tag = rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
-    tag && !["http://", "https://", "mailto:"].iter().any(|p| rest.starts_with(p))
-}
-
-/// Each code span on `line`, by where it starts, and its end: a run of
-/// backticks to the next run as long.
-fn code_spans(line: &str) -> HashMap<usize, usize> {
-    let bytes = line.as_bytes();
-    let mut runs = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'`' {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while bytes.get(i) == Some(&b'`') {
-            i += 1;
-        }
-        runs.push((start, i - start));
-    }
-    // The next run as long as each, found from the end back.
-    let mut next = vec![None; runs.len()];
-    let mut latest = HashMap::new();
-    for (r, &(_, ticks)) in runs.iter().enumerate().rev() {
-        next[r] = latest.insert(ticks, r);
-    }
-    let mut spans = HashMap::new();
-    let mut r = 0;
-    while r < runs.len() {
-        let (start, ticks) = runs[r];
-        let escaped = bytes[..start].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
-        match next[r].filter(|_| !escaped) {
-            Some(close) => {
-                spans.insert(start, runs[close].0 + ticks);
-                r = close + 1;
-            }
-            None => r += 1,
-        }
-    }
-    spans
-}
-
-/// Whether a field reads as Markdown: a fence, code between backticks,
-/// bold between stars, a heading, or a list typed by hand. A lone star,
-/// dollar or underscore says nothing.
-pub(crate) fn looks_written(text: &str) -> bool {
-    text.contains("```") || pair(text, "`") || pair(text, "**") || text.lines().any(starts_block)
-}
-
-/// Whether some line holds `mark`, words, and `mark` again.
-fn pair(text: &str, mark: &str) -> bool {
-    text.lines().any(|line| {
-        let mut parts = line.split(mark);
-        parts.next();
-        parts.next().is_some_and(|inner| !inner.trim().is_empty()) && parts.next().is_some()
-    })
-}
-
-fn starts_block(line: &str) -> bool {
-    let line = line.trim_start();
-    let hashes = line.len() - line.trim_start_matches('#').len();
-    line.starts_with("- ")
-        || line.starts_with("* ")
-        || ((1..=6).contains(&hashes) && line[hashes..].starts_with(' '))
+    lines.join(&on, &text);
 }

@@ -7,13 +7,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::code::{alias, fence, guess_language, language_from_class, longest_run};
+use super::code::{alias, fence, guess_language, language_from_class, span};
 use super::dom::{Dom, Id};
 use super::escape::{
     collapse, decode_uri_component, encode_uri, escape_in, escape_label, space, split_space, trim, wrap,
 };
+use super::lines::Fences;
 use super::maths::Kept;
-use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES, closes_fence, opens_fence};
+use super::{Changes, ConvertOptions, INLINE_IMAGE_BYTES};
 
 /// Elements that start a block of their own.
 const BLOCK: [&str; 17] = [
@@ -112,7 +113,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Whether an element's style or `face` names a monospace font.
-    fn mono(&self, id: Id) -> bool {
+    pub(super) fn mono(&self, id: Id) -> bool {
         let style = format!(
             "{} {}",
             self.dom.attr(id, "style").unwrap_or(""),
@@ -285,7 +286,7 @@ impl<'a> Walker<'a> {
                     inner
                 }
             }
-            Some("span" | "font" | "mark") => self.styled(n, tag == Some("mark"), inner),
+            Some("span" | "font" | "mark") => self.styled(n, inner),
             _ => inner,
         }
     }
@@ -296,9 +297,19 @@ impl<'a> Walker<'a> {
     /// `<b>注意：</b>文字`), or formatting just before it whose marker would
     /// run into this one's (`<b>a</b><b>b</b>`).
     fn marked(&mut self, n: Id, inner: &str, marker: &str, tag: &str) -> String {
+        if self.needs_tag(n, inner) {
+            wrap(inner, &format!("<{tag}>"), &format!("</{tag}>"))
+        } else {
+            wrap(inner, marker, marker)
+        }
+    }
+
+    /// Whether a marker round `inner`, the text of element `n`, couldn't
+    /// open or close there.
+    pub(super) fn needs_tag(&mut self, n: Id, inner: &str) -> bool {
         let (lead, mid, trail) = split_space(inner);
         if mid.is_empty() {
-            return inner.to_string();
+            return false;
         }
         // Markers of formatting inside count with this one's.
         let core = mid.trim_matches(['*', '~']);
@@ -312,17 +323,13 @@ impl<'a> Walker<'a> {
         let open = lead.is_empty()
             && ((core.chars().next().is_some_and(punctuation) && blocks(self.beside(n, false)))
                 || self.after_formatting(n));
-        if shut || open {
-            wrap(inner, &format!("<{tag}>"), &format!("</{tag}>"))
-        } else {
-            wrap(inner, marker, marker)
-        }
+        shut || open
     }
 
     /// The character shown just after `n` (or, with `after` false, just
     /// before it), looking out through inline parents; `None` at a block's
     /// edge.
-    fn beside(&mut self, n: Id, after: bool) -> Option<char> {
+    pub(super) fn beside(&mut self, n: Id, after: bool) -> Option<char> {
         let k = self.neighbour(n, after)?;
         self.edge_char(k, after)
     }
@@ -435,26 +442,28 @@ impl<'a> Walker<'a> {
     }
 
     /// An element's text as inline code.
-    pub(super) fn code_span(&self, n: Id) -> String {
+    fn code_span(&self, n: Id) -> String {
         let text = self.kept.written(&self.dom.text_content(n, false));
         if trim(&text).is_empty() {
             return String::new();
         }
-        match longest_run(&text, '`') {
-            0 => format!("`{text}`"),
-            ticks => {
-                let tick = "`".repeat(ticks + 1);
-                format!("{tick} {text} {tick}")
-            }
+        span(&text)
+    }
+
+    /// What the style of a `span`, `font` or `mark` sets.
+    pub(super) fn style(&self, n: Id) -> Style {
+        let style = self.dom.attr(n, "style").unwrap_or("").to_lowercase();
+        Style {
+            bold: declares(&style, "font-weight", &["bold", "600", "700", "800", "900"]),
+            italic: declares(&style, "font-style", &["italic"]),
+            coloured: sets_colour(&style) || self.dom.has_attr(n, "color") || self.dom.tag(n) == Some("mark"),
         }
     }
 
     /// A `span`, `font` or `mark`: colour becomes bold, and bold or italic
     /// set by style becomes Markdown's own.
-    fn styled(&mut self, n: Id, mark: bool, inner: String) -> String {
-        let style = self.dom.attr(n, "style").unwrap_or("").to_lowercase();
-        let bold = declares(&style, "font-weight", &["bold", "600", "700", "800", "900"]);
-        let coloured = sets_colour(&style) || self.dom.has_attr(n, "color") || mark;
+    fn styled(&mut self, n: Id, inner: String) -> String {
+        let Style { bold, italic, coloured } = self.style(n);
         let mut x = inner;
         if coloured && !trim(&x).is_empty() {
             self.changes.colour += 1;
@@ -468,7 +477,7 @@ impl<'a> Walker<'a> {
         if bold {
             x = self.marked(n, &x, "**", "b");
         }
-        if declares(&style, "font-style", &["italic"]) {
+        if italic {
             x = self.marked(n, &x, "*", "i");
         }
         x
@@ -693,6 +702,11 @@ impl<'a> Walker<'a> {
     /// A table as a Markdown table, or kept as plain HTML (structure only)
     /// when Markdown can't hold it.
     fn table(&mut self, el: Id) -> String {
+        self.table_of(el, &mut |w, cell| w.inline_of(cell))
+    }
+
+    /// A table whose cells' text `cell` gives.
+    pub(super) fn table_of(&mut self, el: Id, cell: &mut dyn FnMut(&mut Self, Id) -> String) -> String {
         let mut rows = Vec::new();
         for c in self.dom.elements(el) {
             match self.dom.tag(c) {
@@ -717,7 +731,7 @@ impl<'a> Walker<'a> {
         for r in rows {
             let mut row = Vec::new();
             for c in self.dom.elements(r).collect::<Vec<_>>() {
-                let text = self.inline_of(c);
+                let text = cell(self, c);
                 row.push(trim(&text).replace('\n', "<br>").replace('|', "\\|"));
             }
             cells.push(row);
@@ -761,16 +775,17 @@ impl<'a> Walker<'a> {
         drop_line_breaks(&html)
     }
 
+    /// The number an ordered list starts from (Markdown reads up to nine
+    /// digits).
+    pub(super) fn list_start(&self, el: Id) -> u32 {
+        let start = self.dom.attr(el, "start").and_then(|s| s.trim().parse::<u32>().ok());
+        start.unwrap_or(1).min(999_999_999)
+    }
+
     /// A list, its nested lists indented below each item.
     fn list(&mut self, el: Id, depth: usize) -> String {
         let ordered = self.dom.tag(el) == Some("ol");
-        // Numbered from `start` (Markdown reads up to nine digits).
-        let mut next = self
-            .dom
-            .attr(el, "start")
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(1)
-            .min(999_999_999);
+        let mut next = self.list_start(el);
         let mut out = Vec::new();
         for li in self.dom.elements(el).collect::<Vec<_>>() {
             if self.dom.tag(li) != Some("li") {
@@ -818,6 +833,13 @@ impl<'a> Walker<'a> {
     }
 }
 
+/// Formatting an element's style sets.
+pub(super) struct Style {
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) coloured: bool,
+}
+
 /// The language an element's `class` or `data-lang` states.
 pub(crate) fn stated_language(dom: &Dom, e: Id) -> Option<&'static str> {
     let class = dom.attr(e, "class").unwrap_or("");
@@ -859,20 +881,16 @@ fn declares(style: &str, property: &str, values: &[&str]) -> bool {
 fn trailing_space_before_breaks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     // A code block written into the line keeps its lines exactly.
-    let mut fence = None;
+    let mut fences = Fences::default();
     for (i, piece) in s.split('\n').enumerate() {
         if i > 0 {
-            if fence.is_none() {
+            if !fences.open() {
                 let kept = out.trim_end_matches([' ', '\t']).len();
                 out.truncate(kept);
             }
             out.push('\n');
         }
-        fence = match fence {
-            Some(ticks) if closes_fence(piece, ticks) => None,
-            Some(ticks) => Some(ticks),
-            None => opens_fence(piece),
-        };
+        fences.read(piece);
         out.push_str(piece);
     }
     out

@@ -34,6 +34,17 @@ pub(crate) fn fence(code: &str, language: &str) -> String {
     format!("{tick}{language}\n{code}\n{tick}")
 }
 
+/// The text as a code span, its backticks more than any run in it.
+pub(crate) fn span(text: &str) -> String {
+    match longest_run(text, '`') {
+        0 => format!("`{text}`"),
+        ticks => {
+            let tick = "`".repeat(ticks + 1);
+            format!("{tick} {text} {tick}")
+        }
+    }
+}
+
 /// The longest run of `c` in `s`.
 pub(crate) fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(|run| run.chars().count()).max().unwrap_or(0)

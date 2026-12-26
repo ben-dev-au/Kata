@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use kata_core::model::CardKind;
 
 use super::{Side, TypeKind};
-use crate::convert::looks_like_markdown;
+use crate::convert::{Signs, markdown_signs};
 use crate::package::{Note, NoteType};
 
 /// A note type, read.
@@ -37,8 +37,7 @@ const STOCK: [(&str, TypeKind); 6] = [
 ];
 
 /// `notes` are the type's notes, for telling image occlusion apart.
-pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Note> + Clone) -> Classified {
-    let markdown = reads_markdown(t) || mostly_markdown(notes.clone());
+pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> + Clone) -> Classified {
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
     let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
     let (q, a) = (questions.join("\n"), answers.join("\n"));
@@ -58,7 +57,7 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
 
     let io = t.name.to_lowercase().contains("image occlusion")
         || t.css.contains("image-occlusion")
-        || notes.any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
+        || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
     let kind = if io {
         TypeKind::ImageOcclusion
     } else if t.cloze {
@@ -130,7 +129,17 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
         *first = Side::Front;
     }
     let both = format!("{q}\n{a}");
-    let code = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
+    let mut code: Vec<bool> = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
+    let said = reads_markdown(t);
+    if said {
+        // A template that reads Markdown may keep it in a `<pre>` for its
+        // lines: only a field that isn't Markdown there is code.
+        for (i, code) in code.iter_mut().enumerate().filter(|(_, code)| **code) {
+            let signs = |n: &Note| n.fields.get(i).map_or(Signs::None, |f| markdown_signs(f));
+            *code = !Judged::of(notes.clone(), signs).strong_in_most();
+        }
+    }
+    let markdown = said || mostly_markdown(notes, &code);
     Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
 }
 
@@ -146,21 +155,44 @@ fn reads_markdown(t: &NoteType) -> bool {
     said(&t.name) || t.templates.iter().any(|x| said(&x.front) || said(&x.back))
 }
 
-/// Whether at least half of a type's notes read as Markdown, judged from
-/// up to [`JUDGED`] of them, spread over the file.
-fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone) -> bool {
-    let total = notes.clone().count();
-    let step = total.div_ceil(JUDGED).max(1);
-    let (mut judged, mut markdown) = (0, 0);
-    for note in notes.step_by(step) {
-        judged += 1;
-        markdown += usize::from(note.fields.iter().any(|f| looks_like_markdown(f)));
-    }
-    markdown > 0 && markdown * 2 >= judged
+/// Whether a type's notes read as Markdown, leaving out the fields it shows
+/// as code. Fences, backticks and bold need more than half the notes; with
+/// headings and lists, which plain notes have too, three quarters.
+fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone, code: &[bool]) -> bool {
+    let judged = Judged::of(notes, |note| {
+        let fields = note.fields.iter().enumerate().filter(|(i, _)| !code.get(*i).unwrap_or(&false));
+        fields.map(|(_, f)| markdown_signs(f)).max().unwrap_or(Signs::None)
+    });
+    judged.strong_in_most() || (judged.any > 0 && judged.any * 4 >= judged.notes * 3)
 }
 
 /// How many of a type's notes are read to tell whether it holds Markdown.
 const JUDGED: usize = 400;
+
+/// How many notes show signs of Markdown, from up to [`JUDGED`] of them
+/// spread over the file.
+struct Judged {
+    notes: usize,
+    strong: usize,
+    any: usize,
+}
+
+impl Judged {
+    fn of<'n>(notes: impl Iterator<Item = &'n Note> + Clone, signs: impl Fn(&Note) -> Signs) -> Judged {
+        let step = notes.clone().count().div_ceil(JUDGED).max(1);
+        let mut judged = Judged { notes: 0, strong: 0, any: 0 };
+        for signs in notes.step_by(step).map(signs) {
+            judged.notes += 1;
+            judged.strong += usize::from(signs == Signs::Strong);
+            judged.any += usize::from(signs != Signs::None);
+        }
+        judged
+    }
+
+    fn strong_in_most(&self) -> bool {
+        self.strong * 2 > self.notes
+    }
+}
 
 /// A type's name without the number or `+` the source adds to a copy.
 fn stock_name(name: &str) -> &str {

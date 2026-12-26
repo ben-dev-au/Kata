@@ -16,7 +16,8 @@ pub fn to_markdown(markdown: &str, options: &ConvertOptions) -> (String, Changes
     let text = clozes(markdown);
     let text = attachments(&text, options, &mut changes);
     let text = card_links(&text, &mut changes);
-    count_code_and_maths(&text, &mut changes);
+    changes.count_code(&text);
+    count_maths(&text, &mut changes);
     (trim_blank_lines(&text).to_string(), changes)
 }
 
@@ -99,7 +100,7 @@ const SOUNDS: [&str; 4] = [".mp3", ".ogg", ".wav", ".m4a"];
 /// `![alt](name)` and the older `![alt](@media/name)`: the file's images
 /// are linked for the import to store, a missing one is listed, a sound
 /// is left out (Kata doesn't play sounds), and a web address stays.
-fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> String {
+pub(super) fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     let mut from = 0;
@@ -243,21 +244,8 @@ fn card_links(text: &str, changes: &mut Changes) -> String {
     out
 }
 
-/// Code blocks (and whether each says its language) and maths, for the
-/// plan's counts; Markdown already holds them as Kata writes them.
-pub(super) fn count_code_and_maths(text: &str, changes: &mut Changes) {
-    let mut open = false;
-    for line in text.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("```") {
-            if !open {
-                changes.code_blocks += 1;
-                if !rest.trim().is_empty() {
-                    changes.code_stated += 1;
-                }
-            }
-            open = !open;
-        }
-    }
+/// Maths, for the plan's count; Markdown already holds it as Kata writes it.
+fn count_maths(text: &str, changes: &mut Changes) {
     // `$$...$$` may run over lines; `$...$` sits on one.
     let display = text.find("$$").is_some_and(|i| {
         let rest = &text[i + 2..];
