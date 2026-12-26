@@ -8,17 +8,15 @@
   import Choices from "../settings/Choices.svelte";
   import Setting from "../settings/Setting.svelte";
   import Switch from "../settings/Switch.svelte";
-  import { WorkloadSettings } from "../settings/workload.svelte";
   import PageHead from "./PageHead.svelte";
   import { claudeCodeLine, desktopSettings } from "./setup-lines";
 
-  const { library } = useApp();
-  const time = new WorkloadSettings(library.core, () => library.settle());
+  const { library, workload: time } = useApp();
   /** The New cards choices show once their settings are read. */
   let timeFailed = $state(false);
   function readTime(): void {
     timeFailed = false;
-    void time.load().catch(() => (timeFailed = true));
+    void time.open().catch(() => (timeFailed = true));
   }
   readTime();
 

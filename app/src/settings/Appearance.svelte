@@ -3,7 +3,7 @@
 <script lang="ts">
   import { useApp } from "../nav/context";
   import PageHead from "../pages/PageHead.svelte";
-  import { SCHEMES, applyScheme, saveScheme, savedScheme, type Scheme } from "../styles/scheme";
+  import { SCHEMES, appliedScheme, applyScheme, saveScheme, type Scheme } from "../styles/scheme";
   import Choices from "./Choices.svelte";
   import Panel from "./Panel.svelte";
   import Setting from "./Setting.svelte";
@@ -14,7 +14,7 @@
     ["cards", "Cards due"],
     ["minutes", "Minutes"],
   ] as const;
-  let scheme = $state<Scheme>(savedScheme());
+  let scheme = $state<Scheme>(appliedScheme());
 
   function choose(next: Scheme) {
     scheme = next;

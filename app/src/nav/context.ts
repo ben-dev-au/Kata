@@ -5,6 +5,7 @@ import type { EditorSettings } from "../editor/settings.svelte";
 import type { HomeView } from "../home/view.svelte";
 import type { Motion } from "../motion/motion.svelte";
 import type { StudySettings } from "../review/settings.svelte";
+import type { WorkloadSettings } from "../settings/workload.svelte";
 import type { BrowseFilter } from "./browse-filter.svelte";
 import type { Library } from "./library.svelte";
 import type { ReviewLayer } from "./review.svelte";
@@ -19,6 +20,7 @@ export interface AppContext {
   readonly study: StudySettings;
   readonly editor: EditorSettings;
   readonly home: HomeView;
+  readonly workload: WorkloadSettings;
 }
 
 const KEY = Symbol("kata");

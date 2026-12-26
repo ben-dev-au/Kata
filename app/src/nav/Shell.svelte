@@ -8,6 +8,7 @@
   import Review from "../review/Review.svelte";
   import { HomeView } from "../home/view.svelte";
   import { StudySettings } from "../review/settings.svelte";
+  import { WorkloadSettings } from "../settings/workload.svelte";
   import { BrowseFilter } from "./browse-filter.svelte";
   import { provideApp } from "./context";
   import type { Library } from "./library.svelte";
@@ -36,9 +37,12 @@
   const study = new StudySettings();
   const editor = new EditorSettings();
   const home = new HomeView();
+  // One for the app: pages that show it come and go, and its saves have to stay in one queue.
+  // svelte-ignore state_referenced_locally
+  const workload = new WorkloadSettings(library.core, () => library.settle());
   // The library is set once by the app, for the shell's life.
   // svelte-ignore state_referenced_locally
-  provideApp({ router, library, motion, review, browse, study, editor, home });
+  provideApp({ router, library, motion, review, browse, study, editor, home, workload });
 
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);

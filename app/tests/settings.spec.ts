@@ -311,3 +311,68 @@ test("a_switch_says_whether_it_is_on", async ({ page }) => {
   await expect(accents).toHaveAttribute("aria-checked", "false");
   await expect(accents).toContainText("Off");
 });
+
+test("a_holiday_half_typed_is_kept_as_the_window_narrows_and_widens", async ({ page }) => {
+  test.skip(!wide(page), "a phone has one width");
+  await openSettings(page);
+  const from = top(page).getByLabel("From", { exact: true });
+  await from.fill("2027-01-04");
+  await page.setViewportSize({ width: 700, height: 800 });
+  await expect(top(page).locator("[data-topic-now]").first()).toBeVisible();
+  await top(page).locator("[data-page-link=daily-time]").click();
+  await expect(from).toHaveValue("2027-01-04");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(from).toHaveValue("2027-01-04");
+});
+
+test("holidays_added_either_side_of_leaving_the_page_are_all_kept", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=daily-time]").click();
+  const [from, to] = [top(page).getByLabel("From", { exact: true }), top(page).getByLabel("To", { exact: true })];
+  const add = async (first: string, last: string) => {
+    await from.fill(first);
+    await to.fill(last);
+    await top(page).getByRole("button", { name: "Add holiday" }).click();
+  };
+  // Saves wait until let go: the second is still in the first page's queue as it closes.
+  await page.evaluate(() => {
+    const w = window as unknown as { letGo: () => void; kataFake: { setSetting(...args: unknown[]): Promise<unknown> } };
+    const save = w.kataFake.setSetting.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setSetting = async (...args) => {
+      await held;
+      return save(...args);
+    };
+  });
+  await add("2027-01-04", "2027-01-08");
+  await add("2027-04-02", "2027-04-05");
+  await expect(top(page).locator("[data-holiday]")).toHaveCount(2);
+  if (wide(page)) await top(page).locator("[data-page-link=about]").click();
+  else await top(page).getByRole("button", { name: "Back to Settings" }).click();
+  await top(page).locator("[data-page-link=daily-time]").click();
+  await add("2027-07-01", "2027-07-02");
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  const kept = () => page.evaluate(async () => (await (window as unknown as { kataFake: { workload(): Promise<{ holidays: { from: string }[] }> } }).kataFake.workload()).holidays.map((h) => h.from));
+  await expect.poll(kept).toEqual(["2027-01-04", "2027-04-02", "2027-07-01"]);
+  await expect(top(page).locator("[data-holiday]")).toHaveCount(3);
+});
+
+test("light_or_dark_reads_as_it_looks_when_it_cannot_be_kept", async ({ page }) => {
+  await openSettings(page);
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error("full");
+    };
+  });
+  await top(page).locator("[data-page-link=appearance]").click();
+  await top(page).locator("[data-setting=scheme]").getByRole("button", { name: "Dark" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-scheme", "dark");
+  if (wide(page)) {
+    await top(page).locator("[data-page-link=about]").click();
+  } else {
+    await top(page).getByRole("button", { name: "Back to Settings" }).click();
+    await expect(says(page, "appearance")).toHaveText("Dark");
+  }
+  await top(page).locator("[data-page-link=appearance]").click();
+  await expect(top(page).locator("[data-setting=scheme]").getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
+});

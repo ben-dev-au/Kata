@@ -26,7 +26,7 @@
 </script>
 
 <nav class="path" aria-label="Where {name} is" data-deck-path data-deck-collection>
-  <span class="kind"><Icon name={above.length > 0 ? "stack" : "one"} />{collection || above.length > 0 ? "Deck in" : "Deck,"}</span>
+  <span class="kind"><Icon name={above.length > 0 ? "stack" : "one"} />{collection ? "Deck in" : "Deck,"}</span>
   {#if cut > 0}<span class="cut" aria-hidden="true">… ›</span>{/if}
   {#each steps as step, i (`${step.kind}/${step.id ?? "none"}`)}
     {#if i > 0}<span class="sep" class:early={i <= cut} aria-hidden="true">›</span>{/if}

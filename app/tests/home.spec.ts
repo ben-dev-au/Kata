@@ -677,3 +677,59 @@ test("opening's notices, however many, leave the page and their OK in view", asy
   await ok.click();
   await expect(notice).toHaveCount(0);
 });
+
+const foldedNow = (page: Page) => page.evaluate(() => localStorage.getItem("kata.home.folded"));
+
+/** Hold each deck move until it is let go. */
+const holdMoves = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
+    const move = w.kataFake.moveDeck.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.moves = 0;
+    w.kataFake.moveDeck = async (...args) => {
+      w.moves += 1;
+      await held;
+      return move(...args);
+    };
+  });
+
+test("a_deck_moved_away_and_straight_back_is_shown_where_it_ends", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a folded collection's deck is opened from the sidebar");
+  await page.goto("/");
+  await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) }).locator("[data-fold]").click();
+  await expect.poll(() => foldedNow(page)).not.toBeNull();
+  await holdMoves(page);
+  await page.locator("[data-sidebar]").getByRole("button", { name: /^Anatomy/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await expect.poll(() => moves(page)).toBe(1);
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await letGo(page);
+  await expect.poll(() => moves(page)).toBe(2);
+  await expect.poll(() => foldedNow(page)).toBeNull();
+});
+
+for (const from of ["its settings", "Move to"] as const) {
+  test(`a_deck_moved_from_${from.replace(" ", "_")}_is_shown_even_when_the_next_read_fails`, async ({ page }) => {
+    await page.goto("/");
+    const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+    await medicine.locator("[data-fold]").click();
+    await deck(page, "German").click();
+    if (from === "its settings") await top(page).getByRole("button", { name: "Deck settings" }).click();
+    else await top(page).locator("[data-move-deck]").click();
+    const failLists = (fail: boolean) => page.evaluate((f) => (window as unknown as { kataFake: { failLists(fail: boolean): void } }).kataFake.failLists(f), fail);
+    await failLists(true);
+    if (from === "its settings") {
+      await top(page).getByRole("radio", { name: "Medicine" }).check();
+    } else {
+      const dialog = page.locator("dialog[data-move-dialog]");
+      await dialog.locator("[data-pick]", { hasText: /^Medicine/ }).first().click();
+    }
+    await expect.poll(() => foldedNow(page)).toBeNull();
+    await failLists(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.locator("[data-place=home]").first().click();
+    await expect(medicine.locator("[data-deck]")).toHaveCount(4);
+  });
+}

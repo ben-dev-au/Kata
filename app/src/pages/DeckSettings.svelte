@@ -152,12 +152,17 @@
    * meanwhile doesn't flick the radios back.
    */
   let shown = $state<{ collection: string | null } | null>(null);
-  /** Where the deck was before the first of the choices not yet landed. */
-  let began: string | null = null;
+  /** Where the deck is: as the library had it before the first of the choices not yet landed, then where each move put it. */
+  let at: string | null = null;
+  /** Whether any of those choices moved it. */
+  let moved = false;
   const showing = $derived(shown ? shown.collection : (deck?.collection ?? null));
 
   function choose(collection: string | null) {
-    if (shown === null) began = deck?.collection ?? null;
+    if (shown === null) {
+      at = deck?.collection ?? null;
+      moved = false;
+    }
     chosen = { collection };
     shown = chosen;
     clearTimeout(settle);
@@ -203,9 +208,8 @@
       // unless another choice came meanwhile.
       if (shown === asked) {
         shown = null;
-        // Home shows it where it ended, as Move to does.
-        const now = library.deck(id);
-        if (now && now.collection !== began) home.reveal([], id, now.collection ?? "none");
+        // Home shows it where it ended, as Move to does. Not asked of the library: the read after a move can fail.
+        if (moved) home.reveal([], id, at ?? "none");
       }
     });
   }
@@ -227,6 +231,8 @@
       attempt += 1;
       return;
     }
+    moved ||= collection !== at;
+    at = collection;
     await library.settle();
   }
 </script>

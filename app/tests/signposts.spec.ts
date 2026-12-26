@@ -19,6 +19,21 @@ test("a_deck_page_says_it_is_a_deck_and_where", async ({ page }) => {
   await expect(top(page).locator("[data-deck-path]")).toHaveText("Deck, not in a collection");
 });
 
+test("a_deck_inside_one_in_no_collection_says_so_plainly", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const { kataFake } = window as unknown as { kataFake: { deckNamed(name: string): string; createDeck(name: string, collection: null): Promise<string>; moveDeck(id: string, parent: string, collection: null): Promise<void> } };
+    const inside = await kataFake.createDeck("Cases", null);
+    await kataFake.moveDeck(inside, kataFake.deckNamed("German"), null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ hasText: "German" }).first().click();
+  await top(page).locator("[data-deck]").filter({ hasText: "Cases" }).first().click();
+  await expect(top(page).locator("h1")).toHaveText("Cases");
+  await expect(top(page).locator("[data-deck-path]")).toHaveText(/^Deck,\s*not in a collection\s*›\s*German$/);
+});
+
 test("a_collection_page_says_it_is_one_and_what_it_holds", async ({ page }) => {
   await openDeck(page, "Anatomy");
   await top(page).getByRole("button", { name: "Medicine", exact: true }).click();

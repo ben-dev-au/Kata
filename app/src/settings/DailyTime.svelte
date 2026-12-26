@@ -9,13 +9,12 @@
   import Panel from "./Panel.svelte";
   import Setting from "./Setting.svelte";
   import { CURRENT_DAYS, CURRENT_SHARE, DAILY_MINUTES, EARLY_DAYS, FINAL_CARDS, FINAL_DAYS, NEAR_DAYS, NEW_PER_DAY, WEEKDAYS, type NumberChoice } from "./time";
-  import { WorkloadSettings, type NumberSetting } from "./workload.svelte";
+  import type { NumberSetting } from "./workload.svelte";
 
-  const { library } = useApp();
-  const time = new WorkloadSettings(library.core, () => library.settle());
+  const { workload: time } = useApp();
   const LIMITS: readonly (readonly [number | null, string])[] = [[null, "No limit"], ...DAILY_MINUTES.map((m) => [m, String(m)] as const)];
   let readFailed = $state(false);
-  void time.load().catch(() => (readFailed = true));
+  void time.open().catch(() => (readFailed = true));
 </script>
 
 {#snippet numbers(name: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}

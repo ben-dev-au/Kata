@@ -22,6 +22,12 @@ export function applyScheme(scheme: Scheme, root: HTMLElement = document.documen
   }
 }
 
+/** The setting in use, saved or not: storage may refuse it. */
+export function appliedScheme(root: HTMLElement = document.documentElement): Scheme {
+  const value = root.dataset["scheme"];
+  return value === "light" || value === "dark" ? value : "system";
+}
+
 /** The setting saved on this device; the system's when none is. */
 export function savedScheme(): Scheme {
   const value = readSetting(KEY);

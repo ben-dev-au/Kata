@@ -2,7 +2,8 @@
 // "Your time": the daily time, easy days, holidays and the study settings
 // that sync. They sync with the library, so each change is saved as it's
 // made, one after another so the last one chosen lands last. A save that
-// fails reads the library again.
+// fails reads the library again. The app has one of these, so a page closed
+// with saves waiting and opened again carries on from them.
 import type { Arrival, CoreApi, FinalCards, Holiday, SettingName, Workload } from "../core/api";
 
 const COULD_NOT_SAVE = "Kata couldn't save that. Try again.";
@@ -28,9 +29,13 @@ export class WorkloadSettings {
   /** The settings as last saved or chosen; `null` until read. */
   workload = $state<Workload | null>(null);
   problem = $state("");
+  /** The dates of a holiday not added yet: kept when its page closes, as a window made narrower does. */
+  typed = $state<Holiday>({ from: "", to: "" });
   #saves: Promise<unknown> = Promise.resolve();
   /** Saves chosen and not yet finished. */
   #waiting = 0;
+  /** Saves finished, whether or not they were kept. */
+  #finished = 0;
   /** A save among those waiting failed. */
   #failed = false;
   /** Changes chosen and not yet saved, in the order chosen: shown over what a read finds. */
@@ -44,8 +49,23 @@ export class WorkloadSettings {
     this.#saved = saved;
   }
 
+  /** Read them for a page that has just opened; what an earlier page couldn't save is over with. */
+  open(): Promise<void> {
+    if (this.#waiting === 0) {
+      this.workload = null;
+      this.problem = "";
+    }
+    return this.load();
+  }
+
   async load(): Promise<void> {
-    const read = await this.#core.workload();
+    let read: Workload;
+    let finished: number;
+    do {
+      finished = this.#finished;
+      read = await this.#core.workload();
+      // A save that finished meanwhile may not be in what was read.
+    } while (finished !== this.#finished);
     this.workload = this.#unsaved.reduce<Workload>((shown, change) => ({ ...shown, ...change }), read);
   }
 
@@ -118,6 +138,7 @@ export class WorkloadSettings {
       }
       this.#unsaved = this.#unsaved.filter((c) => c !== change);
       this.#waiting -= 1;
+      this.#finished += 1;
       if (this.#waiting > 0) {
         return kept;
       }

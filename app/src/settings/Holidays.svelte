@@ -7,12 +7,11 @@
   import type { WorkloadSettings } from "./workload.svelte";
 
   const { time, holidays }: { time: WorkloadSettings; holidays: readonly Holiday[] } = $props();
-  let from = $state("");
-  let to = $state("");
   let problem = $state("");
 
   async function add() {
     problem = "";
+    const { from, to } = time.typed;
     if (from === "" || to === "") {
       problem = "Choose the first and last day.";
       return;
@@ -21,11 +20,9 @@
       problem = "A holiday ends on or after the day it starts.";
       return;
     }
-    const added = { from, to };
     // Kept if it couldn't be saved, or the next holiday's dates were typed meanwhile.
-    if ((await time.addHoliday(added.from, added.to)) && from === added.from && to === added.to) {
-      from = "";
-      to = "";
+    if ((await time.addHoliday(from, to)) && time.typed.from === from && time.typed.to === to) {
+      time.typed = { from: "", to: "" };
     }
   }
 </script>
@@ -49,8 +46,8 @@
         void add();
       }}
     >
-      <label>From <input type="date" bind:value={from} /></label>
-      <label>To <input type="date" bind:value={to} /></label>
+      <label>From <input type="date" bind:value={time.typed.from} /></label>
+      <label>To <input type="date" bind:value={time.typed.to} /></label>
       <button class="quiet" type="submit">Add holiday</button>
     </form>
     {#if problem}<p role="alert" data-holiday-problem>{problem}</p>{/if}

@@ -8,7 +8,7 @@
   import { nameOf } from "../nav/page-names";
   import type { SettingsPageName } from "../nav/settings-pages";
   import SettingsList from "../settings/SettingsList.svelte";
-  import { SCHEMES, savedScheme } from "../styles/scheme";
+  import { SCHEMES, appliedScheme } from "../styles/scheme";
   import PageHead from "./PageHead.svelte";
 
   const { router, library, study, editor } = useApp();
@@ -53,7 +53,7 @@
 
   const scheme = $derived.by(() => {
     void router.current;
-    return new Map(SCHEMES).get(savedScheme()) ?? "";
+    return new Map(SCHEMES).get(appliedScheme()) ?? "";
   });
   const now = $derived({
     ...read,
