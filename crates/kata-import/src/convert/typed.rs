@@ -525,7 +525,7 @@ fn spans(text: &str) -> (Vec<Span>, bool) {
 }
 
 /// The words of a link, a bracket in them that has no other escaped: it
-/// would end the link, or start it late. One in code is only code.
+/// would end the link, or start it late. One in code or maths is only that.
 pub(super) fn bracketed_whole(words: &str) -> Cow<'_, str> {
     if !words.contains(['[', ']']) {
         return Cow::Borrowed(words);
@@ -533,7 +533,7 @@ pub(super) fn bracketed_whole(words: &str) -> Cow<'_, str> {
     let ticks = tick_runs(words);
     let (mut open, mut alone) = (Vec::new(), Vec::new());
     let mut at = 0;
-    while let Some(found) = words[at..].find(['[', ']', '`', '\\', CODE]) {
+    while let Some(found) = words[at..].find(['[', ']', '`', '\\', '$', CODE]) {
         at += found;
         let rest = &words[at..];
         let sign = rest.chars().next().unwrap_or_default();
@@ -543,6 +543,10 @@ pub(super) fn bracketed_whole(words: &str) -> Cow<'_, str> {
             '`' => {
                 let run = rest.len() - rest.trim_start_matches('`').len();
                 ticks_end(&ticks, at, run).unwrap_or(at + run)
+            }
+            '$' => {
+                let width = if rest.starts_with("$$") { 2 } else { 1 };
+                dollars_end(words, at, width).unwrap_or(at + width)
             }
             '\\' => at + 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
             _ => {

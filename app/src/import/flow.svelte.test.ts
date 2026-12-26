@@ -303,29 +303,61 @@ test("a type's fields start from where the plan has them", async () => {
   expect(flow.plan?.types.find((t) => t.id === type?.id)?.fields.map((f) => f.side)).toEqual(["front", "back", "extra"]);
 });
 
-test("a choice that planned is kept when one made after it can't be", async () => {
+/** Plans asked for from now wait: each is let through, or refused, by its order. */
+function eachHeld(core: FakeCore) {
+  const real = core.importPlan.bind(core);
+  const waiting: ((well: boolean) => void)[] = [];
+  core.importPlan = async (id: ImportId, options: PlanOptions) => {
+    const well = await new Promise<boolean>((resolve) => waiting.push(resolve));
+    if (!well) throw new CoreError({ kind: "unreadable", message: "No." });
+    return real(id, options);
+  };
+  return (at: number, well: boolean) => waiting[at]?.(well);
+}
+
+test("a choice that planned is kept when one made after it can't be, whichever is answered first", async () => {
   for (const failsFirst of [false, true]) {
     const core = new FakeCore();
     const flow = await planned(core);
-    const real = core.importPlan.bind(core);
-    const first = held<undefined>();
-    let asked = 0;
-    core.importPlan = async (id: ImportId, options: PlanOptions) => {
-      asked += 1;
-      if (asked === 2) throw new CoreError({ kind: "unreadable", message: "No." });
-      if (failsFirst) await first.promise;
-      return real(id, options);
-    };
+    const answer = eachHeld(core);
     const one = flow.choose((c) => set(c, EVERYTHING, "kind", "typed"));
     const two = flow.choose((c) => set(c, EVERYTHING, "text", "markdown"));
-    await two;
-    first.resolve(undefined);
-    await one;
+    if (failsFirst) {
+      answer(1, false);
+      await two;
+      // The other may still change what is shown, so Import waits for it.
+      expect(flow.planning).toBe(true);
+      answer(0, true);
+      await one;
+    } else {
+      answer(0, true);
+      await one;
+      expect(setOn(flow.choices, EVERYTHING), "a newer one is asked for").toEqual({});
+      answer(1, false);
+      await two;
+    }
     expect(setOn(flow.choices, EVERYTHING), String(failsFirst)).toEqual({ kind: "typed" });
     expect(flow.plan?.rows[0]?.kind.value).toBe("typed");
     expect(flow.problem).toContain("No.");
     expect(flow.planning).toBe(false);
   }
+});
+
+test("a choice still being planned is in the next one made, though one between failed", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const answer = eachHeld(core);
+  const one = flow.choose((c) => set(c, EVERYTHING, "kind", "typed"));
+  const two = flow.choose((c) => set(c, EVERYTHING, "text", "markdown"));
+  answer(1, false);
+  await two;
+  const three = flow.choose((c) => set(c, EVERYTHING, "collection", { name: "Study" }));
+  answer(2, true);
+  await three;
+  answer(0, true);
+  await one;
+  expect(setOn(flow.choices, EVERYTHING)).toEqual({ kind: "typed", collection: { name: "Study" } });
+  expect(flow.planning).toBe(false);
 });
 
 test("a row unticked stays so through a change of columns and back", async () => {

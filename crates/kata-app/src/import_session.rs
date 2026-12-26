@@ -89,6 +89,8 @@ struct Session {
     /// The latest plan built, with its version and the imports' writes
     /// count when it began.
     plan: Mutex<Option<(u32, u32, Arc<Planned>)>>,
+    /// What the package's images would be stored as, once looked at.
+    names: Mutex<apply::StoredNames>,
     /// The last version handed out; each plan asked for takes the next.
     versions: AtomicU32,
     run: Mutex<Run>,
@@ -204,6 +206,7 @@ impl Imports {
             input: Mutex::new(input),
             read: Mutex::new(None),
             plan: Mutex::new(None),
+            names: Mutex::new(HashMap::new()),
             versions: AtomicU32::new(0),
             run: Mutex::new(Run::Waiting),
             stamp: Mutex::new(None),
@@ -392,7 +395,14 @@ impl Imports {
         let name = |id| names.get(&id).cloned().unwrap_or_default();
         let view = import_view::plan_view(&plan, &choices, &session.name, options.again, name, columns);
         let comes_back = library
-            .with(|lib| apply::puts_back(&plan, || self.files(&session).ok().flatten(), lib))
+            .with(|lib| {
+                apply::puts_back(
+                    &plan,
+                    || self.files(&session).ok().flatten(),
+                    &mut lock(&session.names),
+                    lib,
+                )
+            })
             .map_err(CommandError::from)?
             .into_iter()
             .map(|b| b.name)

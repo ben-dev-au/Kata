@@ -6,6 +6,7 @@
 //! added and again each time one is shown, so a copy from another device is
 //! never trusted, and a rule made stricter covers pictures kept before it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -24,17 +25,20 @@ const DEEPEST: usize = 256;
 /// How deep a picture may be once each part stands where it is used.
 const DEEPEST_DRAWN: u64 = 512;
 
-/// The most a picture may ask to be drawn, in plain shapes, each part
-/// counted every time it is used: a few lines can otherwise ask for billions.
-const MOST_DRAWN: u64 = 250_000;
+/// What a plain shape counts for. A letter, a point of a line and a
+/// gradient's stop count for one.
+const SHAPE: u64 = 10;
 
-/// The most any picture may ask for, and how much more for each element in
-/// it: one that asks for far more than it holds is made to be slow.
-const ALWAYS_DRAWN: u64 = 25_000;
-const DRAWN_EACH: u64 = 3;
+/// How much more than it writes out itself a picture may ask to be drawn,
+/// each part counted every time it is used: a few lines can otherwise ask
+/// for billions. Any may ask for so much, and for so many times what it
+/// writes, but none for more than the most.
+const ALWAYS_DRAWN: u64 = 25_000 * SHAPE;
+const DRAWN_EACH: u64 = 2;
+const MOST_DRAWN: u64 = 250_000 * SHAPE;
 
 /// What a filter's step counts for: it works on every pixel of what it's on.
-const FILTER_STEP: u64 = 250;
+const FILTER_STEP: u64 = 10 * SHAPE;
 
 /// Elements that only say how the filter's step around them works.
 const STEP_PARTS: [&str; 8] = [
@@ -50,8 +54,8 @@ const STEP_PARTS: [&str; 8] = [
 
 /// What a mask counts for each time it is used, and what a see-through or
 /// blended thing does: each is drawn apart, then laid on the rest.
-const MASK: u64 = 100;
-const LAYER: u64 = 8;
+const MASK: u64 = 10 * SHAPE;
+const LAYER: u64 = 8 * SHAPE;
 
 /// What may be drawn, or say how. Not `a`, whose contents alone are kept,
 /// and nothing that animates: that can change an address after it's checked.
@@ -383,6 +387,57 @@ fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
     bytes.windows(what.len()).position(|w| w == what)
 }
 
+/// The most names of its own a picture may use, and how long each may be.
+const MOST_NAMES: usize = 1_000;
+const LONGEST_NAMED: usize = 200;
+
+/// `text` with the plain words its document type gives a name in place of
+/// that name: older drawing programs write a picture's namespaces so.
+fn with_names(text: &str) -> Cow<'_, str> {
+    let Some(start) = text.find("<!DOCTYPE") else { return Cow::Borrowed(text) };
+    let Some(end) = doctype_end(&text.as_bytes()[start..]).map(|end| start + end) else {
+        return Cow::Borrowed(text);
+    };
+    let mut names = HashMap::new();
+    for entity in text[start..end].split("<!ENTITY").skip(1).take(MOST_NAMES) {
+        let Some((name, rest)) = entity.trim_start().split_once(|c: char| c.is_ascii_whitespace()) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let words = ['"', '\''].iter().find_map(|&q| rest.strip_prefix(q)?.split_once(q));
+        let Some((words, _)) = words else { continue };
+        let plain = |c: char| in_name(c) || matches!(c, '/' | '#' | ' ');
+        if part_name(name) && words.len() <= LONGEST_NAMED && words.chars().all(plain) {
+            names.entry(name).or_insert(words);
+        }
+    }
+    if names.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..start]);
+    let mut rest = &text[end..];
+    for _ in 0..MOST_NAMES {
+        let Some(at) = rest.find('&') else { break };
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let found = after
+            .bytes()
+            .take(LONGEST_NAMED)
+            .position(|b| b == b';')
+            .and_then(|end| Some((names.get(&after[..end])?, &after[end + 1..])));
+        rest = if let Some((words, after)) = found {
+            out.push_str(words);
+            after
+        } else {
+            out.push('&');
+            &rest[at + 1..]
+        };
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
 /// The SVG picture `bytes` written anew with only what is safe, or none
 /// when they aren't one, or ask to be drawn without end. Cleaning what this
 /// gives changes nothing.
@@ -395,7 +450,8 @@ pub fn clean(bytes: &[u8]) -> Option<Vec<u8>> {
     if !text.chars().all(in_xml) {
         return None;
     }
-    let mut reader = NsReader::from_str(text.strip_prefix('\u{feff}').unwrap_or(text));
+    let text = with_names(text.strip_prefix('\u{feff}').unwrap_or(text));
+    let mut reader = NsReader::from_str(&text);
     reader.config_mut().expand_empty_elements = false;
     let mut cleaner = Cleaner::default();
     loop {
@@ -438,7 +494,7 @@ enum Open {
 enum By {
     /// Once, itself: a copy, a mask, a filter.
     Itself,
-    /// As the fill or stroke of each shape in it.
+    /// Once for each shape in it, as its fill or its end.
     Paint,
     /// At each point of each line in it.
     Marker,
@@ -449,8 +505,9 @@ enum By {
 impl By {
     fn property(name: &str) -> By {
         match name {
-            "fill" | "stroke" => By::Paint,
-            "marker" | "marker-start" | "marker-mid" | "marker-end" => By::Marker,
+            // A line starts and ends once.
+            "fill" | "stroke" | "marker-start" | "marker-end" => By::Paint,
+            "marker" | "marker-mid" => By::Marker,
             _ => By::Itself,
         }
     }
@@ -467,8 +524,10 @@ struct Drawn {
     parts: Vec<Part>,
     /// The part it is a copy of.
     copies: Option<String>,
-    /// How many plain shapes drawing it alone is like.
+    /// What drawing it alone counts for.
     work: u64,
+    /// As much of that as is written out, not asked for by a number.
+    written: u64,
     /// How many places in it are painted, one by one.
     painted: u64,
     /// How many points it may have a marker at.
@@ -481,11 +540,12 @@ impl Drawn {
         let line = matches!(name, "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon");
         let work = match name {
             // An outline grown by however much is slow at any size.
-            "feMorphology" => 10 * FILTER_STEP,
+            "feMorphology" => 100 * FILTER_STEP,
             _ if name.starts_with("fe") && !STEP_PARTS.contains(&name) => FILTER_STEP,
-            "image" => 100,
+            "image" => 10 * SHAPE,
             "mask" => MASK,
-            _ => 1,
+            "stop" => 1,
+            _ => SHAPE,
         };
         Drawn {
             parent,
@@ -494,17 +554,32 @@ impl Drawn {
             parts: Vec::new(),
             copies: None,
             work,
+            written: if name == "feMorphology" { FILTER_STEP } else { work },
             painted: u64::from(text || line),
             points: if line { 4 } else { 0 },
         }
     }
 
+    /// Counts `more` letters or points written in it.
+    fn holds(&mut self, more: u64) {
+        self.work += more;
+        self.written += more;
+    }
+
     /// Counts what an attribute asks for.
     fn count(&mut self, attribute: &str, value: &str) {
         match (self.name, attribute) {
-            ("path", "d") | ("polyline" | "polygon", "points") => self.points += numbers(value),
+            ("path", "d") | ("polyline" | "polygon", "points") => {
+                let points = numbers(value);
+                self.points += points;
+                self.holds(points);
+            }
             // Each letter given a place of its own is drawn by itself.
-            ("text" | "tspan", "x" | "y" | "dx" | "dy" | "rotate") => self.painted += numbers(value),
+            ("text" | "tspan", "x" | "y" | "dx" | "dy" | "rotate") => {
+                let letters = numbers(value);
+                self.painted += letters;
+                self.holds(letters);
+            }
             ("feTurbulence", "numOctaves") => self.work = self.work.saturating_mul(times(value)),
             ("feConvolveMatrix", "order") => {
                 let sides = value.split([' ', ',', '\t', '\n', '\r']).filter(|side| !side.is_empty());
@@ -725,6 +800,9 @@ impl Cleaner {
             Some(Open::Written("style")) if words.chars().all(in_xml) => self.sheet.push_str(words),
             Some(Open::Written(name)) if WORDS.contains(name) && words.chars().all(in_xml) => {
                 escape(words, &mut self.out);
+                if let Some(&at) = self.within.last() {
+                    self.drawn[at].holds(words.chars().count() as u64);
+                }
             }
             _ => {}
         }
@@ -798,6 +876,7 @@ impl Cleaner {
         else {
             return false;
         };
+        let layers = |at: usize| links[at].layers.max(u64::from(self.layered)) * LAYER;
         // Three counts for each element: what drawing it takes, then its
         // paint and its marker, with those it has from around it.
         let kind = |node: usize| (node / all, node % all);
@@ -831,17 +910,17 @@ impl Cleaner {
             let mut below: Vec<u64> = below.collect();
             let marker = if points > 0 { below.pop().unwrap_or(0) } else { 0 };
             let paint = if shapes > 0 { below.pop().unwrap_or(0) } else { 0 };
-            let layers = links[at].layers.max(u64::from(self.layered)) * LAYER;
             let own = plus(
-                plus(self.drawn[at].work, layers),
+                plus(self.drawn[at].work, layers(at)),
                 plus(shapes.saturating_mul(paint), points.saturating_mul(marker)),
             );
             below.into_iter().fold(own, plus)
         }) else {
             return false;
         };
-        let allowed = plus(ALWAYS_DRAWN, DRAWN_EACH.saturating_mul(all as u64)).min(MOST_DRAWN);
-        counts[0].0 <= allowed && counts[0].1 <= DEEPEST_DRAWN
+        let written = (0..all).fold(0, |sum, at| plus(sum, plus(self.drawn[at].written, layers(at))));
+        let more = plus(ALWAYS_DRAWN, DRAWN_EACH.saturating_mul(written)).min(MOST_DRAWN);
+        counts[0].0 <= plus(written, more) && counts[0].1 <= DEEPEST_DRAWN
     }
 
     /// The elements each one draws; none when there are too many to count.

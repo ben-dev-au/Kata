@@ -259,6 +259,8 @@ struct Sum {
     on: u32,
     fresh: u32,
     takes: u32,
+    /// Those here already.
+    here: u32,
     types: BTreeSet<i64>,
     /// The cards that take what's chosen, and where those new here go.
     taking: Shown,
@@ -274,6 +276,7 @@ impl Sum {
         self.on += u32::from(card.included);
         self.fresh += u32::from(card.is_fresh());
         self.takes += u32::from(card.takes);
+        self.here += u32::from(card.is_here);
         self.types.extend(card.source_type);
         if card.takes { &mut self.taking } else { &mut self.staying }.card(card);
     }
@@ -288,6 +291,7 @@ impl Sum {
     fn inside(&mut self, other: &Sum) {
         self.total += other.total;
         self.written += other.written;
+        self.here += other.here;
         self.on += other.on;
         self.fresh += other.fresh;
         self.takes += other.takes;
@@ -366,8 +370,7 @@ impl Table {
             choices.collection(path).and_then(place).or_else(|| single(&sum.taking.collections))
         } else {
             // With none here either, all deleted, where they would go.
-            let here = &sum.staying.collections;
-            if here.is_empty() { self.into.get(path).copied() } else { single(here) }
+            if sum.here == 0 { self.into.get(path).copied() } else { single(&sum.staying.collections) }
         };
         DeckRow {
             path: path.to_vec(),

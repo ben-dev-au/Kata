@@ -396,17 +396,17 @@ fn reading_again_says_it_restores_only_what_it_writes_to() {
     // Its picture and its long text are stored apart, and are the same.
     let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
     assert_eq!(plan.cards.len(), 2);
-    assert_eq!(puts_back(&plan, || None, &lib.lock().unwrap()).unwrap(), []);
+    assert_eq!(puts_back(&plan, || None, &mut HashMap::new(), &lib.lock().unwrap()).unwrap(), []);
     assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 0);
 
     // A card read badly before is written again, and says so first.
     let mut badly = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
     badly.cards[0].card.new.front = "run together ![](cell.png)".into();
-    assert_eq!(puts_back(&badly, || None, &lib.lock().unwrap()).unwrap().len(), 1);
+    assert_eq!(puts_back(&badly, || None, &mut HashMap::new(), &lib.lock().unwrap()).unwrap().len(), 1);
     run(&badly, Some(&mut files), &lib, None);
     archive(&lib);
     let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
-    assert_eq!(puts_back(&plan, || None, &lib.lock().unwrap()).unwrap().len(), 1);
+    assert_eq!(puts_back(&plan, || None, &mut HashMap::new(), &lib.lock().unwrap()).unwrap().len(), 1);
     assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 1);
 }
 
@@ -478,8 +478,13 @@ fn twice(
     lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
     let (package_two, mut files) = package(dir.path(), after);
     let plan = plan::build(&package_two, &known(&lib), choices, NOW);
+    let mut names = HashMap::new();
     let open = || PackageFiles::open(&dir.path().join("made-up.apkg"), &Limits::DEFAULT).ok();
-    let says = puts_back(&plan, open, &lib.lock().unwrap()).unwrap().len();
+    let says = puts_back(&plan, open, &mut names, &lib.lock().unwrap()).unwrap().len();
+    // Asked again, it reads no picture twice and says the same.
+    let known = names.clone();
+    assert_eq!(puts_back(&plan, || None, &mut names, &lib.lock().unwrap()).unwrap().len(), says);
+    assert_eq!(names, known);
     let updated = run(&plan, Some(&mut files), &lib, None).updated;
     (was, first(&lib), says, updated)
 }
@@ -619,11 +624,90 @@ fn a_card_whose_pictures_cant_be_told_apart_stays_and_is_counted() {
     let after = format!("second {LEAF_IMG} first {CELL_IMG}");
     let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
     assert_eq!((now, left), (was, 1));
-    // In their old places, though the words around them changed.
+    // Two with none of the words they had.
     let before = format!("a {CELL_IMG} b {LEAF_IMG}");
     let after = format!("c {CELL_IMG} d {LEAF_IMG}");
-    let (_, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
-    assert_eq!((now[0].as_str(), left), ("c ![](CELL) d ![](LEAF)", 0));
+    let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+    assert_eq!((now, left), (was, 1));
+}
+
+#[test]
+fn pictures_that_changed_places_never_take_each_others() {
+    let row = |name: &str, img: &str| format!("<tr><td>{name}</td><td>{img}</td></tr>");
+    let list = |tag: &str, one: &str, two: &str| format!("<{tag}><li>{one}</li><li>{two}</li></{tag}>");
+    let (aorta, vein) = (format!("Aorta {CELL_IMG}"), format!("Vein {LEAF_IMG}"));
+    for (before, after) in [
+        (list("ol", &aorta, &vein), list("ol", &vein, &aorta)),
+        (list("ul", &aorta, &vein), list("ul", &vein, &aorta)),
+        (format!("1. {aorta}<br>2. {vein}"), format!("1. {vein}<br>2. {aorta}")),
+        (
+            format!("<table>{}{}</table>", row("Aorta", CELL_IMG), row("Vein", LEAF_IMG)),
+            format!("<table>{}{}</table>", row("Vein", LEAF_IMG), row("Aorta", CELL_IMG)),
+        ),
+        (
+            format!("Left: {CELL_IMG} Right: {LEAF_IMG}"),
+            format!("The right: {LEAF_IMG} The left: {CELL_IMG}"),
+        ),
+        (
+            format!("Heart {CELL_IMG}<br>Lung {LEAF_IMG}"),
+            format!("The lung {LEAF_IMG}<br>Liver <img src=\"new.png\">"),
+        ),
+        (
+            format!("心臓 {CELL_IMG}<br>肺臓 {LEAF_IMG}"),
+            format!("肺臓の図 {LEAF_IMG}<br>心臓の図 {CELL_IMG}"),
+        ),
+    ] {
+        let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+        assert_eq!((now, left), (was, 1), "{after}");
+    }
+    let sides = [("the aorta", "the vein"), ("a vein", "an aorta")];
+    let (was, now, left) = kept_through(
+        (&format!("{} {CELL_IMG}", sides[0].0), &format!("{} {LEAF_IMG}", sides[0].1)),
+        BOTH,
+        (&format!("{} {LEAF_IMG}", sides[1].0), &format!("{} {CELL_IMG}", sides[1].1)),
+    );
+    assert_eq!((now, left), (was, 1));
+    // Another picture altogether.
+    let (was, now, left) =
+        kept_through((&format!("The heart {CELL_IMG}"), "b"), BOTH, ("The lung <img src=\"lung.png\">", "b"));
+    assert_eq!((now, left), (was, 1));
+}
+
+#[test]
+fn pictures_stay_by_words_that_only_changed_a_little() {
+    for (before, after, now_is) in [
+        (
+            format!("Left: {CELL_IMG} Right: {LEAF_IMG}"),
+            format!("Left side: {CELL_IMG} Right side: {LEAF_IMG}"),
+            "Left side: ![](CELL) Right side: ![](LEAF)",
+        ),
+        (
+            format!("Which? {CELL_IMG} {LEAF_IMG}"),
+            format!("Which one? {CELL_IMG} {LEAF_IMG}"),
+            "Which one? ![](CELL) ![](LEAF)",
+        ),
+        (CELL_IMG.to_string(), format!("What is this? {CELL_IMG}"), "What is this? ![](CELL)"),
+        (
+            format!("Wat is this cell? {CELL_IMG}"),
+            format!("What is this cell? {CELL_IMG}"),
+            "What is this cell? ![](CELL)",
+        ),
+    ] {
+        let (_, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+        assert_eq!((now[0].as_str(), left), (now_is, 0));
+    }
+}
+
+#[test]
+fn a_picture_written_in_a_card_that_cant_be_kept_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let front = "q <img src=\"data:image/svg+xml,%3Csvg%3E%3Crect%3E\">";
+    let (package, mut files) = package(dir.path(), &note(front, "b", 5, &[]));
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let summary = run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(first(&lib).front.trim(), "q");
+    assert_eq!(summary.not_kept, [("a picture written into a card".to_string(), Why::NotAnImage)]);
 }
 
 #[test]

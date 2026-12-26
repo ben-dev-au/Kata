@@ -72,6 +72,11 @@ export class ImportFlow {
   #asked = 0;
   /** The latest plan made and not shown, as a newer one was asked for by then. */
   #good: { asked: number; plan: ImportPlan; choices: Choices } | null = null;
+  /** The choices of each plan asked for and not yet answered, in order. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shown reads it
+  readonly #pending = new Map<number, Choices>();
+  /** The plan that lets go of what was chosen last time, once asked for. */
+  #fresh: number | null = null;
   /** Which plan asked for is shown, and which last failed. */
   #shown = 0;
   #failed = -1;
@@ -134,6 +139,7 @@ export class ImportFlow {
     this.choices = NONE;
     this.#wanted = NONE;
     this.#good = null;
+    this.#fresh = null;
     this.recalled = false;
     this.stage = "reading";
     let id: ImportId | null = null;
@@ -182,14 +188,14 @@ export class ImportFlow {
 
   /** Every collection here, archived ones last. */
   async #collections(): Promise<IntoCollection[]> {
-    const [live, archived] = await Promise.all([this.#core.collections(), this.#core.archived()]);
+    const [live, archived] = await Promise.all([this.#core.collections(), this.#core.archived().catch(() => [])]);
     return [...live, ...archived.flatMap(({ what, name }) => (what.kind === "collection" ? [{ id: what.id, name }] : []))];
   }
 
   /** Lets go of what was chosen last time. */
   async startFresh(): Promise<void> {
+    this.#fresh = this.#asked + 1;
     await this.choose(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }));
-    if (!isAny(this.choices)) this.recalled = false;
   }
 
   /** Build the plan again with a choice changed; only the latest reply is shown. */
@@ -199,11 +205,12 @@ export class ImportFlow {
     const choices = change(this.#wanted);
     this.#wanted = choices;
     const asked = ++this.#asked;
+    this.#pending.set(asked, choices);
     this.planning = true;
     const current = () => id === this.#id && this.stage === "plan";
     const latest = () => asked === this.#asked && current();
     try {
-      const plan = await this.#core.importPlan(id, toOptions(choices));
+      const plan = await this.#core.importPlan(id, toOptions(choices)).finally(() => this.#pending.delete(asked));
       if (!current() || asked < (this.#good?.asked ?? this.#shown)) return;
       this.#good = { asked, plan, choices };
       if (!latest() && this.#failed !== this.#asked) return;
@@ -213,10 +220,13 @@ export class ImportFlow {
       if (!latest()) return;
       this.problem = problemOf(error);
       this.#failed = asked;
-      // The next change builds on the last that could be planned, not on what failed.
+      if (this.#fresh === asked) this.#fresh = null;
+      // The next change builds on the last that could be planned, or still may be, not on what failed.
       this.#showGood();
+      this.#wanted = [...this.#pending.values()].at(-1) ?? this.#wanted;
     } finally {
-      if (asked === this.#asked) this.planning = false;
+      // After one that failed, an earlier one may still change what is shown.
+      if (this.#pending.size === 0 || this.#shown === this.#asked) this.planning = false;
     }
   }
 
@@ -228,6 +238,7 @@ export class ImportFlow {
       this.#shown = asked;
       this.plan = plan;
       this.choices = asPlanned(choices, plan);
+      if (this.#fresh !== null && asked >= this.#fresh) this.recalled = false;
     }
     this.#wanted = this.choices;
   }
@@ -289,7 +300,7 @@ export class ImportFlow {
   }
 
   async #start(): Promise<void> {
-    const plan = this.plan;
+    const { plan, choices } = this;
     if (this.#id === null || this.stage !== "plan" || this.planning || plan === null) return;
     this.problem = "";
     this.stopping = false;
@@ -317,7 +328,7 @@ export class ImportFlow {
       this.problem = "Kata couldn't start the import. Try again.";
       return;
     }
-    remember(plan, this.choices);
+    remember(plan, choices);
     // Let go while starting: letting go stopped it, and the screen has moved on.
     if (generation !== this.#generation) return;
     this.run = { state: "running", done: 0, total: this.plan?.cards ?? 0, stage: "media" };
@@ -449,6 +460,7 @@ export class ImportFlow {
     }
     const id = this.#id;
     this.#id = null;
+    this.#pending.clear();
     this.planning = false;
     if (id !== null) await this.#core.importForget(id).catch(() => undefined);
   }

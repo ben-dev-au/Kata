@@ -87,7 +87,8 @@ pub fn build_text(
         let key = plan.apart(row_of(text, prefix.as_deref(), at));
         let said = plan.said(&key.key);
         let row = read_row(text, roles, kind, at, &said);
-        plan.card(at, row, key, &said);
+        let as_deck = plan.as_deck(&key, |said| read_row(text, roles, kind, at, said));
+        plan.card(at, row, as_deck, key, &said);
     }
     plan.finish()
 }
@@ -180,7 +181,8 @@ pub fn build_notes(
     for (at, note) in notes.cards.iter().enumerate() {
         let key = plan.apart(note_key(note, prefix.as_deref(), at));
         let said = plan.said(&key.key);
-        plan.card(at, read_note(note), key, &said);
+        let as_deck = plan.as_deck(&key, |_| read_note(note));
+        plan.card(at, read_note(note), as_deck, key, &said);
     }
     // Paragraphs that held no card are prose, not cards left out.
     plan.finish()
@@ -284,6 +286,14 @@ impl Read {
     }
 }
 
+/// A card's front and back, lower-cased, and its written-in images, hashed:
+/// the same text with another image isn't a repeat.
+type Same = (String, String, u64);
+
+fn same(new: &NewCard, inline: u64) -> Same {
+    (new.front.to_lowercase(), new.back.to_lowercase(), inline)
+}
+
 /// What a row's choices, and the card made from it, are kept by.
 struct RowKey {
     key: String,
@@ -304,9 +314,7 @@ struct TextPlan<'a> {
     /// Rows found here, by where their cards are: the plan goes on there.
     here: Here,
     table: Filling,
-    /// Each card's front and back, lower-cased, and its written-in images,
-    /// hashed: the same text with another image isn't a repeat.
-    seen: HashSet<(String, String, u64)>,
+    seen: HashSet<Same>,
     /// How many rows so far have each key.
     keys: HashMap<String, u32>,
     skips: Skips,
@@ -355,19 +363,24 @@ impl<'a> TextPlan<'a> {
         }
     }
 
-    fn card(&mut self, at: usize, mut read: Read, key: RowKey, said: &Said) {
+    /// The text of a row told something of its own, as it would be without:
+    /// one the same as another still is, whatever is chosen for either.
+    fn as_deck(&self, key: &RowKey, read: impl FnOnce(&Said) -> Read) -> Option<Same> {
+        self.choices.cards.get(&key.key)?;
+        let read = read(&self.deck_said);
+        let inline = hashed(&read.inline);
+        read.card(&self.deck_said).ok().map(|new| same(&new, inline))
+    }
+
+    fn card(&mut self, at: usize, mut read: Read, as_deck: Option<Same>, key: RowKey, said: &Said) {
         let RowKey { key, again, kept } = key;
         let inline = std::mem::take(&mut read.inline);
         let changes = std::mem::take(&mut read.changes);
         let (tags, text) = (read.tags.clone(), read.text);
         let file_kind = read.shape.as_ref().map_or(CardKind::Basic, |s| s.kind);
         let made = read.card(said);
-        let repeats = match &made {
-            Ok(new) => {
-                !self.seen.insert((new.front.to_lowercase(), new.back.to_lowercase(), hashed(&inline)))
-            }
-            Err(_) => again,
-        };
+        let text_of = as_deck.or_else(|| made.as_ref().ok().map(|new| same(new, hashed(&inline))));
+        let repeats = text_of.map_or(again, |text| !self.seen.insert(text));
         if repeats {
             return self.skips.add(SkipWhy::Repeat, 1);
         }

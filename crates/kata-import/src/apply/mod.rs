@@ -169,15 +169,21 @@ fn batches(plan: &ImportPlan) -> impl Iterator<Item = (Option<usize>, Vec<&Plann
         .flat_map(|(into, cards)| cards.chunks(BATCH).map(|b| (into, b.to_vec())).collect::<Vec<_>>())
 }
 
+/// What a package's images would be stored as, by name; none for one that
+/// can't be kept.
+pub type StoredNames = HashMap<String, Option<String>>;
+
 /// What writing `plan` puts back from Archived: collections first, then
 /// decks, each once. The package is opened, with `open`, only when that
-/// hangs on which pictures it holds.
+/// hangs on which pictures it holds; `names` keeps what each would be stored
+/// as, so asking again of the same file reads none twice.
 ///
 /// # Errors
 /// Database errors.
 pub fn puts_back(
     plan: &ImportPlan,
     open: impl FnOnce() -> Option<PackageFiles>,
+    names: &mut StoredNames,
     lib: &Library,
 ) -> kata_core::Result<Vec<PutBack>> {
     let add = |back: &mut Vec<PutBack>, mut found: Vec<PutBack>| {
@@ -204,11 +210,10 @@ pub fn puts_back(
     add(&mut most, lib.import_puts_back(&nowhere, at_most.iter().map(AsRef::as_ref))?);
     if most.len() > back.len() {
         let mut files = open();
-        let mut names = HashMap::new();
         for planned in unsure.chunks(BATCH) {
             let cards = planned
                 .iter()
-                .map(|planned| as_kept(plan, planned, files.as_mut(), &mut names, lib))
+                .map(|planned| as_kept(plan, planned, files.as_mut(), names, lib))
                 .collect::<kata_core::Result<Vec<_>>>()?;
             add(&mut back, lib.import_puts_back(&nowhere, &cards)?);
             if back.len() == most.len() {
@@ -232,18 +237,19 @@ fn as_kept(
     plan: &ImportPlan,
     planned: &PlannedCard,
     mut files: Option<&mut PackageFiles>,
-    names: &mut HashMap<String, Option<String>>,
+    names: &mut StoredNames,
     lib: &Library,
 ) -> kata_core::Result<ImportCard> {
     let mut card = planned.card.clone();
     let mut missing: Vec<String> = lacking(plan, planned).into_iter().cloned().collect();
     let mut links = HashMap::new();
     for name in planned.images.iter().filter(|name| plan.media.entries.contains_key(*name)) {
-        let stored = names.entry(name.clone()).or_insert_with(|| {
-            let bytes = files.as_deref_mut()?.media(&plan.media.entries[name], MEDIA_BYTES as u64).ok()??;
-            stored_as(&bytes)
-        });
-        if let Some(link) = stored {
+        // A file that couldn't be opened just now says nothing for next time.
+        if let (false, Some(files)) = (names.contains_key(name), files.as_deref_mut()) {
+            let bytes = files.media(&plan.media.entries[name], MEDIA_BYTES as u64).ok().flatten();
+            names.insert(name.clone(), bytes.and_then(|bytes| stored_as(&bytes)));
+        }
+        if let Some(Some(link)) = names.get(name) {
             links.insert(encode_uri(name), link.clone());
         } else {
             missing.push(name.clone());
@@ -360,8 +366,11 @@ impl<L: LibraryAccess> Store<'_, L> {
                 Ok(link) => {
                     links.insert(format!("inline:{i}"), link);
                 }
-                Err(CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. }) => {
+                Err(e @ (CoreError::InvalidInput(_) | CoreError::FieldTooLarge { .. })) => {
                     dropped.insert(i);
+                    let why =
+                        if matches!(e, CoreError::InvalidInput(_)) { Why::NotAnImage } else { Why::TooLarge };
+                    not_kept.push((WRITTEN_IN.to_string(), why));
                 }
                 Err(e) => return Err(core_error(e)),
             }
@@ -443,6 +452,9 @@ impl<L: LibraryAccess> Store<'_, L> {
         }
     }
 }
+
+/// What a picture with no file of its own is listed as.
+const WRITTEN_IN: &str = "a picture written into a card";
 
 /// Points a field converted from HTML at images stored for it, as the
 /// import does: `stored` maps an image's name, as the field named it, to

@@ -258,14 +258,18 @@ fn a_marker_counts_at_each_point_it_is_drawn_at() {
     let long = "1 1 ".repeat(1_000);
     for line in [
         format!("<polyline marker=\"url(#m)\" points=\"{long}\"/>"),
-        format!("<polyline style=\"marker-end:url(#m)\" points=\"{long}\"/>"),
-        format!("<style>.m{{marker-start:url(#m)}}</style><polyline class=\"m\" points=\"{long}\"/>"),
+        format!("<polyline style=\"marker-mid:url(#m)\" points=\"{long}\"/>"),
+        format!("<style>.m{{marker-mid:url(#m)}}</style><polyline class=\"m\" points=\"{long}\"/>"),
         format!("<g marker-mid=\"url(#m)\"><path d=\"M{long}\"/></g>"),
         format!("<path id=\"p\" d=\"M{long}\"/><use href=\"#p\" marker-mid=\"url(#m)\"/>"),
     ] {
         assert!(refused(&format!("{marker}{line}")), "{}", &line[..60]);
     }
-    assert!(!refused(&format!("{marker}<line marker-end=\"url(#m)\"/>")), "an arrow is drawn once or twice");
+    // Only the points between have one each: a line starts and ends once.
+    for end in ["marker-start", "marker-end"] {
+        assert!(!refused(&format!("{marker}<polyline {end}=\"url(#m)\" points=\"{long}\"/>")), "{end}");
+        assert!(refused(&format!("{marker}<g {end}=\"url(#m)\">{}</g>", "<line/>".repeat(1_000))), "{end}");
+    }
 }
 
 #[test]
@@ -307,9 +311,9 @@ fn a_filter_counts_by_the_work_it_asks_for() {
     assert!(filtered("<feConvolveMatrix order=\"50\"/>", 100));
     assert!(filtered("<feConvolveMatrix order=\"50 1000\"/>", 1));
     assert!(filtered("<feMorphology radius=\"150\"/>", 100));
-    assert!(filtered("<feGaussianBlur stdDeviation=\"100\"/>", 1_000));
+    assert!(filtered("<feGaussianBlur stdDeviation=\"100\"/>", 4_000));
     let shadow = "<feGaussianBlur stdDeviation=\"3\"/><feOffset dx=\"2\"/><feMerge><feMergeNode/><feMergeNode/></feMerge>";
-    assert!(!filtered(shadow, 20));
+    assert!(!filtered(shadow, 300));
     assert!(!filtered(
         "<feTurbulence numOctaves=\"5\"/><feConvolveMatrix order=\"3\"/><feMorphology radius=\"2\"/>",
         1
@@ -390,6 +394,77 @@ fn what_is_laid_on_after_counts_for_more() {
         assert!(inside(&(sheet + "<rect/>")).contains("opacity:.5"), "{selector}");
     }
     let mask = "<mask id=\"m\"><rect/></mask>";
-    assert!(refused(&format!("{mask}{}", "<rect mask=\"url(#m)\"/>".repeat(1_000))));
+    assert!(refused(&format!("{mask}{}", "<rect mask=\"url(#m)\"/>".repeat(4_000))));
     assert!(!refused(&format!("{mask}{}", "<rect mask=\"url(#m)\"/>".repeat(100))));
+}
+
+#[test]
+fn what_a_picture_writes_out_itself_is_never_too_much() {
+    let each = |one: &dyn Fn(usize) -> String, times: usize| (0..times).map(one).collect::<Vec<_>>().concat();
+    // As design tools write a shadow: a filter of its own for each shape.
+    let shadow = |i: usize| {
+        format!(
+            "<filter id=\"f{i}\"><feFlood/><feColorMatrix/><feOffset/><feGaussianBlur/><feColorMatrix/><feBlend/>\
+             <feBlend/></filter><g filter=\"url(#f{i})\"><rect/></g>"
+        )
+    };
+    let stops = "<stop/>".repeat(10);
+    let line = "L1 1".repeat(400_000);
+    let words = "word ".repeat(400_000);
+    for kept in [
+        each(&shadow, 1_000),
+        "<circle opacity=\".5\"/>".repeat(50_000),
+        format!(
+            "<linearGradient id=\"g\">{stops}</linearGradient>{}",
+            "<rect fill=\"url(#g)\"/>".repeat(20_000)
+        ),
+        format!("<path d=\"M0 0{line}\"/>"),
+        format!("<text>{words}</text>"),
+    ] {
+        assert!(!refused(&kept), "{}", &kept[..80]);
+    }
+}
+
+#[test]
+fn a_long_text_or_line_counts_each_time_it_is_drawn() {
+    let twenty =
+        |of: &str, id: &str| format!("<g id=\"{id}\">{}</g>", format!("<use href=\"#{of}\"/>").repeat(20));
+    let copies = twenty("a", "b") + &twenty("b", "c") + &twenty("c", "d");
+    let long = "L1 1".repeat(1_000);
+    for one in [
+        format!("<text id=\"a\">{}</text>", "x".repeat(1_000)),
+        format!("<text id=\"a\"><tspan>{}</tspan></text>", "&#x78;".repeat(1_000)),
+        format!("<path id=\"a\" d=\"M0 0{long}\"/>"),
+        format!("<polyline id=\"a\" points=\"{}\"/>", "1 1 ".repeat(1_000)),
+    ] {
+        assert!(!refused(&one));
+        assert!(refused(&format!("{one}{copies}")), "{}", &one[..40]);
+    }
+    assert!(!refused(&format!("<text id=\"a\">word</text>{copies}")));
+}
+
+#[test]
+fn a_drawing_that_names_its_namespaces_is_kept() {
+    // As older drawing programs write them.
+    let of = |entities: &str, rest: &str| {
+        format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x.dtd\" [{entities}]>{rest}"
+        )
+    };
+    let entities = "<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n\t<!ENTITY ns_xlink 'http://www.w3.org/1999/xlink'>";
+    let older = of(
+        entities,
+        "<svg xmlns=\"&ns_svg;\" xmlns:xlink=\"&ns_xlink;\"><g id=\"a\"/><use xlink:href=\"#a\"/></svg>",
+    );
+    assert_eq!(cleaned(&older), format!("<svg {NS}><g id=\"a\"/><use href=\"#a\"/></svg>"));
+    // One that holds more than plain words stands for nothing.
+    for entity in ["<script/>", "&#60;script/>", "&b;", "%b;"] {
+        let svg = of(&format!("<!ENTITY a \"{entity}\">"), &format!("<svg {NS}><text>&a;</text></svg>"));
+        assert_eq!(cleaned(&svg), format!("<svg {NS}><text></text></svg>"), "{entity}");
+    }
+    let long = of(
+        &format!("<!ENTITY a \"{}\">", "x".repeat(10_000)),
+        &format!("<svg {NS}><text>{}</text></svg>", "&a;".repeat(10_000)),
+    );
+    assert!(cleaned(&long).len() < long.len());
 }

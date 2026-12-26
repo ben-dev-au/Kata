@@ -1627,6 +1627,41 @@ fn rows_that_differ_only_in_their_tags_are_told_apart_once_those_are_a_side() {
 }
 
 #[test]
+fn a_repeated_row_stays_one_whatever_the_first_is_told() {
+    let source = text::read(b"front,back\n**a**,b\n**a**,b\n", "words.csv");
+    let roles = [text::Role::Front, text::Role::Back];
+    let plan_of = |choices: &Choices| {
+        plan::build_text(&source, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let key = plan_of(&Choices::default()).table.cards(&path("words"))[0].key.clone();
+    for row in [
+        RowChoice { text: Some(TextAs::Markdown), ..RowChoice::default() },
+        RowChoice { kind: Some(CardKind::Typed), ..RowChoice::default() },
+        RowChoice { include: Some(false), ..RowChoice::default() },
+    ] {
+        let mut choices = Choices::default();
+        let brings = usize::from(row.include.is_none());
+        choices.cards.insert(key.clone(), row);
+        let plan = plan_of(&choices);
+        assert_eq!((plan.cards.len(), skipped(&plan, SkipWhy::Repeat)), (brings, 1));
+    }
+}
+
+#[test]
+fn a_deck_whose_cards_here_are_in_no_collection_shows_none() {
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW));
+    let card = card_from(&lib, "own");
+    let deck = lib.card(card).unwrap().unwrap().deck;
+    lib.move_deck(deck, None, None).unwrap();
+    let choices = Choices::default();
+    let plan = plan::build(&spanish(), &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(&choices, &plan.collections);
+    let rust = row(&rows, "Rust");
+    assert_eq!((rust.fresh, rust.collection.value), (0, None));
+}
+
+#[test]
 fn a_card_here_that_cant_be_made_any_more_is_neither_new_nor_written() {
     for again in [Again::Update, Again::Replace, Again::ReadAgain] {
         let (_, plan, rows) = again_with(&again.into(), |package| {

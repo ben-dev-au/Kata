@@ -184,3 +184,25 @@ test("Start fresh lets go of columns and fields too", async () => {
   await again.startFresh();
   expect(again.recalled).toBe(false);
 });
+
+test("Start fresh, then another choice at once, says nothing is as last time", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await importing(flow);
+  const again = await choosing(core);
+  expect(again.recalled).toBe(true);
+  await Promise.all([again.startFresh(), again.choose((c) => set(c, EVERYTHING, "kind", "reversed"))]);
+  expect(setOn(again.choices, BONES)).toEqual({});
+  expect(again.recalled).toBe(false);
+});
+
+test("what was kept is used though Archived can't be read", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await importing(flow);
+  core.archived = () => Promise.reject(new Error("no"));
+  const again = await choosing(core);
+  expect(setOn(again.choices, BONES)).toEqual({ kind: "typed" });
+});

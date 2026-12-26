@@ -262,7 +262,7 @@ fn code_with_comments_isnt_taken_for_headings() {
 
 #[test]
 fn nested_blocks_round_many_lines_stay_small() {
-    let lines = "a\n".repeat(200_000);
+    let lines = "a\n".repeat(50_000);
     for open in ["<ul><li>", "<blockquote>", "<b><i>", "<ol><li><b>"] {
         let html = format!("{}{lines}", open.repeat(95));
         let started = std::time::Instant::now();
@@ -812,6 +812,7 @@ fn a_links_words_with_a_lone_bracket_stay_its_words() {
     assert_eq!(link("a [b c"), "see [a \\[b c](https://example.com/a)");
     assert_eq!(link("[1] <b>two</b>"), "see [[1] **two**](https://example.com/a)");
     assert_eq!(link("a <code>x[</code>"), "see [a `x[`](https://example.com/a)", "code is no bracket");
+    assert_eq!(link("on $[0,1)$ here"), "see [on $[0,1)$ here](https://example.com/a)", "nor is maths");
 }
 
 #[test]

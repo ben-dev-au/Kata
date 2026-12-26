@@ -6,8 +6,8 @@
 //! The library keeps a picture by its bytes, not by the name a file gave
 //! it, so which is which is told by where each stands: in a field whose
 //! words are the same, by its place; else by the words around it; else by
-//! its place among as many in the same field, unless the words show they
-//! moved.
+//! its place among as many in the same field, when most of the words there
+//! are still by it and no other's are more like them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -60,10 +60,12 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
             pairs.pair(name, stored);
         }
     }
+    let all: Vec<&Slot> = from.iter().flat_map(|f| &f.slots).filter(|s| pairs.is_spare(s)).collect();
     for (to, from) in to.iter().zip(&from) {
         let names: Vec<&Slot> = to.slots.iter().filter(|s| pairs.is_wanted(s)).collect();
         let stored: Vec<&Slot> = from.slots.iter().filter(|s| pairs.is_spare(s)).collect();
-        if names.len() == stored.len() && !moved(&names, &stored) {
+        let still = |(name, stored): (&&Slot, &&Slot)| stays(name, stored, &all);
+        if names.len() == stored.len() && names.iter().zip(&stored).all(still) {
             for (name, stored) in names.into_iter().zip(stored) {
                 pairs.pair(name, stored);
             }
@@ -207,13 +209,43 @@ fn alone(fields: &[Field; 3]) -> HashMap<Around<'_>, Option<&Slot>> {
     found
 }
 
-/// Whether the words by one of `names` are now by another place's picture.
-fn moved(names: &[&Slot], stored: &[&Slot]) -> bool {
-    let same = |a: &str, b: &str| has_words(a) && a == b;
-    names.iter().enumerate().any(|(i, name)| {
-        stored
-            .iter()
-            .enumerate()
-            .any(|(j, s)| i != j && (same(&name.before.1, &s.before.1) || same(&name.after.1, &s.after.1)))
-    })
+/// Whether the words by `name` say it is still the picture `stored`, and no
+/// other of `all` here. With no words by one of them, nothing says it isn't.
+fn stays(name: &Slot, stored: &Slot, all: &[&Slot]) -> bool {
+    let words = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| words_of(text));
+    let (now, was) = (words(name), words(stored));
+    let shared = |was: &[HashSet<String>; 2]| {
+        now.iter().zip(was).map(|(now, was)| now.intersection(was).count()).sum::<usize>()
+    };
+    let count = |words: &[HashSet<String>; 2]| words.iter().map(HashSet::len).sum::<usize>();
+    let same = shared(&was);
+    let fewest = count(&now).min(count(&was));
+    (fewest == 0 || same * 2 > fewest) && !all.iter().any(|other| shared(&words(other)) > same)
+}
+
+/// The words of `text`, without its tags or the number an item of a list
+/// starts with. Each sign of a script written without spaces is one.
+fn words_of(text: &str) -> HashSet<String> {
+    let unspaced =
+        |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}');
+    let mut plain = String::with_capacity(text.len());
+    for line in text.lines() {
+        let line = line.trim_start();
+        let item = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let numbered = item.len() < line.len() && item.starts_with(['.', ')']);
+        let mut in_tag = false;
+        for c in if numbered { item } else { line }.chars() {
+            in_tag |= c == '<';
+            if in_tag || !c.is_alphanumeric() {
+                plain.push(' ');
+            } else if unspaced(c) {
+                plain.extend([' ', c, ' ']);
+            } else {
+                plain.extend(c.to_lowercase());
+            }
+            in_tag &= c != '>';
+        }
+        plain.push(' ');
+    }
+    plain.split_whitespace().map(String::from).collect()
 }
