@@ -151,7 +151,7 @@ fn an_image_is_kept_and_named() {
     let stored = commands::add_media(&mut lib, PNG).unwrap();
     let name = stored.strip_prefix("media/").unwrap();
     assert!(kata_core::store::media::is_media_name(name), "{stored}");
-    assert_eq!(commands::add_media(&mut lib, b"<svg/>"), Err(CommandError::NotAnImage));
+    assert_eq!(commands::add_media(&mut lib, b"<svg><g></svg>"), Err(CommandError::NotAnImage));
     let mut big = PNG.to_vec();
     big.resize(kata_core::store::MEDIA_BYTES + 1, 0);
     assert_eq!(commands::add_media(&mut lib, &big), Err(CommandError::TooLarge { field: FieldName::Image }));

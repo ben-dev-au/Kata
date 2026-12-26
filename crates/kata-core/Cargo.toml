@@ -12,6 +12,8 @@ fsrs.workspace = true
 jiff.workspace = true
 kata-render.workspace = true
 memchr.workspace = true
+# SVG pictures, read to write them anew without what could run.
+quick-xml.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

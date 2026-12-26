@@ -4,6 +4,7 @@
 //! extension (`.txt` for text). A file is written once and never changed,
 //! so two devices never disagree about one.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::Library;
 use super::search::to_hex;
-use crate::{CoreError, Result};
+use crate::{CoreError, Result, svg};
 
 /// The largest image kept, in bytes.
 pub const MEDIA_BYTES: usize = 20 * 1024 * 1024;
@@ -27,11 +28,12 @@ pub enum ImageKind {
     Jpeg,
     Gif,
     Webp,
+    /// Kept cleaned of all that could run or load ([`svg::clean`]).
+    Svg,
 }
 
 impl ImageKind {
-    /// The type `bytes` start as, if it is one kept. SVG is not: it can
-    /// carry scripts.
+    /// The type `bytes` start as, if it is one kept.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Option<Self> {
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -42,6 +44,8 @@ impl ImageKind {
             Some(Self::Gif)
         } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
             Some(Self::Webp)
+        } else if svg::is_one(bytes) {
+            Some(Self::Svg)
         } else {
             None
         }
@@ -55,7 +59,19 @@ impl ImageKind {
             Self::Jpeg => "jpg",
             Self::Gif => "gif",
             Self::Webp => "webp",
+            Self::Svg => "svg",
         }
+    }
+}
+
+/// Whether `bytes` are an image that would be kept: of a kept type and, for
+/// an SVG, one that can be read and drawn. One too large counts as well, so
+/// it is refused for its size.
+#[must_use]
+pub fn is_kept(bytes: &[u8]) -> bool {
+    match ImageKind::of(bytes) {
+        Some(ImageKind::Svg) => bytes.len() > MEDIA_BYTES || svg::clean(bytes).is_some(),
+        kind => kind.is_some(),
     }
 }
 
@@ -92,7 +108,7 @@ fn name_parts(name: &str) -> Option<&str> {
     let (hex, extension) = name.split_once('.')?;
     (hex.len() == 64
         && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && matches!(extension, "png" | "jpg" | "gif" | "webp" | TEXT))
+        && matches!(extension, "png" | "jpg" | "gif" | "webp" | "svg" | TEXT))
     .then_some(extension)
 }
 
@@ -124,6 +140,31 @@ pub fn name_for(bytes: &[u8]) -> Option<String> {
     Some(format!("{}.{}", to_hex(Sha256::digest(bytes)), kind.extension()))
 }
 
+/// What [`Library::add_media`] keeps for `bytes`, and its name.
+fn as_kept(bytes: &[u8]) -> Result<(String, Cow<'_, [u8]>)> {
+    if bytes.len() > MEDIA_BYTES {
+        return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
+    }
+    let refused = || CoreError::InvalidInput("only PNG, JPEG, GIF, WebP and SVG images are kept".into());
+    let kept = if ImageKind::of(bytes) == Some(ImageKind::Svg) {
+        Cow::Owned(svg::clean(bytes).ok_or_else(refused)?)
+    } else {
+        Cow::Borrowed(bytes)
+    };
+    // Writing `>` as `&gt;` can take one near the limit past it.
+    if kept.len() > MEDIA_BYTES {
+        return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
+    }
+    Ok((name_for(&kept).ok_or_else(refused)?, kept))
+}
+
+/// The path [`Library::add_media`] would give for `bytes`, writing nothing;
+/// none for what it would refuse.
+#[must_use]
+pub fn stored_as(bytes: &[u8]) -> Option<String> {
+    as_kept(bytes).ok().map(|(name, _)| format!("media/{name}"))
+}
+
 /// Whether `name` is a temporary file a write left behind.
 fn is_temporary(name: &str) -> bool {
     // Written by `add_media` only, always in lower case.
@@ -153,7 +194,8 @@ fn stampable(path: &Path) -> std::io::Result<fs::File> {
 impl Library {
     /// Keep the image `bytes` and return its path relative to the library,
     /// `media/<sha-256>.<ext>`. The same bytes again give the same path and
-    /// write nothing. The file is written under a temporary name, synced,
+    /// write nothing. An SVG is kept cleaned, and named by what is kept. The
+    /// file is written under a temporary name, synced,
     /// then renamed, so a crash never leaves half an image under a real name.
     ///
     /// # Errors
@@ -161,12 +203,8 @@ impl Library {
     /// kept, or a library with no folder (one in memory); `Io` if the file
     /// can't be written.
     pub fn add_media(&mut self, bytes: &[u8]) -> Result<String> {
-        if bytes.len() > MEDIA_BYTES {
-            return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
-        }
-        let name = name_for(bytes)
-            .ok_or_else(|| CoreError::InvalidInput("only PNG, JPEG, GIF and WebP images are kept".into()))?;
-        self.keep(&name, bytes)
+        let (name, kept) = as_kept(bytes)?;
+        self.keep(&name, &kept)
     }
 
     /// Keep `text`, a field too long for a card, and return its path
@@ -184,7 +222,8 @@ impl Library {
     }
 
     /// Keep a stored file another device made, if `bytes` are what its name
-    /// says ([`holds`]).
+    /// says ([`holds`]). An SVG is kept as it came, or its name would be
+    /// wrong; it is cleaned each time it is shown.
     ///
     /// # Errors
     /// `InvalidInput` if they aren't; otherwise as [`Library::add_media`].

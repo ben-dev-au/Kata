@@ -290,12 +290,15 @@ test("pasting_an_image_makes_a_media_file", async ({ page }) => {
   await expect(field(page, "front")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
 });
 
-test("an_svg_is_refused_with_a_reason", async ({ page }) => {
+test("an_svg_goes_in_and_other_files_say_why_not", async ({ page }) => {
   await newCard(page);
   const svg = [...new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>')];
   await paste(page, "front", { files: [{ name: "logo.svg", type: "image/svg+xml", bytes: svg }] });
-  await expect(top(page).locator("[data-editor-note]")).toHaveText("SVG images can't go in cards yet: they can carry scripts. Use PNG, JPEG, GIF or WebP.");
-  await expect(field(page, "front")).toHaveText("");
+  await expect(field(page, "front")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.svg\)$/);
+  const words = [...new TextEncoder().encode("just words")];
+  await paste(page, "front", { files: [{ name: "notes.png", type: "image/png", bytes: words }] });
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Only PNG, JPEG, GIF, WebP and SVG images can go in cards.");
+  await expect(field(page, "front")).toHaveText(/^!\[\]\(media\/[0-9a-f]{64}\.svg\)$/);
 });
 
 test("rich_text_pastes_as_plain_text", async ({ page }) => {

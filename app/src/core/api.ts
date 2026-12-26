@@ -641,7 +641,7 @@ export type CoreErrorDetail =
   | { kind: "gone" }
   /** A field past `MAX_FIELD_BYTES`, or an image past `MAX_MEDIA_BYTES`. */
   | { kind: "tooLarge"; field: FieldName }
-  /** Bytes that aren't a PNG, JPEG, GIF or WebP image. */
+  /** Bytes that aren't a PNG, JPEG, GIF, WebP or SVG image. */
   | { kind: "notAnImage" }
   | { kind: "failed"; message: string }
   /** A file to import that can't be read: what's wrong and what to do, in words to show as they are. */

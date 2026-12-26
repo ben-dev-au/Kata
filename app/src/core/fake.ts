@@ -322,7 +322,7 @@ function escapeHtml(text: string): string {
 /** A field as HTML; each cloze a span the review screen hides by number, and each image of the library's own an `img`, as the core marks them. */
 function html(text: string): string {
   const marked = escapeHtml(text)
-    .replace(/!\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.(?:png|jpg|gif|webp))\)/g, '<img src="$2" alt="$1">')
+    .replace(/!\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.(?:png|jpg|gif|webp|svg))\)/g, '<img src="$2" alt="$1">')
     .replace(/\[([^\]\n]*)\]\((media\/[0-9a-f]{64}\.txt)\)/g, '<a href="$2">$1</a>')
     .replace(/\{\{c([1-9]\d*)::(.*?)(?:::(.*?))?\}\}/gs, (_, n: string, answer: string, hint?: string) => {
     const hinted = hint === undefined ? "" : ` data-hint="${hint}"`;

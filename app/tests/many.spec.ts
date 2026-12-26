@@ -226,10 +226,10 @@ test("an_image_pasted_into_a_cell_goes_in_it", async ({ page }) => {
   // One the card can't take says why.
   await top(page).locator("[data-cell] .cm-content").evaluate((content) => {
     const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { files: [new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" })], types: ["Files"], getData: () => "" } });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File(["just words"], "logo.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
     content.dispatchEvent(event);
   });
-  await expect(top(page).locator("[data-many-note]")).toContainText("SVG images can't go in cards yet");
+  await expect(top(page).locator("[data-many-note]")).toContainText("Only PNG, JPEG, GIF, WebP and SVG images can go in cards");
 });
 
 test("one_copied_row_is_offered_as_a_row", async ({ page }) => {
