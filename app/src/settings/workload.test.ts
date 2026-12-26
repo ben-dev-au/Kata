@@ -160,7 +160,10 @@ test("opening_a_page_forgets_an_old_problem_but_not_a_save_still_waiting", async
   const { core, settings } = await loaded();
   vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
   await settings.setDailyMinutes(15);
+  // Not shown yet, as when it failed after its page closed: kept for the page that opens.
+  await settings.open();
   expect(settings.problem).not.toBe("");
+  settings.showing("problem");
   await settings.open();
   expect(settings.problem).toBe("");
   const saving = settings.setDailyMinutes(30);

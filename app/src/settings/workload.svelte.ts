@@ -20,6 +20,8 @@ const NUMBER_SETTINGS = {
 
 export type NumberSetting = keyof typeof NUMBER_SETTINGS;
 
+type ProblemName = "problem" | "arrivalProblem";
+
 /** Whether Connections sets it, not Daily time. */
 function isArrival(name: SettingName): boolean {
   return name === "assistant_cards" || name === "tool_cards";
@@ -37,6 +39,8 @@ export class WorkloadSettings {
   problem = $state("");
   /** What Connections says of its own, how new cards arrive. */
   arrivalProblem = $state("");
+  /** The problems their page has shown: one that came after it closed waits for it to open again. */
+  #shown: ProblemName[] = [];
   /** The dates of a holiday not added yet: kept when its page closes, as a window made narrower does. */
   typed = $state<Holiday>({ from: "", to: "" });
   #saves: Promise<unknown> = Promise.resolve();
@@ -58,16 +62,21 @@ export class WorkloadSettings {
   }
 
   /**
-   * Read them for a page just drawn; what an earlier page couldn't save is
-   * over with. One drawn beneath the page on `top` leaves what that one shows.
+   * Read them for a page just drawn; a problem an earlier page showed is over
+   * with. One drawn beneath the page on `top` leaves what that one shows.
    */
   open(top = true): Promise<void> {
     if (top && this.#waiting === 0) {
       this.workload = null;
-      this.problem = "";
-      this.arrivalProblem = "";
+      for (const name of this.#shown) this[name] = "";
+      this.#shown = [];
     }
     return this.load();
+  }
+
+  /** The page that says `name` has it on screen. */
+  showing(name: ProblemName): void {
+    if (this[name] !== "" && !this.#shown.includes(name)) this.#shown.push(name);
   }
 
   async load(): Promise<void> {
@@ -125,8 +134,9 @@ export class WorkloadSettings {
 
   /** Say `problem` on the page that sets `name`. */
   #say(name: SettingName, problem: string): void {
-    if (isArrival(name)) this.arrivalProblem = problem;
-    else this.problem = problem;
+    const on = isArrival(name) ? "arrivalProblem" : "problem";
+    this[on] = problem;
+    this.#shown = this.#shown.filter((other) => other !== on);
   }
 
   /**

@@ -152,22 +152,12 @@
    * meanwhile doesn't flick the radios back.
    */
   let shown = $state<{ collection: string | null } | null>(null);
-  /** Where the deck is: as the library had it before the first of the choices not yet landed, then where each move put it. */
-  let at: string | null = null;
-  /** A move landed and the read after it failed: until a read lands, `at` is newer than the library. */
-  let ahead = $state(false);
-  $effect(() => {
-    if (!library.unread) ahead = false;
-  });
-  /** Whether any of those choices moved it. */
-  let moved = false;
+  /** Where the last of those moves to be saved put it. Not asked of the library: the read after a move can fail. */
+  let landed: { collection: string | null } | null = null;
   const showing = $derived(shown ? shown.collection : (deck?.collection ?? null));
 
   function choose(collection: string | null) {
-    if (shown === null) {
-      if (!ahead) at = deck?.collection ?? null;
-      moved = false;
-    }
+    if (shown === null) landed = null;
     chosen = { collection };
     shown = chosen;
     clearTimeout(settle);
@@ -213,8 +203,8 @@
       // unless another choice came meanwhile.
       if (shown === asked) {
         shown = null;
-        // Home shows it where it ended, as Move to does. Not asked of the library: the read after a move can fail.
-        if (moved) home.reveal([], id, at ?? "none");
+        // Home shows it where it ended, as Move to does.
+        if (landed) home.reveal([], id, landed.collection ?? "none");
       }
     });
   }
@@ -236,10 +226,8 @@
       attempt += 1;
       return;
     }
-    moved ||= collection !== at;
-    at = collection;
+    landed = { collection };
     await library.settle();
-    ahead = library.unread;
   }
 </script>
 

@@ -418,5 +418,17 @@ test("a_daily_time_save_that_fails_is_not_said_on_connections", async ({ page })
   await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
   const kept = () => page.evaluate(async () => (await (window as unknown as { kataFake: { workload(): Promise<{ assistantCards: string }> } }).kataFake.workload()).assistantCards);
   await expect.poll(kept).toBe("straight");
-  await expect(top(page).getByText("Kata couldn't save that. Try again.")).toHaveCount(0);
+  const said = top(page).getByText("Kata couldn't save that. Try again.");
+  await expect(said).toHaveCount(0);
+  // Daily time says it on the way back, then not again.
+  const backTo = async (topic: string) => {
+    if (!wide(page)) await top(page).getByRole("button", { name: "Back to Settings" }).click();
+    await top(page).locator(`[data-page-link=${topic}]`).click();
+  };
+  await backTo("daily-time");
+  await expect(said).toBeVisible();
+  await backTo("about");
+  await backTo("daily-time");
+  await expect(top(page).getByRole("button", { name: "Tuesday" })).toBeVisible();
+  await expect(said).toHaveCount(0);
 });

@@ -14,7 +14,11 @@
   const { workload: time } = useApp();
   const LIMITS: readonly (readonly [number | null, string])[] = [[null, "No limit"], ...DAILY_MINUTES.map((m) => [m, String(m)] as const)];
   let readFailed = $state(false);
-  void time.open(pageIfAny()?.top).catch(() => (readFailed = true));
+  const page = pageIfAny();
+  void time.open(page?.top).catch(() => (readFailed = true));
+  $effect(() => {
+    if (time.workload && time.problem && page?.top !== false) time.showing("problem");
+  });
 </script>
 
 {#snippet numbers(name: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}

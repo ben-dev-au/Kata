@@ -20,6 +20,9 @@
     void time.open(page?.top).catch(() => (timeFailed = true));
   }
   readTime();
+  $effect(() => {
+    if (time.arrivalProblem) time.showing("arrivalProblem");
+  });
 
   const ARRIVALS: readonly [Arrival, string][] = [
     ["drafts", "As drafts"],

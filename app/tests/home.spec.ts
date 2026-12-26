@@ -749,6 +749,9 @@ test("a_deck_moved_back_after_a_read_that_failed_is_shown_there", async ({ page 
   await expect.poll(() => moves(page)).toBe(1);
   // The read after it failed, so its settings still say Medicine.
   await expect(choice("Medicine")).toBeChecked();
+  // Opened again, it knows no more than the library does.
+  await top(page).getByRole("button", { name: /^Back to/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
   await choice("Languages").check();
   await choice("Medicine").check();
   await expect.poll(() => moves(page)).toBe(2);
