@@ -873,6 +873,13 @@ fn bold_around_a_picture_and_its_words_keeps_it() {
             );
         }
     }
+    // Part of a word too, in more than one word.
+    let (_, now, left) = kept_through(
+        (&format!("Cardiomyopathy of hepatocytes {CELL_IMG}"), "b"),
+        BOTH,
+        (&format!("Cardio<b>myo</b>pathy of hepa<i>to</i>cytes {CELL_IMG}"), "c"),
+    );
+    assert_eq!((now[1].as_str(), left), ("c", 0), "{now:?}");
     // One run of it around two pictures too.
     let two = format!("Femur bone<br>{CELL_IMG}<br>The aorta<br>{LEAF_IMG}");
     let (_, now, left) = kept_through((&two, "b"), BOTH, (&format!("<b>{two}</b>"), "c"));

@@ -263,10 +263,13 @@ fn may_be(now: &[String], was: &[String], several: bool) -> bool {
 fn mark_pairs(text: &str) -> String {
     let mut marked = text.as_bytes().to_vec();
     // The stars not yet closed: where each run ends, how many, and whether
-    // it's inside a word, as in `x**2`. Two such are no pair.
+    // it's inside a word, as in `x**2`. Two such pair in one word only.
     let mut open: Vec<(usize, usize, bool)> = Vec::new();
-    let mut at = 0;
+    let (mut at, mut word_starts) = (0, 0);
     while let Some(c) = text[at..].chars().next() {
+        if c.is_whitespace() {
+            word_starts = at;
+        }
         if c != '*' {
             let rest = &text[at..];
             // Bold ends with its paragraph, and a table kept as HTML has none.
@@ -287,7 +290,9 @@ fn mark_pairs(text: &str) -> String {
         let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
         if by(before, after) {
             while run > 0 {
-                let Some((to, stars, inside)) = open.pop_if(|(.., inside)| !(*inside && word(after))) else {
+                let Some((to, stars, inside)) =
+                    open.pop_if(|(to, _, inside)| *to > word_starts || !(*inside && word(after)))
+                else {
                     break;
                 };
                 let pairs = stars.min(run);
