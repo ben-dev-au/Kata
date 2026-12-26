@@ -78,6 +78,7 @@
       {/if}
     </div>
   </div>
+  <span class="divide" aria-hidden="true"></span>
   <div class="act">
     <button class="go" data-review-open onclick={(e) => review.open(e.currentTarget)}>Review all</button>
   </div>
@@ -126,6 +127,7 @@
 <style>
   /* A tray sunk into the page, not one more pile (decision 134). */
   .tray {
+    --edge: 1.25rem;
     container-type: inline-size;
     margin-top: var(--space-part);
     border-radius: 12px;
@@ -133,24 +135,28 @@
     box-shadow: inset 0 0 0 1px var(--rule);
   }
 
+  :global(.wide) .tray {
+    --edge: 1.5rem;
+  }
+
   .bar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.75rem;
-    padding: var(--space-pad);
+    padding: var(--edge);
   }
 
-  /* The day starts from the left, as the rest of Home does (decision 167),
-     laid out by the room the tray has at the text size in use. Narrow, the
-     key stacks beside the ring and Review all fills the foot; wider, Review
-     all sits past a line; with room for it all, each number stands over its
-     word and the four run across. */
+  /* What is seen is spaced evenly, not the columns it sits in, and both
+     levels keep the tray's one edge. Laid out by the room the tray has at
+     the text size in use: narrow, the key fills the room beside the ring
+     and Review all the foot; wider, Review all sits past a line; with room
+     for it all, each number stands over its word and all run across. */
   .bar.day {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
-    gap: 0;
-    padding: 0;
+    gap: var(--edge);
+    padding: var(--edge);
   }
 
   /* At large text sizes the key goes under the ring. */
@@ -158,24 +164,23 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 1.25rem;
+    gap: var(--edge);
     min-width: 0;
-    padding: var(--space-pad);
   }
 
   .sum {
     display: grid;
-    justify-content: start;
+    flex: 1;
     gap: 0.5rem;
-    min-width: 0;
+    min-width: min-content;
     font-size: 0.9375rem;
     font-variant-numeric: tabular-nums;
   }
 
   .keys {
     display: grid;
-    grid-template-columns: auto auto auto;
-    gap: 0.4375rem 0.625rem;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 0.5rem 0.625rem;
     align-items: center;
     margin: 0;
     padding: 0;
@@ -239,37 +244,40 @@
   .act {
     display: grid;
     align-items: center;
-    padding: 0 var(--space-pad) var(--space-pad);
+  }
+
+  .divide {
+    display: none;
+    width: 1px;
+    margin-block: calc(-1 * var(--edge));
+    background: var(--rule);
   }
 
   @container (min-width: 32rem) {
     .bar.day {
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) auto auto;
     }
 
-    .act {
-      padding: var(--space-pad) 1.5rem;
-      border-inline-start: 1px solid var(--rule);
+    .divide {
+      display: block;
     }
   }
 
-  @container (min-width: 50rem) {
-    .what {
-      flex-wrap: nowrap;
-      gap: 1.5rem;
-    }
-
-    .sum {
-      flex: 1;
-      grid-template-columns: 3fr 1px 1fr;
-      justify-content: stretch;
+  @container (min-width: 42rem) {
+    .bar.day {
+      display: flex;
       align-items: center;
-      gap: 1.5rem;
+      justify-content: space-between;
     }
 
+    .what,
+    .sum,
     .keys {
-      grid-template-columns: repeat(3, 1fr);
-      gap: 1.5rem;
+      display: contents;
+    }
+
+    .divide {
+      align-self: stretch;
     }
 
     .keys li,
@@ -278,6 +286,17 @@
       grid-template-columns: auto 1fr;
       align-items: center;
       gap: 0.125rem 0.4375rem;
+      font-size: 0.9375rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Less the clock's own margin on each side. */
+    .time {
+      column-gap: 0.1875rem;
+    }
+
+    .time :global(svg) {
+      transform: translateX(-0.125rem);
     }
 
     .sum b {
