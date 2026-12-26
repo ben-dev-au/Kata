@@ -22,6 +22,9 @@
     get framed() {
       return topic !== null;
     },
+    get top() {
+      return router.current.key === entry.key;
+    },
     leave: () => (topic === null ? router.back() : router.returnToPrevious()),
   });
 </script>

@@ -4,7 +4,7 @@
      the key, and web pages at the addresses listed don't need it. -->
 <script lang="ts">
   import { CoreError, type Arrival, type Connections, type Installed } from "../core/api";
-  import { useApp } from "../nav/context";
+  import { pageIfAny, useApp } from "../nav/context";
   import Choices from "../settings/Choices.svelte";
   import Setting from "../settings/Setting.svelte";
   import Switch from "../settings/Switch.svelte";
@@ -12,11 +12,12 @@
   import { claudeCodeLine, desktopSettings } from "./setup-lines";
 
   const { library, workload: time } = useApp();
+  const page = pageIfAny();
   /** The New cards choices show once their settings are read. */
   let timeFailed = $state(false);
   function readTime(): void {
     timeFailed = false;
-    void time.open().catch(() => (timeFailed = true));
+    void time.open(page?.top).catch(() => (timeFailed = true));
   }
   readTime();
 
@@ -220,7 +221,7 @@
         {@render arrival("Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
       </div>
     {/if}
-    {#if time.problem}<p class="note problem" role="alert">{time.problem}</p>{/if}
+    {#if time.arrivalProblem}<p class="note problem" role="alert">{time.arrivalProblem}</p>{/if}
   </section>
 
   {#if c.command !== null}

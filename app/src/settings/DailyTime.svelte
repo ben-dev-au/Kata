@@ -2,7 +2,7 @@
 <!-- Settings › Daily time: how much is asked each day, holidays, and how a
      day is shared out before a learn-by date. These sync with the library. -->
 <script lang="ts">
-  import { useApp } from "../nav/context";
+  import { pageIfAny, useApp } from "../nav/context";
   import PageHead from "../pages/PageHead.svelte";
   import Choices from "./Choices.svelte";
   import Holidays from "./Holidays.svelte";
@@ -14,7 +14,7 @@
   const { workload: time } = useApp();
   const LIMITS: readonly (readonly [number | null, string])[] = [[null, "No limit"], ...DAILY_MINUTES.map((m) => [m, String(m)] as const)];
   let readFailed = $state(false);
-  void time.open().catch(() => (readFailed = true));
+  void time.open(pageIfAny()?.top).catch(() => (readFailed = true));
 </script>
 
 {#snippet numbers(name: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}

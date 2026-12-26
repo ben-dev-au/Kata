@@ -154,13 +154,18 @@
   let shown = $state<{ collection: string | null } | null>(null);
   /** Where the deck is: as the library had it before the first of the choices not yet landed, then where each move put it. */
   let at: string | null = null;
+  /** A move landed and the read after it failed: until a read lands, `at` is newer than the library. */
+  let ahead = $state(false);
+  $effect(() => {
+    if (!library.unread) ahead = false;
+  });
   /** Whether any of those choices moved it. */
   let moved = false;
   const showing = $derived(shown ? shown.collection : (deck?.collection ?? null));
 
   function choose(collection: string | null) {
     if (shown === null) {
-      at = deck?.collection ?? null;
+      if (!ahead) at = deck?.collection ?? null;
       moved = false;
     }
     chosen = { collection };
@@ -234,6 +239,7 @@
     moved ||= collection !== at;
     at = collection;
     await library.settle();
+    ahead = library.unread;
   }
 </script>
 

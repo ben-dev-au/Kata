@@ -118,6 +118,28 @@ test("a_choice_made_while_a_failed_save_reads_again_is_kept", async () => {
   expect(settings.workload).toEqual(await core.workload());
 });
 
+test("each_pages_failed_save_is_its_own", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  // The second is saved, while the first, from Daily time, isn't.
+  await Promise.all([settings.setDailyMinutes(15), settings.setArrival("tools", "straight")]);
+  expect([settings.problem, settings.arrivalProblem]).toEqual(["Kata couldn't save that. Try again.", ""]);
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  await settings.setArrival("tools", "drafts");
+  await settings.setDailyMinutes(15);
+  expect([settings.problem, settings.arrivalProblem]).toEqual(["", "Kata couldn't save that. Try again."]);
+});
+
+test("a_page_drawn_out_of_sight_leaves_what_is_shown", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  await settings.setDailyMinutes(15);
+  const opened = settings.open(false);
+  expect(settings.workload).not.toBeNull();
+  await opened;
+  expect(settings.problem).not.toBe("");
+});
+
 test("a_read_that_a_save_overtakes_is_made_again", async () => {
   const { core, settings } = await loaded();
   let answer: () => void = () => undefined;

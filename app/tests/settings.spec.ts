@@ -376,3 +376,47 @@ test("light_or_dark_reads_as_it_looks_when_it_cannot_be_kept", async ({ page }) 
   await top(page).locator("[data-page-link=appearance]").click();
   await expect(top(page).locator("[data-setting=scheme]").getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
 });
+
+test("daily_time_stays_as_it_was_as_the_window_widens", async ({ page }) => {
+  test.skip(!wide(page), "a phone has one width");
+  await page.setViewportSize({ width: 800, height: 800 });
+  await openSettings(page);
+  await top(page).locator("[data-page-link=daily-time]").click();
+  await top(page).getByText("More about how a day is shared").click();
+  const last = top(page).locator("[data-setting=finalCards]");
+  await page.evaluate(() => {
+    (window as unknown as { kataFake: { setSetting: () => Promise<never> } }).kataFake.setSetting = () => Promise.reject(new Error("locked"));
+  });
+  await last.getByRole("button", { name: "Every card" }).click();
+  await expect(top(page).locator("[data-setting-problem]")).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(top(page).locator("[data-page-link]").first()).toBeVisible();
+  await expect(top(page).locator("details")).toHaveAttribute("open", "");
+  await expect(last).toBeVisible();
+  await expect(top(page).locator("[data-setting-problem]")).toBeVisible();
+});
+
+test("a_daily_time_save_that_fails_is_not_said_on_connections", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=daily-time]").click();
+  await page.evaluate(() => {
+    const w = window as unknown as { letGo: () => void; kataFake: { setSetting(...args: unknown[]): Promise<unknown> } };
+    const save = w.kataFake.setSetting.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setSetting = async (name, ...rest) => {
+      await held;
+      if (name === "easy_days") throw new Error("locked");
+      return save(name, ...rest);
+    };
+  });
+  await top(page).getByRole("button", { name: "Tuesday" }).click();
+  if (!wide(page)) await top(page).getByRole("button", { name: "Back to Settings" }).click();
+  await top(page).locator("[data-page-link=connections]").click();
+  await expect(top(page).getByText("Cards from assistants")).toBeVisible();
+  // Its own save waits behind the one that fails, and is kept.
+  await top(page).getByRole("button", { name: "Straight in" }).first().click();
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  const kept = () => page.evaluate(async () => (await (window as unknown as { kataFake: { workload(): Promise<{ assistantCards: string }> } }).kataFake.workload()).assistantCards);
+  await expect.poll(kept).toBe("straight");
+  await expect(top(page).getByText("Kata couldn't save that. Try again.")).toHaveCount(0);
+});

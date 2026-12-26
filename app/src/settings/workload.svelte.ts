@@ -20,6 +20,11 @@ const NUMBER_SETTINGS = {
 
 export type NumberSetting = keyof typeof NUMBER_SETTINGS;
 
+/** Whether Connections sets it, not Daily time. */
+function isArrival(name: SettingName): boolean {
+  return name === "assistant_cards" || name === "tool_cards";
+}
+
 function sameHoliday(a: Holiday, b: Holiday): boolean {
   return a.from === b.from && a.to === b.to;
 }
@@ -28,7 +33,10 @@ export class WorkloadSettings {
   readonly #core: CoreApi;
   /** The settings as last saved or chosen; `null` until read. */
   workload = $state<Workload | null>(null);
+  /** What Daily time says of its last save. */
   problem = $state("");
+  /** What Connections says of its own, how new cards arrive. */
+  arrivalProblem = $state("");
   /** The dates of a holiday not added yet: kept when its page closes, as a window made narrower does. */
   typed = $state<Holiday>({ from: "", to: "" });
   #saves: Promise<unknown> = Promise.resolve();
@@ -36,8 +44,8 @@ export class WorkloadSettings {
   #waiting = 0;
   /** Saves finished, whether or not they were kept. */
   #finished = 0;
-  /** A save among those waiting failed. */
-  #failed = false;
+  /** The settings that failed to save among those waiting. */
+  #failed: SettingName[] = [];
   /** Changes chosen and not yet saved, in the order chosen: shown over what a read finds. */
   #unsaved: Partial<Workload>[] = [];
 
@@ -49,11 +57,15 @@ export class WorkloadSettings {
     this.#saved = saved;
   }
 
-  /** Read them for a page that has just opened; what an earlier page couldn't save is over with. */
-  open(): Promise<void> {
-    if (this.#waiting === 0) {
+  /**
+   * Read them for a page just drawn; what an earlier page couldn't save is
+   * over with. One drawn beneath the page on `top` leaves what that one shows.
+   */
+  open(top = true): Promise<void> {
+    if (top && this.#waiting === 0) {
       this.workload = null;
       this.problem = "";
+      this.arrivalProblem = "";
     }
     return this.load();
   }
@@ -111,6 +123,12 @@ export class WorkloadSettings {
     return this.#save({ holidays: next }, "holidays", JSON.stringify(next));
   }
 
+  /** Say `problem` on the page that sets `name`. */
+  #say(name: SettingName, problem: string): void {
+    if (isArrival(name)) this.arrivalProblem = problem;
+    else this.problem = problem;
+  }
+
   /**
    * Show `change` now, and save it after the saves before it. After a save
    * fails, the library is read again once no save is left waiting, so what
@@ -118,7 +136,7 @@ export class WorkloadSettings {
    * made while that read runs is shown over what it finds, and saved after.
    * Resolves to whether `change` itself was saved.
    */
-  #save(change: Partial<Workload>, name: string, value: string): Promise<boolean> {
+  #save(change: Partial<Workload>, name: SettingName, value: string): Promise<boolean> {
     if (this.workload) {
       this.workload = { ...this.workload, ...change };
     }
@@ -128,13 +146,13 @@ export class WorkloadSettings {
       let kept = true;
       try {
         await this.#core.setSetting(name, value);
-        if (!this.#failed) {
-          this.problem = "";
+        if (!this.#failed.some((other) => isArrival(other) === isArrival(name))) {
+          this.#say(name, "");
         }
       } catch {
         kept = false;
-        this.problem = COULD_NOT_SAVE;
-        this.#failed = true;
+        this.#say(name, COULD_NOT_SAVE);
+        this.#failed.push(name);
       }
       this.#unsaved = this.#unsaved.filter((c) => c !== change);
       this.#waiting -= 1;
@@ -142,8 +160,8 @@ export class WorkloadSettings {
       if (this.#waiting > 0) {
         return kept;
       }
-      if (this.#failed) {
-        this.#failed = false;
+      if (this.#failed.length > 0) {
+        this.#failed = [];
         await this.load().catch(() => undefined);
       }
       await this.#saved();

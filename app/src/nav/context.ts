@@ -48,6 +48,8 @@ export interface PageContext {
   readonly entry: Entry;
   /** Drawn beside Settings' list, which has the way back. */
   readonly framed: boolean;
+  /** On top of the stack, not drawn beneath the page that is. */
+  readonly top: boolean;
   /** Go back from it, as its own Back does. */
   leave(): boolean;
 }

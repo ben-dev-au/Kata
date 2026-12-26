@@ -733,3 +733,24 @@ for (const from of ["its settings", "Move to"] as const) {
     await expect(medicine.locator("[data-deck]")).toHaveCount(4);
   });
 }
+
+test("a_deck_moved_back_after_a_read_that_failed_is_shown_there", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a folded collection's deck is opened from the sidebar");
+  await page.goto("/");
+  await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) }).locator("[data-fold]").click();
+  await expect.poll(() => foldedNow(page)).not.toBeNull();
+  await holdMoves(page);
+  await letGo(page);
+  await page.evaluate(() => (window as unknown as { kataFake: { failLists(fail: boolean): void } }).kataFake.failLists(true));
+  await page.locator("[data-sidebar]").getByRole("button", { name: /^Anatomy/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  const choice = (name: string) => top(page).getByRole("radio", { name });
+  await choice("Languages").check();
+  await expect.poll(() => moves(page)).toBe(1);
+  // The read after it failed, so its settings still say Medicine.
+  await expect(choice("Medicine")).toBeChecked();
+  await choice("Languages").check();
+  await choice("Medicine").check();
+  await expect.poll(() => moves(page)).toBe(2);
+  await expect.poll(() => foldedNow(page)).toBeNull();
+});
