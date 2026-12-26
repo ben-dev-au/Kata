@@ -8,6 +8,7 @@
 
 mod fit;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,8 +168,10 @@ fn batches(plan: &ImportPlan) -> impl Iterator<Item = (Option<usize>, Vec<&Plann
 pub fn puts_back(plan: &ImportPlan, lib: &Library) -> kata_core::Result<Vec<PutBack>> {
     let mut back: Vec<PutBack> = Vec::new();
     let mut by: BTreeMap<Option<usize>, Vec<&ImportCard>> = BTreeMap::new();
-    for planned in &plan.cards {
-        by.entry(planned.into).or_default().push(&planned.card);
+    let cards: Vec<(Option<usize>, Cow<'_, ImportCard>)> =
+        plan.cards.iter().map(|planned| (planned.into, as_stored(plan, planned))).collect();
+    for (into, card) in &cards {
+        by.entry(*into).or_default().push(card);
     }
     for (into, cards) in by {
         let collection = into.map_or(ImportCollection::Nowhere, |at| plan.collections[at].clone());
@@ -180,6 +183,34 @@ pub fn puts_back(plan: &ImportPlan, lib: &Library) -> kata_core::Result<Vec<PutB
     }
     back.sort_by_key(|b| !matches!(b.what, EntityRef::Collection(_)));
     Ok(back)
+}
+
+/// A card already here as it would be written, with names standing in for
+/// the files not stored yet.
+fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportCard> {
+    let stand_in = |ext: &str| format!("media/{}.{ext}", "0".repeat(64));
+    let card = &planned.card;
+    let long = [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MAX_FIELD_BYTES);
+    let files = !planned.images.is_empty() || !planned.inline.is_empty() || long;
+    if card.matched.is_none() || !card.take_fields || !files {
+        return Cow::Borrowed(card);
+    }
+    let kept = planned.images.iter().filter(|name| plan.media.entries.contains_key(*name));
+    let inline = (0..planned.inline.len()).map(|i| format!("inline:{i}"));
+    let links = kept.map(|name| encode_uri(name)).chain(inline).map(|name| (name, stand_in("png"))).collect();
+    let mut card = card.clone();
+    for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
+        relink(field, &links, &HashSet::new());
+        if field.len() > MAX_FIELD_BYTES {
+            *field = kept_apart(field, &stand_in("txt"));
+        }
+    }
+    Cow::Owned(card)
+}
+
+/// What a card shows of a field too long for it, kept whole at `link`.
+fn kept_apart(field: &str, link: &str) -> String {
+    format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string()
 }
 
 /// A card made ready to write, or why not.
@@ -252,7 +283,7 @@ impl<L: LibraryAccess> Store<'_, L> {
                     Err(CoreError::FieldTooLarge { .. }) => return Ok(Ready::TooLarge),
                     Err(e) => return Err(core_error(e)),
                 };
-                *field = format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string();
+                *field = kept_apart(field, &link);
             }
         }
         Ok(Ready::Card(Box::new(card)))

@@ -194,7 +194,7 @@ fn paired(text: &str, start: usize, end: usize, options: &ConvertOptions) -> usi
     for (i, c) in text[start..].char_indices().take_while(|&(i, _)| i <= LONGEST_NAME) {
         match c {
             '(' => depth += 1,
-            ')' if depth == 0 => {
+            ')' | ' ' | '\t' if depth == 0 => {
                 let name = &text[start..start + i];
                 let name = decode_uri_component(name).unwrap_or_else(|| name.to_string());
                 return if options.media.contains(&name) { start + i } else { end };

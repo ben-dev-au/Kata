@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::{basic_package, basic_package_answered, fixture, numbered, read, write};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
+use kata_core::event::EntityRef;
 use kata_core::store::{Library, SourceState};
-use kata_import::apply::{ImportSummary, LibraryAccess, Progress, Stage, apply};
+use kata_import::apply::{ImportSummary, LibraryAccess, Progress, Stage, apply, puts_back};
 use kata_import::plan::{self, Again, ImportPlan, SkipWhy, Why};
 use kata_import::{Limits, PackageFiles, anki};
 
@@ -333,4 +334,78 @@ fn a_field_too_large_to_keep_is_skipped_and_the_rest_come_in() {
     let summary = run(&plan, None, &lib, None);
     assert_eq!((summary.added, summary.skipped), (1, vec![(SkipWhy::TooLarge, 1)]));
     assert_eq!(cards_in(&lib), 1);
+}
+
+/// A package whose one note shows a picture and holds a long text, with
+/// the picture's bytes or without them.
+fn pictured(with_media: bool) -> Vec<u8> {
+    let long = "A long line of made-up words. ".repeat(10_000);
+    let notes =
+        [("a cell <img src=\"cell.png\">".to_string(), long), ("two".to_string(), "deux".to_string())];
+    let bytes = basic_package(&notes);
+    if !with_media {
+        return bytes;
+    }
+    let png = b"\x89PNG\r\n\x1a\nmade-up".to_vec();
+    common::with_media_list(&bytes, br#"{"0":"cell.png"}"#.to_vec(), vec![common::Entry::stored("0", png)])
+}
+
+/// The first note's card as it is in the library.
+fn first(lib: &Mutex<Library>) -> kata_core::store::CardDetail {
+    let card = known(lib)["anki:g1"].card;
+    lib.lock().unwrap().card(card).unwrap().unwrap()
+}
+
+#[test]
+fn reading_again_a_file_without_its_pictures_keeps_the_ones_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (whole, mut files) = package(dir.path(), &pictured(true));
+    run(&plan::build(&whole, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let before = first(&lib);
+    assert!(before.front.contains("](media/"), "{}", before.front);
+
+    let (bare, mut files) = package(dir.path(), &pictured(false));
+    let plan = plan::build(&bare, &known(&lib), Again::ReadAgain, NOW);
+    let summary = run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(first(&lib).front, before.front);
+    assert_eq!(summary.updated, 0);
+
+    // A card brought in without its picture gets it from a file that has it.
+    let other = tempfile::tempdir().unwrap();
+    let lib = library(other.path());
+    run(&plan::build(&bare, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    assert!(!first(&lib).front.contains("](media/"));
+    let (whole, mut files) = package(dir.path(), &pictured(true));
+    let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
+    assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 1);
+    assert_eq!(first(&lib).front, before.front);
+}
+
+#[test]
+fn reading_again_says_it_restores_only_what_it_writes_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (whole, mut files) = package(dir.path(), &pictured(true));
+    run(&plan::build(&whole, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let collection = lib.lock().unwrap().collections().unwrap()[0].id;
+    let archive = |lib: &Mutex<Library>| {
+        lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
+    };
+    archive(&lib);
+    // Its picture and its long text are stored apart, and are the same.
+    let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
+    assert_eq!(plan.cards.len(), 2);
+    assert_eq!(puts_back(&plan, &lib.lock().unwrap()).unwrap(), []);
+    assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 0);
+
+    // A card read badly before is written again, and says so first.
+    let mut badly = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
+    badly.cards[0].card.new.front = "run together ![](cell.png)".into();
+    assert_eq!(puts_back(&badly, &lib.lock().unwrap()).unwrap().len(), 1);
+    run(&badly, Some(&mut files), &lib, None);
+    archive(&lib);
+    let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
+    assert_eq!(puts_back(&plan, &lib.lock().unwrap()).unwrap().len(), 1);
+    assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 1);
 }

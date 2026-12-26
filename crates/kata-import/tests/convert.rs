@@ -831,3 +831,26 @@ fn a_link_round_a_heading_stays_a_link() {
         "## [Title](https://example.org)"
     );
 }
+
+#[test]
+fn pictures_and_words_among_code_are_kept() {
+    let media = BTreeSet::from(["cell.png".to_string()]);
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    let read = |html: &str| {
+        let out = to_markdown(html, &options);
+        (out.markdown, out.changes.linked)
+    };
+    let linked = vec!["cell.png".to_string()];
+    assert_eq!(
+        read("<pre>a = 1<img src=\"cell.png\"></pre>"),
+        ("```\na = 1\n```\n\n![](cell.png)".to_string(), linked.clone())
+    );
+    let mono = "<div style=\"font-family: Menlo\">a = 1<br><img src=\"cell.png\"></div>";
+    let (markdown, found) = read(mono);
+    assert!(markdown.contains("a = 1") && markdown.contains("![](cell.png)"), "{markdown}");
+    assert_eq!(found, linked);
+    assert_eq!(
+        read("<div class=\"highlight\">Key point: <b>heaps</b><pre>a = 1</pre>and more</div>").0,
+        "Key point: **heaps**\n\n```\na = 1\n```\n\nand more"
+    );
+}

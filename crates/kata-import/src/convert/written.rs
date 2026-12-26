@@ -12,7 +12,7 @@ use super::code::fence;
 use super::dom::Id;
 use super::escape::{space, trim};
 use super::lines::{Fences, Place, holds_fence};
-use super::typed::{AND, CODE, Format, IMAGE, LESS, Signs, formatted, plain, signs};
+use super::typed::{AND, CODE, Format, IMAGE, LESS, formatted, plain, typed_markdown};
 use super::walk::{MAX_DEPTH, Walker, is_block, is_dropped};
 
 /// How many lists and quotes deep a line is marked: past this, a field of
@@ -336,17 +336,32 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
 }
 
 /// Lines pasted in a code font, as one block of code; not when they hold a
-/// typed fence, which says itself which of them are code.
+/// typed fence, which says itself which of them are code, or read as
+/// Markdown typed in that font.
 fn code_lines(w: &mut Walker<'_>, run: &[Id], lines: &mut Lines) -> bool {
-    let text: Vec<String> =
-        run.iter().map(|&n| w.dom.text_lines(n, is_block).replace('\u{a0}', " ")).collect();
-    let text = text.join("\n");
-    if lines.cell || holds_fence(&text) || trim(&text).is_empty() {
+    let text = run.iter().map(|&n| w.mono_text(n)).collect::<Vec<_>>().join("\n");
+    if lines.cell || holds_fence(&text) || typed_markdown(&text) || trim(&text).is_empty() {
         return false;
+    }
+    for &n in run {
+        w.pictures_in(n);
     }
     let language = w.language_from_deck_or_guess(&text);
     lines.block(&fence(text.trim_matches('\n'), language.unwrap_or("")));
     true
+}
+
+/// An element the page shows as a block of code, and after it any pictures
+/// it holds.
+fn code_block(w: &mut Walker<'_>, n: Id, lines: &mut Lines) {
+    if !trim(&w.dom.text_content(n, true)).is_empty() {
+        let code = w.code_block(n);
+        lines.block(&code);
+    }
+    let pictures = w.pictures_in(n).join(" ");
+    if !pictures.is_empty() {
+        lines.block(&pictures.replace("![", &format!("{IMAGE}[")));
+    }
 }
 
 fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
@@ -363,6 +378,13 @@ fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         Some("br") => {
             lines.push("\n");
             lines.broke = true;
+            return;
+        }
+        // Inside a typed link's brackets, it is the address.
+        Some("img") if lines.out.ends_with("](") => {
+            if let Some(target) = w.image_target(n) {
+                lines.push(&target);
+            }
             return;
         }
         Some("img") => {
@@ -394,16 +416,8 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     match dom.tag(n) {
         // A `<pre>` round Markdown's own fence only keeps its lines.
         Some("pre") if holds_fence(&dom.text_content(n, true)) => walk(w, n, lines, depth + 1),
-        Some("pre") => {
-            if !trim(&dom.text_content(n, true)).is_empty() {
-                let code = w.blocks(&[n]);
-                lines.block(&code);
-            }
-        }
-        _ if w.highlighted(n) => {
-            let code = w.blocks(&[n]);
-            lines.block(&code);
-        }
+        Some("pre") => code_block(w, n, lines),
+        _ if w.highlighted(n) => code_block(w, n, lines),
         Some("table") => {
             let table = w.table_of(n, &mut |w, cell| {
                 let mut inner = Lines { cell: true, ..lines.apart_from() };
@@ -449,7 +463,7 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         Some("sub") => format(w, n, lines, depth, &[Format::Sub]),
         Some("sup") => format(w, n, lines, depth, &[Format::Sup]),
         Some("span" | "font")
-            if w.mono(n) && signs(&dom.text_content(n, true).replace('\u{a0}', " ")) < Signs::Strong =>
+            if w.mono(n) && !typed_markdown(&dom.text_content(n, true).replace('\u{a0}', " ")) =>
         {
             code(w, n, lines, depth);
         }

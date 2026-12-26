@@ -560,3 +560,153 @@ fn a_long_file_is_judged_all_through() {
         (0..1000).map(|i| if i < 420 { ("a", "b") } else { ("a", "a `b`") }).collect();
     assert!(planned(&package("Basic", "{{Front}}", &notes)).types[0].markdown);
 }
+
+#[test]
+fn signs_beside_letters_that_take_no_spaces_are_markdown() {
+    // Chinese and Japanese put no space before a backtick or a star.
+    let read = |notes: &[(&str, &str)]| planned(&package("Basic", "{{Front}}", notes)).types[0].markdown;
+    assert!(read(&[("使用`git add`命令", "x"), ("这是**重点**吗", "y")]));
+    assert!(read(&[("これは**木**です", "x"), ("`ls`を使う", "y")]));
+    assert!(!read(&[("他说`好", "x"), ("木*と*水", "y")]));
+}
+
+#[test]
+fn a_picture_or_a_table_among_code_is_kept() {
+    let (markdown, changes) = converted(&format!("<div {MONO}>a = 1<br><img src=\"cell.png\"></div>"));
+    assert!(markdown.contains("a = 1") && markdown.contains("![](cell.png)"), "{markdown}");
+    assert_eq!(changes.linked, ["cell.png"]);
+    let table = format!("<div {MONO}><table><tr><td>**a**</td><td>b</td></tr></table></div>");
+    assert_eq!(written(&table), "| **a** | b |\n| --- | --- |");
+    let (markdown, changes) = converted("<pre>a = 1<img src=\"cell.png\"></pre>");
+    assert_eq!(markdown, "```\na = 1\n```\n\n![](cell.png)");
+    assert_eq!(changes.linked, ["cell.png"]);
+    assert_eq!(written("<pre><img src=\"cell.png\"></pre>"), "![](cell.png)");
+}
+
+#[test]
+fn words_beside_a_highlighters_code_are_kept() {
+    let html = "<div class=\"highlight\">Key point: <b>heaps</b><pre>a = 1</pre>and more</div>";
+    assert_eq!(written(html), "Key point: **heaps**\n\n```\na = 1\n```\n\nand more");
+    // Line numbers are not words.
+    assert_eq!(written("<div class=\"highlight\"><span>1</span><pre>a = 1</pre></div>"), "```\na = 1\n```");
+}
+
+#[test]
+fn markdown_typed_in_a_code_font_is_markdown() {
+    let line = |text: &str| format!("<div {MONO}>{text}</div>");
+    assert_eq!(written(&line("What is **a heap** in `C`?")), "What is **a heap** in `C`?");
+    // A program that has the same signs is still one.
+    let script = [line("const s = `a`;"), line("f(`b`);")].concat();
+    assert_eq!(written(&script), "```\nconst s = `a`;\nf(`b`);\n```");
+}
+
+#[test]
+fn a_blank_line_in_code_pasted_line_by_line_is_one() {
+    let html = format!("<div {MONO}>a</div><div {MONO}><br></div><div {MONO}>b<br></div><div {MONO}>c</div>");
+    assert_eq!(written(&html), "```\na\n\nb\nc\n```");
+}
+
+#[test]
+fn prose_a_template_keeps_in_a_pre_is_markdown() {
+    let front = "<pre>{{Front}}</pre><script>marked.parse(q)</script>";
+    let read = |text: &str| planned(&package("Notes", front, &[(text, "x")])).cards[0].card.new.front.clone();
+    // Lines ending in a colon, and words a query has too, are not a program.
+    let steps = "**Two kinds** of tree:<br>- red and black<br>Each one keeps its order:<br>- by its `key`";
+    assert!(!read(steps).starts_with("```"), "{}", read(steps));
+    let ask = "Where does a `push` go, and where from?<br>It comes from **the caller** of course.";
+    assert!(!read(ask).starts_with("```"), "{}", read(ask));
+    let query = "SELECT `name`<br>FROM `users`<br>WHERE `id` = 1";
+    assert!(read(query).starts_with("```"), "{}", read(query));
+    let line = "SELECT the `name` FROM the `users` WHERE one is here";
+    assert!(read(line).starts_with("```"), "{}", read(line));
+}
+
+#[test]
+fn a_dollar_before_code_holding_one_is_not_maths() {
+    for (html, shown) in [
+        ("What is $@ versus `$*`?", "What is \\$@ versus `$*`?"),
+        ("Use <b>$PATH</b>, not `$path`", "Use **\\$PATH**, not `$path`"),
+        ("$$ is the shell, `$$` too", "\\$\\$ is the shell, `$$` too"),
+    ] {
+        assert_eq!(written(html), shown);
+        assert_eq!(converted(html).1.maths, 0, "{html}");
+    }
+    assert_eq!(written("so $a$ and `$b`"), "so $a$ and `$b`");
+}
+
+#[test]
+fn a_dollar_in_an_address_is_left_as_it_is() {
+    assert_eq!(pictured("$a.png", "![x]($a.png) <b>$c</b>"), ("![x]($a.png) **\\$c**".to_string(), true));
+    assert_eq!(written("https://a.example/?q=$x and <b>$y</b>"), "https://a.example/?q=$x and **\\$y**");
+}
+
+#[test]
+fn a_script_among_code_shows_nothing() {
+    assert_eq!(written(&format!("<div {MONO}>a = 1<script>x()</script></div>")), "```\na = 1\n```");
+    assert_eq!(written("<pre>a = 1<script>x()</script></pre>"), "```\na = 1\n```");
+}
+
+#[test]
+fn the_lines_of_a_pre_in_a_cell_stay_apart() {
+    let html = "<table><tr><td><pre>a\nb</pre></td><td>c</td></tr></table>";
+    assert_eq!(written(html), "<table><tbody><tr><td><pre>a<br>b</pre></td><td>c</td></tr></tbody></table>");
+}
+
+#[test]
+fn a_picture_put_in_a_typed_links_brackets_is_its_address() {
+    assert_eq!(written("![c](<img src=\"cell.png\">)"), "![c](cell.png)");
+    assert_eq!(pictured("fig(1).png", "![x](fig(1).png \"t\")"), ("![x](fig(1).png \"t\")".into(), true));
+}
+
+#[test]
+fn lists_alone_say_markdown_only_as_a_habit() {
+    let read = |notes: &[(&str, &str)]| planned(&package("Basic", "{{Front}}", notes)).types[0].markdown;
+    let list = ("- one<br>- two", "x");
+    assert!(!read(&[list, list]));
+    assert!(read(&[list, list, list]));
+    // What a shell runs, given to a name, is not Markdown's.
+    assert!(!read(&[("d=`date`", "x"), ("e=`ls` f=`ls`", "y")]));
+}
+
+#[test]
+fn a_field_shown_as_code_says_nothing_of_the_others() {
+    let code = "see `x` and **y**";
+    let mut package = package("Basic", "{{Front}}", &[("a", code), ("b", code)]);
+    for t in package.types.values_mut() {
+        t.templates[0].back = "{{Front}}<pre>{{Back}}</pre>".into();
+    }
+    let kind = &planned(&package).types[0];
+    assert!(!kind.markdown);
+}
+
+#[test]
+fn one_dollar_beside_formatting_is_left_as_it_is() {
+    assert_eq!(written("costs $5 <b>now</b>"), "costs $5 **now**");
+}
+
+#[test]
+fn ankis_maths_that_would_break_as_dollars_stays_as_it_is() {
+    for html in ["\\(`a`\\)", "\\(a\\\\)"] {
+        assert_eq!(converted(html).1.maths, 0, "{html}: {}", written(html));
+    }
+    assert_eq!(written("costs $<code>5</code> and $6"), "costs \\$`5` and \\$6");
+    assert_eq!(written("a $<code>b</code>$ c"), "a \\$`b`\\$ c");
+}
+
+#[test]
+fn a_bar_over_dashes_with_no_bar_is_no_table() {
+    assert_eq!(written("$$<br>|x&lt;y<br>---<br>$$"), "$$\n|x<y\n---\n$$");
+    // Each row stands alone, so what one opens another never closes.
+    let table = "| a |<br>|---|<br>| `b |<br>| &lt;i&gt; c` |";
+    assert_eq!(written(table), "| a |\n|---|\n| `b |\n| \\<i> c` |");
+}
+
+#[test]
+fn a_bracket_that_ends_no_address_is_text() {
+    assert_eq!(written("[a](&lt;b&gt;c)"), "[a](\\<b>c)");
+}
+
+#[test]
+fn blank_lines_in_a_code_font_are_no_code() {
+    assert_eq!(written(&format!("a<div {MONO}><br></div>b")), "a\n\nb");
+}

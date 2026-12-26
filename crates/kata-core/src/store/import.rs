@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
 use super::codec::{card_field_value, kind_from_text};
+use super::media::{is_image_name, named_media, without_names};
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
@@ -33,6 +34,14 @@ pub const MAX_SOURCE_ID_BYTES: usize = 200;
 /// The card fields a person edits; a later clock on any of them than on
 /// the source mark means the card was edited since it took the file's.
 const CONTENT_FIELDS: &str = "'kind', 'front', 'back', 'extra', 'tags', 'choices'";
+
+/// Whether the files a batch's cards link to are stored, or only planned:
+/// their names come from their bytes, so aren't known before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Files {
+    Stored,
+    Planned,
+}
 
 /// Where a batch's new cards go.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -264,7 +273,7 @@ impl Library {
             }
         };
         // What the file adds to or updates comes back from Archived, as the plan said.
-        for back in self.import_puts_back(&batch.collection, &batch.cards)? {
+        for back in self.puts_back(&batch.collection, &batch.cards, Files::Stored)? {
             ops.push(match back.what {
                 EntityRef::Collection(id) => {
                     Op::SetCollection { id, fields: vec![CollectionField::Archived(false)] }
@@ -286,7 +295,7 @@ impl Library {
                     continue;
                 }
                 let mut fields = Vec::new();
-                if self.takes_fields(c, id)? {
+                if self.takes_fields(c, id, Files::Stored)? {
                     fields = content(&c.new);
                     fields.extend(c.source.clone().map(CardField::Source));
                     report.updated += 1;
@@ -448,32 +457,41 @@ impl Library {
     /// with `keep_edits`, not edited here since it last took them. One that
     /// holds just what the file gives takes nothing, so reading a whole file
     /// again writes, and syncs, only the cards that differ.
-    fn takes_fields(&self, c: &ImportCard, id: CardId) -> Result<bool> {
+    fn takes_fields(&self, c: &ImportCard, id: CardId, files: Files) -> Result<bool> {
         if !c.take_fields {
             return Ok(false);
         }
         if self.edited_since_import(id)? {
             return Ok(!c.keep_edits);
         }
-        Ok(!self.holds(c, id)?)
+        Ok(!self.holds(c, id, files)?)
     }
 
     /// Whether card `id` has the file's content, from the same version of
-    /// its source.
-    fn holds(&self, c: &ImportCard, id: CardId) -> Result<bool> {
+    /// its source. One that shows more stored pictures than the file gives
+    /// has it too: the file came without them.
+    fn holds(&self, c: &ImportCard, id: CardId, files: Files) -> Result<bool> {
         let values = content(&c.new).iter().map(card_field_value).collect::<Result<Vec<_>>>()?;
         let version = c.source.as_ref().map(|s| s.version);
-        Ok(self
+        let here: Option<[String; 3]> = self
             .conn
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM cards
-                     WHERE kind IS ?1 AND front IS ?2 AND back IS ?3 AND extra IS ?4 AND tags IS ?5
-                       AND source_version IS ?6 AND id = ?7)",
+                "SELECT front, back, extra FROM cards
+                 WHERE kind IS ?1 AND tags IS ?2 AND source_version IS ?3 AND id = ?4",
             )?
-            .query_row(
-                params![values[0], values[1], values[2], values[3], values[4], version, id.as_uuid()],
-                |r| r.get(0),
-            )?)
+            .query_row(params![values[0], values[4], version, id.as_uuid()], |r| {
+                Ok([r.get(0)?, r.get(1)?, r.get(2)?])
+            })
+            .optional()?;
+        let Some(here) = here else { return Ok(false) };
+        let given = [&c.new.front, &c.new.back, &c.new.extra];
+        let same = here.iter().zip(given).all(|(here, given)| match files {
+            Files::Stored => here == given,
+            Files::Planned => here == given || without_names(here) == without_names(given),
+        });
+        let pictures = |text: &str| named_media(text).filter(|name| is_image_name(name)).count();
+        let shown: usize = here.iter().map(|text| pictures(text)).sum();
+        Ok(same || shown > given.iter().map(|text| pictures(text)).sum())
     }
 
     /// `name`, or `name 2`, `name 3`... if a live collection has it.
@@ -551,12 +569,24 @@ impl Library {
     /// deck holding it, wherever it is. A matched card with nothing new,
     /// or keeping its own edit, restores nothing. The import puts each back.
     ///
+    /// Asked before the cards' files are stored: any stored file's name in
+    /// their text stands for the one the card here has in its place.
+    ///
     /// # Errors
     /// Database errors.
     pub fn import_puts_back<'a>(
         &self,
         collection: &ImportCollection,
         cards: impl IntoIterator<Item = &'a ImportCard>,
+    ) -> Result<Vec<PutBack>> {
+        self.puts_back(collection, cards, Files::Planned)
+    }
+
+    fn puts_back<'a>(
+        &self,
+        collection: &ImportCollection,
+        cards: impl IntoIterator<Item = &'a ImportCard>,
+        files: Files,
     ) -> Result<Vec<PutBack>> {
         // A new collection holds nothing archived, nor do the decks made in it.
         let into = match *collection {
@@ -572,7 +602,7 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
-                let changes = self.takes_fields(c, card)?
+                let changes = self.takes_fields(c, card, files)?
                     || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m))
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews

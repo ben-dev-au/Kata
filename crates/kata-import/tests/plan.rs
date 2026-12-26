@@ -1436,3 +1436,31 @@ fn rows_of_text_take_the_same_choices() {
     let shown = plan::preview_text(&source, &roles, CardKind::Basic, &choices, 1).unwrap();
     assert_eq!(shown.new, made[0]);
 }
+
+#[test]
+fn an_edit_made_after_the_plan_is_kept_and_each_part_that_differs_is_read() {
+    let (mut lib, modern, _) = imported_modern();
+    let right = contents(&lib);
+    let card = card_from(&lib, &modern.notes[0].guid);
+    let id = format!("anki:{}", modern.notes[0].guid);
+    // Whichever part an older Kata read badly, reading again mends it.
+    for change in 0..4 {
+        let mut badly = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+        let new = &mut badly.cards.iter_mut().find(|c| c.card.matched == Some(card)).unwrap().card.new;
+        match change {
+            0 => new.front.push_str(" badly"),
+            1 => new.extra.push_str(" badly"),
+            2 => new.tags.push("badly".into()),
+            _ => new.kind = if new.kind == CardKind::Typed { CardKind::Basic } else { CardKind::Typed },
+        }
+        import(&mut lib, &badly);
+        assert_ne!(contents(&lib)[&id], right[&id], "{change}");
+        let mended = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+        import(&mut lib, &mended);
+        assert_eq!(contents(&lib)[&id], right[&id], "{change}");
+    }
+    let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    lib.edit_card(card, vec![CardField::Back("my own answer".into())]).unwrap();
+    import(&mut lib, &plan);
+    assert_eq!(lib.card(card).unwrap().unwrap().back, "my own answer");
+}

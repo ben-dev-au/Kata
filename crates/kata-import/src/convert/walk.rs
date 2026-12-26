@@ -86,7 +86,7 @@ pub(super) fn is_block(tag: &str) -> bool {
 
 /// Whether an element, HTML's or not, is never shown.
 pub(super) fn is_dropped(tag: &str) -> bool {
-    DROP.contains(&tag.to_ascii_lowercase().as_str())
+    DROP.iter().any(|drop| drop.eq_ignore_ascii_case(tag))
 }
 
 impl<'a> Walker<'a> {
@@ -124,9 +124,34 @@ impl<'a> Walker<'a> {
     }
 
     /// Whether `id` is a line of its own in a code font, as an editor
-    /// pastes code.
+    /// pastes code. One holding a picture or a table is more than code.
     pub(super) fn mono_line(&self, id: Id) -> bool {
-        matches!(self.dom.tag(id), Some("div" | "p")) && self.mono(id)
+        matches!(self.dom.tag(id), Some("div" | "p"))
+            && self.mono(id)
+            && self.find(id, |d| matches!(self.dom.tag(d), Some("img" | "table"))).is_none()
+    }
+
+    /// The text of a line in a code font: a `<br>` that ends it is its end.
+    pub(super) fn mono_text(&self, id: Id) -> String {
+        let text = self.dom.text_lines(id, is_block);
+        self.kept.written(text.strip_suffix('\n').unwrap_or(&text)).replace('\u{a0}', " ")
+    }
+
+    /// The pictures in an element read as code, which a block of code can't
+    /// hold: they go after it. What is never shown is counted.
+    pub(super) fn pictures_in(&mut self, id: Id) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack: Vec<Id> = self.dom.children(id).iter().rev().copied().collect();
+        while let Some(n) = stack.pop() {
+            if self.dom.any_tag(n).is_some_and(is_dropped) {
+                self.changes.removed += 1;
+            } else if self.dom.tag(n) == Some("img") {
+                out.extend(self.image(n));
+            } else {
+                stack.extend(self.dom.children(n).iter().rev());
+            }
+        }
+        out
     }
 
     /// The lines in a code font that `kids` starts with, and how many of
@@ -137,17 +162,36 @@ impl<'a> Walker<'a> {
         (kids[..past].iter().copied().filter(|&n| self.mono_line(n)).collect(), past)
     }
 
-    /// Whether `id` is what a highlighter wraps its code in.
+    /// Whether `id` is what a highlighter wraps its code in, and holds
+    /// nothing else but line numbers.
     pub(super) fn highlighted(&self, id: Id) -> bool {
         let class = self.class(id);
         match self.dom.tag(id) {
             Some("table") => class.contains("highlighttable"),
             Some("div") => {
                 ["highlight", "codehilite", "sourceCode"].iter().any(|c| class.contains(c))
-                    && self.find(id, |d| self.dom.tag(d) == Some("pre")).is_some()
+                    && self.only_code(id)
             }
             _ => false,
         }
+    }
+
+    /// Whether `id` holds a `<pre>`, and no words or pictures outside one.
+    fn only_code(&self, id: Id) -> bool {
+        let mut code = false;
+        let mut stack: Vec<Id> = self.dom.children(id).to_vec();
+        while let Some(n) = stack.pop() {
+            if self.dom.tag(n) == Some("pre") {
+                code = true;
+            } else if self.dom.tag(n) == Some("img")
+                || self.dom.text(n).is_some_and(|t| t.chars().any(char::is_alphabetic))
+            {
+                return false;
+            } else if !self.dom.any_tag(n).is_some_and(is_dropped) {
+                stack.extend(self.dom.children(n));
+            }
+        }
+        code
     }
 
     fn class(&self, id: Id) -> &str {
@@ -521,7 +565,7 @@ impl<'a> Walker<'a> {
     /// Where an image points once imported, counted and listed: a file in
     /// the package (linked, or missing), a web address, or `inline:<n>` for
     /// image bytes written into the field. `None` when it can't be kept.
-    fn image_target(&mut self, n: Id) -> Option<String> {
+    pub(super) fn image_target(&mut self, n: Id) -> Option<String> {
         let src = self.dom.attr(n, "src").unwrap_or("");
         if src.is_empty() {
             return None;
@@ -595,10 +639,13 @@ impl<'a> Walker<'a> {
                 flush(&mut line, &mut parts);
                 let (run, past) = self.mono_run(&kids[k..]);
                 k += past;
-                let lines = run
-                    .into_iter()
-                    .map(|m| self.kept.written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
-                let code = lines.collect::<Vec<_>>().join("\n");
+                let code = run.iter().map(|&m| self.mono_text(m)).collect::<Vec<_>>().join("\n");
+                for m in run {
+                    self.pictures_in(m);
+                }
+                if trim(&code).is_empty() {
+                    continue;
+                }
                 let language = self.language_from_deck_or_guess(&code);
                 self.structures += 1;
                 parts.push(Part::Hard(fence(&code, language.unwrap_or(""))));
@@ -615,7 +662,12 @@ impl<'a> Walker<'a> {
                 self.structures += 1;
             }
             if t == "pre" || highlighted {
-                parts.push(Part::Hard(self.code_block(n)));
+                let pictures = self.pictures_in(n).join(" ");
+                // One holding only a picture is no code.
+                if pictures.is_empty() || !trim(&self.dom.text_content(n, true)).is_empty() {
+                    parts.push(Part::Hard(self.code_block(n)));
+                }
+                parts.push(Part::Hard(pictures));
             } else if t == "table" {
                 parts.push(Part::Hard(self.table(n)));
             } else if t == "ul" || t == "ol" {
@@ -677,7 +729,7 @@ impl<'a> Walker<'a> {
     }
 
     /// A `<pre>`, or a highlighter's table or `<div>` around one, as a fenced block.
-    fn code_block(&mut self, el: Id) -> String {
+    pub(super) fn code_block(&mut self, el: Id) -> String {
         let pre = if self.dom.tag(el) == Some("pre") {
             el
         } else {

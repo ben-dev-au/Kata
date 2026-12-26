@@ -216,12 +216,12 @@ pub(super) fn plain(text: &str) -> String {
 /// with no typed `<` or `&` that would open a tag or an entity. Returns
 /// whether it holds maths.
 fn prose(text: &str, options: &ConvertOptions, changes: &mut Changes, out: &mut String) -> bool {
-    let spans = spans(text);
+    let (spans, crossed) = spans(text);
     let parts = Parts {
         text,
         lost: halved(text, &spans),
         signs: spans.iter().any(|s| s.kind != Kind::Typed),
-        dollars: text.contains(MARK) && loose_dollars(text, &spans) > 1,
+        dollars: crossed || (text.contains(MARK) && loose_dollars(text, &spans) > 1),
     };
     let mut maths = false;
     let mut at = 0;
@@ -291,7 +291,8 @@ struct Parts<'a> {
     /// that opens nothing is escaped, or it would pair with them.
     signs: bool,
     /// Formatting is written between its dollars, and the renderer would
-    /// read the marker as what is beside them.
+    /// read the marker as what is beside them; or one stands before code
+    /// that holds another, which the renderer would pair it with.
     dollars: bool,
 }
 
@@ -303,9 +304,12 @@ impl Parts<'_> {
         // Whether the word being written is a web address, which Markdown links
         // up to the next space, any escape with it.
         let mut address = false;
+        // Whether it is in a link's address, which nothing is escaped in.
+        let mut target = false;
         while let Some((i, c)) = chars.next() {
             let rest = &part[i + c.len_utf8()..];
             address = !c.is_whitespace() && (address || rest.starts_with("://") || rest.starts_with("ww."));
+            target = !c.is_whitespace() && c != ')' && (target || run.ends_with("]("));
             match c {
                 LESS if run.ends_with("](") && in_brackets(rest) => run.push('<'),
                 LESS if address && opens_tag(rest) => run.push_str(" \\<"),
@@ -325,8 +329,8 @@ impl Parts<'_> {
                 LESS => run.push_str(if opens_tag(rest) { "\\<" } else { "<" }),
                 AND => run.push_str(if entity_like(rest) { "\\&" } else { "&" }),
                 CODE => {}
-                '`' | '$' if self.signs => run.extend(['\\', c]),
-                '$' if self.dollars => run.push_str("\\$"),
+                '`' | '$' if self.signs && !target && !address => run.extend(['\\', c]),
+                '$' if self.dollars && !target && !address => run.push_str("\\$"),
                 MARK => {
                     if let Some((_, code)) = chars.next()
                         && !self.lost.contains(&(range.start + i))
@@ -451,9 +455,11 @@ impl Ahead {
 }
 
 /// A paragraph's code and maths, found left to right as Markdown finds
-/// them, in time in step with its length.
-fn spans(text: &str) -> Vec<Span> {
+/// them, in time in step with its length; and whether some dollar would
+/// have ended inside code, so opens no maths.
+fn spans(text: &str) -> (Vec<Span>, bool) {
     let mut out = Vec::new();
+    let mut crossed = false;
     let mut ahead = Ahead::default();
     let mut doubled = true;
     let ticks = tick_runs(text);
@@ -487,6 +493,9 @@ fn spans(text: &str) -> Vec<Span> {
                     }
                     _ => None,
                 };
+                let whole = end.filter(|&end| !ends_in_code(text, at, end, &ticks));
+                crossed |= whole != end;
+                let end = whole;
                 (end, run())
             }
             // What it escapes opens nothing.
@@ -501,7 +510,26 @@ fn spans(text: &str) -> Vec<Span> {
         }
         at = end.unwrap_or(at + on);
     }
-    out
+    (out, crossed)
+}
+
+/// Whether maths from `at` to `end` would end inside code between
+/// backticks: the dollar there is the code's.
+fn ends_in_code(text: &str, at: usize, end: usize, ticks: &HashMap<usize, Vec<usize>>) -> bool {
+    let mut from = at;
+    while let Some(found) = text[from..end].find('`') {
+        let start = from + found;
+        let run = text[start..].bytes().take_while(|&b| b == b'`').count();
+        match ticks_end(ticks, start, run) {
+            Some(close) if close > end => return true,
+            Some(close) => from = close,
+            None => from = start + run,
+        }
+        if from >= end {
+            break;
+        }
+    }
+    false
 }
 
 /// Maths written Anki's way that opens at `at`, and where it ends. A dollar
@@ -636,11 +664,18 @@ pub(super) fn signs(text: &str) -> Signs {
     if text.lines().any(block) { Signs::Weak } else { Signs::None }
 }
 
+/// Whether `text`, in a code font, is Markdown typed there and not a program.
+pub(super) fn typed_markdown(text: &str) -> bool {
+    signs(text) == Signs::Strong && !code::is_program(text)
+}
+
 /// Whether some line holds `mark`, words, and `mark` again. One that reads
 /// as an apostrophe or an opening quote, as in some spellings of names from
 /// other scripts, or that a shell runs, is not Markdown's.
 fn pair(text: &str, mark: &str) -> bool {
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    // Scripts that put no space between words put none before a mark.
+    let spaced = |c: Option<char>| word(c) && !c.is_some_and(unspaced);
     text.lines().any(|line| {
         let mut opened = false;
         let mut at = 0;
@@ -651,9 +686,22 @@ fn pair(text: &str, mark: &str) -> bool {
             if opened && !opens && !line[at..i].trim().is_empty() {
                 return true;
             }
-            opened = !word(before) && before != Some('=');
+            opened = !spaced(before) && before != Some('=');
             at = i + mark.len();
         }
         false
     })
+}
+
+/// Whether `c` belongs to a script written with no space between words.
+fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{e00}'..='\u{eff}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{1780}'..='\u{17ff}'
+            | '\u{3040}'..='\u{30ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}')
 }

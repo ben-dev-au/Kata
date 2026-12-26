@@ -220,10 +220,7 @@ pub(crate) fn markdown_signs(html: &str) -> Signs {
 /// fence, or signs of Markdown and nothing of a program.
 pub(crate) fn is_markdown_in_pre(html: &str) -> bool {
     let text = strip_tags(&divs_as_lines(html)).replace('\u{a0}', " ");
-    let program = || {
-        guess_language(&text).is_some() || text.lines().any(|line| line.trim_end().ends_with([';', '{', '}']))
-    };
-    lines::holds_fence(&text) || (typed::signs(&text) == Signs::Strong && !program())
+    lines::holds_fence(&text) || typed::typed_markdown(&text)
 }
 
 /// Whether a field a note type shows as code is typed as a fence, so that

@@ -269,6 +269,30 @@ pub fn guess_language(code: &str) -> Option<&'static str> {
     best
 }
 
+/// Whether text in a code font reads as a program: a line ends as only
+/// code does, or it looks like some language and not like sentences.
+pub(super) fn is_program(text: &str) -> bool {
+    if text.lines().any(|line| line.trim_end().ends_with([';', '{', '}'])) {
+        return true;
+    }
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let sentences = lines.clone().filter(|line| is_sentence(line)).count();
+    sentences * 2 <= lines.count() && guess_language(text).is_some()
+}
+
+/// Whether a line is words: three or more, with no sign of a program
+/// outside the code it holds between backticks. A colon may end it, and
+/// words like "where" and "from" may be in it, but not shouted.
+fn is_sentence(line: &str) -> bool {
+    let words: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" x ");
+    let shouted = |word: &&str| word.len() > 2 && word.chars().all(|c| c.is_ascii_uppercase());
+    let calls = || words.match_indices('(').any(|(i, _)| words[..i].ends_with(char::is_alphanumeric));
+    words.split_whitespace().filter(|word| word.contains(char::is_alphabetic)).count() >= 3
+        && !words.contains(['=', '{', '}', '[', ';', '<', '>', '|', '$'])
+        && !calls()
+        && words.split_whitespace().filter(shouted).count() < 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

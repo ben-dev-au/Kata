@@ -61,12 +61,30 @@ impl ImageKind {
 
 /// The stored-file names `text` links to (`media/<name>`).
 pub(crate) fn named_media(text: &str) -> impl Iterator<Item = &str> {
+    named_media_at(text).map(|(_, name)| name)
+}
+
+/// The names [`named_media`] gives, each with where it starts.
+fn named_media_at(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.match_indices("media/").filter_map(|(at, found)| {
-        let rest = &text[at + found.len()..];
+        let start = at + found.len();
+        let rest = &text[start..];
         let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).unwrap_or(rest.len());
         let name = rest[..end].trim_end_matches('.');
-        is_media_name(name).then_some(name)
+        is_media_name(name).then_some((start, name))
     })
+}
+
+/// `text` with each stored file's name left out.
+pub(crate) fn without_names(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, name) in named_media_at(text) {
+        out.push_str(&text[at..start]);
+        at = start + name.len();
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// The extension of a stored text file.

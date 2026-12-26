@@ -12,6 +12,8 @@ use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{Attribute, ExpandedName, ParseOpts, QualName, ns, parse_document};
 
+use super::walk::is_dropped;
+
 pub(crate) type Id = usize;
 
 #[derive(Debug)]
@@ -250,15 +252,19 @@ impl Dom {
         out
     }
 
-    /// The text below `id`, each `br` read as a line break when `breaks`.
+    /// The text below `id`, each `br` read as a line break when `breaks`,
+    /// without that of elements never shown.
     pub(crate) fn text_content(&self, id: Id, breaks: bool) -> String {
         let mut out = String::new();
-        for n in self.descendants(id) {
+        let mut stack: Vec<Id> = self.nodes[id].children.iter().rev().copied().collect();
+        while let Some(n) = stack.pop() {
             match &self.nodes[n].kind {
                 Kind::Text(t) => out.push_str(t),
+                Kind::Element { name, .. } if is_dropped(name) => continue,
                 Kind::Element { name, html: true, .. } if breaks && name == "br" => out.push('\n'),
                 _ => {}
             }
+            stack.extend(self.nodes[n].children.iter().rev().copied());
         }
         out
     }
@@ -289,6 +295,7 @@ impl Dom {
                     out.push('\n');
                     broke = true;
                 }
+                Kind::Element { name, .. } if is_dropped(name) => {}
                 Kind::Element { name, html, .. } => {
                     edge |= *html && block(name) && !broke;
                     if !closing {
@@ -313,9 +320,10 @@ impl Dom {
         sources: &HashMap<Id, Option<String>>,
     ) -> String {
         let mut out = String::new();
-        // Each step either opens a node or closes an element.
-        let mut stack = vec![(id, false)];
-        while let Some((n, closing)) = stack.pop() {
+        // Each step either opens a node or closes an element; and whether it
+        // is in a `<pre>`, whose line breaks show.
+        let mut stack = vec![(id, false, false)];
+        while let Some((n, closing, pre)) = stack.pop() {
             match &self.nodes[n].kind {
                 Kind::Element { name, attrs, html } => {
                     if closing {
@@ -350,8 +358,15 @@ impl Dom {
                     if *html && VOID.contains(&name.as_str()) {
                         continue;
                     }
-                    stack.push((n, true));
-                    stack.extend(self.nodes[n].children.iter().rev().map(|&c| (c, false)));
+                    stack.push((n, true, pre));
+                    let pre = pre || (*html && name == "pre");
+                    stack.extend(self.nodes[n].children.iter().rev().map(|&c| (c, false, pre)));
+                }
+                Kind::Text(t) if pre => {
+                    for (i, line) in t.split('\n').enumerate() {
+                        out.push_str(if i > 0 { "<br>" } else { "" });
+                        escape(line, false, &mut out);
+                    }
                 }
                 Kind::Text(t) => escape(t, false, &mut out),
                 _ => {}
