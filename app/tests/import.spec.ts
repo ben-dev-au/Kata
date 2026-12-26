@@ -146,6 +146,7 @@ test("a_phone_shows_there_are_more_columns_and_steps_through_them", async ({ pag
     await expect(more).toHaveCount(0);
     return;
   }
+  await expect(more).toBeVisible();
   await expect(back).toHaveCount(0);
   for (let steps = 0; (await more.count()) > 0 && steps < 8; steps += 1) {
     const from = await table.getByRole("table").evaluate((el) => el.scrollLeft);

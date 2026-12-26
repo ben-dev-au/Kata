@@ -206,3 +206,25 @@ test("what was kept is used though Archived can't be read", async () => {
   const again = await choosing(core);
   expect(setOn(again.choices, BONES)).toEqual({ kind: "typed" });
 });
+
+test("the line about last time goes only once those choices do", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await importing(flow);
+  const real = core.importPlan.bind(core);
+  // Nothing can be planned for a while: what was chosen is still set.
+  const again = await choosing(core);
+  core.importPlan = () => Promise.reject(new Error("no"));
+  await Promise.all([again.startFresh(), again.choose((c) => set(c, EVERYTHING, "kind", "reversed"))]);
+  core.importPlan = real;
+  await again.choose((c) => set(c, EVERYTHING, "text", "markdown"));
+  expect(setOn(again.choices, BONES)).toEqual({ kind: "typed" });
+  expect(again.recalled).toBe(true);
+  // Pressed twice, the second failing: they are gone all the same.
+  const first = again.startFresh();
+  core.importPlan = () => Promise.reject(new Error("no"));
+  await Promise.all([first, again.startFresh()]);
+  expect(setOn(again.choices, BONES)).toEqual({});
+  expect(again.recalled).toBe(false);
+});

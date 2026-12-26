@@ -360,6 +360,43 @@ test("a choice still being planned is in the next one made, though one between f
   expect(flow.planning).toBe(false);
 });
 
+test("answers in any order, some of them failures, never lose a choice or bring a failed one back", async () => {
+  const kinds = ["kind", "text", "collection"] as const;
+  const values = ["typed", "markdown", { name: "Study" }] as const;
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  for (const order of orders) {
+    for (let well = 0; well < 8; well += 1) {
+      const good = (at: number) => ((well >> at) & 1) === 1;
+      // Asked again after each number of answers.
+      for (let after = 0; after <= 3; after += 1) {
+        const core = new FakeCore();
+        const flow = await planned(core);
+        const answer = eachHeld(core);
+        const asks: Promise<void>[] = [];
+        const ask = (at: number) => asks.push(flow.choose((c) => set(c, EVERYTHING, kinds[at] ?? "kind", values[at] as never)));
+        for (const at of [0, 1, 2]) ask(at);
+        for (const at of order.slice(0, after)) {
+          answer(at, good(at));
+          await asks[at];
+        }
+        const said = `${order.join("")} ${well} ${after}`;
+        let sent: Record<string, unknown> = {};
+        asks.push(flow.choose((c) => {
+          sent = { ...setOn(c, EVERYTHING) };
+          return c;
+        }));
+        const failed = (at: number) => order.slice(0, after).includes(at) && !good(at);
+        // Each builds on the one before: the last that hasn't failed holds all before it.
+        const last = [2, 1, 0].find((at) => !failed(at));
+        expect(Object.keys(sent).sort(), said).toEqual(kinds.slice(0, last === undefined ? 0 : last + 1).sort());
+        for (const at of order.slice(after)) answer(at, true);
+        answer(3, true);
+        await Promise.all(asks);
+      }
+    }
+  }
+});
+
 test("a row unticked stays so through a change of columns and back", async () => {
   const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
   await flow.chooseFile(new File(["Term,Definition,Extra\nrun,go,fast\nrun,go,slow\n"], "words.csv"));

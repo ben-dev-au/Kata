@@ -42,6 +42,13 @@ interface Carried {
 
 let carried: Carried | null = null;
 
+/** A plan asked for, and once answered, the plan. */
+interface Ask {
+  choices: Choices;
+  recalled: boolean;
+  plan: ImportPlan | null;
+}
+
 export class ImportFlow {
   stage: Stage = $state("choose");
   plan: ImportPlan | null = $state.raw(null);
@@ -70,18 +77,12 @@ export class ImportFlow {
   #generation = 0;
   /** Counts each plan asked for, so only the latest reply is shown. */
   #asked = 0;
-  /** The latest plan made and not shown, as a newer one was asked for by then. */
-  #good: { asked: number; plan: ImportPlan; choices: Choices } | null = null;
-  /** The choices of each plan asked for and not yet answered, in order. */
+  /** Each plan asked for that may yet be shown, and the one that is, by when it was asked for. One that fails goes. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shown reads it
-  readonly #pending = new Map<number, Choices>();
-  /** The plan that lets go of what was chosen last time, once asked for. */
-  #fresh: number | null = null;
+  readonly #asks = new Map<number, Ask>();
   /** Which plan asked for is shown, and which last failed. */
   #shown = 0;
   #failed = -1;
-  /** The choices last asked for, which the next change builds on. */
-  #wanted: Choices = NONE;
   readonly #core: CoreApi;
   readonly #written: () => Promise<void>;
 
@@ -137,9 +138,6 @@ export class ImportFlow {
     this.size = size;
     this.sent = 0;
     this.choices = NONE;
-    this.#wanted = NONE;
-    this.#good = null;
-    this.#fresh = null;
     this.recalled = false;
     this.stage = "reading";
     let id: ImportId | null = null;
@@ -157,7 +155,6 @@ export class ImportFlow {
       if (!current()) return;
       this.plan = again.plan;
       this.choices = again.choices;
-      this.#wanted = again.choices;
       this.recalled = again.choices !== NONE;
       this.stage = "plan";
     } catch (error) {
@@ -194,53 +191,59 @@ export class ImportFlow {
 
   /** Lets go of what was chosen last time. */
   async startFresh(): Promise<void> {
-    this.#fresh = this.#asked + 1;
-    await this.choose(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }));
+    await this.#change(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }), false);
   }
 
   /** Build the plan again with a choice changed; only the latest reply is shown. */
   async choose(change: (choices: Choices) => Choices): Promise<void> {
+    await this.#change(change, this.#wanted.recalled);
+  }
+
+  /** What the next change builds on: the last asked for that hasn't failed. */
+  get #wanted(): Pick<Ask, "choices" | "recalled"> {
+    return [...this.#asks.values()].at(-1) ?? { choices: this.choices, recalled: this.recalled };
+  }
+
+  /** `recalled`: whether what was chosen last time is still among the choices. */
+  async #change(change: (choices: Choices) => Choices, recalled: boolean): Promise<void> {
     const id = this.#id;
     if (id === null || this.stage !== "plan") return;
-    const choices = change(this.#wanted);
-    this.#wanted = choices;
+    const choices = change(this.#wanted.choices);
     const asked = ++this.#asked;
-    this.#pending.set(asked, choices);
+    const ask: Ask = { choices, recalled, plan: null };
+    this.#asks.set(asked, ask);
     this.planning = true;
     const current = () => id === this.#id && this.stage === "plan";
     const latest = () => asked === this.#asked && current();
     try {
-      const plan = await this.#core.importPlan(id, toOptions(choices)).finally(() => this.#pending.delete(asked));
-      if (!current() || asked < (this.#good?.asked ?? this.#shown)) return;
-      this.#good = { asked, plan, choices };
-      if (!latest() && this.#failed !== this.#asked) return;
-      this.#showGood();
+      ask.plan = await this.#core.importPlan(id, toOptions(choices));
+      if (!current() || (!latest() && this.#failed !== this.#asked)) return;
+      this.#showLast();
       if (latest()) this.problem = "";
     } catch (error) {
+      this.#asks.delete(asked);
       if (!latest()) return;
       this.problem = problemOf(error);
       this.#failed = asked;
-      if (this.#fresh === asked) this.#fresh = null;
-      // The next change builds on the last that could be planned, or still may be, not on what failed.
-      this.#showGood();
-      this.#wanted = [...this.#pending.values()].at(-1) ?? this.#wanted;
+      this.#showLast();
     } finally {
       // After one that failed, an earlier one may still change what is shown.
-      if (this.#pending.size === 0 || this.#shown === this.#asked) this.planning = false;
+      this.planning = [...this.#asks.values()].some((one) => one.plan === null);
     }
   }
 
-  /** Shows the latest plan that could be made, if one is waiting to be. */
-  #showGood(): void {
-    if (this.#good !== null) {
-      const { asked, plan, choices } = this.#good;
-      this.#good = null;
-      this.#shown = asked;
-      this.plan = plan;
-      this.choices = asPlanned(choices, plan);
-      if (this.#fresh !== null && asked >= this.#fresh) this.recalled = false;
-    }
-    this.#wanted = this.choices;
+  /** Shows the last plan that could be made, letting go of any asked for before it. */
+  #showLast(): void {
+    const last = [...this.#asks].reverse().find(([, ask]) => ask.plan !== null);
+    if (last === undefined) return;
+    const [asked, ask] = last;
+    if (ask.plan === null || asked <= this.#shown) return;
+    this.#shown = asked;
+    this.plan = ask.plan;
+    this.choices = asPlanned(ask.choices, ask.plan);
+    this.recalled = ask.recalled;
+    ask.choices = this.choices;
+    for (const before of [...this.#asks.keys()].filter((one) => one < asked)) this.#asks.delete(before);
   }
 
   again(choice: AgainChoice): Promise<void> {
@@ -460,7 +463,7 @@ export class ImportFlow {
     }
     const id = this.#id;
     this.#id = null;
-    this.#pending.clear();
+    this.#asks.clear();
     this.planning = false;
     if (id !== null) await this.#core.importForget(id).catch(() => undefined);
   }

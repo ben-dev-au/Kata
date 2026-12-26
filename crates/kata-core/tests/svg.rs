@@ -153,7 +153,7 @@ fn a_prefix_a_missing_namespace_and_odd_encodings_are_read() {
 #[test]
 fn what_is_no_picture_is_refused() {
     let entity = format!("<!DOCTYPE svg [<!ENTITY a \"<script/>\">]><svg {NS}><text>&a;</text></svg>");
-    assert_eq!(cleaned(&entity), format!("<svg {NS}><text></text></svg>"), "its own entities say nothing");
+    assert_eq!(clean(entity.as_bytes()), None, "what one of its own stands for would be lost");
     for no in [
         "",
         "words",
@@ -404,8 +404,9 @@ fn what_a_picture_writes_out_itself_is_never_too_much() {
     // As design tools write a shadow: a filter of its own for each shape.
     let shadow = |i: usize| {
         format!(
-            "<filter id=\"f{i}\"><feFlood/><feColorMatrix/><feOffset/><feGaussianBlur/><feColorMatrix/><feBlend/>\
-             <feBlend/></filter><g filter=\"url(#f{i})\"><rect/></g>"
+            "<filter id=\"f{i}\"><feFlood result=\"b\"/><feColorMatrix in=\"SourceAlpha\"/><feOffset/>\
+             <feGaussianBlur/><feColorMatrix/><feBlend in2=\"b\" result=\"s\"/><feBlend in=\"SourceGraphic\" in2=\"s\"/>\
+             </filter><g filter=\"url(#f{i})\"><rect/></g>"
         )
     };
     let stops = "<stop/>".repeat(10);
@@ -457,14 +458,92 @@ fn a_drawing_that_names_its_namespaces_is_kept() {
         "<svg xmlns=\"&ns_svg;\" xmlns:xlink=\"&ns_xlink;\"><g id=\"a\"/><use xlink:href=\"#a\"/></svg>",
     );
     assert_eq!(cleaned(&older), format!("<svg {NS}><g id=\"a\"/><use href=\"#a\"/></svg>"));
-    // One that holds more than plain words stands for nothing.
+    // One that holds more than plain words would lose them.
     for entity in ["<script/>", "&#60;script/>", "&b;", "%b;"] {
         let svg = of(&format!("<!ENTITY a \"{entity}\">"), &format!("<svg {NS}><text>&a;</text></svg>"));
-        assert_eq!(cleaned(&svg), format!("<svg {NS}><text></text></svg>"), "{entity}");
+        assert!(clean(svg.as_bytes()).is_none(), "{entity}");
     }
     let long = of(
         &format!("<!ENTITY a \"{}\">", "x".repeat(10_000)),
         &format!("<svg {NS}><text>{}</text></svg>", "&a;".repeat(10_000)),
     );
-    assert!(cleaned(&long).len() < long.len());
+    assert!(clean(long.as_bytes()).is_none());
+}
+
+#[test]
+fn a_filter_that_takes_its_own_steps_twice_over_is_refused() {
+    let chain = |step: &dyn Fn(usize) -> String, steps: usize| {
+        let all: String = (1..=steps).map(step).collect();
+        format!("<filter id=\"f\"><feFlood result=\"r0\"/>{all}</filter><rect filter=\"url(#f)\"/>")
+    };
+    let blend = |i: usize| format!("<feBlend in=\"r{0}\" in2=\"r{0}\" result=\"r{i}\"/>", i - 1);
+    let unnamed = |_: usize| "<feComposite operator=\"over\"/>".to_string();
+    let merge = |_: usize| "<feMerge><feMergeNode/><feMergeNode/></feMerge>".to_string();
+    let doubling: [&dyn Fn(usize) -> String; 3] = [&blend, &unnamed, &merge];
+    for step in doubling {
+        assert!(refused(&chain(step, 22)), "{}", step(1));
+        assert!(!refused(&chain(step, 4)), "{}", step(1));
+    }
+    // Each step after the last, and as many shadows as a design may have.
+    assert!(!refused(&chain(&|_| "<feOffset/>".to_string(), 200)));
+    let shadow = |i: usize| {
+        format!(
+            "<feColorMatrix in=\"SourceAlpha\" result=\"a\"/><feOffset/><feGaussianBlur stdDeviation=\"2\"/>\
+             <feColorMatrix/><feBlend in2=\"r{}\" result=\"r{i}\"/>",
+            i - 1
+        )
+    };
+    assert!(!refused(&chain(&shadow, 40)));
+}
+
+#[test]
+fn a_page_of_reused_letters_or_dots_is_kept() {
+    let curves = "C1.25 2.5 3.75-1 .5.25".repeat(14);
+    let letter = format!("<symbol id=\"l\"><path d=\"M0 0{curves}Z\"/></symbol>");
+    let uses = |n: usize| "<use href=\"#l\" x=\"1\" y=\"2\"/>".repeat(n);
+    assert!(!refused(&format!("{letter}{}", uses(10_000))), "letters");
+    assert!(
+        !refused(&format!("<path id=\"l\" d=\"M0 0{}Z\"/>{}", "C1 2 3 4 5 6".repeat(8), uses(15_000))),
+        "dots"
+    );
+    // One long line takes far longer than as many short ones.
+    let long = "C1 2 3 4 5 6".repeat(5_000);
+    assert!(refused(&format!("<path id=\"l\" d=\"M0 0{long}\"/>{}", uses(20))), "a long line");
+}
+
+#[test]
+fn an_outline_counts_by_how_wide_it_is() {
+    let labels = |radius: &str, n: usize| {
+        let halo =
+            format!("<filter id=\"h\"><feMorphology operator=\"dilate\" radius=\"{radius}\"/></filter>");
+        refused(&format!("{halo}{}", "<text filter=\"url(#h)\">Label</text>".repeat(n)))
+    };
+    assert!(!labels("2", 500));
+    assert!(labels("200", 500));
+    assert!(labels("1 200", 500));
+    let card = |i: usize| {
+        let grown = "<feMorphology radius=\"4\"/><feGaussianBlur/>";
+        format!("<filter id=\"h{i}\">{grown}</filter><rect filter=\"url(#h{i})\"/>")
+    };
+    let cards = (0..200).map(card).collect::<Vec<_>>().concat();
+    assert!(!refused(&cards));
+}
+
+#[test]
+fn styles_a_drawing_gives_names_are_put_in_place() {
+    let doctype = "<!DOCTYPE svg [<!ENTITY st0 \"fill:none;stroke:#FF0000;\"><!ENTITY m \"matrix(1 0 0 1 5 5)\">\
+                   <!ENTITY bad \"x&#34; onload='go()'\"><!ENTITY tag '<script/>'>]>";
+    let of = |inside: &str| format!("{doctype}<svg {NS}>{inside}</svg>");
+    let many = "<title>".to_string() + &"&amp;".repeat(2_000) + "</title>";
+    let kept = cleaned(&of(&format!("{many}<rect style=\"&st0;\" transform=\"&m;\"/>")));
+    assert!(kept.contains("fill:none;stroke:#FF0000") && kept.contains("matrix(1 0 0 1 5 5)"), "{kept}");
+    // A name it never gave makes it no picture to any page.
+    assert!(clean(of("<text>caf&eacute;</text>").as_bytes()).is_none());
+    assert!(!cleaned(&of("<rect fill=\"&bad;\"/>")).contains("onload"));
+    assert!(clean(of("<text>&tag;</text>").as_bytes()).is_none());
+    // One that grows without end is no drawing.
+    let grows = format!("<!DOCTYPE svg [<!ENTITY a \"{}\">]>", "x".repeat(2_000));
+    assert!(
+        clean(format!("{grows}<svg {NS}><text>{}</text></svg>", "&a;".repeat(100_000)).as_bytes()).is_none()
+    );
 }

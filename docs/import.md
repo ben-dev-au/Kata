@@ -83,7 +83,7 @@ When the import is done, each collection the cards went to has a button to open 
 
 - Anki's image occlusion notes (Kata has no such card yet). Import the file again with "Add new only" once it does.
 - Sounds and video, and images over 20 MB.
-- Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where in the new words, the card stays as it is, and is counted with what was left out.
+- Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where in the new words (one beside a picture was swapped for another, say, even to mend its spelling), the card stays as it is, and is counted with what was left out.
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
 - Anki's manual reschedules and resets (answers with no grade).
 

@@ -370,7 +370,7 @@ impl<L: LibraryAccess> Store<'_, L> {
                     dropped.insert(i);
                     let why =
                         if matches!(e, CoreError::InvalidInput(_)) { Why::NotAnImage } else { Why::TooLarge };
-                    not_kept.push((WRITTEN_IN.to_string(), why));
+                    not_kept.push((written_in(&planned.card.new), why));
                 }
                 Err(e) => return Err(core_error(e)),
             }
@@ -453,8 +453,19 @@ impl<L: LibraryAccess> Store<'_, L> {
     }
 }
 
-/// What a picture with no file of its own is listed as.
-const WRITTEN_IN: &str = "a picture written into a card";
+/// What a picture with no file of its own is listed as: by its card's first
+/// words.
+fn written_in(card: &NewCard) -> String {
+    let first = |field: &String| {
+        let marked = |word: &&str| ["![", "](", "src=", "<"].iter().any(|mark| word.contains(mark));
+        let words: Vec<&str> = field.split_whitespace().filter(|word| !marked(word)).take(8).collect();
+        (!words.is_empty()).then(|| words.join(" ").chars().take(60).collect::<String>())
+    };
+    match [&card.front, &card.back, &card.extra].into_iter().find_map(first) {
+        Some(words) => format!("a picture written into the card “{words}”"),
+        None => "a picture written into a card".to_string(),
+    }
+}
 
 /// Points a field converted from HTML at images stored for it, as the
 /// import does: `stored` maps an image's name, as the field named it, to

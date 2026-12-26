@@ -6,8 +6,9 @@
 //! The library keeps a picture by its bytes, not by the name a file gave
 //! it, so which is which is told by where each stands: in a field whose
 //! words are the same, by its place; else by the words around it; else by
-//! its place among as many in the same field, when most of the words there
-//! are still by it and no other's are more like them.
+//! its place among as many in the same field, when words there were only
+//! added or only taken out. One word in place of another may be all that
+//! tells two pictures apart, so then nothing is guessed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -60,11 +61,12 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
             pairs.pair(name, stored);
         }
     }
-    let all: Vec<&Slot> = from.iter().flat_map(|f| &f.slots).filter(|s| pairs.is_spare(s)).collect();
+    let here: Vec<&Slot> = from.iter().flat_map(|f| &f.slots).collect();
+    let several = here.len() > 1 || to.iter().map(|f| f.slots.len()).sum::<usize>() > 1;
     for (to, from) in to.iter().zip(&from) {
         let names: Vec<&Slot> = to.slots.iter().filter(|s| pairs.is_wanted(s)).collect();
         let stored: Vec<&Slot> = from.slots.iter().filter(|s| pairs.is_spare(s)).collect();
-        let still = |(name, stored): (&&Slot, &&Slot)| stays(name, stored, &all);
+        let still = |(name, stored): (&&Slot, &&Slot)| stays(name, stored, &here, several);
         if names.len() == stored.len() && names.iter().zip(&stored).all(still) {
             for (name, stored) in names.into_iter().zip(stored) {
                 pairs.pair(name, stored);
@@ -209,43 +211,72 @@ fn alone(fields: &[Field; 3]) -> HashMap<Around<'_>, Option<&Slot>> {
     found
 }
 
-/// Whether the words by `name` say it is still the picture `stored`, and no
-/// other of `all` here. With no words by one of them, nothing says it isn't.
-fn stays(name: &Slot, stored: &Slot, all: &[&Slot]) -> bool {
+/// Whether the words by `name` say it is still the picture `stored`: on
+/// each side the same, or closer to its own than to any other's `here`.
+fn stays(name: &Slot, stored: &Slot, here: &[&Slot], several: bool) -> bool {
     let words = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| words_of(text));
-    let (now, was) = (words(name), words(stored));
-    let shared = |was: &[HashSet<String>; 2]| {
-        now.iter().zip(was).map(|(now, was)| now.intersection(was).count()).sum::<usize>()
+    let now = words(name);
+    let changed = |slot: &Slot| {
+        let was = words(slot);
+        [0, 1].map(|side| added_or_taken(&now[side], &was[side], several))
     };
-    let count = |words: &[HashSet<String>; 2]| words.iter().map(HashSet::len).sum::<usize>();
-    let same = shared(&was);
-    let fewest = count(&now).min(count(&was));
-    (fewest == 0 || same * 2 > fewest) && !all.iter().any(|other| shared(&words(other)) > same)
+    let own = changed(stored);
+    let others: Vec<_> =
+        here.iter().filter(|other| !std::ptr::eq(**other, stored)).map(|other| changed(other)).collect();
+    own.iter().enumerate().all(|(side, own)| match *own {
+        None => false,
+        Some(0) => true,
+        Some(own) => others.iter().all(|other| other[side].is_none_or(|n| n > own)),
+    })
 }
 
-/// The words of `text`, without its tags or the number an item of a list
-/// starts with. Each sign of a script written without spaces is one.
-fn words_of(text: &str) -> HashSet<String> {
-    let unspaced =
-        |c: char| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}');
-    let mut plain = String::with_capacity(text.len());
+/// How many words `now` has that `was` lacks, or the other way about; none
+/// when each has some of its own. Among `several` pictures, words where
+/// there were none don't say which picture they are by.
+fn added_or_taken(now: &[String], was: &[String], several: bool) -> Option<usize> {
+    let (more, fewer) = if now.len() > was.len() { (now, was) } else { (was, now) };
+    if several && fewer.is_empty() && !more.is_empty() {
+        return None;
+    }
+    let mut rest = more.iter();
+    fewer.iter().all(|word| rest.any(|one| one == word)).then(|| more.len() - fewer.len())
+}
+
+/// The words of `text`, and its signs that may tell two things apart
+/// (`<`, `+`, `♂`), without its tags, the marks of Markdown and of a
+/// sentence, or what an item of a list starts with.
+fn words_of(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
     for line in text.lines() {
         let line = line.trim_start();
         let item = line.trim_start_matches(|c: char| c.is_ascii_digit());
         let numbered = item.len() < line.len() && item.starts_with(['.', ')']);
-        let mut in_tag = false;
-        for c in if numbered { item } else { line }.chars() {
-            in_tag |= c == '<';
-            if in_tag || !c.is_alphanumeric() {
-                plain.push(' ');
-            } else if unspaced(c) {
-                plain.extend([' ', c, ' ']);
+        let line = if numbered { &item[1..] } else { line.strip_prefix("- ").unwrap_or(line) };
+        let (mut word, mut before, mut in_tag) = (String::new(), ' ', false);
+        let mut next = line.chars().skip(1);
+        for c in line.chars() {
+            let after = next.next().unwrap_or(' ');
+            in_tag |= c == '<' && before != '\\' && (after == '/' || after.is_ascii_alphabetic());
+            if c.is_alphanumeric() && !in_tag {
+                word.extend(c.to_lowercase());
             } else {
-                plain.extend(c.to_lowercase());
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                let joins = c == '-' && (before == '-' || after == '-' || before.is_alphanumeric());
+                if !in_tag && !c.is_whitespace() && !joins && !PLAIN_SIGNS.contains(c) {
+                    words.push(c.to_string());
+                }
             }
             in_tag &= c != '>';
+            before = c;
         }
-        plain.push(' ');
+        if !word.is_empty() {
+            words.push(word);
+        }
     }
-    plain.split_whitespace().map(String::from).collect()
+    words
 }
+
+/// Signs that say nothing of what a picture is.
+const PLAIN_SIGNS: &str = ".,:;!?'\"()[]{}*_`\\|#‘’“”…";

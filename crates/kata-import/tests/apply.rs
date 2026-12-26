@@ -674,6 +674,58 @@ fn pictures_that_changed_places_never_take_each_others() {
 }
 
 #[test]
+fn a_word_put_in_place_of_another_leaves_the_card_as_it_is() {
+    let two = |one: &str, other: &str| format!("{one}<br>{other}");
+    let (left, right) = (format!("The left ventricle {CELL_IMG}"), format!("The right ventricle {LEAF_IMG}"));
+    let (under, over) = (format!("pH &lt; 7 {CELL_IMG}"), format!("pH &gt; 7 {LEAF_IMG}"));
+    let (male, female) = (format!("♂ {CELL_IMG}"), format!("♀ {LEAF_IMG}"));
+    let (cell, wall) = (format!("Cell {CELL_IMG}"), format!("Cell wall {LEAF_IMG}"));
+    let (blank_left, blank_right) =
+        (format!("The {{{{c1::left}}}} side {CELL_IMG}"), format!("The {{{{c2::right}}}} side {LEAF_IMG}"));
+    let asks = "Which pumps to the lungs?";
+    let looks =
+        |one: &str, other: &str| format!("In {one} the tree looks like this: {other} because of its leaves");
+    let row = |name: &str, img: &str| format!("<tr><td>{name}</td><td>{img}</td><td>heart</td></tr>");
+    for (before, after) in [
+        (two(&two(&left, &right), asks), two(&two(&right, &left), asks)),
+        (
+            format!("{asks}<br>{CELL_IMG} The left ventricle<br>{LEAF_IMG} The right ventricle"),
+            format!("{asks}<br>{LEAF_IMG} The right ventricle<br>{CELL_IMG} The left ventricle"),
+        ),
+        (two(&under, &over), two(&over, &under)),
+        (two(&male, &female), two(&female, &male)),
+        (two(&cell, &wall), two(&wall, &cell)),
+        (two(&blank_left, &blank_right), two(&blank_right, &blank_left)),
+        (
+            two(&looks("winter", CELL_IMG), &looks("summer", LEAF_IMG)),
+            two(&looks("summer", LEAF_IMG), &looks("winter", CELL_IMG)),
+        ),
+        (
+            format!(
+                "<table>{}{}</table>",
+                row("The left ventricle", CELL_IMG),
+                row("The right ventricle", LEAF_IMG)
+            ),
+            format!(
+                "<table>{}{}</table>",
+                row("The right ventricle", LEAF_IMG),
+                row("The left ventricle", CELL_IMG)
+            ),
+        ),
+        (
+            format!("Which organ is shown: heart? {CELL_IMG}"),
+            "Which organ is shown: lung? <img src=\"lung.png\">".to_string(),
+        ),
+        (format!("Abduction {CELL_IMG}"), format!("Adduction {LEAF_IMG}")),
+        // Words by pictures that had none say nothing of which is which.
+        (format!("{CELL_IMG} {LEAF_IMG}"), format!("Vein {LEAF_IMG} Aorta {CELL_IMG}")),
+    ] {
+        let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+        assert_eq!((now, left), (was, 1), "{after}");
+    }
+}
+
+#[test]
 fn pictures_stay_by_words_that_only_changed_a_little() {
     for (before, after, now_is) in [
         (
@@ -688,9 +740,9 @@ fn pictures_stay_by_words_that_only_changed_a_little() {
         ),
         (CELL_IMG.to_string(), format!("What is this? {CELL_IMG}"), "What is this? ![](CELL)"),
         (
-            format!("Wat is this cell? {CELL_IMG}"),
-            format!("What is this cell? {CELL_IMG}"),
-            "What is this cell? ![](CELL)",
+            format!("The left ventricle {CELL_IMG}<br>The right ventricle {LEAF_IMG}"),
+            format!("The left ventricle {CELL_IMG}<br>The right ventricle here: {LEAF_IMG}"),
+            "The left ventricle ![](CELL)\nThe right ventricle here: ![](LEAF)",
         ),
     ] {
         let (_, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
@@ -707,7 +759,7 @@ fn a_picture_written_in_a_card_that_cant_be_kept_is_listed() {
     let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
     let summary = run(&plan, Some(&mut files), &lib, None);
     assert_eq!(first(&lib).front.trim(), "q");
-    assert_eq!(summary.not_kept, [("a picture written into a card".to_string(), Why::NotAnImage)]);
+    assert_eq!(summary.not_kept, [("a picture written into the card “q”".to_string(), Why::NotAnImage)]);
 }
 
 #[test]
