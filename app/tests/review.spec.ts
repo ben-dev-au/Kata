@@ -1256,6 +1256,7 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
   await expect(layer(page).locator("[data-added-again]")).toHaveText("Added as a new card.");
   // The next card comes with its answer hidden, though the last one's was showing.
   await expect(card(page).locator("[data-front]")).not.toHaveText(front);
+  const next = await card(page).locator("[data-front]").innerText();
   await expect(layer(page).locator("[data-show]")).toBeVisible();
   const fronts = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
@@ -1263,6 +1264,12 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
     return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
   });
   expect(fronts.filter((f) => f === `${front} (mine)`)).toHaveLength(1);
+  // Said once: the same card asked again, the only one left, comes without it.
+  await layer(page).locator("[data-show]").click();
+  await layer(page).locator("[data-grade=again]").click();
+  await expect(card(page).locator("[data-front]")).toHaveText(next);
+  await expect(layer(page).locator("[data-show]")).toBeVisible();
+  await expect(layer(page).locator("[data-added-again]")).toHaveCount(0);
 });
 
 test("done_in_review_waits_for_an_image_still_being_kept", async ({ page }) => {

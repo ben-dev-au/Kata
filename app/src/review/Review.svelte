@@ -170,9 +170,9 @@
   const current = $derived(session.current);
   /** What is asked of which card; empty once there is nothing left to ask. */
   const asking = $derived(current ? `${current.view.prompt.card} ${current.view.prompt.key}` : "");
-  /** The prompt that took the place of a card added again: that is said over it, and goes with it. */
-  let addedOver = $state<string | null>(null);
-  const addedWords = $derived(addedOver === asking ? "Added as a new card." : "");
+  /** A deleted card was just added again: said over the card that took its place, until the next move. */
+  let added = $state(false);
+  const addedWords = $derived(added ? "Added as a new card." : "");
   const deckName = $derived(scope.kind === "all" && current ? (library.deck(current.view.deck)?.name ?? "") : null);
 
   async function begin() {
@@ -261,6 +261,7 @@
     }
     session.drop(shown);
     revealed = false;
+    added = false;
     void tick().then(focusAct);
   }
 
@@ -273,6 +274,7 @@
     }
     session.answer(given);
     revealed = false;
+    added = false;
     lit = null;
     hint = HINT;
     void tick().then(focusAct);
@@ -284,12 +286,14 @@
     }
     session.undo();
     revealed = false;
+    added = false;
     void tick().then(focusAct);
   }
 
   function skip() {
     session.skip();
     revealed = false;
+    added = false;
     void tick().then(focusAct);
   }
 
@@ -421,16 +425,17 @@
     if (editing !== card) {
       return;
     }
-    const before = asking;
     editing = null;
     try {
-      session.refreshCard(card.id, await library.core.studyCard(card.id, mode));
+      const fresh = await library.core.studyCard(card.id, mode);
+      const before = asking;
+      session.refreshCard(card.id, fresh);
+      // Set aside, the one that takes its place comes with its answer hidden.
+      if (asking !== before) {
+        revealed = false;
+      }
     } catch {
       // Asked as it was: the edit is saved and shows next session.
-    }
-    // The card was set aside: the one that takes its place comes with its answer hidden.
-    if (asking !== before) {
-      revealed = false;
     }
     await tick();
     stage.querySelector<HTMLElement>("button:not([disabled])")?.focus();
@@ -439,7 +444,7 @@
   /** The card edited was gone and is added as a new one: its editor saves nothing more, so it closes. */
   async function readded() {
     await doneEditing(true);
-    addedOver = asking;
+    added = true;
   }
 
   function onkeydown(event: KeyboardEvent) {
