@@ -138,19 +138,23 @@ export function rowAt(rows: readonly DeckRow[], path: readonly string[]): DeckRo
   return rows.find((row) => row.path.length === path.length && row.path.every((name, i) => path[i] === name));
 }
 
-/** `choices` as `plan`, made with them, has them: each new collection by the name it will get, and each card in the deck the file has it in now. */
+/** Whether `name` is `chosen`, or that with the number a taken name gets. */
+function isNumbered(name: string, chosen: string): boolean {
+  return name === chosen || (name.startsWith(`${chosen} `) && /^\d+$/.test(name.slice(chosen.length + 1)));
+}
+
+/** `choices` as `plan`, made with them, has them: each new collection by the name it will get, and each card in the deck the file has it in now. A card with no row, as when the columns make it one with another, keeps what was said of it. */
 export function asPlanned(choices: Choices, plan: ImportPlan): Choices {
   const at = new Map(plan.cardsAt.map(({ key, path }) => [key, path]));
   const rows = [...choices.rows.values()].flatMap((ref) => {
     if (ref.card !== null) {
-      const path = at.get(ref.card);
-      return path === undefined ? [] : [{ ...ref, path }];
+      return [{ ...ref, path: at.get(ref.card) ?? ref.path }];
     }
     const { collection } = ref.row;
     const shown = rowAt(plan.rows, ref.path);
     if (collection === undefined || !("name" in collection) || shown === undefined || shown.fresh === 0) return [ref];
     const into = shown.collection.value === null ? undefined : plan.collections[shown.collection.value];
-    return into?.id === null ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
+    return into?.id === null && isNumbered(into.name, collection.name) ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
   });
   return { ...choices, rows: new Map(rows.map((ref) => [rowId(ref), ref])) };
 }
@@ -172,4 +176,10 @@ export function toOptions(choices: Choices): PlanOptions {
     cards: Object.fromEntries(rows.flatMap(({ card, row }) => (card === null ? [] : [[card, row]]))),
     fields: { ...fields },
   };
+}
+
+/** `choices` without those of cards the file no longer has. */
+export function heldBy(choices: Choices, plan: ImportPlan): Choices {
+  const has = new Set(plan.cardsAt.map(({ key }) => key));
+  return { ...choices, rows: new Map([...choices.rows].filter(([, { card }]) => card === null || has.has(card))) };
 }

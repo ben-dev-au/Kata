@@ -55,7 +55,7 @@ Planning writes nothing. It is built again whenever a choice changes. The plan i
 - Fields are chosen once for each card type, for the whole file.
 - Only a card with a cloze in it can be Cloze. Others keep their own type.
 - A deck sent to a different collection from the deck it is in comes out of it, as a top deck. If the collection holds another of its name from the same file, it is told apart by a number ("Verbs 2").
-- A card already here stays in its deck. It takes a type, text or tag chosen only when this import writes its fields; until then its row shows it as it is, and can't be set.
+- A card already here stays in its deck. It takes a type, text or tag chosen only when this import writes its fields; until then its row shows it as it is here, with the tags it has here, and can't be set.
 
 Press a card to see how it will look with things as they are chosen. Its pictures show once it is imported: until then they are only in the file.
 
@@ -74,7 +74,7 @@ When the import is done, each collection the cards went to has a button to open 
 - Every Mochi field, already Markdown, kept as it is, except: hidden text `{{1::x}}` becomes Kata's `{{c1::x}}` and `{{x}}` takes the next number, attachments are linked to the stored files, sounds are left out and counted, and a link to another card (`[[text|id]]`) becomes its text.
 - Code blocks, with their language taken from the field, the deck's name, or a guess, in that order. A picture inside code goes just after it.
 - Maths: `\( \)` and `\[ \]` become `$ $` and `$$ $$`.
-- Images (PNG, JPEG, GIF, WebP and SVG, up to 20 MB each), stored by their hash. An SVG is kept without anything that could run or load something, so one that moves is still. An image written into a field as a `data:` address is stored the same way.
+- Images (PNG, JPEG, GIF, WebP and SVG, up to 20 MB each), stored by their hash. An SVG is kept without anything that could run or load something, so one that moves is still. One that asks for far more drawing than it holds is refused, as it could freeze the app. An image written into a field as a `data:` address is stored the same way.
 - A field over 256 KB is kept whole as a text file beside the card. The card shows its opening and a "Show all" link, which opens the whole text as plain text.
 - Review history: each Anki answer graded 1 to 4, with its own time and duration. Kata works out each card's schedule from its answers with its own FSRS; Anki's scheduling settings aren't carried over. Answers dated after the import starts move back to it, in order, and the summary says how many.
 - Suspended cards: a Kata card is suspended when all its Anki cards are. A card suspended on one side only comes in unsuspended and is listed.
@@ -83,7 +83,7 @@ When the import is done, each collection the cards went to has a button to open 
 
 - Anki's image occlusion notes (Kata has no such card yet). Import the file again with "Add new only" once it does.
 - Sounds and video, and images over 20 MB.
-- Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where, the card stays as it is.
+- Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where in the new words, the card stays as it is, and is counted with what was left out.
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
 - Anki's manual reschedules and resets (answers with no grade).
 

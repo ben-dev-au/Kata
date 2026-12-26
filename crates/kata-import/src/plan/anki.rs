@@ -386,7 +386,6 @@ impl<'a> Planner<'a> {
         let mut tags = read.note.tags.clone();
         tags.extend(tag_fields(self.package, &from));
         let takes = reader.takes(read.note, &read.id);
-        let here = state.filter(|state| !state.deleted);
         let row = Row {
             key: read.id.clone(),
             note: at,
@@ -399,7 +398,7 @@ impl<'a> Planner<'a> {
             state: became.state,
             written: became.written,
             takes,
-            here: here.and_then(|state| state.collection),
+            here: state.filter(|state| !state.deleted),
             tags: &tags,
         };
         self.table.add(&read.path, &read.said, row);
@@ -495,7 +494,9 @@ impl<'a> Planner<'a> {
         } else {
             self.counts.same += 1;
         }
-        let counted = |again| u32::from(takes_fields(again, from.note, state));
+        // One known not to make a card is none to write.
+        let makes = !matches!(read, Some(Err(_)));
+        let counted = |again| u32::from(makes && takes_fields(again, from.note, state));
         self.counts.to_update += counted(Again::Update);
         self.counts.to_replace += counted(Again::Replace);
         self.counts.to_read += counted(Again::ReadAgain);

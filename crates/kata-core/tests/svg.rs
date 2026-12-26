@@ -234,3 +234,162 @@ fn a_large_or_hostile_file_is_read_in_step_with_its_size() {
     let _ = clean(format!("<svg><g fill=\"{}\"/></svg>", "rgb(".repeat(200_000)).as_bytes());
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+/// A picture of `inside`, refused or not.
+fn refused(inside: &str) -> bool {
+    clean(format!("<svg {NS}>{inside}</svg>").as_bytes()).is_none()
+}
+
+#[test]
+fn a_marker_counts_at_each_point_it_is_drawn_at() {
+    let points = "h1v1h-1v-1".repeat(25);
+    let mut nested = String::from("<marker id=\"m0\"><rect/></marker>");
+    for i in 1..4 {
+        let _ = write!(
+            nested,
+            "<marker id=\"m{i}\"><path marker-mid=\"url(#m{})\" d=\"M0 0{points}\"/></marker>",
+            i - 1
+        );
+    }
+    assert!(refused(&format!("{nested}<path marker-mid=\"url(#m3)\" d=\"M0 0{points}\"/>")));
+    let one = "<marker id=\"m\"><rect/></marker>";
+    assert!(!refused(&format!("{one}<path marker-mid=\"url(#m)\" d=\"M0 0{points}\"/>")));
+    let marker = format!("<marker id=\"m\">{}</marker>", "<rect/>".repeat(1_000));
+    let long = "1 1 ".repeat(1_000);
+    for line in [
+        format!("<polyline marker=\"url(#m)\" points=\"{long}\"/>"),
+        format!("<polyline style=\"marker-end:url(#m)\" points=\"{long}\"/>"),
+        format!("<style>.m{{marker-start:url(#m)}}</style><polyline class=\"m\" points=\"{long}\"/>"),
+        format!("<g marker-mid=\"url(#m)\"><path d=\"M{long}\"/></g>"),
+        format!("<path id=\"p\" d=\"M{long}\"/><use href=\"#p\" marker-mid=\"url(#m)\"/>"),
+    ] {
+        assert!(refused(&format!("{marker}{line}")), "{}", &line[..60]);
+    }
+    assert!(!refused(&format!("{marker}<line marker-end=\"url(#m)\"/>")), "an arrow is drawn once or twice");
+}
+
+#[test]
+fn paint_counts_for_each_shape_that_takes_it() {
+    let pattern = format!("<pattern id=\"p\">{}</pattern>", "<rect/>".repeat(2_000));
+    let shapes = "<rect/>".repeat(2_000);
+    for painted in [
+        format!("<g fill=\"url(#p)\">{shapes}</g>"),
+        format!("<g style=\"stroke:url(#p)\"><g>{shapes}</g></g>"),
+        format!("<style>g{{fill:url(#p)}}</style><g>{shapes}</g>"),
+        format!("<g id=\"s\">{shapes}</g><use href=\"#s\" fill=\"url(#p)\"/>"),
+        format!(
+            "<g fill=\"url(#p)\"><g id=\"s\">{}</g></g>{}",
+            "<rect/>".repeat(50),
+            "<use href=\"#s\"/>".repeat(50)
+        ),
+        format!("<g fill=\"url(#p)\"><text x=\"{}\">x</text></g>", "1 ".repeat(2_000)),
+    ] {
+        assert!(refused(&format!("{pattern}{painted}")), "{}", &painted[..60]);
+    }
+    // A scatter plot: each point a copy, cut to the same frame.
+    let point = "<g clip-path=\"url(#c)\"><use href=\"#o\" stroke=\"#000\"/></g>".repeat(40_000);
+    assert!(!refused(&format!("<path id=\"o\"/><clipPath id=\"c\"><rect/></clipPath>{point}")));
+    let gradient = "<linearGradient id=\"p\"><stop/><stop/></linearGradient>";
+    assert!(!refused(&format!("{gradient}<g fill=\"url(#p)\">{shapes}</g>")));
+    assert!(clean(format!("<svg fill=\"url(#p)\">{gradient}<rect/></svg>").as_bytes()).is_some());
+}
+
+#[test]
+fn a_filter_counts_by_the_work_it_asks_for() {
+    let filtered = |primitive: &str, times: usize| {
+        refused(&format!(
+            "<filter id=\"f\">{primitive}</filter>{}",
+            "<rect filter=\"url(#f)\"/>".repeat(times)
+        ))
+    };
+    assert!(filtered("<feTurbulence numOctaves=\"2147483647\"/>", 1));
+    assert!(filtered("<feTurbulence numOctaves=\"1e9\"/>", 1));
+    assert!(filtered("<feConvolveMatrix order=\"50\"/>", 100));
+    assert!(filtered("<feConvolveMatrix order=\"50 1000\"/>", 1));
+    assert!(filtered("<feMorphology radius=\"150\"/>", 100));
+    assert!(filtered("<feGaussianBlur stdDeviation=\"100\"/>", 1_000));
+    let shadow = "<feGaussianBlur stdDeviation=\"3\"/><feOffset dx=\"2\"/><feMerge><feMergeNode/><feMergeNode/></feMerge>";
+    assert!(!filtered(shadow, 20));
+    assert!(!filtered(
+        "<feTurbulence numOctaves=\"5\"/><feConvolveMatrix order=\"3\"/><feMorphology radius=\"2\"/>",
+        1
+    ));
+    // Taken from a parent, one would be drawn uncounted.
+    for property in ["filter", "mask", "clip-path"] {
+        assert_eq!(inside(&format!("<rect {property}=\"Inherit\"/>")), "<rect/>");
+        assert_eq!(inside(&format!("<rect style=\"{property}:inherit\"/>")), "<rect/>");
+    }
+}
+
+#[test]
+fn a_picture_drawn_too_deep_is_refused() {
+    let mut deep = String::from("<g id=\"p0\"/>");
+    for i in 1..40 {
+        let _ = write!(
+            deep,
+            "<g id=\"p{i}\">{}<use href=\"#p{}\"/>{}</g>",
+            "<g>".repeat(240),
+            i - 1,
+            "</g>".repeat(240)
+        );
+    }
+    assert!(refused(&format!("{deep}<use href=\"#p39\"/>")));
+}
+
+#[test]
+fn a_value_that_ends_inside_its_quotes_or_brackets_is_dropped() {
+    for value in ["\"x", "'x", "\"a\nb\"", "\"a'", "calc(1", "calc(1))", "[a", "(]"] {
+        let sheet = format!("<style>.a{{x:1;font-family:{value}}}.zz{{font-family:{value};y:1}}</style>");
+        assert_eq!(inside(&sheet), "<style>.a{x:1}.zz{y:1}</style>", "{value}");
+    }
+    let kept = "<style>.a{font-family:\"it's ]x\", 'a \"b\"'}</style>";
+    assert_eq!(inside(kept), kept.replace('"', "&quot;"));
+}
+
+#[test]
+fn a_line_separator_in_text_is_a_space() {
+    assert_eq!(inside("<text>a\u{2028}b&#x2029;c</text>"), "<text>a b c</text>");
+}
+
+#[test]
+fn a_doctype_ends_as_xml_says_and_comes_once() {
+    let entity = |end: &str| format!("<!DOCTYPE svg [<!ENTITY a \"]\">{end}<svg {NS}/>");
+    for end in ["]>", "] >", "]\n>"] {
+        assert!(clean(entity(end).as_bytes()).is_some(), "{end:?}");
+    }
+    assert!(clean(format!("<!DOCTYPE svg><svg {NS}><text>[</text></svg>").as_bytes()).is_some());
+    assert!(!kata_core::svg::is_one(b"<!DOCTYPE svg><!DOCTYPE svg><svg/>"));
+}
+
+#[test]
+fn a_hostile_start_or_style_sheet_costs_little() {
+    let started = std::time::Instant::now();
+    assert!(!kata_core::svg::is_one("<!doctype>".repeat(200_000).as_bytes()));
+    let _ = kata_core::svg::is_one(format!("<!doctype [{}", "] ".repeat(200_000)).as_bytes());
+    let each = |of: &str, by: &str| (0..20_000).map(|i| format!("{of}{i}{by}")).collect::<Vec<_>>().concat();
+    let sheet = format!(
+        "<svg><style>{}.z{{{}}}</style><g class=\"a1\"/></svg>",
+        each(".a", ","),
+        each("fill:url(#p", ");")
+    );
+    assert!(clean(sheet.as_bytes()).is_some());
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+#[test]
+fn what_is_laid_on_after_counts_for_more() {
+    let copies =
+        |shape: &str| format!("<g id=\"s\">{}</g>{}", shape.repeat(120), "<use href=\"#s\"/>".repeat(120));
+    assert!(!refused(&copies("<rect/>")));
+    assert!(!refused(&copies("<rect opacity=\"1\" style=\"mix-blend-mode:normal\"/>")));
+    assert!(refused(&copies("<rect opacity=\".5\"/>")));
+    assert!(refused(&copies("<rect style=\"mix-blend-mode:multiply\"/>")));
+    for selector in [".a", "g .a", "*"] {
+        let sheet = format!("<style>{selector}{{opacity:.5}}</style>");
+        assert!(refused(&(sheet.clone() + &copies("<rect class=\"a\"/>"))), "{selector}");
+        assert!(inside(&(sheet + "<rect/>")).contains("opacity:.5"), "{selector}");
+    }
+    let mask = "<mask id=\"m\"><rect/></mask>";
+    assert!(refused(&format!("{mask}{}", "<rect mask=\"url(#m)\"/>".repeat(1_000))));
+    assert!(!refused(&format!("{mask}{}", "<rect mask=\"url(#m)\"/>".repeat(100))));
+}

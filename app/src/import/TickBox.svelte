@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A row's box: whether its cards come in. It shows what the plan says, so
      a press that comes to nothing is put back; until the plan is made
-     again, it shows the press. -->
+     again, and its row read, it shows the press. -->
 <script lang="ts">
   import type { Tick } from "../core/api";
 
@@ -9,7 +9,7 @@
     tick: Tick;
     label: string;
     disabled?: boolean;
-    /** A plan is being made again. */
+    /** A plan is being made again, or its rows read. */
     planning: boolean;
     ontick: (on: boolean) => void;
   }

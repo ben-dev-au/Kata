@@ -2,8 +2,8 @@
 // One import, from choosing a file to its summary. The core reads and plans
 // it; nothing is written until Import. A plan is built again whenever a
 // choice changes; progress is asked for while it runs.
-import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type RowTag } from "../core/api";
-import { asPlanned, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
+import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type RowTag } from "../core/api";
+import { asPlanned, heldBy, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
 import { cameIn, recall, remember } from "./remember";
 
 export type Stage = "choose" | "reading" | "plan" | "importing" | "done";
@@ -70,6 +70,11 @@ export class ImportFlow {
   #generation = 0;
   /** Counts each plan asked for, so only the latest reply is shown. */
   #asked = 0;
+  /** The latest plan made and not shown, as a newer one was asked for by then. */
+  #good: { asked: number; plan: ImportPlan; choices: Choices } | null = null;
+  /** Which plan asked for is shown, and which last failed. */
+  #shown = 0;
+  #failed = -1;
   /** The choices last asked for, which the next change builds on. */
   #wanted: Choices = NONE;
   readonly #core: CoreApi;
@@ -128,6 +133,7 @@ export class ImportFlow {
     this.sent = 0;
     this.choices = NONE;
     this.#wanted = NONE;
+    this.#good = null;
     this.recalled = false;
     this.stage = "reading";
     let id: ImportId | null = null;
@@ -161,23 +167,29 @@ export class ImportFlow {
 
   /** `plan` made again with what was chosen for its file last time, if anything was; without it, should it no longer do. */
   async #asLastTime(id: ImportId, plan: ImportPlan): Promise<{ plan: ImportPlan; choices: Choices }> {
-    const here = await this.#core.collections().catch(() => []);
     try {
+      const here = await this.#collections();
       // What is kept on the device may be damaged: read inside here too.
       const last = recall(plan, here);
       if (last === null) return { plan, choices: NONE };
       const again = await this.#core.importPlan(id, toOptions(last));
-      const choices = asPlanned(last, again);
+      const choices = heldBy(asPlanned(last, again), again);
       return { plan: again, choices: isAny(choices) ? choices : NONE };
     } catch {
       return { plan: await this.#core.importPlan(id, toOptions(NONE)), choices: NONE };
     }
   }
 
+  /** Every collection here, archived ones last. */
+  async #collections(): Promise<IntoCollection[]> {
+    const [live, archived] = await Promise.all([this.#core.collections(), this.#core.archived()]);
+    return [...live, ...archived.flatMap(({ what, name }) => (what.kind === "collection" ? [{ id: what.id, name }] : []))];
+  }
+
   /** Lets go of what was chosen last time. */
   async startFresh(): Promise<void> {
     await this.choose(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }));
-    if (this.choices.rows.size === 0) this.recalled = false;
+    if (!isAny(this.choices)) this.recalled = false;
   }
 
   /** Build the plan again with a choice changed; only the latest reply is shown. */
@@ -188,22 +200,36 @@ export class ImportFlow {
     this.#wanted = choices;
     const asked = ++this.#asked;
     this.planning = true;
-    const latest = () => asked === this.#asked && id === this.#id && this.stage === "plan";
+    const current = () => id === this.#id && this.stage === "plan";
+    const latest = () => asked === this.#asked && current();
     try {
       const plan = await this.#core.importPlan(id, toOptions(choices));
-      if (!latest()) return;
-      this.plan = plan;
-      this.choices = asPlanned(choices, plan);
-      this.#wanted = this.choices;
-      this.problem = "";
+      if (!current() || asked < (this.#good?.asked ?? this.#shown)) return;
+      this.#good = { asked, plan, choices };
+      if (!latest() && this.#failed !== this.#asked) return;
+      this.#showGood();
+      if (latest()) this.problem = "";
     } catch (error) {
       if (!latest()) return;
       this.problem = problemOf(error);
-      // The next change builds on what is shown, not on what failed.
-      this.#wanted = this.choices;
+      this.#failed = asked;
+      // The next change builds on the last that could be planned, not on what failed.
+      this.#showGood();
     } finally {
       if (asked === this.#asked) this.planning = false;
     }
+  }
+
+  /** Shows the latest plan that could be made, if one is waiting to be. */
+  #showGood(): void {
+    if (this.#good !== null) {
+      const { asked, plan, choices } = this.#good;
+      this.#good = null;
+      this.#shown = asked;
+      this.plan = plan;
+      this.choices = asPlanned(choices, plan);
+    }
+    this.#wanted = this.choices;
   }
 
   again(choice: AgainChoice): Promise<void> {

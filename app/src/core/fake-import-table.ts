@@ -7,6 +7,12 @@ import type { CardAs, CardInput, CardKind, CardRow, DeckRow, FieldSide, IntoChoi
 /** Tags a deck's row names itself. */
 const ROW_TAGS = 8;
 
+/** A card already here, as it came in. */
+export interface CardHere {
+  kind: CardKind;
+  tags: string[];
+}
+
 /** A card as the file has it. */
 export interface SourceCard {
   key: string;
@@ -21,6 +27,7 @@ export interface SourceCard {
   why?: SkipWhy;
   /** Edited here since it came in. */
   edited?: boolean;
+  here?: CardHere;
 }
 
 /** Whether a card standing so takes the file's version, for one way in. */
@@ -101,7 +108,7 @@ export class Chosen {
 
 const NOTHING = new Chosen({});
 
-/** `source` as `chosen` makes it, its fields going to `sides`. One that takes none of it stays as the file has it, as the library's own cards aren't looked up here. */
+/** `source` as `chosen` makes it, its fields going to `sides`. One that takes none of it stays as it is here. */
 export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, takesFile: Takes): MadeCard {
   const back = source.state === "deleted" && chosen.options.restore === true;
   const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
@@ -121,9 +128,14 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const offered = new Set([...source.tags, ...side("tags").split(/[\s,]+/).filter((t) => t !== ""), ...said.add]);
   const tags = [...offered].map((name) => ({ name, kept: !said.out.has(name) }));
   input.tags = tags.filter((t) => t.kept).map((t) => t.name);
+  if (!takes && source.here !== undefined) {
+    input.kind = source.here.kind;
+    input.tags = source.here.tags;
+    tags.splice(0, tags.length, ...source.here.tags.map((name) => ({ name, kept: true })));
+  }
   const why = source.why ?? (input.front === "" ? "emptyFront" : input.back === "" && input.kind !== "cloze" ? "emptyBack" : null);
   const state = why === null ? (back ? "new" : source.state) : "skipped";
-  return { source, input, included: include, text: source.text === null ? null : (said.text ?? source.text), state, why, tags, takes, written: include && takes && why === null };
+  return { source, input, included: include, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, tags, takes, written: include && takes && why === null };
 }
 
 function same(a: IntoChoice, b: IntoChoice): boolean {
@@ -196,7 +208,7 @@ function shown(cards: readonly MadeCard[]): readonly MadeCard[] {
 }
 
 /** Whether a card comes in as one not here yet, or could. */
-const isFresh = (card: MadeCard): boolean => card.takes && card.state !== "changed" && card.state !== "same";
+const isFresh = (card: MadeCard): boolean => card.takes && card.source.state !== "changed" && card.source.state !== "same";
 
 const RANK = { here: 0, above: 1 } as const;
 
@@ -248,7 +260,7 @@ export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chose
     const wanted = chosen.collection(path);
     const into = wanted === undefined ? -1 : places.collections.findIndex((c) => same(c, wanted));
     const stays = only(staying);
-    const collection = fresh.length === 0 ? (stays === null ? null : placeIn(places.collections, { id: stays })) : into >= 0 ? into : only(fresh.map((c) => placeOf(places, c.source.path).into));
+    const collection = fresh.length === 0 ? (staying.length === 0 ? placeOf(places, path).into : stays === null ? null : placeIn(places.collections, { id: stays })) : into >= 0 ? into : only(fresh.map((c) => placeOf(places, c.source.path).into));
     const tags = tagsOf(inside, chosen, path, null).filter((t) => t.tick !== "off");
     return {
       path,

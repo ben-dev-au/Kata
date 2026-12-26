@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
-use super::codec::{card_field_value, kind_from_text};
+use super::codec::{card_field_value, kind_from_text, list_from_json};
 use super::media::without_names;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
@@ -145,6 +145,7 @@ pub struct SourceState {
     /// A content field was edited after the card last took the file's.
     pub edited_since: bool,
     pub deleted: bool,
+    pub tags: Vec<String>,
     /// Answers the card holds only as undone (every copy of that prompt
     /// and time undone, as by a rewind): importing again gives them back.
     pub undone: HashSet<(PromptKey, i64)>,
@@ -198,7 +199,7 @@ impl Library {
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind
+            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
@@ -219,16 +220,19 @@ impl Library {
                     answers_to: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
+                    tags: Vec::new(),
                     undone: HashSet::new(),
                     path: Arc::clone(&nowhere),
                 },
                 r.get::<_, Option<Uuid>>(7)?,
                 r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
             ))
         })?;
         for row in rows {
-            let (source, mut state, deck, kind) = row?;
+            let (source, mut state, deck, kind, tags) = row?;
             state.kind = kind.as_deref().map_or(Ok(CardKind::Basic), kind_from_text)?;
+            state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
             if let Some(deck) = deck {
                 state.path = if let Some(path) = paths.get(&deck) {
                     Arc::clone(path)

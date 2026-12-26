@@ -84,15 +84,16 @@ pub fn build_text(
     let prefix = row_prefix(&text.name);
     let mut plan = TextPlan::new(text.source, &text.name, known, &choices);
     for at in 0..body(text).len() {
-        let key = row_of(text, prefix.as_deref(), at);
-        let said = plan.said(&key.0);
+        let key = plan.apart(row_of(text, prefix.as_deref(), at));
+        let said = plan.said(&key.key);
         let row = read_row(text, roles, kind, at, &said);
         plan.card(at, row, key, &said);
     }
     plan.finish()
 }
 
-/// The card the row `at` makes with these choices.
+/// The card the row `at`, kept by `key` in the table, makes with these
+/// choices.
 ///
 /// # Errors
 /// Why it can't be made into a card.
@@ -102,12 +103,12 @@ pub fn preview_text(
     kind: CardKind,
     choices: &Choices,
     at: usize,
+    key: &str,
 ) -> Result<Preview, SkipWhy> {
     if at >= body(text).len() {
         return Err(SkipWhy::NoCards);
     }
-    let (key, _) = row_of(text, row_prefix(&text.name).as_deref(), at);
-    let said = said_of(choices, &deck_named(text.source, &text.name), &key);
+    let said = said_of(choices, &deck_named(text.source, &text.name), key);
     let row = read_row(text, roles, kind, at, &said);
     let inline = row.inline.clone();
     Ok(Preview { new: row.card(&said)?, images: Vec::new(), inline })
@@ -177,8 +178,8 @@ pub fn build_notes(
     let prefix = row_prefix(&notes.name);
     let mut plan = TextPlan::new(NOTES, &notes.name, known, &choices);
     for (at, note) in notes.cards.iter().enumerate() {
-        let key = note_key(note, prefix.as_deref(), at);
-        let said = plan.said(&key.0);
+        let key = plan.apart(note_key(note, prefix.as_deref(), at));
+        let said = plan.said(&key.key);
         plan.card(at, read_note(note), key, &said);
     }
     // Paragraphs that held no card are prose, not cards left out.
@@ -188,14 +189,19 @@ pub fn build_notes(
 /// What notes' cards are said to come from.
 const NOTES: &str = "Markdown notes";
 
-/// The card the notes' card `at` makes with these choices.
+/// The card the notes' card `at`, kept by `key` in the table, makes with
+/// these choices.
 ///
 /// # Errors
 /// Why it can't be made into a card.
-pub fn preview_notes(notes: &NotesSource, choices: &Choices, at: usize) -> Result<Preview, SkipWhy> {
+pub fn preview_notes(
+    notes: &NotesSource,
+    choices: &Choices,
+    at: usize,
+    key: &str,
+) -> Result<Preview, SkipWhy> {
     let note = notes.cards.get(at).ok_or(SkipWhy::NoCards)?;
-    let (key, _) = note_key(note, row_prefix(&notes.name).as_deref(), at);
-    let said = said_of(choices, &deck_named(NOTES, &notes.name), &key);
+    let said = said_of(choices, &deck_named(NOTES, &notes.name), key);
     Ok(Preview { new: read_note(note).card(&said)?, images: Vec::new(), inline: Vec::new() })
 }
 
@@ -278,6 +284,15 @@ impl Read {
     }
 }
 
+/// What a row's choices, and the card made from it, are kept by.
+struct RowKey {
+    key: String,
+    /// Whether a row above had the same but for its number.
+    again: bool,
+    /// Whether the library can keep it.
+    kept: bool,
+}
+
 struct TextPlan<'a> {
     source: &'static str,
     /// The one deck its cards go to.
@@ -292,8 +307,8 @@ struct TextPlan<'a> {
     /// Each card's front and back, lower-cased, and its written-in images,
     /// hashed: the same text with another image isn't a repeat.
     seen: HashSet<(String, String, u64)>,
-    /// The keys of the table's rows, each row's own.
-    keys: HashSet<String>,
+    /// How many rows so far have each key.
+    keys: HashMap<String, u32>,
     skips: Skips,
     content: Changes,
     cards: Vec<PlannedCard>,
@@ -316,11 +331,19 @@ impl<'a> TextPlan<'a> {
             here: Here::default(),
             table: Filling::default(),
             seen: HashSet::new(),
-            keys: HashSet::new(),
+            keys: HashMap::new(),
             skips: Skips::default(),
             content: Changes::default(),
             cards: Vec::new(),
         }
+    }
+
+    /// A row's key, told apart from those before it that share it: rows
+    /// that differ only in a cell the key leaves out, or not at all.
+    fn apart(&mut self, (key, kept): (String, bool)) -> RowKey {
+        let n = self.keys.entry(key.clone()).and_modify(|n| *n += 1).or_insert(1);
+        let again = *n > 1;
+        RowKey { key: if again { format!("{key}:{n}") } else { key }, again, kept }
     }
 
     /// What the row kept by `key` is told.
@@ -332,7 +355,8 @@ impl<'a> TextPlan<'a> {
         }
     }
 
-    fn card(&mut self, at: usize, mut read: Read, (key, kept): (String, bool), said: &Said) {
+    fn card(&mut self, at: usize, mut read: Read, key: RowKey, said: &Said) {
+        let RowKey { key, again, kept } = key;
         let inline = std::mem::take(&mut read.inline);
         let changes = std::mem::take(&mut read.changes);
         let (tags, text) = (read.tags.clone(), read.text);
@@ -342,12 +366,11 @@ impl<'a> TextPlan<'a> {
             Ok(new) => {
                 !self.seen.insert((new.front.to_lowercase(), new.back.to_lowercase(), hashed(&inline)))
             }
-            Err(_) => self.keys.contains(&key),
+            Err(_) => again,
         };
         if repeats {
             return self.skips.add(SkipWhy::Repeat, 1);
         }
-        self.keys.insert(key.clone());
         let known = self.known.get(&key).filter(|_| kept);
         if let Some(state) = known {
             self.here.add(&self.deck, state);
@@ -373,7 +396,7 @@ impl<'a> TextPlan<'a> {
             (None, _) => CardState::New,
         };
         let written = said.include && why.is_none();
-        let here = known.filter(|state| !state.deleted).and_then(|state| state.collection);
+        let here = known.filter(|state| !state.deleted);
         let row = Row {
             key: key.clone(),
             note: at,

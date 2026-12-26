@@ -12,7 +12,7 @@ use super::code::fence;
 use super::dom::Id;
 use super::escape::{space, trim};
 use super::lines::{Fences, Place, holds_fence};
-use super::typed::{AND, CODE, Format, IMAGE, LESS, formatted, plain, typed_markdown};
+use super::typed::{AND, CODE, Format, IMAGE, LESS, bracketed_whole, formatted, plain, typed_markdown};
 use super::walk::{MAX_DEPTH, Walker, is_block, is_dropped};
 
 /// How many lists and quotes deep a line is marked: past this, a field of
@@ -576,7 +576,7 @@ fn link(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     let words = trim(&inner.out).replace('\n', " ");
     let words = if words.is_empty() { href.to_string() } else { words };
     w.changes.links += 1;
-    lines.push(&format!("[{words}]({href})"));
+    lines.push(&format!("[{}]({href})", bracketed_whole(&words)));
 }
 
 /// An element that shows code: a span, or a fence over several lines. One
@@ -603,7 +603,7 @@ fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
             lines.text(text);
             lines.line();
         } else {
-            lines.block(&fence(text, ""));
+            lines.block(&fence(text, w.language_around(n).unwrap_or("")));
             return lines.pictures(&pictures);
         }
     } else if !trim(text).is_empty() {

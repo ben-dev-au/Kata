@@ -104,14 +104,16 @@ impl Places {
         // Top decks taken by one of the file's, so another of the same name
         // coming out of its parent is told apart from it.
         let mut tops: HashSet<(usize, String)> = HashSet::new();
-        // Those here from an earlier import, wherever they come in the file.
-        let held: HashSet<(CollectionId, &str)> = spots
-            .values()
-            .filter_map(|(collection, here)| match here.as_ref() {
-                [top] => Some((*collection, top.as_str())),
-                _ => None,
-            })
-            .collect();
+        // Those here holding cards from the file, each with the file's decks they are from.
+        let mut held: HashMap<(CollectionId, &str), Vec<&[String]>> = HashMap::new();
+        for (path, spots) in &here.decks {
+            for (collection, at) in spots.keys() {
+                held.entry((*collection, at[0].as_str())).or_default().push(path);
+            }
+        }
+        let is_others = |id: CollectionId, name: &str, path: &[String]| {
+            held.get(&(id, name)).is_some_and(|from| !from.iter().any(|from| from.starts_with(path)))
+        };
         // Shallowest first, so a deck's parent is always placed before it.
         for (depth, path) in all {
             let chosen = choices.collection(path);
@@ -139,7 +141,7 @@ impl Places {
                     None => {
                         let taken = |name: &str| {
                             tops.contains(&(into, name.to_string()))
-                                || matches!(collections[into], ImportCollection::Existing(id) if held.contains(&(id, name)))
+                                || matches!(collections[into], ImportCollection::Existing(id) if is_others(id, name, path))
                         };
                         Place { into, path: vec![free_name(&last, taken)] }
                     }
@@ -192,6 +194,7 @@ mod tests {
                 answers_to: 0,
                 edited_since: false,
                 deleted: false,
+                tags: Vec::new(),
                 undone: HashSet::new(),
             };
             here.add(&path(file), &state);
@@ -262,6 +265,26 @@ mod tests {
         let into = ImportCollection::Existing(one);
         let got = placed(&["A/Verbs", "B/Verbs"], &[("A/Verbs", into)], &here);
         assert_eq!(got, [format!("{one}: Verbs 2"), format!("{one}: Verbs")]);
+    }
+
+    #[test]
+    fn a_deck_coming_out_stays_apart_however_the_other_was_changed_here() {
+        let one = CollectionId::new();
+        let out = [("B", new("Else")), ("B/Verbs", ImportCollection::Existing(one))];
+        let of_b = |here: &Here, a: &str| placed(&[a, "B/Verbs"], &out, here).remove(1);
+        // The deck inside it was renamed.
+        let renamed = here(&[("A/Verbs/Past", one, "Verbs/Perfect")]);
+        assert_eq!(of_b(&renamed, "A/Verbs/Past"), format!("{one}: Verbs 2"));
+        // Most of its cards were moved out.
+        let (easy, verbs) = (("A/Verbs", one, "Easy"), ("A/Verbs", one, "Verbs"));
+        assert_eq!(of_b(&here(&[easy, easy, verbs]), "A/Verbs"), format!("{one}: Verbs 2"));
+    }
+
+    #[test]
+    fn a_deck_goes_into_the_one_here_that_holds_only_its_own() {
+        let one = CollectionId::new();
+        let here = here(&[("Verbs/Irregular", one, "Verbs")]);
+        assert_eq!(placed(&["Verbs"], &[], &here), [format!("{one}: Verbs")]);
     }
 
     #[test]

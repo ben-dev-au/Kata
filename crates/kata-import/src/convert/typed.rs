@@ -5,6 +5,7 @@
 //! as Markdown does, a paragraph at a time, and writes each mark out as its
 //! place calls for.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -523,9 +524,55 @@ fn spans(text: &str) -> (Vec<Span>, bool) {
     (out, crossed)
 }
 
-/// Whether maths from `at` to `end` would end inside code between
-/// backticks: the dollar there is the code's.
+/// The words of a link, a bracket in them that has no other escaped: it
+/// would end the link, or start it late. One in code is only code.
+pub(super) fn bracketed_whole(words: &str) -> Cow<'_, str> {
+    if !words.contains(['[', ']']) {
+        return Cow::Borrowed(words);
+    }
+    let ticks = tick_runs(words);
+    let (mut open, mut alone) = (Vec::new(), Vec::new());
+    let mut at = 0;
+    while let Some(found) = words[at..].find(['[', ']', '`', '\\', CODE]) {
+        at += found;
+        let rest = &words[at..];
+        let sign = rest.chars().next().unwrap_or_default();
+        let on = sign.len_utf8();
+        at = match sign {
+            CODE => rest[on..].find(CODE).map_or(at + on, |n| at + n + 2 * on),
+            '`' => {
+                let run = rest.len() - rest.trim_start_matches('`').len();
+                ticks_end(&ticks, at, run).unwrap_or(at + run)
+            }
+            '\\' => at + 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            _ => {
+                if sign == '[' {
+                    open.push(at);
+                } else if open.pop().is_none() {
+                    alone.push(at);
+                }
+                at + 1
+            }
+        };
+    }
+    alone.append(&mut open);
+    alone.sort_unstable();
+    let mut out = String::with_capacity(words.len() + alone.len());
+    let mut from = 0;
+    for at in alone {
+        out.push_str(&words[from..at]);
+        out.push('\\');
+        from = at;
+    }
+    Cow::Owned(out + &words[from..])
+}
+
+/// Whether maths from `at` to `end` would end inside code, between
+/// backticks or the page's own: the dollar there is the code's.
 fn ends_in_code(text: &str, at: usize, end: usize, ticks: &HashMap<usize, Vec<usize>>) -> bool {
+    if text[at..end].matches(CODE).count() % 2 == 1 {
+        return true;
+    }
     let mut from = at;
     while let Some(found) = text[from..end].find('`') {
         let start = from + found;

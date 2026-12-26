@@ -123,8 +123,8 @@
   </div>
 {/snippet}
 
-{#snippet box(ref: RowRef, state: Tick, name: string, disabled = false)}
-  <TickBox tick={state} label="Bring in {name}" {disabled} planning={flow.planning} ontick={(on) => void flow.choose((choices) => tick(choices, ref, on))} />
+{#snippet box(ref: RowRef, state: Tick, name: string, disabled = false, behind = false)}
+  <TickBox tick={state} label="Bring in {name}" {disabled} planning={flow.planning || behind} ontick={(on) => void flow.choose((choices) => tick(choices, ref, on))} />
 {/snippet}
 
 {#snippet deckRow(row: DeckRow, ref: RowRef, deck: Deck | null)}
@@ -168,7 +168,7 @@
     {#each deck.inside as inside (inside.id)}{@render deckRows(inside)}{/each}
     {#if deck.row.own > 0}
       <CardPages {flow} path={deck.row.path} own={deck.row.own} onmore={(first) => toCard(first.key)}>
-        {#snippet row(card)}{@render cardRow(card, deck)}{/snippet}
+        {#snippet row(card, behind)}{@render cardRow(card, deck, behind)}{/snippet}
         {#snippet rest(next, more, failed)}
           <div class="row more" role="row">
             <div class="cell name" role="cell" style:--depth={deck.row.path.length}>
@@ -181,7 +181,7 @@
   {/if}
 {/snippet}
 
-{#snippet cardRow(card: CardRow, deck: Deck)}
+{#snippet cardRow(card: CardRow, deck: Deck, behind: boolean)}
   {@const ref = { path: deck.row.path, card: card.key }}
   {@const id = rowId(ref)}
   {@const name = card.front === "" ? "A card with nothing on the front" : card.front}
@@ -191,7 +191,7 @@
   {@const own = setOn(flow.choices, ref)}
   <div class="row card" class:off role="row" data-card-row={card.key}>
     <div class="cell name" role="rowheader" style:--depth={deck.row.path.length}>
-      {@render box(ref, card.included && !skipped ? "on" : "off", name, skipped)}
+      {@render box(ref, card.included && !skipped ? "on" : "off", name, skipped, behind)}
       <button type="button" class="open" aria-expanded={looking === id} onclick={() => (looking = looking === id ? null : id)} data-look><span class="line" dir="auto">{name}</span></button>
     </div>
     <div class="cell number" role="cell"></div>

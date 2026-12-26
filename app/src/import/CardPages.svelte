@@ -17,7 +17,8 @@
     path: readonly string[];
     /** Cards in the deck itself. */
     own: number;
-    row: Snippet<[CardRow]>;
+    /** `behind` while the cards shown are from before the last plan. */
+    row: Snippet<[card: CardRow, behind: boolean]>;
     /** Below the cards: how many more there are to show, and what shows them; or that they couldn't be read. */
     rest: Snippet<[next: number, more: () => void, failed: boolean]>;
     /** More were asked for and are drawn, from this one: the button that asked may be gone. */
@@ -28,6 +29,8 @@
   let cards = $state.raw<readonly CardRow[]>([]);
   let most = $state(PAGE);
   let failed = $state(false);
+  /** The plan the cards shown were read after. */
+  let readFor = $state<number>();
   const latest = new Latest();
   /** How many showed when more were asked for. */
   let asked: number | null = null;
@@ -38,13 +41,14 @@
   }
 
   $effect(() => {
-    void flow.plan?.version;
+    const version = flow.plan?.version;
     const count = Math.min(most, own);
     untrack(() => {
       latest.run(
         read(count),
         (found) => {
           cards = found;
+          readFor = version;
           failed = false;
           const first = asked === null ? undefined : found[asked];
           asked = null;
@@ -52,7 +56,10 @@
           flushSync();
           onmore(first);
         },
-        () => (failed = true),
+        () => {
+          failed = true;
+          asked = null;
+        },
       );
     });
     return () => latest.cancel();
@@ -66,7 +73,7 @@
   }
 </script>
 
-{#each cards as card (card.key)}{@render row(card)}{/each}
+{#each cards as card (card.key)}{@render row(card, readFor !== flow.plan?.version)}{/each}
 {#if failed}
   {@render rest(0, () => undefined, true)}
 {:else if cards.length > 0 && left > 0}

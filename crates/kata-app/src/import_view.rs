@@ -259,6 +259,7 @@ pub enum SkipView {
     Repeat,
     AlreadyHere,
     DeletedHere,
+    Pictures,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -376,6 +377,7 @@ impl From<SkipWhy> for SkipView {
             SkipWhy::Repeat => SkipView::Repeat,
             SkipWhy::AlreadyHere => SkipView::AlreadyHere,
             SkipWhy::DeletedHere => SkipView::DeletedHere,
+            SkipWhy::Pictures => SkipView::Pictures,
         }
     }
 }

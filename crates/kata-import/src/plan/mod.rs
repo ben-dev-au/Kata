@@ -86,6 +86,9 @@ pub enum SkipWhy {
     AlreadyHere,
     /// A row whose card was deleted here: it stays deleted.
     DeletedHere,
+    /// A card here left as it is: the file lacks its pictures, and which of
+    /// them go where in its changed text can't be told.
+    Pictures,
 }
 
 /// Why a media file isn't kept.

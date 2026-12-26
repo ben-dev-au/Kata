@@ -457,6 +457,7 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
         answers_to: 0,
         edited_since: false,
         deleted,
+        tags: Vec::new(),
         undone: std::collections::HashSet::new(),
     };
     let (most, fewer) = (CollectionId::new(), CollectionId::new());
@@ -492,6 +493,7 @@ fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
         answers_to: 0,
         edited_since: false,
         deleted: false,
+        tags: Vec::new(),
         undone: std::collections::HashSet::new(),
     };
     let again = plan::build_notes(&notes, &HashMap::from([(key, state)]), Again::Update);
@@ -1434,7 +1436,8 @@ fn rows_of_text_take_the_same_choices() {
         ("[…]", "tres", "three")
     );
     assert!(made.iter().all(|c| c.tags == ["numbers"]));
-    let shown = plan::preview_text(&source, &roles, CardKind::Basic, &choices, 1).unwrap();
+    let made_key = &plan.cards[0].card.source.as_ref().unwrap().id;
+    let shown = plan::preview_text(&source, &roles, CardKind::Basic, &choices, 1, made_key).unwrap();
     assert_eq!(shown.new, made[0]);
 }
 
@@ -1514,8 +1517,8 @@ fn a_choice_shows_only_on_cards_it_reaches() {
     assert_eq!((name("Rust"), row(&rows, "Rust").fresh), ("file".into(), 0), "its cards stay there");
     let kinds = ["Spanish/Verbs", "Rust"].map(|at| (row(&rows, at).kind.value, row(&rows, at).takes));
     assert_eq!(kinds, [(Some(CardKind::Typed), 2), (Some(CardKind::Basic), 0)]);
-    let text = ["Spanish/Verbs", "Rust"].map(|at| row(&rows, at).text.as_ref().unwrap().value);
-    assert_eq!(text, [Some(TextAs::Plain), Some(TextAs::Markdown)], "as the file has it");
+    let text = ["Spanish/Verbs", "Rust"].map(|at| row(&rows, at).text.as_ref().and_then(|t| t.value));
+    assert_eq!(text, [Some(TextAs::Plain), None], "how one here was read isn't kept");
     let names = |at: &str| -> Vec<String> { row(&rows, at).tags.iter().map(|t| t.name.clone()).collect() };
     assert_eq!(names("Spanish/Verbs"), ["mine", "hard"]);
     assert_eq!(names("Rust"), ["Very-hard"]);
@@ -1589,4 +1592,86 @@ fn a_chosen_card_is_found_wherever_the_file_has_it_now() {
     }
     let (plan, _) = plan_with(&choices);
     assert_eq!(plan.table.chosen_cards(&choices), [("anki:ser".to_string(), path("Spanish/Verbs"))]);
+}
+
+#[test]
+fn rows_that_differ_only_in_their_tags_are_told_apart_once_those_are_a_side() {
+    let source = text::read(b"front,back,tags\nrun,go fast,verb\nrun,go fast,noun\n", "words.csv");
+    let roles = [text::Role::Front, text::Role::Back, text::Role::Back];
+    let plan_of = |known: &HashMap<String, SourceState>, choices: &Choices| {
+        plan::build_text(&source, &roles, CardKind::Basic, known, choices.clone())
+    };
+    let plan = plan_of(&HashMap::new(), &Choices::default());
+    let deck = path("words");
+    let cards = plan.table.cards(&deck).to_vec();
+    assert_eq!((cards.len(), plan.cards.len()), (2, 2));
+    assert_ne!(cards[0].key, cards[1].key);
+    // Each is chosen for, and looked at, by itself.
+    let mut choices = Choices::default();
+    choices
+        .cards
+        .insert(cards[1].key.clone(), RowChoice { kind: Some(CardKind::Typed), ..RowChoice::default() });
+    let look = |at: usize| {
+        plan::preview_text(&source, &roles, CardKind::Basic, &choices, cards[at].note, &cards[at].key)
+            .unwrap()
+            .new
+    };
+    assert_eq!((look(0).kind, look(1).kind), (CardKind::Basic, CardKind::Typed));
+    assert!(look(1).back.contains("noun"));
+    // Both are known when the file comes again.
+    let mut lib = library();
+    import(&mut lib, &plan);
+    let known = lib.sources(&plan::row_prefix(&source.name).unwrap()).unwrap();
+    let again = plan_of(&known, &Choices::default());
+    assert_eq!((known.len(), again.cards.len(), skipped(&again, SkipWhy::AlreadyHere)), (2, 0, 2));
+}
+
+#[test]
+fn a_card_here_that_cant_be_made_any_more_is_neither_new_nor_written() {
+    for again in [Again::Update, Again::Replace, Again::ReadAgain] {
+        let (_, plan, rows) = again_with(&again.into(), |package| {
+            package.notes[1].modified_s = 9;
+            package.notes[1].fields[0] = String::new();
+        });
+        let counts = plan.again.clone().unwrap();
+        let written = match again {
+            Again::Update => counts.to_update,
+            Again::Replace => counts.to_replace,
+            _ => counts.to_read,
+        };
+        assert_eq!(written as usize, plan.cards.len(), "{again:?}");
+        assert_eq!(row(&rows, "Spanish/Verbs").fresh, 0, "{again:?}");
+        assert_eq!(skipped(&plan, SkipWhy::EmptyFront), 1);
+    }
+}
+
+#[test]
+fn a_card_that_stays_shows_the_tags_it_has_here() {
+    let all = RowChoice {
+        text: Some(TextAs::Markdown),
+        ..tags(&[("exam", TagChoice::Add), ("verb", TagChoice::Out)])
+    };
+    let choices = choose(&[("", all)]);
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), choices.clone(), NOW));
+    let plan = plan::build(&spanish(), &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(&choices, &plan.collections);
+    let verbs = row(&rows, "Spanish/Verbs");
+    let names: Vec<&str> = verbs.tags.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"exam") && !names.contains(&"verb"), "{names:?}");
+    // How its text was read isn't kept, so nothing is claimed.
+    assert!(verbs.text.is_none() && plan.table.cards(&verbs.path).iter().all(|c| c.text.is_none()));
+}
+
+#[test]
+fn a_deck_whose_cards_were_all_deleted_here_shows_where_it_would_go() {
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW));
+    lib.delete_cards(&[card_from(&lib, "own")]).unwrap();
+    let choices = Choices::default();
+    let plan = plan::build(&spanish(), &known(&lib), choices.clone(), NOW);
+    let rows = plan.table.rows(&choices, &plan.collections);
+    let rust = row(&rows, "Rust");
+    assert_eq!((rust.fresh, rust.collection.value), (0, row(&rows, "Spanish").collection.value));
+    assert!(rust.collection.value.is_some());
 }

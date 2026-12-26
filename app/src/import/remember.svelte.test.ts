@@ -134,3 +134,53 @@ test("what each column holds is kept only for a file with the same headings", as
   expect(other.recalled).toBe(false);
   expect(other.plan?.columns?.roles).toEqual(["front", "back"]);
 });
+
+test("what is damaged among the choices kept is left out, and an import still ends", async () => {
+  const good = { file: "words.csv", rows: [{ path: [], card: null, row: { kind: "typed" } }], fields: {} };
+  const damaged = [
+    { file: "other.csv", rows: [], fields: null },
+    { file: "other.csv", rows: [null], fields: {} },
+    { file: "other.csv", rows: [{ path: "x", card: null, row: {} }], fields: {} },
+    { file: "other.csv", rows: [{ path: [], card: null, row: null }], fields: {} },
+    { file: "other.csv", rows: [], fields: { 1: null } },
+    { file: "other.csv", rows: [], fields: {}, columns: { names: null, roles: [] } },
+    null,
+  ];
+  localStorage.setItem("kata.import.choices", JSON.stringify([...damaged, good]));
+  const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
+  await flow.chooseFile(new File(["Term,Definition\nhola,hello\n"], "words.csv"));
+  expect(setOn(flow.choices, EVERYTHING)).toEqual({ kind: "typed" });
+  await importing(flow);
+  expect(JSON.parse(localStorage.getItem("kata.import.choices") ?? "")).toEqual([good]);
+});
+
+test("a stopped import goes on to its collection though that was archived since", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "large.apkg");
+  await flow.choose((c) => set(c, EVERYTHING, "collection", { name: "Study" }));
+  core.pauseImportAfter(1);
+  await flow.start();
+  await vi.waitFor(() => expect(flow.run?.state === "running" && flow.run.done).toBe(500), { timeout: 5_000 });
+  await flow.stop();
+  await vi.waitFor(() => expect(flow.stage).toBe("done"), { timeout: 5_000 });
+  const study = (await core.collections()).find((c) => c.name === "Study")?.id ?? "";
+  await core.setArchived("collection", study, true);
+  const again = await choosing(core, "large.apkg");
+  expect(setOn(again.choices, EVERYTHING)).toEqual({ collection: { id: study } });
+});
+
+test("Start fresh lets go of columns and fields too", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => ({ ...c, fields: { 1: ["back", "front"] } }));
+  await importing(flow);
+  const again = await choosing(core);
+  expect(again.recalled).toBe(true);
+  const real = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new CoreError({ kind: "unreadable", message: "No." }));
+  await again.startFresh();
+  expect(again.recalled, "still set, as the plan couldn't be made").toBe(true);
+  core.importPlan = real;
+  await again.startFresh();
+  expect(again.recalled).toBe(false);
+});

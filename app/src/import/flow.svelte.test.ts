@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import { CoreError } from "../core/api";
 import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
-import { EVERYTHING, set, setOn } from "./choices";
+import { EVERYTHING, set, setOn, tick } from "./choices";
 import { ImportFlow, POLL_MS } from "./flow.svelte";
 
 /** A reply held until the test lets it go. */
@@ -301,4 +301,41 @@ test("a type's fields start from where the plan has them", async () => {
   expect(type?.fields.map((f) => f.side)).toEqual(["front", "back", "out"]);
   await flow.field(type?.id ?? "", 2, "extra");
   expect(flow.plan?.types.find((t) => t.id === type?.id)?.fields.map((f) => f.side)).toEqual(["front", "back", "extra"]);
+});
+
+test("a choice that planned is kept when one made after it can't be", async () => {
+  for (const failsFirst of [false, true]) {
+    const core = new FakeCore();
+    const flow = await planned(core);
+    const real = core.importPlan.bind(core);
+    const first = held<undefined>();
+    let asked = 0;
+    core.importPlan = async (id: ImportId, options: PlanOptions) => {
+      asked += 1;
+      if (asked === 2) throw new CoreError({ kind: "unreadable", message: "No." });
+      if (failsFirst) await first.promise;
+      return real(id, options);
+    };
+    const one = flow.choose((c) => set(c, EVERYTHING, "kind", "typed"));
+    const two = flow.choose((c) => set(c, EVERYTHING, "text", "markdown"));
+    await two;
+    first.resolve(undefined);
+    await one;
+    expect(setOn(flow.choices, EVERYTHING), String(failsFirst)).toEqual({ kind: "typed" });
+    expect(flow.plan?.rows[0]?.kind.value).toBe("typed");
+    expect(flow.problem).toContain("No.");
+    expect(flow.planning).toBe(false);
+  }
+});
+
+test("a row unticked stays so through a change of columns and back", async () => {
+  const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
+  await flow.chooseFile(new File(["Term,Definition,Extra\nrun,go,fast\nrun,go,slow\n"], "words.csv"));
+  await flow.role(2, "back");
+  const rows = await flow.cards(["words"], 0, 10);
+  await flow.choose((c) => tick(c, { path: ["words"], card: rows[1]?.key ?? "" }, false));
+  expect(flow.plan?.cards).toBe(1);
+  await flow.role(2, "extra");
+  await flow.role(2, "back");
+  expect(flow.plan?.cards).toBe(1);
 });

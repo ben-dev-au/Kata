@@ -126,12 +126,69 @@ test("a deck whose cards stay as they are can't be set to what they wouldn't tak
   await flow.again("addNewOnly");
   flushSync();
   const cell = (path: string, column: string) => deckAt(target, path)?.querySelector<HTMLButtonElement>(`[data-cell=${column}]`);
-  // The two new cards are in the top deck and Bones; Muscles has none.
-  expect(["collection", "kind", "text", "tags"].map((c) => cell("Made-up anatomy/Muscles", c)?.disabled)).toEqual([true, true, true, true]);
+  // The two new cards are in the top deck and Bones; Muscles has none, so no text of its is read.
+  expect(["collection", "kind", "tags"].map((c) => cell("Made-up anatomy/Muscles", c)?.disabled)).toEqual([true, true, true]);
+  expect(cell("Made-up anatomy/Muscles", "text")).toBeNull();
   expect(["collection", "kind", "text", "tags"].map((c) => cell("Made-up anatomy/Bones", c)?.disabled)).toEqual([false, false, false, false]);
   await flow.again("readAgain");
   flushSync();
   expect(cell("Made-up anatomy/Muscles", "kind")?.disabled).toBe(false);
   expect(cell("Made-up anatomy/Muscles", "collection")?.disabled).toBe(true);
   close();
+});
+
+test("a card's box shows the press until its row is read again", async () => {
+  const { core, flow, target, close } = await shown(new File(["made-up"], "made-up.apkg"));
+  deckAt(target, "Made-up anatomy/Bones")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-card-row]")).not.toBeNull());
+  const real = core.importRows.bind(core);
+  let go: () => void = () => undefined;
+  core.importRows = async (...asked: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => (go = resolve));
+    return real(...asked);
+  };
+  const box = target.querySelector<HTMLInputElement>("[data-card-row] [data-tick-row]");
+  const version = flow.plan?.version;
+  box?.click();
+  await vi.waitFor(() => expect(flow.plan?.version).not.toBe(version));
+  await vi.waitFor(() => expect(flow.planning).toBe(false));
+  flushSync();
+  expect(box?.checked, "planned, its row not read yet").toBe(false);
+  go();
+  await new Promise((r) => setTimeout(r, 20));
+  flushSync();
+  expect(box?.checked).toBe(false);
+  close();
+});
+
+test("after Show more fails, a later choice leaves the focus where it is", async () => {
+  const { core, target, close } = await shown(new File(["made-up"], "large.apkg"));
+  deckAt(target, "Made-up anatomy/Bones")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-more-cards]")).not.toBeNull());
+  const real = core.importRows.bind(core);
+  core.importRows = () => Promise.reject(new Error("no"));
+  target.querySelector<HTMLElement>("[data-more-cards]")?.click();
+  await vi.waitFor(() => expect(target.textContent).toContain("couldn't be read"));
+  core.importRows = real;
+  const box = deckAt(target, "Made-up anatomy")?.querySelector<HTMLInputElement>("[data-tick-row]");
+  box?.focus();
+  box?.click();
+  await vi.waitFor(() => expect(target.querySelectorAll("[data-card-row]").length).toBeGreaterThan(50), { timeout: 5_000 });
+  await new Promise((r) => setTimeout(r, 50));
+  expect(document.activeElement).toBe(box);
+  close();
+});
+
+test("Start fresh is not offered while the import runs", async () => {
+  localStorage.setItem("kata.import.choices", JSON.stringify([{ file: "words.csv", rows: [{ path: [], card: null, row: { kind: "typed" } }], fields: {} }]));
+  const { core, flow, target, close } = await shown(new File(["Term,Definition\nhola,hello\n"], "words.csv"));
+  const fresh = () => [...target.querySelectorAll("button")].some((b) => b.textContent === "Start fresh");
+  expect(fresh()).toBe(true);
+  core.pauseImportAfter(0);
+  await flow.start();
+  flushSync();
+  expect(target.textContent).toContain("Set as you had it last time.");
+  expect(fresh()).toBe(false);
+  close();
+  localStorage.clear();
 });

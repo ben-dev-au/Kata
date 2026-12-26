@@ -36,6 +36,19 @@ const STOCK: [(&str, TypeKind); 6] = [
     ("Image Occlusion", TypeKind::ImageOcclusion),
 ];
 
+/// The kind of card a type makes; `questions` are its templates' fronts.
+fn card_kind(t: &NoteType, questions: &str) -> CardKind {
+    if t.cloze {
+        CardKind::Cloze
+    } else if questions.to_lowercase().contains("{{type:") {
+        CardKind::Typed
+    } else if t.templates.len() == 2 {
+        CardKind::Reversed
+    } else {
+        CardKind::Basic
+    }
+}
+
 /// `notes` are the type's notes, for telling image occlusion apart.
 pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> + Clone) -> Classified {
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
@@ -58,17 +71,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
     let io = t.name.to_lowercase().contains("image occlusion")
         || t.css.contains("image-occlusion")
         || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
-    let kind = if io {
-        TypeKind::ImageOcclusion
-    } else if t.cloze {
-        TypeKind::Card(CardKind::Cloze)
-    } else if q.to_lowercase().contains("{{type:") {
-        TypeKind::Card(CardKind::Typed)
-    } else if t.templates.len() == 2 {
-        TypeKind::Card(CardKind::Reversed)
-    } else {
-        TypeKind::Card(CardKind::Basic)
-    };
+    let kind = if io { TypeKind::ImageOcclusion } else { TypeKind::Card(card_kind(t, &q)) };
     let base = stock_name(&t.name);
     let stock = STOCK.iter().any(|(name, k)| *name == base && *k == kind);
 
@@ -144,7 +147,8 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
             *code = !Judged::of(notes.clone(), signs).strong_in_most();
         }
     }
-    let markdown = said || mostly_markdown(notes, |i| !code[i] && sides[i] != Side::Out);
+    let markdown =
+        said || mostly_markdown(notes, |i| !code[i] && !matches!(sides[i], Side::Out | Side::Tags));
     Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
 }
 
@@ -174,7 +178,7 @@ fn reads_markdown(t: &NoteType) -> bool {
 }
 
 /// Whether a type's notes read as Markdown, from the fields `read` picks:
-/// those a card shows, and not as code. Fences, backticks and bold need more
+/// those that are a side of a card, and not code. Fences, backticks and bold need more
 /// than half the notes; headings and lists, which plain notes have too, need
 /// three quarters, and enough notes to be a habit.
 fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone, read: impl Fn(usize) -> bool) -> bool {

@@ -392,7 +392,7 @@ impl Imports {
         let name = |id| names.get(&id).cloned().unwrap_or_default();
         let view = import_view::plan_view(&plan, &choices, &session.name, options.again, name, columns);
         let comes_back = library
-            .with(|lib| apply::puts_back(&plan, lib))
+            .with(|lib| apply::puts_back(&plan, || self.files(&session).ok().flatten(), lib))
             .map_err(CommandError::from)?
             .into_iter()
             .map(|b| b.name)
@@ -449,6 +449,15 @@ impl Imports {
         card: Option<&str>,
     ) -> Result<Vec<TagView>, CommandError> {
         self.planned(id, |_, plan| plan.tags(path, card))
+    }
+
+    /// The package's files, for its pictures.
+    fn files(&self, session: &Session) -> Result<Option<PackageFiles>, ImportError> {
+        let path = match &*lock(&session.input) {
+            Input::File(path) => Some(path.clone()),
+            Input::Receiving { .. } | Input::Text(_) => None,
+        };
+        opened(session.format, path.as_deref(), &self.limits)
     }
 
     fn read(&self, session: &Session) -> Result<Source, CommandError> {
@@ -528,11 +537,7 @@ impl Imports {
             // running for ever; each batch is one transaction, so what came
             // in before it stays whole.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut files = match (session.format, &path) {
-                    (Format::Anki, Some(path)) => Some(PackageFiles::open(path, &limits)?),
-                    (Format::Mochi, Some(path)) => Some(PackageFiles::open_attachments(path, &limits)?),
-                    _ => None,
-                };
+                let mut files = opened(session.format, path.as_deref(), &limits)?;
                 let progress = |p| *lock(&session.run) = Run::Running(import_view::running(p));
                 apply::apply(&planned.plan, files.as_mut(), library.as_ref(), &progress, &session.stop)
             }));
@@ -626,6 +631,15 @@ const NAME_CHARS: usize = 200;
 
 /// A file's size and modified time.
 type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// The package at `path`, for a format whose pictures are read from it.
+fn opened(format: Format, path: Option<&Path>, limits: &Limits) -> Result<Option<PackageFiles>, ImportError> {
+    match (format, path) {
+        (Format::Anki, Some(path)) => PackageFiles::open(path, limits).map(Some),
+        (Format::Mochi, Some(path)) => PackageFiles::open_attachments(path, limits).map(Some),
+        _ => Ok(None),
+    }
+}
 
 fn stamp_of(path: &Path) -> Result<Stamp, CommandError> {
     let meta = fs::metadata(path).map_err(|e| import_error(&e.into()))?;

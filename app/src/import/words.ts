@@ -97,6 +97,8 @@ export function skipWords(why: SkipWhy, count: number): string {
       return `${plural(count, "row")} already here.`;
     case "deletedHere":
       return `${plural(count, "row")} you deleted here ${count === 1 ? "stays" : "stay"} deleted.`;
+    case "pictures":
+      return `${cards} left as ${count === 1 ? "it was" : "they were"}: the file lacks ${count === 1 ? "its" : "their"} pictures, and Kata can't tell which goes where in the new text.`;
   }
 }
 
@@ -139,6 +141,7 @@ const SHORT_SKIP: Readonly<Record<SkipWhy, string>> = {
   repeat: "Same as one above",
   alreadyHere: "Already here",
   deletedHere: "Deleted here",
+  pictures: "Left as it is",
 };
 
 /** How a card stands to the library, for its row: empty for a new card in a first import. */

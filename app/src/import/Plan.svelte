@@ -33,7 +33,7 @@
       </p>
     {/if}
     {#if plan.comesBack.length > 0}<p data-comes-back>{restoresWords(plan.comesBack)}</p>{/if}
-    {#if flow.recalled}<p data-recalled>Set as you had it last time. <button type="button" class="link" onclick={() => void flow.startFresh()}>Start fresh</button></p>{/if}
+    {#if flow.recalled}<p data-recalled>Set as you had it last time.{#if !importing} <button type="button" class="link" onclick={() => void flow.startFresh()}>Start fresh</button>{/if}</p>{/if}
   </div>
   {#if !importing}<button type="button" class="link" onclick={() => void flow.restart()}>Choose another file</button>{/if}
 </section>

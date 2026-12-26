@@ -10,7 +10,7 @@ use kata_core::store::{ImportCollection, free_name};
 use kata_import::file::Source;
 use kata_import::plan::{
     self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
-    Side, SkipWhy, TagChoice, TextAs, Tick,
+    Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
 };
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
@@ -269,21 +269,24 @@ impl Reading {
         self.index.as_ref()
     }
 
-    /// The card at `note` as `choices` and, for text, `roles` make it.
-    fn card(&self, roles: &[Role], choices: &Choices, note: usize) -> Result<Preview, SkipWhy> {
+    /// `card` as `choices` and, for text, `roles` make it.
+    fn card(&self, roles: &[Role], choices: &Choices, card: &TableCard) -> Result<Preview, SkipWhy> {
+        let TableCard { note, key, .. } = card;
+        let note = *note;
         match (&self.source, &self.index) {
             (Source::Package(package), Some(index)) => plan::preview(package, index, choices, note),
-            (Source::Text(text), _) => plan::preview_text(text, roles, CardKind::Basic, choices, note),
-            (Source::Notes(notes), _) => plan::preview_notes(notes, choices, note),
+            (Source::Text(text), _) => plan::preview_text(text, roles, CardKind::Basic, choices, note, key),
+            (Source::Notes(notes), _) => plan::preview_notes(notes, choices, note, key),
             (Source::Package(_), None) => Err(SkipWhy::NoCards),
         }
     }
 
-    /// What the row of the card at `note` shows, whether it can come in or not.
-    fn line(&self, roles: &[Role], choices: &Choices, note: usize) -> String {
-        if let Ok(card) = self.card(roles, choices, note) {
-            return plan::front_line(&card.new.front);
+    /// What the row of `card` shows, whether it can come in or not.
+    fn line(&self, roles: &[Role], choices: &Choices, card: &TableCard) -> String {
+        if let Ok(made) = self.card(roles, choices, card) {
+            return plan::front_line(&made.new.front);
         }
+        let note = card.note;
         match &self.source {
             Source::Package(package) => package.notes.get(note).map(plan::note_line),
             Source::Text(text) => text
@@ -312,7 +315,7 @@ impl Reading {
                 };
                 CardRowView {
                     key: card.key.clone(),
-                    front: self.line(&planned.roles, &planned.choices, card.note),
+                    front: self.line(&planned.roles, &planned.choices, card),
                     kind: card.kind,
                     text: card.text.map(TextView::from),
                     included: card.included,
@@ -329,8 +332,8 @@ impl Reading {
     /// The card with `key` in the deck at `path` as it will come in; none
     /// when there is no such card, or it can't be made into one.
     pub fn preview(&self, planned: &Planned, path: &[String], key: &str) -> Option<CardAsView> {
-        let note = planned.plan.table.card(path, key)?.note;
-        let card = self.card(&planned.roles, &planned.choices, note).ok()?;
+        let row = planned.plan.table.card(path, key)?;
+        let card = self.card(&planned.roles, &planned.choices, row).ok()?;
         Some(CardAsView {
             kind: card.new.kind,
             front: card.new.front,

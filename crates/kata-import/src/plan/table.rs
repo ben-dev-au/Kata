@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
-use kata_core::store::ImportCollection;
+use kata_core::store::{ImportCollection, SourceState};
 
 use super::choices::{Choices, RowChoice, Said, TagChoice, TagRules, TextAs};
 use super::places::{Places, place_in};
@@ -28,6 +28,7 @@ pub enum CardState {
 }
 
 /// One card the file holds.
+#[allow(clippy::struct_excessive_bools, reason = "separate facts about one card")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableCard {
     /// What its choices are kept by: the same whenever the file is read.
@@ -46,6 +47,8 @@ pub struct TableCard {
     /// Whether it takes what's chosen for it; one that doesn't stays the
     /// card it is here.
     pub takes: bool,
+    /// Whether it's a card here, not deleted.
+    is_here: bool,
     /// Its tags, those left out included, by place in the table's names.
     tags: Vec<(u32, bool)>,
 }
@@ -53,7 +56,7 @@ pub struct TableCard {
 impl TableCard {
     /// Whether it comes in as a card not here yet, or could.
     fn is_fresh(&self) -> bool {
-        self.takes && !matches!(self.state, CardState::Changed | CardState::Same)
+        self.takes && !self.is_here
     }
 }
 
@@ -113,6 +116,7 @@ pub struct DeckRow {
     /// go, or, when none are new, where its cards are.
     pub collection: Cell<usize>,
     pub kind: Cell<CardKind>,
+    /// None as well when its cards stay as they are here.
     pub text: Option<Cell<TextAs>>,
     /// The source types of its cards (`PlannedType::id`), in no order that means anything.
     pub types: Vec<String>,
@@ -155,8 +159,8 @@ pub(super) struct Row<'a> {
     pub state: CardState,
     pub written: bool,
     pub takes: bool,
-    /// The collection it's in, for one here already.
-    pub here: Option<CollectionId>,
+    /// The card it is here, if it's here and not deleted.
+    pub here: Option<&'a SourceState>,
     /// The tags the file gives it.
     pub tags: &'a [String],
 }
@@ -165,8 +169,11 @@ impl Filling {
     pub fn add(&mut self, path: &[String], said: &Said, row: Row) {
         let plain = TagRules::default();
         let rules = if row.takes { &said.tags } else { &plain };
+        // One that stays has the tags it has here, and how its text was read isn't kept.
+        let stays = row.here.filter(|_| !row.takes);
+        let text = row.text.filter(|_| stays.is_none());
         let tags = rules
-            .offered(row.tags)
+            .offered(stays.map_or(row.tags, |state| &state.tags))
             .into_iter()
             .map(|tag| {
                 let kept = !rules.leaves_out(&tag);
@@ -178,12 +185,14 @@ impl Filling {
                 (id, kept)
             })
             .collect();
-        if let Some(here) = row.here {
+        if let Some(here) = row.here.and_then(|state| state.collection) {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
-        let Row { key, note, source_type, kind, text, state, written, takes, .. } = row;
+        let Row { key, note, source_type, kind, state, written, takes, .. } = row;
+        let is_here = row.here.is_some();
         let included = said.include;
-        let card = TableCard { key, note, source_type, kind, text, included, state, written, takes, tags };
+        let card =
+            TableCard { key, note, source_type, kind, text, included, state, written, takes, is_here, tags };
         if let Some(cards) = self.table.decks.get_mut(path) {
             cards.push(card);
         } else {
@@ -356,7 +365,9 @@ impl Table {
         let collection = if sum.fresh > 0 {
             choices.collection(path).and_then(place).or_else(|| single(&sum.taking.collections))
         } else {
-            single(&sum.staying.collections)
+            // With none here either, all deleted, where they would go.
+            let here = &sum.staying.collections;
+            if here.is_empty() { self.into.get(path).copied() } else { single(here) }
         };
         DeckRow {
             path: path.to_vec(),

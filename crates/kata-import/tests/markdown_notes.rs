@@ -798,3 +798,43 @@ fn markdown_in_nested_code_fonts_is_judged_once() {
 fn an_indented_line_after_a_rule_is_code() {
     assert_eq!(written("a<br><br>---<br>&nbsp; &nbsp; x&lt;y&gt; = 1"), "a\n\n---\n    x<y> = 1");
 }
+
+#[test]
+fn a_price_before_code_with_a_dollar_leaves_the_code() {
+    assert_eq!(written("costs $5 and <code>a$</code> now"), "costs \\$5 and `a$` now");
+    assert_eq!(written("$x <code>y</code> z$"), "$x y z$", "maths around it is maths");
+}
+
+#[test]
+fn a_links_words_with_a_lone_bracket_stay_its_words() {
+    let link = |words: &str| written(&format!("see <a href=\"https://example.com/a\">{words}</a>"));
+    assert_eq!(link("b] c"), "see [b\\] c](https://example.com/a)");
+    assert_eq!(link("a [b c"), "see [a \\[b c](https://example.com/a)");
+    assert_eq!(link("[1] <b>two</b>"), "see [[1] **two**](https://example.com/a)");
+    assert_eq!(link("a <code>x[</code>"), "see [a `x[`](https://example.com/a)", "code is no bracket");
+}
+
+#[test]
+fn code_that_names_its_language_keeps_it() {
+    let html = "<code class=\"language-python\">let x = 1;<br>let y = 2;</code>";
+    let fenced = "```python\nlet x = 1;\nlet y = 2;\n```";
+    assert_eq!(converted(html).0, fenced);
+    let options = ConvertOptions { media: &BTreeSet::new(), code_field: false, language_hint: None };
+    assert_eq!(kata_import::convert::to_markdown(html, &options).markdown, fenced);
+}
+
+#[test]
+fn a_field_of_tags_says_nothing_of_markdown() {
+    let marks = "- one<br>- two **three** `four`";
+    let mut package = package("Basic", "{{Front}}", &[("a", marks), ("b", marks), ("c", marks)]);
+    for t in package.types.values_mut() {
+        t.fields[1] = "Tags".into();
+        t.templates[0].back = "{{Front}}<hr>{{Tags}}".into();
+        t.fields.push("More".into());
+        t.templates[0].back.push_str("{{More}}");
+    }
+    for note in &mut package.notes {
+        note.fields.push("plain".into());
+    }
+    assert!(!planned(&package).types[0].markdown);
+}

@@ -396,17 +396,17 @@ fn reading_again_says_it_restores_only_what_it_writes_to() {
     // Its picture and its long text are stored apart, and are the same.
     let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
     assert_eq!(plan.cards.len(), 2);
-    assert_eq!(puts_back(&plan, &lib.lock().unwrap()).unwrap(), []);
+    assert_eq!(puts_back(&plan, || None, &lib.lock().unwrap()).unwrap(), []);
     assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 0);
 
     // A card read badly before is written again, and says so first.
     let mut badly = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
     badly.cards[0].card.new.front = "run together ![](cell.png)".into();
-    assert_eq!(puts_back(&badly, &lib.lock().unwrap()).unwrap().len(), 1);
+    assert_eq!(puts_back(&badly, || None, &lib.lock().unwrap()).unwrap().len(), 1);
     run(&badly, Some(&mut files), &lib, None);
     archive(&lib);
     let plan = plan::build(&whole, &known(&lib), Again::ReadAgain, NOW);
-    assert_eq!(puts_back(&plan, &lib.lock().unwrap()).unwrap().len(), 1);
+    assert_eq!(puts_back(&plan, || None, &lib.lock().unwrap()).unwrap().len(), 1);
     assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 1);
 }
 
@@ -478,7 +478,8 @@ fn twice(
     lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
     let (package_two, mut files) = package(dir.path(), after);
     let plan = plan::build(&package_two, &known(&lib), choices, NOW);
-    let says = puts_back(&plan, &lib.lock().unwrap()).unwrap().len();
+    let open = || PackageFiles::open(&dir.path().join("made-up.apkg"), &Limits::DEFAULT).ok();
+    let says = puts_back(&plan, open, &lib.lock().unwrap()).unwrap().len();
     let updated = run(&plan, Some(&mut files), &lib, None).updated;
     (was, first(&lib), says, updated)
 }
@@ -541,4 +542,110 @@ fn a_long_field_without_the_picture_in_it_stays_whole() {
         Again::ReadAgain.into(),
     );
     assert_eq!((now.back, says, updated), (was.back, 0, 0));
+}
+
+/// `before` brought in, then `after` as a newer version without its
+/// pictures: the front and back each time, with the pictures' stored names
+/// written as CELL and LEAF, and how many cards were left as they were.
+fn kept_through(
+    before: (&str, &str),
+    media: &[(&str, &[u8])],
+    after: (&str, &str),
+) -> ([String; 2], [String; 2], u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (one, mut files) = package(dir.path(), &note(before.0, before.1, 5, media));
+    run(&plan::build(&one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let named = |card: kata_core::store::CardDetail| {
+        [card.front, card.back].map(|field| {
+            [("CELL", CELL), ("LEAF", LEAF)].iter().fold(field, |field, (word, bytes)| {
+                field.replace(&format!("media/{}", kata_core::store::media::name_for(bytes).unwrap()), word)
+            })
+        })
+    };
+    let was = named(first(&lib));
+    let (two, mut files) = package(dir.path(), &note(after.0, after.1, 6, &[]));
+    let plan = plan::build(&two, &known(&lib), Again::Update, NOW);
+    let summary = run(&plan, Some(&mut files), &lib, None);
+    let left =
+        summary.skipped.iter().filter(|(why, _)| *why == plan::SkipWhy::Pictures).map(|(_, n)| n).sum();
+    (was, named(first(&lib)), left)
+}
+
+const BOTH: &[(&str, &[u8])] = &[("cell.png", CELL), ("leaf.png", LEAF)];
+const CELL_IMG: &str = "<img src=\"cell.png\">";
+const LEAF_IMG: &str = "<img src=\"leaf.png\">";
+
+#[test]
+fn a_picture_with_brackets_in_its_name_is_kept() {
+    let img = "a <img src=\"cell (1).png\">";
+    let whole = note(img, "b", 5, &[("cell (1).png", CELL)]);
+    let (was, now, says, updated) = twice(&whole, &note(img, "b", 5, &[]), Again::ReadAgain.into());
+    assert!(was.front.contains("](media/"));
+    assert_eq!((now.front, says, updated), (was.front, 0, 0));
+    let (was, now, says, updated) = twice(&whole, &note(img, "new", 6, &[]), Again::Update.into());
+    assert_eq!((now.front, now.back.as_str(), says, updated), (was.front, "new", 1, 1));
+}
+
+#[test]
+fn a_picture_the_card_never_held_takes_no_other_ones_place() {
+    let (_, now, left) = kept_through(
+        ("q <img src=\"new.png\">", &format!("a {LEAF_IMG}")),
+        &[("leaf.png", LEAF)],
+        ("q <img src=\"new.png\">", "a"),
+    );
+    assert_eq!((now, left), (["q ![](new.png)".to_string(), "a".to_string()], 0));
+    // Nor keeps the card from changing.
+    let front = format!("q <img src=\"new.png\"> {LEAF_IMG}");
+    let (_, now, left) = kept_through((&front, "b"), &[("leaf.png", LEAF)], (&front, "better"));
+    assert_eq!((now, left), (["q ![](new.png) ![](LEAF)".to_string(), "better".to_string()], 0));
+}
+
+#[test]
+fn a_picture_moved_with_its_words_is_followed() {
+    let (one, two) = (format!("one {CELL_IMG}"), format!("two {LEAF_IMG}"));
+    let (_, now, left) = kept_through((&one, &two), BOTH, (&two, &one));
+    assert_eq!((now, left), (["two ![](LEAF)".to_string(), "one ![](CELL)".to_string()], 0));
+}
+
+#[test]
+fn a_card_whose_pictures_cant_be_told_apart_stays_and_is_counted() {
+    let (one, two) = (format!("q {CELL_IMG}"), format!("a {LEAF_IMG}"));
+    let after = format!("a {LEAF_IMG} <img src=\"new.png\">");
+    let (was, now, left) = kept_through((&one, &two), BOTH, ("q", &after));
+    assert_eq!((now, left), (was, 1));
+    // Two in one field that changed places.
+    let before = format!("first {CELL_IMG} second {LEAF_IMG}");
+    let after = format!("second {LEAF_IMG} first {CELL_IMG}");
+    let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+    assert_eq!((now, left), (was, 1));
+    // In their old places, though the words around them changed.
+    let before = format!("a {CELL_IMG} b {LEAF_IMG}");
+    let after = format!("c {CELL_IMG} d {LEAF_IMG}");
+    let (_, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+    assert_eq!((now[0].as_str(), left), ("c ![](CELL) d ![](LEAF)", 0));
+}
+
+#[test]
+fn one_picture_under_two_names_is_kept_under_both() {
+    let two = "<img src=\"cell.png\"> and <img src=\"copy.png\">";
+    let media: &[(&str, &[u8])] = &[("cell.png", CELL), ("copy.png", CELL)];
+    let (was, now, left) = kept_through((two, "b"), media, (two, "better"));
+    assert_eq!((&now[0], now[1].as_str(), left), (&was[0], "better", 0));
+}
+
+#[test]
+fn what_an_import_restores_is_what_it_writes_to_whichever_pictures_it_lacks() {
+    let front = format!("q {CELL_IMG} {LEAF_IMG}");
+    let whole = note(&front, "b", 5, BOTH);
+    // It holds both and names one it lacks: nothing here is at risk.
+    let more = note(&format!("{front} <img src=\"new.png\">"), "b", 6, BOTH);
+    let (_, now, says, updated) = twice(&whole, &more, Again::Update.into());
+    assert_eq!((says, updated), (1, 1));
+    assert!(now.front.ends_with("![](new.png)"));
+    // It holds one, and which of the others was the card's can't be told.
+    let mixed = format!("z {CELL_IMG} {LEAF_IMG} <img src=\"new.png\">");
+    let fewer = note(&mixed, "b", 6, &[("leaf.png", LEAF)]);
+    let (was, now, says, updated) = twice(&whole, &fewer, Again::Update.into());
+    assert_eq!((now.front, says, updated), (was.front, 0, 0));
 }

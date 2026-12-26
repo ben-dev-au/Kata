@@ -3,7 +3,7 @@
 // with a row's choice taking the place of those inside it where it must.
 import { expect, test } from "vitest";
 import type { DeckRow, ImportPlan, PlanOptions } from "../core/api";
-import { addTag, asPlanned, EVERYTHING, namedCollections, NONE, oneForEach, set, setAbove, setOn, tick, tickTag, toOptions, type RowRef } from "./choices";
+import { addTag, asPlanned, heldBy, EVERYTHING, namedCollections, NONE, oneForEach, set, setAbove, setOn, tick, tickTag, toOptions, type RowRef } from "./choices";
 
 const deck = (...path: string[]): RowRef => ({ path, card: null });
 const card = (key: string, ...path: string[]): RowRef => ({ path, card: key });
@@ -78,8 +78,17 @@ test("one collection for each top deck joins one here by its name", () => {
   expect(namedCollections(set(each, deck("A", "B"), "collection", { name: "A" }))).toEqual(["A"]);
 });
 
-test("a card's choice is its own wherever the file has it, and goes when the file lacks it", () => {
-  const kept = set(set(NONE, card("anki:a", "Old"), "kind", "typed"), card("anki:gone", "Old"), "kind", "typed");
+test("a new collection is kept under the name it was given, but for the number told apart by", () => {
+  const row = (path: string[], value: number) => ({ path, fresh: 1, collection: { value } }) as unknown as DeckRow;
+  const chosen = set(set(NONE, EVERYTHING, "collection", { name: "Z" }), deck("A"), "collection", { name: "Study" });
+  const plan = { rows: [row([], 0), row(["A"], 0)], collections: [{ id: null, name: "Study 2" }], cardsAt: [] } as unknown as ImportPlan;
+  const now = asPlanned(chosen, plan);
+  expect(setOn(now, EVERYTHING), "every deck goes elsewhere").toEqual({ collection: { name: "Z" } });
+  expect(setOn(now, deck("A"))).toEqual({ collection: { name: "Study 2" } });
+});
+
+test("a card's choice is its own wherever the file has it", () => {
+  const kept = set(NONE, card("anki:a", "Old"), "kind", "typed");
   const plan = { rows: [], collections: [], cardsAt: [{ key: "anki:a", path: ["New", "Verbs"] }] } as unknown as ImportPlan;
   const now = asPlanned(kept, plan);
   expect(setOn(now, card("anki:a", "New", "Verbs"))).toEqual({ kind: "typed" });
@@ -88,4 +97,12 @@ test("a card's choice is its own wherever the file has it, and goes when the fil
   const out = tick(tick(now, card("anki:a", "New", "Verbs"), false), deck("New"), true);
   expect(toOptions(out).cards).toEqual({ "anki:a": { kind: "typed" } });
   expect(toOptions(set(now, card("anki:a", "New", "Verbs"), "kind", undefined))).toEqual(toOptions(NONE));
+});
+
+test("a card with no row keeps its choice, until the file is one that lacks it", () => {
+  const kept = set(tick(NONE, card("row:a", "Words"), false), deck("Words"), "kind", "typed");
+  const plan = { rows: [], collections: [], cardsAt: [] } as unknown as ImportPlan;
+  const now = asPlanned(kept, plan);
+  expect(toOptions(now).cards).toEqual({ "row:a": { include: false } });
+  expect([...heldBy(now, plan).rows.values()].map((r) => r.card)).toEqual([null]);
 });

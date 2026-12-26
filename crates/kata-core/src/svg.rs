@@ -7,6 +7,7 @@
 //! never trusted, and a rule made stricter covers pictures kept before it.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use quick_xml::escape::{resolve_predefined_entity, unescape};
 use quick_xml::events::{BytesStart, Event};
@@ -20,9 +21,37 @@ const XLINK: &str = "http://www.w3.org/1999/xlink";
 /// from deeper ones could run out of stack.
 const DEEPEST: usize = 256;
 
-/// The most elements a picture may draw, each part counted every time it is
-/// used: a few lines can otherwise ask for billions.
-const MOST_DRAWN: u64 = 1_000_000;
+/// How deep a picture may be once each part stands where it is used.
+const DEEPEST_DRAWN: u64 = 512;
+
+/// The most a picture may ask to be drawn, in plain shapes, each part
+/// counted every time it is used: a few lines can otherwise ask for billions.
+const MOST_DRAWN: u64 = 250_000;
+
+/// The most any picture may ask for, and how much more for each element in
+/// it: one that asks for far more than it holds is made to be slow.
+const ALWAYS_DRAWN: u64 = 25_000;
+const DRAWN_EACH: u64 = 3;
+
+/// What a filter's step counts for: it works on every pixel of what it's on.
+const FILTER_STEP: u64 = 250;
+
+/// Elements that only say how the filter's step around them works.
+const STEP_PARTS: [&str; 8] = [
+    "feMergeNode",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feDistantLight",
+    "fePointLight",
+    "feSpotLight",
+];
+
+/// What a mask counts for each time it is used, and what a see-through or
+/// blended thing does: each is drawn apart, then laid on the rest.
+const MASK: u64 = 100;
+const LAYER: u64 = 8;
 
 /// What may be drawn, or say how. Not `a`, whose contents alone are kept,
 /// and nothing that animates: that can change an address after it's checked.
@@ -309,26 +338,45 @@ const FUNCTIONS: [&str; 26] = [
 #[must_use]
 pub fn is_one(bytes: &[u8]) -> bool {
     let mut rest = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let mut typed = false;
     loop {
         rest = rest.trim_ascii_start();
-        let end: &[u8] = if rest.starts_with(b"<!--") {
-            b"-->"
+        let end = if rest.starts_with(b"<!--") {
+            find(rest, b"-->").map(|at| at + 3)
         } else if rest.starts_with(b"<?") {
-            b"?>"
-        } else if rest.get(..9).is_some_and(|start| start.eq_ignore_ascii_case(b"<!doctype")) {
-            // Its own entities, if it has any, are in square brackets.
-            let (close, open) = (rest.iter().position(|&b| b == b'>'), rest.iter().position(|&b| b == b'['));
-            if open.is_some_and(|open| close.is_none_or(|close| open < close)) { b"]>" } else { b">" }
+            find(rest, b"?>").map(|at| at + 2)
+        } else if !typed && rest.get(..9).is_some_and(|start| start.eq_ignore_ascii_case(b"<!doctype")) {
+            typed = true;
+            doctype_end(rest)
         } else {
             break;
         };
-        let Some(at) = find(rest, end) else { return false };
-        rest = &rest[at + end.len()..];
+        let Some(end) = end else { return false };
+        rest = &rest[end..];
     }
     let Some(name) = rest.strip_prefix(b"<") else { return false };
     let ends = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'>' | b'/');
     let Some(end) = name.iter().take(100).position(ends) else { return false };
     name[..end].rsplit(|&b| b == b':').next() == Some(b"svg")
+}
+
+/// Where the document type `bytes` start with ends. Its own entities, if it
+/// has any, are in square brackets.
+fn doctype_end(bytes: &[u8]) -> Option<usize> {
+    let first = bytes.iter().position(|b| matches!(b, b'[' | b'>'))?;
+    if bytes[first] == b'>' {
+        return Some(first + 1);
+    }
+    let mut at = first;
+    loop {
+        at += bytes[at..].iter().position(|&b| b == b']')? + 1;
+        let after = bytes[at..].trim_ascii_start();
+        if after.starts_with(b">") {
+            return Some(bytes.len() - after.len() + 1);
+        }
+        // Past the space just read, so none is read twice.
+        at = bytes.len() - after.len();
+    }
 }
 
 fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
@@ -372,7 +420,7 @@ pub fn clean(bytes: &[u8]) -> Option<Vec<u8>> {
             break;
         }
     }
-    (cleaner.finished && cleaner.drawn() <= MOST_DRAWN).then(|| cleaner.out.into_bytes())
+    (cleaner.finished && cleaner.can_be_drawn()).then(|| cleaner.out.into_bytes())
 }
 
 /// What an open element is to the picture written.
@@ -385,13 +433,122 @@ enum Open {
     Dropped,
 }
 
+/// How an element draws a part of the picture it names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// Once, itself: a copy, a mask, a filter.
+    Itself,
+    /// As the fill or stroke of each shape in it.
+    Paint,
+    /// At each point of each line in it.
+    Marker,
+    /// No part: the element's own drawing, laid on the rest after.
+    Layer,
+}
+
+impl By {
+    fn property(name: &str) -> By {
+        match name {
+            "fill" | "stroke" => By::Paint,
+            "marker" | "marker-start" | "marker-mid" | "marker-end" => By::Marker,
+            _ => By::Itself,
+        }
+    }
+}
+
+type Part = (By, String);
+
 /// An element written, as far as how much it draws goes.
 struct Drawn {
     parent: usize,
     name: &'static str,
     classes: String,
     /// The parts of the picture it draws by name.
-    parts: Vec<String>,
+    parts: Vec<Part>,
+    /// The part it is a copy of.
+    copies: Option<String>,
+    /// How many plain shapes drawing it alone is like.
+    work: u64,
+    /// How many places in it are painted, one by one.
+    painted: u64,
+    /// How many points it may have a marker at.
+    points: u64,
+}
+
+impl Drawn {
+    fn new(name: &'static str, parent: usize) -> Drawn {
+        let text = matches!(name, "text" | "tspan" | "textPath");
+        let line = matches!(name, "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon");
+        let work = match name {
+            // An outline grown by however much is slow at any size.
+            "feMorphology" => 10 * FILTER_STEP,
+            _ if name.starts_with("fe") && !STEP_PARTS.contains(&name) => FILTER_STEP,
+            "image" => 100,
+            "mask" => MASK,
+            _ => 1,
+        };
+        Drawn {
+            parent,
+            name,
+            classes: String::new(),
+            parts: Vec::new(),
+            copies: None,
+            work,
+            painted: u64::from(text || line),
+            points: if line { 4 } else { 0 },
+        }
+    }
+
+    /// Counts what an attribute asks for.
+    fn count(&mut self, attribute: &str, value: &str) {
+        match (self.name, attribute) {
+            ("path", "d") | ("polyline" | "polygon", "points") => self.points += numbers(value),
+            // Each letter given a place of its own is drawn by itself.
+            ("text" | "tspan", "x" | "y" | "dx" | "dy" | "rotate") => self.painted += numbers(value),
+            ("feTurbulence", "numOctaves") => self.work = self.work.saturating_mul(times(value)),
+            ("feConvolveMatrix", "order") => {
+                let sides = value.split([' ', ',', '\t', '\n', '\r']).filter(|side| !side.is_empty());
+                let sides: Vec<u64> = sides.map(times).collect();
+                let cells =
+                    sides.first().unwrap_or(&1).saturating_mul(*sides.get(1).or(sides.first()).unwrap_or(&1));
+                self.work = self.work.saturating_mul((cells / 9).max(1));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// At least as many as the numbers in `list`, or, in a path, the points
+/// they and its letters make.
+fn numbers(list: &str) -> u64 {
+    let mut found = 0;
+    // A letter and its first number are one; so is a number and its fraction.
+    let (mut lettered, mut in_number, mut dotted) = (false, false, false);
+    for c in list.chars() {
+        if c.is_ascii_alphabetic() {
+            found += 1;
+            (lettered, in_number) = (true, false);
+        } else if c.is_ascii_digit() || c == '.' {
+            if !in_number || (c == '.' && dotted) {
+                found += u64::from(!lettered);
+                (lettered, in_number, dotted) = (false, true, false);
+            }
+            dotted |= c == '.';
+        } else {
+            in_number = false;
+        }
+    }
+    found
+}
+
+/// The whole number `value` starts as, at least one; more than any may be
+/// when it isn't written plainly.
+fn times(value: &str) -> u64 {
+    value.trim().parse::<f64>().map_or(u64::MAX, |n| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "it stops at either end")]
+        let n = n.ceil() as u64;
+        n.max(1)
+    })
 }
 
 #[derive(Default)]
@@ -409,8 +566,10 @@ struct Cleaner {
     within: Vec<usize>,
     /// Each named element, by its `id`.
     named: HashMap<String, Vec<usize>>,
-    /// The parts a style sheet's rules draw, by selector.
-    ruled: HashMap<String, HashSet<String>>,
+    /// The parts a style sheet's rules draw, by selector, each rule's kept once.
+    ruled: HashMap<String, Vec<Rc<[Part]>>>,
+    /// Whether a rule for elements that can't be told lays them on after.
+    layered: bool,
     finished: bool,
 }
 
@@ -462,12 +621,7 @@ impl Cleaner {
         empty: bool,
     ) -> Open {
         let mut attributes = String::new();
-        let mut drawn = Drawn {
-            parent: self.within.last().copied().unwrap_or(0),
-            name,
-            classes: String::new(),
-            parts: Vec::new(),
-        };
+        let mut drawn = Drawn::new(name, self.within.last().copied().unwrap_or(0));
         let mut id = None;
         let mut seen: HashSet<&'static str> = HashSet::new();
         for attribute in e.attributes().with_checks(false).flatten() {
@@ -491,7 +645,7 @@ impl Cleaner {
             let kept = match known {
                 "href" if matches!(name, "image" | "feImage") => photo(&value),
                 "href" => part(value.trim()).map(|part| {
-                    drawn.parts.push(part.to_string());
+                    drawn.copies = Some(part.to_string());
                     format!("#{part}")
                 }),
                 "id" => part_name(value.trim()).then(|| value.trim().to_string()),
@@ -499,14 +653,14 @@ impl Cleaner {
                     value.chars().all(|c| in_name(c) || c.is_ascii_whitespace()).then(|| value.to_string())
                 }
                 "style" => Some(declarations(&value, true, &mut drawn.parts)).filter(|s| !s.is_empty()),
-                _ => safe_value(&value, &mut drawn.parts),
+                _ => property_value(known, &value, &mut drawn.parts),
             };
             let Some(kept) = kept else { continue };
             seen.insert(known);
             match known {
                 "id" => id = Some(kept.clone()),
                 "class" => drawn.classes.clone_from(&kept),
-                _ => {}
+                _ => drawn.count(known, &kept),
             }
             attributes.push(' ');
             attributes.push_str(known);
@@ -612,8 +766,14 @@ impl Cleaner {
             if kept.is_empty() {
                 continue;
             }
-            for one in each.iter().filter(|_| !parts.is_empty()) {
-                self.ruled.entry((*one).to_string()).or_default().extend(parts.iter().cloned());
+            if !told && !parts.is_empty() {
+                // It could be for any of them.
+                self.layered = true;
+            } else if !parts.is_empty() {
+                let parts: Rc<[Part]> = parts.into();
+                for one in each {
+                    self.ruled.entry(one.to_string()).or_default().push(Rc::clone(&parts));
+                }
             }
             out.push_str(selector);
             out.push('{');
@@ -623,55 +783,169 @@ impl Cleaner {
         out
     }
 
-    /// How many elements the picture draws, each part counted every time it
-    /// is used; more than any picture may when one is drawn inside itself.
-    fn drawn(&self) -> u64 {
-        const ENDLESS: u64 = u64::MAX;
-        let mut next: Vec<Vec<usize>> = vec![Vec::new(); self.drawn.len()];
+    /// Whether the picture asks for no more, and no deeper, than a page can
+    /// draw. One drawn inside itself never ends.
+    fn can_be_drawn(&self) -> bool {
+        let Some(links) = self.links() else { return false };
+        let all = self.drawn.len();
+        // What a copy's own paint is on: the shapes, and the lines' points, in it.
+        let within = |at: usize| links[at].inside.iter().chain(&links[at].copies).copied().collect();
+        let Some(shapes) = settled(all, 0, within, |at, below| below.fold(self.drawn[at].painted, plus))
+        else {
+            return false;
+        };
+        let Some(points) = settled(all, 0, within, |at, below| below.fold(self.drawn[at].points, plus))
+        else {
+            return false;
+        };
+        // Three counts for each element: what drawing it takes, then its
+        // paint and its marker, with those it has from around it.
+        let kind = |node: usize| (node / all, node % all);
+        let on = |at: usize| {
+            links[at].copies.iter().fold((self.drawn[at].painted, self.drawn[at].points), |(s, p), &copy| {
+                (plus(s, shapes[copy].0), plus(p, points[copy].0))
+            })
+        };
+        let needs = |node: usize| {
+            let (kind, at) = kind(node);
+            let one = &links[at];
+            if kind == 0 {
+                let (shapes, points) = on(at);
+                let mut needs: Vec<usize> =
+                    one.inside.iter().chain(&one.copies).chain(&one.itself).copied().collect();
+                // What it takes to paint comes first, in a place of its own.
+                needs.extend((shapes > 0).then_some(all + at));
+                needs.extend((points > 0).then_some(2 * all + at));
+                return needs;
+            }
+            let named = if kind == 1 { &one.paint } else { &one.marker };
+            let around = (at > 0).then(|| kind * all + self.drawn[at].parent);
+            named.iter().copied().chain(around).collect()
+        };
+        let Some(counts) = settled(3 * all, 0, needs, |node, below| {
+            let (kind, at) = kind(node);
+            if kind > 0 {
+                return below.fold(0, plus);
+            }
+            let (shapes, points) = on(at);
+            let mut below: Vec<u64> = below.collect();
+            let marker = if points > 0 { below.pop().unwrap_or(0) } else { 0 };
+            let paint = if shapes > 0 { below.pop().unwrap_or(0) } else { 0 };
+            let layers = links[at].layers.max(u64::from(self.layered)) * LAYER;
+            let own = plus(
+                plus(self.drawn[at].work, layers),
+                plus(shapes.saturating_mul(paint), points.saturating_mul(marker)),
+            );
+            below.into_iter().fold(own, plus)
+        }) else {
+            return false;
+        };
+        let allowed = plus(ALWAYS_DRAWN, DRAWN_EACH.saturating_mul(all as u64)).min(MOST_DRAWN);
+        counts[0].0 <= allowed && counts[0].1 <= DEEPEST_DRAWN
+    }
+
+    /// The elements each one draws; none when there are too many to count.
+    fn links(&self) -> Option<Vec<Links>> {
+        let mut links: Vec<Links> = Vec::new();
+        links.resize_with(self.drawn.len(), Links::default);
         let mut ids: Vec<Vec<&str>> = vec![Vec::new(); self.drawn.len()];
         for (id, places) in &self.named {
             for &at in places {
                 ids[at].push(id);
             }
         }
-        let mut links = 0;
+        let places = |part: &String| self.named.get(part).map_or(&[][..], Vec::as_slice);
+        let mut count = 0;
         for (at, one) in self.drawn.iter().enumerate() {
             if at > 0 {
-                next[one.parent].push(at);
+                links[one.parent].inside.push(at);
+            }
+            if let Some(copied) = &one.copies {
+                count += places(copied).len();
+                links[at].copies.extend(places(copied));
             }
             let selectors = one.classes.split_ascii_whitespace().map(|class| format!(".{class}"));
             let selectors = selectors.chain(ids[at].iter().map(|id| format!("#{id}")));
             let ruled = selectors.chain([one.name.to_string()]).filter_map(|s| self.ruled.get(&s));
-            for part in one.parts.iter().chain(ruled.flatten()) {
-                let places = self.named.get(part).map_or(&[][..], Vec::as_slice);
-                links += 1 + places.len() as u64;
-                if links > MOST_DRAWN {
-                    return ENDLESS;
+            let ruled = ruled.flatten().flat_map(|parts| parts.iter());
+            for (by, part) in one.parts.iter().chain(ruled) {
+                count += 1 + places(part).len();
+                if count > MOST_LINKS {
+                    return None;
                 }
-                next[at].extend(places);
+                let to = match by {
+                    By::Itself => &mut links[at].itself,
+                    By::Paint => &mut links[at].paint,
+                    By::Marker => &mut links[at].marker,
+                    By::Layer => {
+                        links[at].layers = 1;
+                        continue;
+                    }
+                };
+                to.extend(places(part));
             }
         }
-        // Each element's count once all those it draws have theirs.
-        let mut counts: Vec<Option<u64>> = vec![None; self.drawn.len()];
-        let mut open = vec![false; self.drawn.len()];
-        let mut stack = vec![(0, 0)];
-        while let Some((at, done)) = stack.pop() {
-            open[at] = true;
-            if let Some(&child) = next[at].get(done) {
-                stack.push((at, done + 1));
-                if open[child] && counts[child].is_none() {
-                    return ENDLESS;
-                }
-                if counts[child].is_none() {
-                    stack.push((child, 0));
-                }
-                continue;
-            }
-            let below = next[at].iter().filter_map(|&child| counts[child]);
-            counts[at] = Some(below.fold(1, u64::saturating_add));
-        }
-        counts.first().copied().flatten().unwrap_or(ENDLESS)
+        (count <= MOST_LINKS).then_some(links)
     }
+}
+
+/// The most times a picture's elements may name its parts.
+const MOST_LINKS: usize = 1_000_000;
+
+/// The elements one draws, each by where it is in the picture.
+#[derive(Default)]
+struct Links {
+    inside: Vec<usize>,
+    copies: Vec<usize>,
+    itself: Vec<usize>,
+    paint: Vec<usize>,
+    marker: Vec<usize>,
+    /// One, if it is drawn apart.
+    layers: u64,
+}
+
+fn plus(a: u64, b: u64) -> u64 {
+    a.saturating_add(b)
+}
+
+/// The value of each of `all` nodes that `root` comes to need, given those
+/// of the nodes it needs in turn, and how many deep those go; none when one
+/// needs itself.
+fn settled(
+    all: usize,
+    root: usize,
+    needs: impl Fn(usize) -> Vec<usize>,
+    value: impl Fn(usize, &mut dyn Iterator<Item = u64>) -> u64,
+) -> Option<Vec<(u64, u64)>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        New,
+        Open,
+        Done,
+    }
+    let mut state = vec![State::New; all];
+    let mut found = vec![(0, 0); all];
+    let mut stack = vec![(root, needs(root), 0)];
+    state[root] = State::Open;
+    while let Some((at, below, done)) = stack.last_mut() {
+        if let Some(&next) = below.get(*done) {
+            *done += 1;
+            match state[next] {
+                State::Open => return None,
+                State::Done => {}
+                State::New => {
+                    state[next] = State::Open;
+                    stack.push((next, needs(next), 0));
+                }
+            }
+            continue;
+        }
+        let deep = below.iter().map(|&one| found[one].1).max().unwrap_or(0);
+        found[*at] = (value(*at, &mut below.iter().map(|&one| found[one].0)), deep + 1);
+        state[*at] = State::Done;
+        stack.pop();
+    }
+    Some(found)
 }
 
 /// Whether XML can hold `c`: a picture with one it can't is none to a page.
@@ -688,6 +962,8 @@ fn escape(text: &str, out: &mut String) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\r' => out.push('\n'),
+            // Some versions of `WebKit` stop working on one in a text.
+            '\u{2028}' | '\u{2029}' => out.push(' '),
             c => out.push(c),
         }
     }
@@ -721,7 +997,7 @@ fn photo(address: &str) -> Option<String> {
 
 /// A style's known properties, each with a value that loads nothing.
 /// `parts` gains those of the picture they name, where they may.
-fn declarations(style: &str, may_name: bool, parts: &mut Vec<String>) -> String {
+fn declarations(style: &str, may_name: bool, parts: &mut Vec<Part>) -> String {
     let style = without_comments(style);
     let mut out = String::new();
     for one in style.split(';') {
@@ -733,8 +1009,9 @@ fn declarations(style: &str, may_name: bool, parts: &mut Vec<String>) -> String 
             continue;
         }
         let mut named = Vec::new();
-        let Some(value) = safe_value(value.trim(), &mut named) else { continue };
-        if value.is_empty() || ((own || !may_name) && !named.is_empty()) {
+        let Some(value) = property_value(&name, value.trim(), &mut named) else { continue };
+        let draws = named.iter().any(|(by, _)| *by != By::Layer);
+        if value.is_empty() || ((own || !may_name) && draws) {
             continue;
         }
         parts.append(&mut named);
@@ -748,10 +1025,47 @@ fn declarations(style: &str, may_name: bool, parts: &mut Vec<String>) -> String 
     out
 }
 
+/// `value` as [`safe_value`] gives it for a property, or an attribute that
+/// is one, with how each part in it is drawn.
+fn property_value(name: &str, value: &str, parts: &mut Vec<Part>) -> Option<String> {
+    // Taken from the element around, a part would be drawn uncounted.
+    let alone = matches!(name, "filter" | "mask" | "clip-path");
+    if alone && value.to_ascii_lowercase().contains("inherit") {
+        return None;
+    }
+    let mut named = Vec::new();
+    let value = safe_value(value, &mut named)?;
+    parts.extend(named.into_iter().map(|part| (By::property(name), part)));
+    let plain = ["", "1", "1.0", "100%", "normal", "auto"].contains(&value.trim());
+    if matches!(name, "opacity" | "mix-blend-mode" | "isolation") && !plain {
+        parts.push((By::Layer, String::new()));
+    }
+    Some(value)
+}
+
+/// Whether each quote and bracket `value` opens is closed in it, as CSS
+/// reads them. One left open would take in what is written after it.
+fn closes(value: &str) -> bool {
+    let mut quote = None;
+    let mut open = Vec::new();
+    for c in value.chars() {
+        match (quote, c) {
+            (Some(_), '\n' | '\r' | '\u{c}') => return false,
+            (Some(q), _) if q == c => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => open.push(')'),
+            (None, '[') => open.push(']'),
+            (None, ')' | ']') if open.pop() != Some(c) => return false,
+            _ => {}
+        }
+    }
+    quote.is_none() && open.is_empty()
+}
+
 /// `value` if it calls only what's known and loads nothing, each `url(...)`
 /// written one way and naming a part of the picture, added to `parts`.
 fn safe_value(value: &str, parts: &mut Vec<String>) -> Option<String> {
-    if value.contains(['\\', '@', '{', '}', '<', ';']) || value.contains("/*") {
+    if value.contains(['\\', '@', '{', '}', '<', ';']) || value.contains("/*") || !closes(value) {
         return None;
     }
     let mut out = String::with_capacity(value.len());

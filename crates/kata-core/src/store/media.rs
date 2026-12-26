@@ -4,6 +4,7 @@
 //! extension (`.txt` for text). A file is written once and never changed,
 //! so two devices never disagree about one.
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -157,6 +158,31 @@ pub fn name_for(bytes: &[u8]) -> Option<String> {
     Some(format!("{}.{}", to_hex(Sha256::digest(bytes)), kind.extension()))
 }
 
+/// What [`Library::add_media`] keeps for `bytes`, and its name.
+fn as_kept(bytes: &[u8]) -> Result<(String, Cow<'_, [u8]>)> {
+    if bytes.len() > MEDIA_BYTES {
+        return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
+    }
+    let refused = || CoreError::InvalidInput("only PNG, JPEG, GIF, WebP and SVG images are kept".into());
+    let kept = if ImageKind::of(bytes) == Some(ImageKind::Svg) {
+        Cow::Owned(svg::clean(bytes).ok_or_else(refused)?)
+    } else {
+        Cow::Borrowed(bytes)
+    };
+    // Writing `>` as `&gt;` can take one near the limit past it.
+    if kept.len() > MEDIA_BYTES {
+        return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
+    }
+    Ok((name_for(&kept).ok_or_else(refused)?, kept))
+}
+
+/// The path [`Library::add_media`] would give for `bytes`, writing nothing;
+/// none for what it would refuse.
+#[must_use]
+pub fn stored_as(bytes: &[u8]) -> Option<String> {
+    as_kept(bytes).ok().map(|(name, _)| format!("media/{name}"))
+}
+
 /// Whether `name` is a temporary file a write left behind.
 fn is_temporary(name: &str) -> bool {
     // Written by `add_media` only, always in lower case.
@@ -195,19 +221,8 @@ impl Library {
     /// kept, or a library with no folder (one in memory); `Io` if the file
     /// can't be written.
     pub fn add_media(&mut self, bytes: &[u8]) -> Result<String> {
-        if bytes.len() > MEDIA_BYTES {
-            return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
-        }
-        let refused = || CoreError::InvalidInput("only PNG, JPEG, GIF, WebP and SVG images are kept".into());
-        if ImageKind::of(bytes) == Some(ImageKind::Svg) {
-            let cleaned = svg::clean(bytes).ok_or_else(refused)?;
-            // Writing `>` as `&gt;` can take one near the limit past it.
-            if cleaned.len() > MEDIA_BYTES {
-                return Err(CoreError::FieldTooLarge { limit: MEDIA_BYTES });
-            }
-            return self.keep(&name_for(&cleaned).ok_or_else(refused)?, &cleaned);
-        }
-        self.keep(&name_for(bytes).ok_or_else(refused)?, bytes)
+        let (name, kept) = as_kept(bytes)?;
+        self.keep(&name, &kept)
     }
 
     /// Keep `text`, a field too long for a card, and return its path

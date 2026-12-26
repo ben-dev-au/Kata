@@ -232,7 +232,7 @@ impl<'a> Walker<'a> {
     }
 
     /// The language a class names on `id` or any element around it.
-    fn language_around(&self, id: Id) -> Option<&'static str> {
+    pub(super) fn language_around(&self, id: Id) -> Option<&'static str> {
         let mut at = Some(id);
         while let Some(e) = at {
             if self.dom.any_tag(e).is_some()
@@ -554,7 +554,7 @@ impl<'a> Walker<'a> {
             let code = text.trim_matches('\n');
             if code.contains('\n') && self.in_link + self.in_line == 0 {
                 self.structures += 1;
-                let language = self.language_from_deck_or_guess(code);
+                let language = self.language(self.language_around(n), code);
                 out = format!("\n\n{}\n\n", fence(code, language.unwrap_or("")));
             } else {
                 // Its breaks at either end are lines ending outside it.
@@ -765,6 +765,17 @@ impl<'a> Walker<'a> {
         out
     }
 
+    /// The language the page states for some code, else the deck's or a
+    /// guess, counted.
+    fn language(&mut self, stated: Option<&'static str>, code: &str) -> Option<&'a str> {
+        if stated.is_none() {
+            return self.language_from_deck_or_guess(code);
+        }
+        self.changes.code_blocks += 1;
+        self.changes.code_stated += 1;
+        stated
+    }
+
     /// The deck's language, else a guess from the code, counted.
     pub(super) fn language_from_deck_or_guess(&mut self, code: &str) -> Option<&'a str> {
         self.changes.code_blocks += 1;
@@ -827,14 +838,7 @@ impl<'a> Walker<'a> {
     fn fenced(&mut self, code: &str, pre: Id, el: Id) -> String {
         let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
         let stated = self.language_around(inner).or_else(|| self.language_around(el));
-        let language = if stated.is_some() {
-            self.changes.code_blocks += 1;
-            self.changes.code_stated += 1;
-            stated
-        } else {
-            self.language_from_deck_or_guess(code)
-        };
-        fence(code, language.unwrap_or(""))
+        fence(code, self.language(stated, code).unwrap_or(""))
     }
 
     /// Whether a `<pre>` sits in a `td` of class `code` (a highlighter's
