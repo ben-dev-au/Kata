@@ -240,7 +240,7 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `edit_card` | Save an edit made from the read that gave `seen`. If a field it sets changed since (here or on another device), or the type for an edit of the text, or the text for a change of type, nothing is written and the card as it is now comes back (`changedElsewhere`); if it was deleted, `gone`. A change to another field stands beside it. An edit that changes nothing writes nothing. |
 | `edit_card_later` | Queue an edit, as `edit_card` makes it, written half a second after the card's last change; gives the edit's number. Returns at once. |
 | `settle_edit`, `flush_edit` | Once the card's edits are written (`flush_edit` writes the waiting one now): what came of the last, with its number. |
-| `add_media` | Keep an image (PNG, JPEG, GIF or WebP, at most 20 MB, sent as raw bytes, not JSON); gives `media/<name>` for the card's Markdown. The `kata-media` scheme serves image names only (`is_image_name`), never a text file kept for a long field. |
+| `add_media` | Keep an image (PNG, JPEG, GIF, WebP or SVG, at most 20 MB, sent as raw bytes, not JSON); gives `media/<name>` for the card's Markdown. The `kata-media` scheme serves image names only (`is_image_name`), never a text file kept for a long field, and cleans an SVG again each time. |
 | `set_deck_language` | Set the language new code blocks in a deck start in. |
 | `study_card` | What a mode asks of one card now, each prompt as a session shows it: the editor's preview. |
 | `rustfmt` | Format Rust with the computer's own rustfmt, at the editor's width: run as a program with the code on stdin, never through a shell, and stopped after 5 s. Says `missing` where there is none (always, on phones). |

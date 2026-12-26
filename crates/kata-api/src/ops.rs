@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use kata_core::ids::{ApiTable, CardId, CollectionId, DeckId, api_id};
 use kata_core::model::NewCard;
 use kata_core::settings::Arrival;
-use kata_core::store::{CardDetail, ImageKind, Library, MAX_PAGE, MEDIA_BYTES, lower_text};
+use kata_core::store::media::is_kept;
+use kata_core::store::{CardDetail, Library, MAX_PAGE, MEDIA_BYTES, lower_text};
 
 use crate::backend::{Caller, Hint};
 use crate::checks::{self, CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS};
@@ -452,9 +453,9 @@ fn edit_card(
 }
 
 fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, ApiError> {
-    if ImageKind::of(bytes).is_none() {
+    if !is_kept(bytes) {
         return Err(ApiError::BadInput(format!(
-            "Kata keeps PNG, JPEG, GIF and WebP images; `{}` is none of these.",
+            "Kata keeps PNG, JPEG, GIF, WebP and SVG images; `{}` is none of these.",
             shown(name)
         )));
     }

@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use kata_core::model::CardKind;
-use kata_core::store::ImageKind;
+use kata_core::store::media::is_kept;
 use kata_import::apply::link_images;
 use kata_import::convert::{ConvertOptions, language_from_deck, to_markdown_after};
 use serde_json::{Value, json};
@@ -119,7 +119,7 @@ pub(super) fn markdown(ctx: &Ctx<'_>, html: &str, deck: &str) -> Result<String, 
     let (mut markdown, _) = to_markdown_after(html, &options, &mut inline);
     let mut stored = Vec::with_capacity(inline.len());
     for bytes in inline {
-        stored.push(if ImageKind::of(&bytes).is_some() {
+        stored.push(if is_kept(&bytes) {
             match ctx.call(Request::AddMedia { name: "inline".into(), bytes })? {
                 Response::Media { link } => Some(link),
                 _ => None,

@@ -92,7 +92,7 @@ pub enum SkipWhy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Why {
     Sound,
-    /// Not an image Kata keeps (SVG, video and the like).
+    /// Not an image Kata keeps (video and the like).
     NotAnImage,
     /// Over 20 MB.
     TooLarge,

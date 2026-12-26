@@ -338,7 +338,7 @@ fn add_media_keeps_an_image_and_refuses_other_bytes() {
     assert!(link.starts_with("media/"), "{link}");
     let refused =
         call(&mut lib, &Caller::Cli, "addMedia", json!({ "name": "x.mp3", "bytes": base64::encode(b"ID3") }));
-    assert!(message(&refused.unwrap_err()).contains("PNG, JPEG, GIF and WebP"));
+    assert!(message(&refused.unwrap_err()).contains("PNG, JPEG, GIF, WebP and SVG"));
 }
 
 #[test]

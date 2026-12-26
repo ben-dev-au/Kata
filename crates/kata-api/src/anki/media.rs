@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `storeMediaFile`: images (PNG, JPEG, GIF, WebP, told by their bytes)
+//! `storeMediaFile`: images (PNG, JPEG, GIF, WebP, SVG, told by their bytes)
 //! are kept and their name remembered for the fields that follow; sounds
 //! and videos are accepted and not kept, as Kata keeps none. A `url` is
 //! refused: Kata fetches nothing from the web.
@@ -8,14 +8,16 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use kata_core::store::media::is_kept;
 use kata_core::store::{ImageKind, MEDIA_BYTES};
 use serde_json::Value;
 
 use super::envelope::Ctx;
 use crate::request::{Request, Response};
 
-/// Bytes read to tell whether a file is an image.
-const SNIFF_BYTES: usize = 16;
+/// Bytes read to tell whether a file is an image: enough for what may come
+/// before an SVG's first element.
+const SNIFF_BYTES: usize = 4096;
 
 pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let name = params.get("filename").and_then(Value::as_str).filter(|n| !n.trim().is_empty());
@@ -35,7 +37,7 @@ pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     } else {
         return Err("storeMediaFile needs `data` or a `path`.".into());
     };
-    if ImageKind::of(&bytes).is_some() {
+    if is_kept(&bytes) {
         let Response::Media { link } = ctx.call(Request::AddMedia { name: name.to_owned(), bytes })? else {
             return Err("Kata gave an answer it shouldn't have.".into());
         };

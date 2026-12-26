@@ -29,7 +29,7 @@ function assertSafe(html: string): Element[] {
         if (value.startsWith("#")) expect(value.startsWith("#kata-"), `href ${value}`).toBe(true);
       }
       // Only the library's own image, by its exact name.
-      if (attr === "src") expect(/^http:\/\/kata-media\.localhost\/[0-9a-f]{64}\.(png|jpg|gif|webp)$/.test(value), `src ${JSON.stringify(value)}`).toBe(true);
+      if (attr === "src") expect(/^http:\/\/kata-media\.localhost\/[0-9a-f]{64}\.(png|jpg|gif|webp|svg)$/.test(value), `src ${JSON.stringify(value)}`).toBe(true);
       if (attr === "type") expect(value).toBe("checkbox");
     }
   }

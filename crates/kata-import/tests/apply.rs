@@ -409,3 +409,34 @@ fn reading_again_says_it_restores_only_what_it_writes_to() {
     assert_eq!(puts_back(&plan, &lib.lock().unwrap()).unwrap().len(), 1);
     assert_eq!(run(&plan, Some(&mut files), &lib, None).updated, 1);
 }
+
+#[test]
+fn a_drawing_comes_in_cleaned_and_a_broken_one_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let written = "data:image/svg+xml,%3Csvg%3E%3Ccircle r='1'/%3E%3C/svg%3E";
+    let front = format!("<img src=\"cell.svg\"> <img src=\"torn.svg\"> <img src=\"{written}\">");
+    let bytes = common::with_media_list(
+        &basic_package(&[(front, "x".to_string())]),
+        br#"{"0":"cell.svg","1":"torn.svg"}"#.to_vec(),
+        vec![
+            common::Entry::stored("0", b"<svg><script>alert(1)</script><rect/></svg>".to_vec()),
+            common::Entry::stored("1", b"<svg><rect>".to_vec()),
+        ],
+    );
+    let (package, mut files) = package(dir.path(), &bytes);
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let summary = run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(summary.not_kept, [("torn.svg".to_string(), Why::NotAnImage)]);
+    let front = first(&lib).front;
+    let kept: Vec<String> = front
+        .split("](media/")
+        .skip(1)
+        .map(|rest| {
+            let path = lib.lock().unwrap().media_path(&rest[..rest.find(')').unwrap()]).unwrap();
+            std::fs::read_to_string(path).unwrap()
+        })
+        .collect();
+    assert_eq!(kept.len(), 2, "{front}");
+    assert!(kept[0].ends_with("><rect/></svg>") && kept[1].ends_with("><circle r=\"1\"/></svg>"), "{kept:?}");
+}

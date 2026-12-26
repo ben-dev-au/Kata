@@ -27,7 +27,7 @@ use crate::convert::{Changes, ConvertOptions, language_from_deck, markdown_as_wr
 use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned};
 
 /// Images Kata keeps, by extension, up to [`IMAGE_BYTES`].
-const IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 const SOUNDS: [&str; 6] = ["mp3", "ogg", "wav", "m4a", "flac", "opus"];
 const IMAGE_BYTES: u64 = 20 << 20;
 

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! SVG pictures: what is drawn stays, and nothing that runs or loads does.
+
+use std::fmt::Write as _;
+
+use kata_core::svg::clean;
+
+const NS: &str = "xmlns=\"http://www.w3.org/2000/svg\"";
+
+/// `inside`, cleaned as the contents of a picture.
+fn inside(inside: &str) -> String {
+    let whole = cleaned(&format!("<svg {NS}>{inside}</svg>"));
+    let open = format!("<svg {NS}>");
+    whole.strip_prefix(&open).and_then(|w| w.strip_suffix("</svg>")).unwrap_or(&whole).to_string()
+}
+
+fn cleaned(svg: &str) -> String {
+    let once = clean(svg.as_bytes()).unwrap_or_else(|| panic!("refused: {svg}"));
+    assert_eq!(clean(&once).as_ref(), Some(&once), "cleaning again changes nothing");
+    String::from_utf8(once).unwrap()
+}
+
+#[test]
+fn a_plain_drawing_is_kept_whole() {
+    let svg = format!(
+        "<svg {NS} width=\"20\" height=\"10\" viewBox=\"0 0 20 10\"><title>A &amp; B</title>\
+         <defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#fff\"/></linearGradient></defs>\
+         <g transform=\"translate(1, 2) rotate(45)\"><path d=\"M0 0L5 5z\" fill=\"url(#g)\"/>\
+         <text x=\"1\" y=\"2\" font-family=\"Arial, 'Open Sans'\">x &lt; <tspan dy=\"1\">y</tspan></text></g></svg>"
+    );
+    assert_eq!(cleaned(&svg), svg);
+}
+
+#[test]
+fn nothing_that_runs_is_kept() {
+    for gone in [
+        "<script>alert(1)</script>",
+        "<SCRIPT>alert(1)</SCRIPT>",
+        "<script xlink:href=\"x.js\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"/>",
+        "<foreignObject><body xmlns=\"http://www.w3.org/1999/xhtml\"><script>alert(1)</script>words</body></foreignObject>",
+        "<h:script xmlns:h=\"http://www.w3.org/1999/xhtml\">alert(1)</h:script>",
+        "<iframe src=\"x\"/>",
+        "<handler>alert(1)</handler>",
+        "<animate attributeName=\"href\" values=\"javascript:alert(1)\"/>",
+        "<set attributeName=\"onload\" to=\"alert(1)\"/>",
+        "<metadata>words</metadata>",
+        "<!-- alert(1) --><?xml-stylesheet href=\"x.css\"?>",
+    ] {
+        assert_eq!(inside(gone), "", "{gone}");
+    }
+    assert_eq!(inside("<rect onload=\"alert(1)\" ONCLICK=\"x\" x=\"1\"/>"), "<rect x=\"1\"/>");
+    assert_eq!(inside("<g><script>alert(1)</script><rect x=\"1\"/></g>"), "<g><rect x=\"1\"/></g>");
+}
+
+#[test]
+fn nothing_from_elsewhere_is_loaded() {
+    let link = "xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
+    for from in [
+        "https://e.com/a.svg#x",
+        "//e.com/a",
+        "a.svg#x",
+        "javascript:alert(1)",
+        " java\nscript:x",
+        "data:text/html,x",
+        "data:image/svg+xml;base64,PHN2Zz4=",
+        "data:image/png;base64,\"x",
+        "file:///etc/passwd",
+        "#",
+        "#a b",
+    ] {
+        let from = from.replace('"', "&quot;");
+        assert_eq!(inside(&format!("<use href=\"{from}\"/>")), "<use/>", "{from}");
+        assert_eq!(inside(&format!("<use {link} xlink:href=\"{from}\"/>")), "<use/>", "{from}");
+        assert_eq!(inside(&format!("<image x=\"1\" href=\"{from}\"/>")), "", "{from}");
+    }
+    assert_eq!(inside("<feImage href=\"https://e.com/a.png\"/>"), "");
+    for value in [
+        "url(https://e.com/a.svg#x)",
+        "URL(//e.com)",
+        "url('a.svg#x')",
+        "u\\72l(//e.com)",
+        "url(#a) url(//e.com)",
+        "image-set('//e.com' 1x)",
+        "src('//e.com')",
+        "image('//e.com')",
+        "url/**/(//e.com)",
+        "expression(alert(1))",
+        "url(#a",
+        "attr(x)",
+        "red;x:url(//e.com)",
+    ] {
+        assert_eq!(inside(&format!("<rect fill=\"{value}\"/>")), "<rect/>", "{value}");
+        let style = inside(&format!("<rect style=\"mask:{value};x:1\"/>"));
+        assert!(!style.contains("e.com") && !style.contains("alert") && !style.contains('\\'), "{style}");
+        let sheet = inside(&format!("<style>.a{{mask:{value};x:1}}</style>"));
+        assert!(!sheet.contains("e.com") && !sheet.contains("alert") && !sheet.contains('\\'), "{sheet}");
+    }
+    // A link's address goes, and what it holds stays.
+    assert_eq!(inside("<a href=\"https://e.com\"><rect x=\"1\"/></a>"), "<rect x=\"1\"/>");
+}
+
+#[test]
+fn its_own_parts_and_photos_are_kept() {
+    let link = "xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
+    assert_eq!(
+        inside(&format!("<g id=\"a\"/><use {link} xlink:href=\"#a\" href=\"#a\"/>")),
+        "<g id=\"a\"/><use href=\"#a\"/>"
+    );
+    assert_eq!(
+        inside("<image width=\"2\" href=\"data:image/png;base64,iVBO\n Rw==\"/>"),
+        "<image width=\"2\" href=\"data:image/png;base64,iVBORw==\"/>"
+    );
+}
+
+#[test]
+fn a_style_sheet_keeps_its_plain_rules() {
+    let sheet = "@import url(//e.com); @font-face{font-family:x;src:url(//e.com)}\n\
+                 @media print{.a{fill:red}} /* a } note */ .a, g > .b { fill : #FFF ; behavior:url(#x); stroke:url( '#g' ) }\
+                 .c{background:url(//e.com)} a[href]{fill:red} *{stroke-linejoin:round!important}";
+    assert_eq!(
+        inside(&format!("<style type=\"text/css\"><![CDATA[{sheet}]]></style><g id=\"g\" class=\"a b\"/>")),
+        "<style>.a, g &gt; .b{fill:#FFF}*{stroke-linejoin:round!important}</style><g id=\"g\" class=\"a b\"/>"
+    );
+    // Only a rule whose elements can be told may name a part.
+    assert_eq!(inside("<style>.a, #b{fill:url(\"#g\")}</style>"), "<style>.a, #b{fill:url(#g)}</style>");
+    assert_eq!(
+        inside("<rect style=\"FILL:red;onload:x;; stroke: blue\"/>"),
+        "<rect style=\"fill:red;stroke:blue\"/>"
+    );
+}
+
+#[test]
+fn colours_a_picture_names_itself_are_kept() {
+    let kept = "<g style=\"--ink:#123;fill:color(display-p3 1 0 0)\"><rect fill=\"var(--ink, red)\"/></g>";
+    assert_eq!(inside(kept), kept);
+    // One standing for a part would draw it uncounted.
+    assert_eq!(inside("<g style=\"--a:url(#p);--b:url(//e.com)\"/>"), "<g/>");
+}
+
+#[test]
+fn a_prefix_a_missing_namespace_and_odd_encodings_are_read() {
+    let prefixed = "<?xml version=\"1.0\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x.dtd\">\n\
+                    <s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:rect x=\"1\"/><rect x=\"2\"/></s:svg>";
+    assert_eq!(cleaned(prefixed), format!("<svg {NS}><rect x=\"1\"/></svg>"));
+    assert_eq!(cleaned("\u{feff}  <!-- made up --> <svg><rect/></svg>"), format!("<svg {NS}><rect/></svg>"));
+    // `text` in another namespace is not a picture's.
+    assert_eq!(
+        cleaned(&format!("<svg {NS}><g xmlns=\"urn:x\"><rect/></g></svg>")),
+        format!("<svg {NS}></svg>")
+    );
+}
+
+#[test]
+fn what_is_no_picture_is_refused() {
+    let entity = format!("<!DOCTYPE svg [<!ENTITY a \"<script/>\">]><svg {NS}><text>&a;</text></svg>");
+    assert_eq!(cleaned(&entity), format!("<svg {NS}><text></text></svg>"), "its own entities say nothing");
+    for no in [
+        "",
+        "words",
+        "<html><svg/></html>",
+        "<svg",
+        "<svg><g></svg>",
+        "<svg xmlns=\"urn:x\"/>",
+        "<x:svg/>",
+        "&lt;svg/>",
+    ] {
+        assert_eq!(clean(no.as_bytes()), None, "{no}");
+    }
+    assert_eq!(clean(b"<svg>\xff</svg>"), None);
+    // One XML can't hold, left out after the check, would join what it parts.
+    assert_eq!(clean(b"<svg><rect fill=\"/\0* x\"/></svg>"), None);
+    assert_eq!(inside("<rect x=\"1\" fill=\"/&#0;* x\" style=\"mask:/&#8;* x\"/>"), "<rect x=\"1\"/>");
+    assert_eq!(inside("<rect x=1 onload=x/>"), "<rect/>");
+    assert_eq!(
+        inside("<g transform=\"translate (1) calc(1 + (2))\"/>"),
+        "<g transform=\"translate (1) calc(1 + (2))\"/>"
+    );
+    let deep = format!("<svg>{}{}</svg>", "<g>".repeat(100_000), "</g>".repeat(100_000));
+    assert_eq!(clean(deep.as_bytes()), None, "nested past what a page can draw");
+}
+
+/// `levels` parts, each drawing the one before ten times by `draws`.
+fn bomb(levels: usize, draws: impl Fn(usize) -> String) -> String {
+    let mut svg = String::from("<svg><g id=\"p0\"><rect/></g>");
+    for i in 1..levels {
+        let _ = write!(svg, "<g id=\"p{i}\">{}</g>", draws(i - 1).repeat(10));
+    }
+    svg + "</svg>"
+}
+
+#[test]
+fn a_small_file_that_draws_without_end_is_refused() {
+    let uses = |at: usize| format!("<use href=\"#p{at}\"/>");
+    assert!(clean(bomb(4, uses).as_bytes()).is_some(), "a few of each is a pattern");
+    assert_eq!(clean(bomb(12, uses).as_bytes()), None);
+    assert_eq!(clean(bomb(12, |at| format!("<rect mask=\"url(#p{at})\"/>")).as_bytes()), None);
+    assert_eq!(clean(bomb(12, |at| format!("<rect style=\"fill:url(#p{at})\"/>")).as_bytes()), None);
+    let mut sheet = String::from("<svg><style>");
+    for i in 0..12 {
+        let _ = write!(sheet, ".c{i}{{mask:url(#p{i})}}");
+    }
+    let classes = bomb(12, |at| format!("<rect class=\"x c{at}\"/>"));
+    assert_eq!(clean(classes.replacen("<svg>", &(sheet + "</style>"), 1).as_bytes()), None);
+    assert_eq!(clean(b"<svg><g id=\"a\"><use href=\"#a\"/></g></svg>"), None, "drawn inside itself");
+    // A rule for elements that can't be told from its selector names no part.
+    for selector in [".a:first-child", "g .a", ".a.b", "*", ".a, :root"] {
+        let svg = format!("<style>{selector}{{x:1;mask:url(#p)}}</style>");
+        assert!(!inside(&svg).contains("url"), "{selector}");
+    }
+}
+
+#[test]
+fn a_large_or_hostile_file_is_read_in_step_with_its_size() {
+    let started = std::time::Instant::now();
+    let rects = format!("<svg>{}</svg>", "<rect x=\"1\" fill=\"url(#a)\"/>".repeat(100_000));
+    assert!(clean(rects.as_bytes()).is_some());
+    let attributes = (0..100_000).fold(String::new(), |mut all, i| {
+        let _ = write!(all, " a{i}=\"\"");
+        all
+    });
+    assert!(clean(format!("<svg{attributes}/>").as_bytes()).is_some());
+    let bindings = (0..20_000).fold(String::new(), |mut all, i| {
+        let _ = write!(all, " xmlns:a{i}=\"u\"");
+        all
+    });
+    let _ = clean(format!("<svg{bindings}>{}</svg>", "<zz:g/>".repeat(20_000)).as_bytes());
+    let sheet = |rule: &str| {
+        format!("<svg><style>{}</style>{}</svg>", rule.repeat(20_000), "<g class=\"a b c\"/>".repeat(20_000))
+    };
+    let _ = clean(sheet(".a{fill:url(#a)}").as_bytes());
+    let _ = clean(sheet("@media{").as_bytes());
+    let _ = clean(sheet("/*").as_bytes());
+    let _ = clean(sheet("a(").as_bytes());
+    let _ = clean(format!("<svg><g fill=\"{}\"/></svg>", "rgb(".repeat(200_000)).as_bytes());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
