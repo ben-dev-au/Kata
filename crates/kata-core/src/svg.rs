@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use quick_xml::escape::{resolve_predefined_entity, unescape};
+use quick_xml::escape::{EscapeError, resolve_predefined_entity, unescape};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
@@ -30,9 +30,10 @@ const DEEPEST_DRAWN: u64 = 512;
 const SHAPE: u64 = 10;
 
 /// What a line through `points` counts for: a long one is drawn far slower
-/// than as many short ones, as each part of it may cross any other.
+/// than as many short ones, as each part of it may cross any other. Past a
+/// length it is an outline, as of a coast, which crosses itself little.
 fn line_work(points: u64) -> u64 {
-    points / 10 + points.saturating_mul(points) / 6_000
+    points / 10 + (points.saturating_mul(points) / 6_000).min(points)
 }
 
 /// How much more than it writes out itself a picture may ask to be drawn,
@@ -415,9 +416,9 @@ fn with_names(text: &str) -> Option<Cow<'_, str>> {
         let rest = rest.trim_start();
         let words = ['"', '\''].iter().find_map(|&q| rest.strip_prefix(q)?.split_once(q));
         let Some((words, _)) = words else { continue };
-        // One with a mark in it could end what it is put in.
-        if part_name(name) && words.len() <= LONGEST_NAMED && !words.contains(['<', '&', '%', '"', '\'']) {
-            names.entry(name).or_insert(words);
+        if part_name(name) && words.len() <= LONGEST_NAMED && !words.contains(['<', '&', '%']) {
+            // A quote in it would end the value it is put in.
+            names.entry(name).or_insert_with(|| words.replace('"', "&quot;").replace('\'', "&apos;"));
         }
     }
     if names.is_empty() {
@@ -430,11 +431,8 @@ fn with_names(text: &str) -> Option<Cow<'_, str>> {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
-        let found = after
-            .bytes()
-            .take(LONGEST_NAMED)
-            .position(|b| b == b';')
-            .and_then(|end| Some((names.get(&after[..end])?, &after[end + 1..])));
+        let name = &after[..after.find(|c| !in_name(c)).unwrap_or(after.len())];
+        let found = names.get(name).zip(after[name.len()..].strip_prefix(';'));
         rest = if let Some((words, after)) = found {
             out.push_str(words);
             added += words.len();
@@ -481,8 +479,7 @@ pub fn clean(bytes: &[u8]) -> Option<Vec<u8>> {
                 } else if let Some(known) = resolve_predefined_entity(&r.xml10_content()) {
                     cleaner.words(known);
                 } else if cleaner.dropped == 0 {
-                    // A name it gives nothing: no page would show it.
-                    return None;
+                    cleaner.unnamed = true;
                 }
             }
             Event::Eof => break,
@@ -492,7 +489,7 @@ pub fn clean(bytes: &[u8]) -> Option<Vec<u8>> {
             break;
         }
     }
-    (cleaner.finished && cleaner.can_be_drawn()).then(|| cleaner.out.into_bytes())
+    (cleaner.finished && !cleaner.unnamed && cleaner.can_be_drawn()).then(|| cleaner.out.into_bytes())
 }
 
 /// What an open element is to the picture written.
@@ -599,13 +596,14 @@ impl Drawn {
                 self.painted += letters;
                 self.holds(letters);
             }
-            (_, "in") => self.takes[0] = Some(value.trim().to_string()),
-            (_, "in2") => self.takes[1] = Some(value.trim().to_string()),
-            (_, "result") => self.result = Some(value.trim().to_string()),
+            (_, "in") => self.takes[0] = Some(value.to_string()),
+            (_, "in2") => self.takes[1] = Some(value.to_string()),
+            (_, "result") => self.result = Some(value.to_string()),
             // The wider an outline grows, the longer it takes.
             ("feMorphology", "radius") => {
                 let sides = value.split([' ', ',', '\t', '\n', '\r']).filter(|side| !side.is_empty());
                 self.work = self.work.saturating_mul(sides.map(times).max().unwrap_or(1).min(100));
+                self.written = self.work;
             }
             ("feTurbulence", "numOctaves") => self.work = self.work.saturating_mul(times(value)),
             ("feConvolveMatrix", "order") => {
@@ -654,6 +652,7 @@ fn times(value: &str) -> u64 {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is one thing seen on the way")]
 struct Cleaner {
     out: String,
     open: Vec<Open>,
@@ -672,6 +671,9 @@ struct Cleaner {
     ruled: HashMap<String, Vec<Rc<[Part]>>>,
     /// Whether a rule for elements that can't be told lays them on after.
     layered: bool,
+    /// Whether a value holds a name the picture never says the meaning of:
+    /// no page would show it.
+    unnamed: bool,
     finished: bool,
 }
 
@@ -741,9 +743,9 @@ impl Cleaner {
             }
             // One `&#0;` stands for is out before anything is checked, or
             // leaving it out after could join what was apart.
-            let Some(value) = unescape(&attribute.value).ok().filter(|v| v.chars().all(in_xml)) else {
-                continue;
-            };
+            let value = unescape(&attribute.value);
+            self.unnamed |= matches!(value, Err(EscapeError::UnrecognizedEntity(..)));
+            let Some(value) = value.ok().filter(|v| v.chars().all(in_xml)) else { continue };
             let kept = match known {
                 "href" if matches!(name, "image" | "feImage") => photo(&value),
                 "href" => part(value.trim()).map(|part| {
@@ -961,19 +963,21 @@ impl Cleaner {
         let (mut last, mut once) = (0, 0);
         for &at in &links[filter].inside {
             let step = &self.drawn[at];
+            if !step.name.starts_with("fe") || STEP_PARTS.contains(&step.name) {
+                continue;
+            }
             let from = |name: &Option<String>| match name.as_deref() {
                 // The picture itself, before any step.
-                Some(
-                    "SourceGraphic" | "SourceAlpha" | "BackgroundImage" | "BackgroundAlpha" | "FillPaint"
-                    | "StrokePaint",
-                ) => 0,
+                Some("SourceGraphic" | "SourceAlpha") => 0,
                 Some(name) => called.get(name).copied().unwrap_or(last),
                 None => last,
             };
             let takes = match step.name {
                 "feFlood" | "feTurbulence" | "feImage" => 0,
                 "feMerge" => {
-                    links[at].inside.iter().fold(0, |sum, &node| plus(sum, from(&self.drawn[node].takes[0])))
+                    let nodes = links[at].inside.iter().map(|&node| &self.drawn[node]);
+                    let nodes = nodes.filter(|node| node.name == "feMergeNode");
+                    nodes.fold(0, |sum, node| plus(sum, from(&node.takes[0])))
                 }
                 "feBlend" | "feComposite" | "feDisplacementMap" => {
                     plus(from(&step.takes[0]), from(&step.takes[1]))
@@ -982,7 +986,7 @@ impl Cleaner {
             };
             last = plus(step.work, takes);
             once = plus(once, step.work);
-            if let Some(name) = &step.result {
+            if let Some(name) = step.result.as_ref().filter(|name| !name.is_empty()) {
                 called.insert(name, last);
             }
         }
@@ -1007,6 +1011,9 @@ impl Cleaner {
             }
             if let Some(copied) = &one.copies {
                 count += places(copied).len();
+                if count > MOST_LINKS {
+                    return None;
+                }
                 links[at].copies.extend(places(copied));
             }
             let selectors = one.classes.split_ascii_whitespace().map(|class| format!(".{class}"));

@@ -726,6 +726,61 @@ fn a_word_put_in_place_of_another_leaves_the_card_as_it_is() {
 }
 
 #[test]
+fn labels_alike_but_for_a_sign_or_a_word_are_two() {
+    let asks = "Look at these.";
+    for (one, other) in [
+        ("Cell wall", "Cell"),
+        ("Artery", "Pulmonary artery"),
+        ("2.5 mm", "3.5 mm"),
+        ("1)", "2)"),
+        ("Aa", "AA"),
+        ("F", "F#"),
+        ("f", "f'"),
+        ("n", "n!"),
+        ("[0, 1]", "(0, 1)"),
+        ("Cl", "Cl-"),
+        ("Blood type A", "Blood type A-"),
+        ("<code>List&lt;int&gt;</code>", "<code>List&lt;str&gt;</code>"),
+        ("x<sup>2</sup>", "x<sub>2</sub>"),
+    ] {
+        let (cell, leaf) = (format!("{one} {CELL_IMG}"), format!("{other} {LEAF_IMG}"));
+        let (cell_first, leaf_first) = (format!("{CELL_IMG} {one}"), format!("{LEAF_IMG} {other}"));
+        for (before, after) in [
+            (format!("{cell}<br>{leaf}"), format!("{leaf}<br>{cell}")),
+            (format!("{asks}<br>{cell}<br>{leaf}"), format!("{asks}<br>{leaf}<br>{cell}")),
+            (
+                format!("{cell_first}<br>{leaf_first}<br>{asks}"),
+                format!("{leaf_first}<br>{cell_first}<br>{asks}"),
+            ),
+        ] {
+            let (was, now, left) = kept_through((&before, "b"), BOTH, (&after, "b"));
+            // Left as it was, or each still by its own words.
+            let right = left == 1 && now == was
+                || (now[0].find("CELL") < now[0].find("LEAF")) != (was[0].find("CELL") < was[0].find("LEAF"));
+            assert!(right, "{after}: {now:?}, {left}");
+        }
+    }
+    let named = |name: &str, file: &str| format!("<img alt=\"{name}\" src=\"{file}\">");
+    let (left_side, right_side) = (named("Left ventricle", "cell.png"), named("Right ventricle", "leaf.png"));
+    let (was, now, left) = kept_through(
+        (&format!("{left_side} {right_side}"), "b"),
+        BOTH,
+        (&format!("{right_side} {left_side}"), "b"),
+    );
+    assert_eq!((now, left), (was, 1));
+}
+
+#[test]
+fn a_picture_named_in_two_places_that_were_two_pictures_is_not_guessed() {
+    let (was, now, left) = kept_through(
+        (&format!("Front view {CELL_IMG}"), &format!("Side view {LEAF_IMG}")),
+        BOTH,
+        (&format!("Front view {CELL_IMG}"), &format!("Side view {CELL_IMG}")),
+    );
+    assert_eq!((now, left), (was, 1));
+}
+
+#[test]
 fn pictures_stay_by_words_that_only_changed_a_little() {
     for (before, after, now_is) in [
         (

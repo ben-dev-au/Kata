@@ -484,6 +484,21 @@ fn a_filter_that_takes_its_own_steps_twice_over_is_refused() {
         assert!(refused(&chain(step, 22)), "{}", step(1));
         assert!(!refused(&chain(step, 4)), "{}", step(1));
     }
+    // Under a name a page gives something else, none, or one with a space,
+    // and with things between that are no step.
+    for named in ["FillPaint", "BackgroundImage", ""] {
+        let step = |_: usize| format!("<feBlend in=\"{named}\" in2=\"{named}\" result=\"{named}\"/>");
+        assert!(refused(&chain(&step, 22)), "{named}");
+    }
+    for stray in ["<g in=\"SourceAlpha\"/>", "<feMergeNode in=\"SourceAlpha\"/>"] {
+        assert!(refused(&chain(&|_| format!("<feBlend/>{stray}"), 22)), "{stray}");
+    }
+    for stray in
+        ["<g in=\"SourceAlpha\" result=\"r3\"/>", "<feFlood result=\" r3\"/>", "<feFlood result=\"r3\"/>"]
+    {
+        let step = |i: usize| blend(i) + if i == 3 { stray } else { "" };
+        assert!(refused(&chain(&step, 26)), "{stray}");
+    }
     // Each step after the last, and as many shadows as a design may have.
     assert!(!refused(&chain(&|_| "<feOffset/>".to_string(), 200)));
     let shadow = |i: usize| {
@@ -506,6 +521,12 @@ fn a_page_of_reused_letters_or_dots_is_kept() {
         !refused(&format!("<path id=\"l\" d=\"M0 0{}Z\"/>{}", "C1 2 3 4 5 6".repeat(8), uses(15_000))),
         "dots"
     );
+    let coast = "L12.25 34.5".repeat(60_000);
+    let clip = "<clipPath id=\"c\"><use href=\"#l\"/></clipPath><g clip-path=\"url(#c)\"><rect/></g>";
+    assert!(
+        !refused(&format!("<path id=\"l\" d=\"M0 0{coast}\"/>{clip}<use href=\"#l\"/>")),
+        "an outline that clips"
+    );
     // One long line takes far longer than as many short ones.
     let long = "C1 2 3 4 5 6".repeat(5_000);
     assert!(refused(&format!("<path id=\"l\" d=\"M0 0{long}\"/>{}", uses(20))), "a long line");
@@ -522,7 +543,7 @@ fn an_outline_counts_by_how_wide_it_is() {
     assert!(labels("200", 500));
     assert!(labels("1 200", 500));
     let card = |i: usize| {
-        let grown = "<feMorphology radius=\"4\"/><feGaussianBlur/>";
+        let grown = "<feMorphology radius=\"20\"/><feGaussianBlur/>";
         format!("<filter id=\"h{i}\">{grown}</filter><rect filter=\"url(#h{i})\"/>")
     };
     let cards = (0..200).map(card).collect::<Vec<_>>().concat();
@@ -539,8 +560,20 @@ fn styles_a_drawing_gives_names_are_put_in_place() {
     assert!(kept.contains("fill:none;stroke:#FF0000") && kept.contains("matrix(1 0 0 1 5 5)"), "{kept}");
     // A name it never gave makes it no picture to any page.
     assert!(clean(of("<text>caf&eacute;</text>").as_bytes()).is_none());
-    assert!(!cleaned(&of("<rect fill=\"&bad;\"/>")).contains("onload"));
-    assert!(clean(of("<text>&tag;</text>").as_bytes()).is_none());
+    for lost in ["<rect fill=\"&bad;\"/>", "<rect style=\"&st9;fill:red\"/>", "<text>&tag;</text>"] {
+        assert!(clean(of(lost).as_bytes()).is_none(), "{lost}");
+    }
+    let font = "<!DOCTYPE svg [<!ENTITY st1 \"font-family:'Made-Up';\"><!ENTITY q 'a\" onload=\"go()'>]>";
+    let kept =
+        cleaned(&format!("{font}<svg {NS}><text style=\"fill:red;&st1;\" class=\"&q;\">x</text></svg>"));
+    assert!(kept.contains("fill:red") && kept.contains("Made-Up") && !kept.contains("onload"), "{kept}");
+    // Marks that name nothing cost no more than any other.
+    let marks = format!("{font}<svg {NS}><!--{}--></svg>", "& ".repeat(1_000_000));
+    let began = std::time::Instant::now();
+    assert!(clean(marks.as_bytes()).is_some());
+    let runs = format!("{font}<svg {NS}><!--{}--></svg>", "&".repeat(2_000_000));
+    assert!(clean(runs.as_bytes()).is_some());
+    assert!(began.elapsed().as_secs() < 5, "{:?}", began.elapsed());
     // One that grows without end is no drawing.
     let grows = format!("<!DOCTYPE svg [<!ENTITY a \"{}\">]>", "x".repeat(2_000));
     assert!(

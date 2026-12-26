@@ -78,6 +78,11 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
     if left(&wanted, &found.keys().copied().collect()) && left(&spare, &found.values().copied().collect()) {
         return false;
     }
+    // One name where there were two pictures could be either.
+    let twice = |name: &str| to.iter().flat_map(|f| &f.slots).filter(|s| s.target == name).count() > 1;
+    if spare.iter().any(|t| !found.values().any(|told| told == t)) && found.keys().any(|name| twice(name)) {
+        return false;
+    }
     let links = found.into_iter().map(|(name, stored)| (name.to_string(), stored.to_string())).collect();
     for field in fields_mut(new) {
         relink(field, &links, &HashSet::new());
@@ -181,16 +186,20 @@ impl Field {
 }
 
 /// The words between two pictures, without the marks that end the one
-/// before and start the one after.
+/// before and start the one after, whose own words count.
 fn plain(text: &str, ends: bool, starts: bool) -> String {
-    let mut text = text;
+    let (mut text, mut named) = (text, "");
     if starts {
-        text = ["![", "<img"].iter().filter_map(|mark| text.rfind(mark)).max().map_or(text, |at| &text[..at]);
+        let mark = ["![", "<img"].iter().filter_map(|mark| Some((text.rfind(mark)?, mark.len()))).max();
+        if let Some((at, len)) = mark {
+            named = text[at + len..].trim_end_matches("](").trim_end_matches("src=\"").trim();
+            text = &text[..at];
+        }
     }
     if ends {
         text = text.trim_start_matches([')', '"', '/', '>']);
     }
-    text.trim().to_string()
+    format!("{} {named}", text.trim()).trim().to_string()
 }
 
 fn has_words(text: &str) -> bool {
@@ -212,71 +221,55 @@ fn alone(fields: &[Field; 3]) -> HashMap<Around<'_>, Option<&Slot>> {
 }
 
 /// Whether the words by `name` say it is still the picture `stored`: on
-/// each side the same, or closer to its own than to any other's `here`.
+/// each side the same, or its own with words added or taken out, which no
+/// other's `here` could have become.
 fn stays(name: &Slot, stored: &Slot, here: &[&Slot], several: bool) -> bool {
     let words = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| words_of(text));
     let now = words(name);
     let changed = |slot: &Slot| {
         let was = words(slot);
-        [0, 1].map(|side| added_or_taken(&now[side], &was[side], several))
+        [0, 1].map(|side| changed(&now[side], &was[side], several))
     };
-    let own = changed(stored);
     let others: Vec<_> =
         here.iter().filter(|other| !std::ptr::eq(**other, stored)).map(|other| changed(other)).collect();
-    own.iter().enumerate().all(|(side, own)| match *own {
-        None => false,
-        Some(0) => true,
-        Some(own) => others.iter().all(|other| other[side].is_none_or(|n| n > own)),
+    changed(stored).into_iter().enumerate().all(|(side, own)| match own {
+        Change::Other => false,
+        Change::None => true,
+        Change::Some => others.iter().all(|other| other[side] == Change::Other),
     })
 }
 
-/// How many words `now` has that `was` lacks, or the other way about; none
-/// when each has some of its own. Among `several` pictures, words where
-/// there were none don't say which picture they are by.
-fn added_or_taken(now: &[String], was: &[String], several: bool) -> Option<usize> {
+/// How the words on a side of a picture differ from those that were there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    None,
+    /// Words were only added, or only taken out.
+    Some,
+    /// Each has some the other lacks, so they may be another picture's.
+    Other,
+}
+
+/// Among `several` pictures, words where there were none don't say which
+/// picture they are by.
+fn changed(now: &[String], was: &[String], several: bool) -> Change {
+    if now == was {
+        return Change::None;
+    }
     let (more, fewer) = if now.len() > was.len() { (now, was) } else { (was, now) };
-    if several && fewer.is_empty() && !more.is_empty() {
-        return None;
-    }
     let mut rest = more.iter();
-    fewer.iter().all(|word| rest.any(|one| one == word)).then(|| more.len() - fewer.len())
-}
-
-/// The words of `text`, and its signs that may tell two things apart
-/// (`<`, `+`, `♂`), without its tags, the marks of Markdown and of a
-/// sentence, or what an item of a list starts with.
-fn words_of(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_start();
-        let item = line.trim_start_matches(|c: char| c.is_ascii_digit());
-        let numbered = item.len() < line.len() && item.starts_with(['.', ')']);
-        let line = if numbered { &item[1..] } else { line.strip_prefix("- ").unwrap_or(line) };
-        let (mut word, mut before, mut in_tag) = (String::new(), ' ', false);
-        let mut next = line.chars().skip(1);
-        for c in line.chars() {
-            let after = next.next().unwrap_or(' ');
-            in_tag |= c == '<' && before != '\\' && (after == '/' || after.is_ascii_alphabetic());
-            if c.is_alphanumeric() && !in_tag {
-                word.extend(c.to_lowercase());
-            } else {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                let joins = c == '-' && (before == '-' || after == '-' || before.is_alphanumeric());
-                if !in_tag && !c.is_whitespace() && !joins && !PLAIN_SIGNS.contains(c) {
-                    words.push(c.to_string());
-                }
-            }
-            in_tag &= c != '>';
-            before = c;
-        }
-        if !word.is_empty() {
-            words.push(word);
-        }
+    if (several && fewer.is_empty()) || !fewer.iter().all(|word| rest.any(|one| one == word)) {
+        return Change::Other;
     }
-    words
+    Change::Some
 }
 
-/// Signs that say nothing of what a picture is.
-const PLAIN_SIGNS: &str = ".,:;!?'\"()[]{}*_`\\|#‘’“”…";
+/// The words of `text` as they are written, but for the marks that end a
+/// part of a sentence: a capital, a sign or a number may be all that tells
+/// one label from another.
+fn words_of(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| word.trim_end_matches(['.', ',', ':', ';', '?']))
+        .filter(|word| !word.is_empty())
+        .map(String::from)
+        .collect()
+}

@@ -228,3 +228,21 @@ test("the line about last time goes only once those choices do", async () => {
   expect(setOn(again.choices, BONES)).toEqual({});
   expect(again.recalled).toBe(false);
 });
+
+test("Start fresh, then a column at once, starts from the columns as the file has them", async () => {
+  const core = new FakeCore();
+  const paste = async () => {
+    const flow = new ImportFlow(core, () => Promise.resolve());
+    await flow.chooseFile(new File(["one,two,three\nfour,five,six\n"], "words.csv"));
+    return flow;
+  };
+  const flow = await paste();
+  const read = flow.plan?.columns?.roles ?? [];
+  await flow.role(0, "back");
+  await flow.role(1, "front");
+  await importing(flow);
+  const again = await paste();
+  expect(again.recalled).toBe(true);
+  await Promise.all([again.startFresh(), again.role(2, "skip")]);
+  expect(again.choices.roles).toEqual([...read.slice(0, 2), "skip"]);
+});

@@ -80,6 +80,8 @@ export class ImportFlow {
   /** Each plan asked for that may yet be shown, and the one that is, by when it was asked for. One that fails goes. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shown reads it
   readonly #asks = new Map<number, Ask>();
+  /** The file's plan with nothing chosen. */
+  #asRead: ImportPlan | null = null;
   /** Which plan asked for is shown, and which last failed. */
   #shown = 0;
   #failed = -1;
@@ -151,6 +153,7 @@ export class ImportFlow {
       this.#id = id;
       const plan = await this.#core.importPlan(id, toOptions(NONE));
       if (!current()) return;
+      this.#asRead = plan;
       const again = await this.#asLastTime(id, plan);
       if (!current()) return;
       this.plan = again.plan;
@@ -255,9 +258,14 @@ export class ImportFlow {
     return this.choose((choices) => ({ ...choices, restore: on }));
   }
 
+  /** The plan whose columns and fields a change starts from: once last time's choices are let go of, as the file has them. */
+  get #from(): ImportPlan | null {
+    return this.#wanted.recalled === this.recalled ? this.plan : this.#asRead;
+  }
+
   role(column: number, role: ColumnRole): Promise<void> {
     return this.choose((choices) => {
-      const roles = [...(choices.roles ?? this.plan?.columns?.roles ?? [])];
+      const roles = [...(choices.roles ?? this.#from?.columns?.roles ?? [])];
       roles[column] = role;
       return { ...choices, roles };
     });
@@ -266,7 +274,7 @@ export class ImportFlow {
   /** Where the source type `type`'s field at `at` goes. */
   field(type: string, at: number, side: FieldSide): Promise<void> {
     return this.choose((choices) => {
-      const shown = this.plan?.types.find((t) => t.id === type)?.fields.map((f) => f.side) ?? [];
+      const shown = this.#from?.types.find((t) => t.id === type)?.fields.map((f) => f.side) ?? [];
       const sides = [...(choices.fields[type] ?? shown)];
       sides[at] = side;
       return { ...choices, fields: { ...choices.fields, [type]: sides } };
