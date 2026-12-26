@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
 use super::codec::{card_field_value, kind_from_text};
-use super::media::{is_image_name, named_media, without_names};
+use super::media::without_names;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
@@ -468,8 +468,7 @@ impl Library {
     }
 
     /// Whether card `id` has the file's content, from the same version of
-    /// its source. One that shows more stored pictures than the file gives
-    /// has it too: the file came without them.
+    /// its source.
     fn holds(&self, c: &ImportCard, id: CardId, files: Files) -> Result<bool> {
         let values = content(&c.new).iter().map(card_field_value).collect::<Result<Vec<_>>>()?;
         let version = c.source.as_ref().map(|s| s.version);
@@ -485,13 +484,10 @@ impl Library {
             .optional()?;
         let Some(here) = here else { return Ok(false) };
         let given = [&c.new.front, &c.new.back, &c.new.extra];
-        let same = here.iter().zip(given).all(|(here, given)| match files {
+        Ok(here.iter().zip(given).all(|(here, given)| match files {
             Files::Stored => here == given,
             Files::Planned => here == given || without_names(here) == without_names(given),
-        });
-        let pictures = |text: &str| named_media(text).filter(|name| is_image_name(name)).count();
-        let shown: usize = here.iter().map(|text| pictures(text)).sum();
-        Ok(same || shown > given.iter().map(|text| pictures(text)).sum())
+        }))
     }
 
     /// `name`, or `name 2`, `name 3`... if a live collection has it.

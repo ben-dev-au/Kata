@@ -159,9 +159,11 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
         table = line[lead.len..].starts_with('|')
             && (table || lines.peek().is_some_and(|next| is_rule(&next[Lead::of(next).len..])));
         let raw = line[lead.len..].starts_with("<table");
+        let ends = !lead.item && !lead.heading && ends_a_paragraph(&line[lead.len..], open.is_some());
         let starts = opens
             || blank
             || raw
+            || ends
             || table
             || lead.item
             || lead.heading
@@ -170,10 +172,10 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
             out.push((paragraph, Block::Prose));
         }
         let indented = !carries_on && !fences.in_list() && !blank && lead.indent >= 4;
-        carries_on = !(opens || raw || indented || blank || lead.heading);
+        carries_on = !(opens || raw || ends || indented || blank || lead.heading);
         if opens || raw || indented {
             out.push((range, Block::Code));
-        } else if blank || table || lead.heading {
+        } else if blank || ends || table || lead.heading {
             out.push((range, Block::Prose));
         } else {
             open = Some(match open.take() {
@@ -184,6 +186,14 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
     }
     out.extend(open.map(|(paragraph, _)| (paragraph, Block::Prose)));
     out
+}
+
+/// Whether `line` is a rule across the page, or the one under a heading's
+/// words when it comes just after some.
+fn ends_a_paragraph(line: &str, after_words: bool) -> bool {
+    let line = trim(line);
+    let all = |mark: char| !line.is_empty() && line.chars().all(|c| c == mark);
+    (line.len() >= 3 && ['-', '*', '_'].into_iter().any(all)) || (after_words && (all('-') || all('=')))
 }
 
 /// Whether `line` is the rule under a table's first row.
@@ -676,6 +686,8 @@ fn pair(text: &str, mark: &str) -> bool {
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     // Scripts that put no space between words put none before a mark.
     let spaced = |c: Option<char>| word(c) && !c.is_some_and(unspaced);
+    // Stars with a space inside them, as round a power, are not bold.
+    let loose = |c: Option<char>| mark != "`" && c.is_none_or(char::is_whitespace);
     text.lines().any(|line| {
         let mut opened = false;
         let mut at = 0;
@@ -683,10 +695,10 @@ fn pair(text: &str, mark: &str) -> bool {
             let before = line[..i].chars().next_back();
             let after = line[i + mark.len()..].chars().next();
             let opens = !word(before) && before != Some('=') && word(after);
-            if opened && !opens && !line[at..i].trim().is_empty() {
+            if opened && !opens && !loose(before) && !line[at..i].trim().is_empty() {
                 return true;
             }
-            opened = !spaced(before) && before != Some('=');
+            opened = !spaced(before) && before != Some('=') && !loose(after);
             at = i + mark.len();
         }
         false

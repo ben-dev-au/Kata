@@ -54,6 +54,25 @@ enum Part {
     Soft(String),
 }
 
+/// What an element the page shows as code holds.
+pub(super) struct Code {
+    /// Words beside the code, as a file's name over it.
+    pub(super) words: String,
+    pub(super) fences: Vec<String>,
+    /// A block of code can't hold them, so they go after it.
+    pub(super) pictures: Vec<String>,
+}
+
+impl Code {
+    /// The code and its pictures.
+    fn markdown(mut self) -> String {
+        if !self.pictures.is_empty() {
+            self.fences.push(self.pictures.join(" "));
+        }
+        self.fences.join("\n\n")
+    }
+}
+
 pub(crate) struct Walker<'a> {
     pub(crate) dom: &'a Dom,
     pub(crate) options: &'a ConvertOptions<'a>,
@@ -70,6 +89,8 @@ pub(crate) struct Walker<'a> {
     /// Links being walked into: their text is escaped in full, since
     /// Markdown links no web address inside a link.
     in_link: usize,
+    /// Tables' cells and headings being walked into, which hold no block.
+    in_line: usize,
     /// How many clozes are open where the text written so far ends: inside
     /// one, its `::` and braces end an address.
     clozes: std::cell::Cell<u32>,
@@ -78,6 +99,11 @@ pub(crate) struct Walker<'a> {
     places: HashMap<Id, usize>,
     /// Whether each inline image seen so far can be read.
     image_shown: RefCell<HashMap<Id, bool>>,
+}
+
+/// Whether text beside code only numbers its lines.
+fn is_line_numbers(text: &str) -> bool {
+    text.chars().all(|c| c.is_numeric() || c.is_whitespace() || matches!(c, '.' | ':' | '|'))
 }
 
 pub(super) fn is_block(tag: &str) -> bool {
@@ -106,6 +132,7 @@ impl<'a> Walker<'a> {
             depth: 0,
             structures: 0,
             in_link: 0,
+            in_line: 0,
             clozes: std::cell::Cell::new(0),
             places: HashMap::new(),
             image_shown: RefCell::new(HashMap::new()),
@@ -124,11 +151,13 @@ impl<'a> Walker<'a> {
     }
 
     /// Whether `id` is a line of its own in a code font, as an editor
-    /// pastes code. One holding a picture or a table is more than code.
+    /// pastes code. One that is only a picture, or holds a table, isn't.
     pub(super) fn mono_line(&self, id: Id) -> bool {
         matches!(self.dom.tag(id), Some("div" | "p"))
             && self.mono(id)
-            && self.find(id, |d| matches!(self.dom.tag(d), Some("img" | "table"))).is_none()
+            && self.find(id, |d| self.dom.tag(d) == Some("table")).is_none()
+            && (self.find(id, |d| self.dom.tag(d) == Some("img")).is_none()
+                || !trim(&self.dom.text_content(id, false)).is_empty())
     }
 
     /// The text of a line in a code font: a `<br>` that ends it is its end.
@@ -162,8 +191,8 @@ impl<'a> Walker<'a> {
         (kids[..past].iter().copied().filter(|&n| self.mono_line(n)).collect(), past)
     }
 
-    /// Whether `id` is what a highlighter wraps its code in, and holds
-    /// nothing else but line numbers.
+    /// Whether `id` is what a highlighter wraps its code in: its table, or
+    /// a `<div>` with nothing else in it but line numbers.
     pub(super) fn highlighted(&self, id: Id) -> bool {
         let class = self.class(id);
         match self.dom.tag(id) {
@@ -183,8 +212,7 @@ impl<'a> Walker<'a> {
         while let Some(n) = stack.pop() {
             if self.dom.tag(n) == Some("pre") {
                 code = true;
-            } else if self.dom.tag(n) == Some("img")
-                || self.dom.text(n).is_some_and(|t| t.chars().any(char::is_alphabetic))
+            } else if self.dom.tag(n) == Some("img") || self.dom.text(n).is_some_and(|t| !is_line_numbers(t))
             {
                 return false;
             } else if !self.dom.any_tag(n).is_some_and(is_dropped) {
@@ -262,15 +290,17 @@ impl<'a> Walker<'a> {
                     out.push_str(trim(&block));
                     out.push_str(apart);
                 }
+                tag if matches!(tag, Some("code" | "kbd" | "tt"))
+                    || (matches!(tag, Some("span" | "font")) && self.mono(n)) =>
+                {
+                    let code = self.inline_code(n);
+                    out.push_str(&code);
+                }
                 tag => {
-                    // Code shows its text alone, so what is below it is
-                    // neither walked nor stored.
-                    let code = matches!(tag, Some("code" | "kbd" | "tt"))
-                        || (matches!(tag, Some("span" | "font")) && self.mono(n));
                     let before = self.structures;
                     let link = tag == Some("a") && self.web_link(n).is_some();
                     self.in_link += usize::from(link);
-                    let inner = if code { String::new() } else { self.inline_of(n) };
+                    let inner = self.inline_of(n);
                     self.in_link -= usize::from(link);
                     if self.structures != before {
                         // Formatting around a structural block is left off:
@@ -310,7 +340,7 @@ impl<'a> Walker<'a> {
         let mut out = String::new();
         for &n in nodes {
             let (block, around) = match self.dom.tag(n) {
-                Some("pre") => (self.code_block(n), "\n"),
+                Some("pre") => (self.code(n).markdown(), "\n"),
                 Some("table") => (self.table(n), "\n\n"),
                 _ => {
                     out.push_str(&self.inline(&[n]));
@@ -339,14 +369,11 @@ impl<'a> Walker<'a> {
 
     /// An inline element's Markdown, given its children's.
     fn formatted(&mut self, n: Id, tag: Option<&str>, inner: String) -> String {
-        let mono = matches!(tag, Some("span" | "font")) && self.mono(n);
         match tag {
             Some("b" | "strong") => self.marked(n, &inner, "**", "b"),
             Some("i" | "em") => self.marked(n, &inner, "*", "i"),
             Some("s" | "strike" | "del") => self.marked(n, &inner, "~~", "s"),
             Some(t @ ("u" | "sub" | "sup")) => wrap(&inner, &format!("<{t}>"), &format!("</{t}>")),
-            Some("code" | "kbd" | "tt") => self.code_span(n),
-            _ if mono => self.code_span(n),
             Some("a") => {
                 if let Some(href) = self.web_link(n) {
                     self.changes.links += 1;
@@ -512,13 +539,37 @@ impl<'a> Walker<'a> {
         ["http:", "https:", "mailto:"].iter().any(|p| lower.starts_with(p)).then_some(href)
     }
 
-    /// An element's text as inline code.
-    fn code_span(&self, n: Id) -> String {
-        let text = self.kept.written(&self.dom.text_content(n, false));
-        if trim(&text).is_empty() {
-            return String::new();
+    /// An element that shows code: a span, or a fence over several lines
+    /// where one can stand; then any pictures in it.
+    fn inline_code(&mut self, n: Id) -> String {
+        let lines = |t: &str| t == "br" || is_block(t);
+        let mut out = String::new();
+        if self.find(n, |d| self.dom.tag(d).is_some_and(lines)).is_none() {
+            let text = self.kept.written(&self.dom.text_content(n, false));
+            if !trim(&text).is_empty() {
+                out = span(&text);
+            }
+        } else {
+            let text = self.kept.written(&self.dom.text_lines(n, is_block)).replace('\u{a0}', " ");
+            let code = text.trim_matches('\n');
+            if code.contains('\n') && self.in_link + self.in_line == 0 {
+                self.structures += 1;
+                let language = self.language_from_deck_or_guess(code);
+                out = format!("\n\n{}\n\n", fence(code, language.unwrap_or("")));
+            } else {
+                // Its breaks at either end are lines ending outside it.
+                let spans: Vec<String> = text
+                    .split('\n')
+                    .map(|line| if trim(line).is_empty() { String::new() } else { span(line) })
+                    .collect();
+                out = spans.join("\n");
+            }
         }
-        span(&text)
+        let pictures = self.pictures_in(n).join(" ");
+        if !pictures.is_empty() && !out.is_empty() && !out.ends_with('\n') {
+            out.push(' ');
+        }
+        out + &pictures
     }
 
     /// What the style of a `span`, `font` or `mark` sets.
@@ -640,15 +691,14 @@ impl<'a> Walker<'a> {
                 let (run, past) = self.mono_run(&kids[k..]);
                 k += past;
                 let code = run.iter().map(|&m| self.mono_text(m)).collect::<Vec<_>>().join("\n");
-                for m in run {
-                    self.pictures_in(m);
-                }
+                let pictures: Vec<String> = run.into_iter().flat_map(|m| self.pictures_in(m)).collect();
                 if trim(&code).is_empty() {
                     continue;
                 }
                 let language = self.language_from_deck_or_guess(&code);
                 self.structures += 1;
                 parts.push(Part::Hard(fence(&code, language.unwrap_or(""))));
+                parts.push(Part::Hard(pictures.join(" ")));
                 continue;
             }
             flush(&mut line, &mut parts);
@@ -662,18 +712,19 @@ impl<'a> Walker<'a> {
                 self.structures += 1;
             }
             if t == "pre" || highlighted {
-                let pictures = self.pictures_in(n).join(" ");
-                // One holding only a picture is no code.
-                if pictures.is_empty() || !trim(&self.dom.text_content(n, true)).is_empty() {
-                    parts.push(Part::Hard(self.code_block(n)));
+                let code = self.code(n);
+                if !code.words.is_empty() {
+                    parts.push(Part::Hard(self.escaped(&code.words)));
                 }
-                parts.push(Part::Hard(pictures));
+                parts.push(Part::Hard(code.markdown()));
             } else if t == "table" {
                 parts.push(Part::Hard(self.table(n)));
             } else if t == "ul" || t == "ol" {
                 parts.push(Part::Hard(self.list(n, 0)));
             } else if let Some(level) = heading {
+                self.in_line += 1;
                 let text = self.inline_of(n);
+                self.in_line -= 1;
                 parts.push(Part::Hard(format!("{} {}", "#".repeat(level), trim(&text))));
             } else if t == "hr" {
                 parts.push(Part::Hard("---".to_string()));
@@ -728,32 +779,62 @@ impl<'a> Walker<'a> {
         guess
     }
 
-    /// A `<pre>`, or a highlighter's table or `<div>` around one, as a fenced block.
-    pub(super) fn code_block(&mut self, el: Id) -> String {
-        let pre = if self.dom.tag(el) == Some("pre") {
-            el
-        } else {
-            self.find(el, |d| self.dom.tag(d) == Some("pre") && self.in_code_cell(d))
-                .or_else(|| self.find(el, |d| self.dom.tag(d) == Some("pre")))
-                .unwrap_or(el)
+    /// What a `<pre>`, or a highlighter's table or `<div>` around some,
+    /// holds. The rows of a highlighter's table are one block's lines.
+    pub(super) fn code(&mut self, el: Id) -> Code {
+        let (pres, words) = self.pres_in(el);
+        let in_rows: Vec<Id> = pres.iter().copied().filter(|&pre| self.in_code_cell(pre)).collect();
+        let blocks: Vec<Vec<Id>> = match (in_rows.is_empty(), pres.is_empty()) {
+            (false, _) => vec![in_rows],
+            (true, false) => pres.into_iter().map(|pre| vec![pre]).collect(),
+            (true, true) => vec![vec![el]],
         };
-        let text = self.kept.written(&self.dom.text_content(pre, true)).replace('\u{a0}', " ");
-        let code = text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string();
-        self.changes.code_blocks += 1;
-        let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
-        let mut language: Option<&str> = self.language_around(inner).or_else(|| self.language_around(el));
-        if language.is_some() {
-            self.changes.code_stated += 1;
-        } else if let Some(hint) = self.options.language_hint {
-            self.changes.code_from_deck += 1;
-            language = Some(hint);
-        } else {
-            language = guess_language(&code);
-            if language.is_some() {
-                self.changes.code_guessed += 1;
+        let mut code = Code { words, fences: Vec::new(), pictures: self.pictures_in(el) };
+        for block in blocks {
+            let lines = |&pre: &Id| {
+                let text = self.dom.text_lines(pre, |t| is_block(t) || t == "tr");
+                let text = self.kept.written(&text).replace('\u{a0}', " ");
+                text.strip_prefix('\n').unwrap_or(&text).trim_end_matches(space).to_string()
+            };
+            let text = block.iter().map(lines).collect::<Vec<_>>().join("\n");
+            // One holding only a picture is no code.
+            if !trim(&text).is_empty() || (code.pictures.is_empty() && code.words.is_empty()) {
+                code.fences.push(self.fenced(&text, block[0], el));
             }
         }
-        fence(&code, language.unwrap_or(""))
+        code
+    }
+
+    /// The `<pre>`s of `el` (itself, if it is one), none inside another,
+    /// and the words beside them that number no lines.
+    fn pres_in(&self, el: Id) -> (Vec<Id>, String) {
+        let (mut pres, mut words) = (Vec::new(), String::new());
+        let mut stack = vec![el];
+        while let Some(n) = stack.pop() {
+            if self.dom.tag(n) == Some("pre") {
+                pres.push(n);
+            } else if let Some(text) = self.dom.text(n).filter(|t| !is_line_numbers(t)) {
+                words.push_str(text);
+                words.push(' ');
+            } else if !self.dom.any_tag(n).is_some_and(is_dropped) {
+                stack.extend(self.dom.children(n).iter().rev());
+            }
+        }
+        if pres.is_empty() { (pres, String::new()) } else { (pres, trim(&collapse(&words)).to_string()) }
+    }
+
+    /// `code`, shown by `pre` in `el`, fenced with its language, counted.
+    fn fenced(&mut self, code: &str, pre: Id, el: Id) -> String {
+        let inner = self.find(pre, |d| self.dom.tag(d) == Some("code")).unwrap_or(pre);
+        let stated = self.language_around(inner).or_else(|| self.language_around(el));
+        let language = if stated.is_some() {
+            self.changes.code_blocks += 1;
+            self.changes.code_stated += 1;
+            stated
+        } else {
+            self.language_from_deck_or_guess(code)
+        };
+        fence(code, language.unwrap_or(""))
     }
 
     /// Whether a `<pre>` sits in a `td` of class `code` (a highlighter's
@@ -801,7 +882,9 @@ impl<'a> Walker<'a> {
         for r in rows {
             let mut row = Vec::new();
             for c in self.dom.elements(r).collect::<Vec<_>>() {
+                self.in_line += 1;
                 let text = cell(self, c);
+                self.in_line -= 1;
                 row.push(trim(&text).replace('\n', "<br>").replace('|', "\\|"));
             }
             cells.push(row);

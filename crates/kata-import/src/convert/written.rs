@@ -108,6 +108,9 @@ struct Lines {
     fence_depth: usize,
     /// In a table's cell, which holds no block of code.
     cell: bool,
+    /// In text found to be Markdown typed in a code font, so the font says
+    /// nothing of what is in it.
+    typed: bool,
     /// Formatting already around these lines.
     active: Vec<Format>,
 }
@@ -128,6 +131,7 @@ impl Default for Lines {
             fences: Fences::default(),
             fence_depth: 0,
             cell: false,
+            typed: false,
             active: Vec::new(),
         }
     }
@@ -136,7 +140,13 @@ impl Default for Lines {
 impl Lines {
     /// Lines of their own, with the formatting and nesting around them.
     fn apart_from(&self) -> Lines {
-        Lines { deep: self.deep, cell: self.cell, active: self.active.clone(), ..Lines::default() }
+        Lines {
+            deep: self.deep,
+            cell: self.cell,
+            typed: self.typed,
+            active: self.active.clone(),
+            ..Lines::default()
+        }
     }
 
     /// Lines that carry on from these, for [`Lines::join`].
@@ -272,6 +282,13 @@ impl Lines {
         self.edge();
     }
 
+    /// The pictures a block of code held, as a block after it.
+    fn pictures(&mut self, pictures: &[String]) {
+        if !pictures.is_empty() {
+            self.block(&pictures.iter().map(|p| marked(p)).collect::<Vec<_>>().join(" "));
+        }
+    }
+
     /// Whether what is written next is inside a typed fence.
     fn in_code(&mut self) -> bool {
         if self.gap > 0 && self.breaks == 0 {
@@ -321,8 +338,9 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
     let mut k = 0;
     // Where a run of lines in a code font that isn't one block ends.
     let mut tried = 0;
+    let typed = lines.typed;
     while let Some(&n) = kids.get(k) {
-        if k >= tried && w.mono_line(n) && !lines.in_code() {
+        if k >= tried && !typed && !lines.cell && w.mono_line(n) && !lines.in_code() {
             let (run, past) = w.mono_run(&kids[k..]);
             tried = k + past;
             if code_lines(w, &run, lines) {
@@ -330,7 +348,9 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
                 continue;
             }
         }
+        lines.typed = typed || k < tried;
         node(w, n, lines, depth);
+        lines.typed = typed;
         k += 1;
     }
 }
@@ -340,28 +360,36 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
 /// Markdown typed in that font.
 fn code_lines(w: &mut Walker<'_>, run: &[Id], lines: &mut Lines) -> bool {
     let text = run.iter().map(|&n| w.mono_text(n)).collect::<Vec<_>>().join("\n");
-    if lines.cell || holds_fence(&text) || typed_markdown(&text) || trim(&text).is_empty() {
+    if holds_fence(&text) || typed_markdown(&text) || trim(&text).is_empty() {
         return false;
-    }
-    for &n in run {
-        w.pictures_in(n);
     }
     let language = w.language_from_deck_or_guess(&text);
     lines.block(&fence(text.trim_matches('\n'), language.unwrap_or("")));
+    let pictures: Vec<String> = run.iter().flat_map(|&n| w.pictures_in(n)).collect();
+    lines.pictures(&pictures);
     true
 }
 
-/// An element the page shows as a block of code, and after it any pictures
-/// it holds.
+/// An element the page shows as a block of code: the words beside it, the
+/// code, then any pictures it holds.
 fn code_block(w: &mut Walker<'_>, n: Id, lines: &mut Lines) {
-    if !trim(&w.dom.text_content(n, true)).is_empty() {
-        let code = w.code_block(n);
-        lines.block(&code);
+    let code = w.code(n);
+    if !code.words.is_empty() {
+        lines.edge();
+        lines.text(&code.words);
+        lines.edge();
     }
-    let pictures = w.pictures_in(n).join(" ");
-    if !pictures.is_empty() {
-        lines.block(&pictures.replace("![", &format!("{IMAGE}[")));
+    for block in &code.fences {
+        lines.block(block);
     }
+    lines.pictures(&code.pictures);
+}
+
+/// A picture's Markdown with its mark, and round brackets in its words: a
+/// square one, escaped, would read as maths.
+fn marked(image: &str) -> String {
+    let image = image.replace("\\[", "(").replace("\\]", ")");
+    image.replacen('!', &IMAGE.to_string(), 1)
 }
 
 fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
@@ -389,7 +417,7 @@ fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         }
         Some("img") => {
             if let Some(image) = w.image(n) {
-                lines.push(&image.replacen('!', &IMAGE.to_string(), 1));
+                lines.push(&marked(&image));
             }
             return;
         }
@@ -415,7 +443,7 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     let dom = w.dom;
     match dom.tag(n) {
         // A `<pre>` round Markdown's own fence only keeps its lines.
-        Some("pre") if holds_fence(&dom.text_content(n, true)) => walk(w, n, lines, depth + 1),
+        Some("pre") if holds_fence(&dom.text_lines(n, is_block)) => walk(w, n, lines, depth + 1),
         Some("pre") => code_block(w, n, lines),
         _ if w.highlighted(n) => code_block(w, n, lines),
         Some("table") => {
@@ -462,10 +490,14 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         Some("u") => format(w, n, lines, depth, &[Format::Underline]),
         Some("sub") => format(w, n, lines, depth, &[Format::Sub]),
         Some("sup") => format(w, n, lines, depth, &[Format::Sup]),
-        Some("span" | "font")
-            if w.mono(n) && !typed_markdown(&dom.text_content(n, true).replace('\u{a0}', " ")) =>
-        {
-            code(w, n, lines, depth);
+        Some("span" | "font") if !lines.typed && w.mono(n) => {
+            if typed_markdown(&dom.text_lines(n, is_block).replace('\u{a0}', " ")) {
+                lines.typed = true;
+                element(w, n, lines, depth);
+                lines.typed = false;
+            } else {
+                code(w, n, lines, depth);
+            }
         }
         Some("span" | "font" | "mark") => {
             let style = w.style(n);
@@ -550,11 +582,16 @@ fn link(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
 /// An element that shows code: a span, or a fence over several lines. One
 /// holding a typed fence is that fence.
 fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
-    let text = w.dom.text_content(n, true).replace('\u{a0}', " ");
+    let text = w.dom.text_lines(n, is_block).replace('\u{a0}', " ");
     let text = text.trim_matches('\n');
     if holds_fence(text) {
+        let typed = std::mem::replace(&mut lines.typed, true);
         walk(w, n, lines, depth + 1);
-    } else if text.contains('\n') && lines.cell {
+        lines.typed = typed;
+        return;
+    }
+    let pictures = w.pictures_in(n);
+    if text.contains('\n') && lines.cell {
         for line in text.split('\n').filter(|line| !trim(line).is_empty()) {
             lines.line();
             lines.push(&format!("{CODE}{line}{CODE}"));
@@ -567,10 +604,15 @@ fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
             lines.line();
         } else {
             lines.block(&fence(text, ""));
+            return lines.pictures(&pictures);
         }
     } else if !trim(text).is_empty() {
         lines.push(&format!("{CODE}{text}{CODE}"));
+        if !pictures.is_empty() {
+            lines.push(" ");
+        }
     }
+    lines.push(&pictures.iter().map(|p| marked(p)).collect::<Vec<_>>().join(" "));
 }
 
 /// `n`'s text in `formats`, those it isn't in already.

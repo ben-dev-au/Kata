@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
@@ -439,4 +439,106 @@ fn a_drawing_comes_in_cleaned_and_a_broken_one_is_listed() {
         .collect();
     assert_eq!(kept.len(), 2, "{front}");
     assert!(kept[0].ends_with("><rect/></svg>") && kept[1].ends_with("><circle r=\"1\"/></svg>"), "{kept:?}");
+}
+
+const CELL: &[u8] = b"\x89PNG\r\n\x1a\nmade-up cell";
+const LEAF: &[u8] = b"\x89PNG\r\n\x1a\nmade-up leaf";
+
+/// A package of one note, changed at `modified`, with the files given.
+fn note(front: &str, back: &str, modified: i64, media: &[(&str, &[u8])]) -> Vec<u8> {
+    let bytes = common::legacy_with(|c| {
+        c.execute_batch(common::LEGACY_SCHEMA).unwrap();
+        c.execute(
+            "INSERT INTO notes VALUES (1, 'g1', 7, ?1, '', ?2 || char(31) || ?3)",
+            (modified, front, back),
+        )
+        .unwrap();
+        c.execute("INSERT INTO cards VALUES (1, 1, 1, 0, 0, 0)", []).unwrap();
+    });
+    let names: serde_json::Map<String, serde_json::Value> =
+        media.iter().enumerate().map(|(i, (name, _))| (i.to_string(), (*name).into())).collect();
+    let entries =
+        media.iter().enumerate().map(|(i, (_, data))| common::Entry::stored(&i.to_string(), data.to_vec()));
+    common::with_media_list(&bytes, serde_json::to_vec(&names).unwrap(), entries.collect())
+}
+
+/// Imports `before`, then `after` as `choices` say: the card each time, and
+/// how many the second said it would restore and did update.
+fn twice(
+    before: &[u8],
+    after: &[u8],
+    choices: plan::Choices,
+) -> (kata_core::store::CardDetail, kata_core::store::CardDetail, usize, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (package_one, mut files) = package(dir.path(), before);
+    run(&plan::build(&package_one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let was = first(&lib);
+    let collection = lib.lock().unwrap().collections().unwrap()[0].id;
+    lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
+    let (package_two, mut files) = package(dir.path(), after);
+    let plan = plan::build(&package_two, &known(&lib), choices, NOW);
+    let says = puts_back(&plan, &lib.lock().unwrap()).unwrap().len();
+    let updated = run(&plan, Some(&mut files), &lib, None).updated;
+    (was, first(&lib), says, updated)
+}
+
+#[test]
+fn a_changed_note_without_its_picture_changes_and_keeps_the_one_here() {
+    let img = "a cell <img src=\"cell.png\">";
+    let whole = note(img, "b", 5, &[("cell.png", CELL)]);
+    for again in [Again::Update, Again::ReadAgain] {
+        let (was, now, says, updated) = twice(&whole, &note(img, "new words", 6, &[]), again.into());
+        assert!(was.front.contains("](media/"));
+        assert_eq!((now.front, now.back.as_str()), (was.front, "new words"));
+        assert_eq!((says, updated), (1, 1));
+    }
+    // So does one given a tag, or another kind, in the table.
+    let mut choices: plan::Choices = Again::ReadAgain.into();
+    let row = plan::RowChoice {
+        kind: Some(kata_core::model::CardKind::Reversed),
+        tags: BTreeMap::from([("exam".to_string(), plan::TagChoice::Add)]),
+        ..Default::default()
+    };
+    choices.decks.insert(vec![], row);
+    let (was, now, _, updated) = twice(&whole, &note(img, "b", 5, &[]), choices);
+    assert_eq!((now.front, now.tags, updated), (was.front, vec!["exam".to_string()], 1));
+    assert_eq!(now.kind, kata_core::model::CardKind::Reversed);
+}
+
+#[test]
+fn each_missing_picture_keeps_its_own_place() {
+    let two = "<img src=\"cell.png\"> and <img src=\"leaf.png\">";
+    let whole = note(two, "b", 5, &[("cell.png", CELL), ("leaf.png", LEAF)]);
+    let (was, now, says, updated) =
+        twice(&whole, &note(two, "b", 5, &[("leaf.png", LEAF)]), Again::ReadAgain.into());
+    assert_eq!((now.front, says, updated), (was.front, 0, 0));
+    // With one more than the card has, none can be told apart: it stays.
+    let (was, now, says, updated) = twice(
+        &note("<img src=\"cell.png\">", "b", 5, &[("cell.png", CELL)]),
+        &note(two, "b", 6, &[]),
+        Again::Update.into(),
+    );
+    assert_eq!((now.front, says, updated), (was.front, 0, 0));
+}
+
+#[test]
+fn a_picture_field_left_out_by_choice_is_left_out() {
+    let whole = note("q", "words <img src=\"cell.png\">", 5, &[("cell.png", CELL)]);
+    let mut choices: plan::Choices = Again::ReadAgain.into();
+    choices.fields.insert("7".into(), vec![plan::Side::Front, plan::Side::Out]);
+    let (was, now, says, updated) = twice(&whole, &whole, choices);
+    assert!(was.back.contains("](media/"));
+    assert_eq!((now.back.as_str(), says, updated), ("", 1, 1));
+}
+
+#[test]
+fn a_long_field_without_the_picture_in_it_stays_whole() {
+    let long = format!("{}<img src=\"cell.png\">", "A long line of made-up words. ".repeat(10_000));
+    let (was, now, says, updated) = twice(
+        &note("q", &long, 5, &[("cell.png", CELL)]),
+        &note("q", &long, 5, &[]),
+        Again::ReadAgain.into(),
+    );
+    assert_eq!((now.back, says, updated), (was.back, 0, 0));
 }

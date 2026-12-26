@@ -270,7 +270,8 @@ impl Dom {
     }
 
     /// The text below `id` as the lines it shows on: each `br` ends one,
-    /// and so does each edge of an element `block` picks.
+    /// and so does each edge of an element `block` picks. A table's cells
+    /// are a space apart.
     pub(crate) fn text_lines(&self, id: Id, block: impl Fn(&str) -> bool) -> String {
         let mut out = String::new();
         // An edge was passed since the last text; a `br` just before one
@@ -298,6 +299,10 @@ impl Dom {
                 Kind::Element { name, .. } if is_dropped(name) => {}
                 Kind::Element { name, html, .. } => {
                     edge |= *html && block(name) && !broke;
+                    let cell = *html && matches!(name.as_str(), "td" | "th");
+                    if cell && !closing && !edge && !out.is_empty() && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
                     if !closing {
                         stack.push((n, true));
                         stack.extend(self.nodes[n].children.iter().rev().map(|&n| (n, false)));

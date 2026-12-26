@@ -695,7 +695,7 @@ fn ankis_maths_that_would_break_as_dollars_stays_as_it_is() {
 
 #[test]
 fn a_bar_over_dashes_with_no_bar_is_no_table() {
-    assert_eq!(written("$$<br>|x&lt;y<br>---<br>$$"), "$$\n|x<y\n---\n$$");
+    assert_eq!(written("$$<br>|x&lt;y<br>---<br>$$"), "$$\n|x\\<y\n---\n$$");
     // Each row stands alone, so what one opens another never closes.
     let table = "| a |<br>|---|<br>| `b |<br>| &lt;i&gt; c` |";
     assert_eq!(written(table), "| a |\n|---|\n| `b |\n| \\<i> c` |");
@@ -709,4 +709,92 @@ fn a_bracket_that_ends_no_address_is_text() {
 #[test]
 fn blank_lines_in_a_code_font_are_no_code() {
     assert_eq!(written(&format!("a<div {MONO}><br></div>b")), "a\n\nb");
+}
+
+#[test]
+fn a_program_with_comments_is_code_and_not_headings() {
+    let line = |text: &&str| format!("<div {MONO}>{text}</div>");
+    for lines in [
+        &["# show the date", "echo `date`"][..],
+        &["# cube it", "y = x ** 3 ** 2", "print(y)"],
+        &["CREATE TABLE `users` (", "- `id` INT", ")"],
+        &["#!/bin/bash", "# back up the folder", "d=/tmp", "tar czf `date +%F`.tgz $d", "# done"],
+    ] {
+        let html: String = lines.iter().map(line).collect();
+        assert_eq!(written(&html), format!("```\n{}\n```", lines.join("\n")));
+    }
+    let notes = ["# The date", "Run `date` to see what day it is"];
+    assert_eq!(written(&notes.iter().map(line).collect::<String>()), notes.join("\n"));
+}
+
+#[test]
+fn a_picture_in_any_code_is_kept_after_it() {
+    const IMG: &str = "<img src=\"cell.png\">";
+    for (html, shown) in [
+        (format!("see <code>a = 1{IMG}</code> end"), "see `a = 1` ![](cell.png) end"),
+        (format!("<code>{IMG}</code>"), "![](cell.png)"),
+        (format!("<font face=\"Courier New\">{IMG}</font>"), "![](cell.png)"),
+        (format!("<span {MONO}>a = 1<br>b = 2{IMG}</span>"), "```\na = 1\nb = 2\n```\n\n![](cell.png)"),
+        (
+            format!("<div {MONO}># add two</div><div {MONO}>&nbsp; f(a){IMG}</div>"),
+            "```\n# add two\n  f(a)\n```\n\n![](cell.png)",
+        ),
+    ] {
+        let (markdown, changes) = converted(&html);
+        assert_eq!(markdown, shown, "{html}");
+        assert_eq!((changes.images, &changes.linked[..]), (1, &["cell.png".to_string()][..]), "{html}");
+    }
+    // Brackets in its words are not maths.
+    let (markdown, changes) =
+        converted("<pre>a<img src=\"cell.png\" alt=\"[x]\"></pre><img src=\"cell.png\" alt=\"[x]\">");
+    assert_eq!(markdown, "```\na\n```\n\n![(x)](cell.png)\n\n![(x)](cell.png)");
+    assert_eq!(changes.maths, 0);
+}
+
+#[test]
+fn every_block_a_highlighter_wraps_is_kept() {
+    for (html, shown) in [
+        (
+            "<div class=\"highlight\"><pre>a = 1</pre><pre>b = 2</pre></div>",
+            "```\na = 1\n```\n\n```\nb = 2\n```",
+        ),
+        ("<div class=\"highlight\"><pre>6 * 7</pre>= 42</div>", "```\n6 * 7\n```\n\n= 42"),
+        (
+            "<table class=\"highlighttable\"><tr><th colspan=2>main.py</th></tr>\
+             <tr><td>1</td><td class=\"code\"><pre>a = 1</pre></td></tr>\
+             <tr><td>2</td><td class=\"code\"><pre>b = 2</pre></td></tr></table>",
+            "main.py\n\n```\na = 1\nb = 2\n```",
+        ),
+        ("<pre><div>a = 1</div><div>b = 2</div></pre>", "```\na = 1\nb = 2\n```"),
+        (
+            "<pre>x<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></pre>",
+            "```\nx\na b\nc d\n```",
+        ),
+    ] {
+        assert_eq!(written(html), shown, "{html}");
+    }
+}
+
+#[test]
+fn markdown_in_nested_code_fonts_is_judged_once() {
+    let words = "**a** word is here `b` ".repeat(4_000);
+    let nested = |tag: &str| {
+        let html =
+            format!("{}{words}{}", format!("<{tag} {MONO}>").repeat(150), format!("</{tag}>").repeat(150));
+        let start = std::time::Instant::now();
+        assert!(written(&html).starts_with("**a** word"));
+        start.elapsed()
+    };
+    let once = std::time::Instant::now();
+    written(&format!("<div {MONO}>{words}</div>"));
+    let most = once.elapsed() * 20;
+    for tag in ["div", "span"] {
+        let took = nested(tag);
+        assert!(took < most, "{tag}: {took:?}");
+    }
+}
+
+#[test]
+fn an_indented_line_after_a_rule_is_code() {
+    assert_eq!(written("a<br><br>---<br>&nbsp; &nbsp; x&lt;y&gt; = 1"), "a\n\n---\n    x<y> = 1");
 }

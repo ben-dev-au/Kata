@@ -184,6 +184,8 @@ pub struct PlannedCard {
     pub into: Option<usize>,
     /// The file's images its fields link, by name, to store and relink.
     pub images: Vec<String>,
+    /// Those its fields name that the file doesn't hold.
+    pub missing: Vec<String>,
     /// Images written into its fields, linked as `inline:<n>`.
     pub inline: Vec<Vec<u8>>,
 }

@@ -378,7 +378,7 @@ impl<'a> TextPlan<'a> {
             suspended: false,
             reviews: Vec::new(),
         };
-        self.cards.push(PlannedCard { card, into: None, images: Vec::new(), inline });
+        self.cards.push(PlannedCard { card, into: None, images: Vec::new(), missing: Vec::new(), inline });
     }
 
     fn finish(self) -> ImportPlan {

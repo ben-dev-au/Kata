@@ -545,9 +545,10 @@ impl<'a> Planner<'a> {
     fn push(&mut self, card: ImportCard, mut changes: Changes, inline: Vec<Vec<u8>>) {
         self.progress.answers += count(card.reviews.len());
         dedupe(&mut changes.linked);
-        let images = changes.linked.clone();
+        dedupe(&mut changes.missing);
+        let (images, missing) = (changes.linked.clone(), changes.missing.clone());
         self.content.add(changes.once_a_card());
-        self.cards.push(PlannedCard { card, into: None, images, inline });
+        self.cards.push(PlannedCard { card, into: None, images, missing, inline });
     }
 
     fn finish(self) -> ImportPlan {

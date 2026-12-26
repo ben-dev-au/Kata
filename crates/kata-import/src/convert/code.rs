@@ -272,12 +272,28 @@ pub fn guess_language(code: &str) -> Option<&'static str> {
 /// Whether text in a code font reads as a program: a line ends as only
 /// code does, or it looks like some language and not like sentences.
 pub(super) fn is_program(text: &str) -> bool {
-    if text.lines().any(|line| line.trim_end().ends_with([';', '{', '}'])) {
+    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let closes = |line: &str| line.starts_with([')', ']']) && line.chars().all(|c| ")],".contains(c));
+    if text.starts_with("#!") || lines.clone().any(|l| l.ends_with([';', '{', '}', '(']) || closes(l)) {
         return true;
     }
-    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    // A shell's comments look like headings, and may be sentences.
+    let mut said = lines.clone().filter(|line| !line.starts_with('#'));
+    if lines.clone().any(runs_a_command) && !said.any(is_sentence) {
+        return true;
+    }
     let sentences = lines.clone().filter(|line| is_sentence(line)).count();
     sentences * 2 <= lines.count() && guess_language(text).is_some()
+}
+
+/// Whether a line starts with a command a shell runs.
+fn runs_a_command(line: &str) -> bool {
+    const COMMANDS: [&str; 24] = [
+        "awk", "cat", "cd", "chmod", "cp", "curl", "docker", "echo", "export", "git", "grep", "kill", "ls",
+        "mkdir", "mv", "npm", "pip", "rm", "sed", "ssh", "sudo", "tar", "touch", "wget",
+    ];
+    let line = line.strip_prefix("$ ").unwrap_or(line);
+    line.split(' ').next().is_some_and(|first| COMMANDS.contains(&first)) && line.contains(' ')
 }
 
 /// Whether a line is words: three or more, with no sign of a program

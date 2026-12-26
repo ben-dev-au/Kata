@@ -155,8 +155,13 @@ pub fn to_markdown_after(
     let mut kept = Kept::default();
     let protected = protect(html, &mut kept, &mut changes);
     if options.code_field {
-        let markdown = code_field(&protected, &kept, options, &mut changes)
-            .map_or_else(String::new, |m| kept.restore(&m, &mut changes.maths));
+        let code = code_field(&protected, &kept, options, &mut changes);
+        // Code can't hold its pictures, which go after it.
+        let pictures = Dom::parse(&protected).map_or_else(String::new, |dom| {
+            Walker::new(&dom, options, &mut changes, images, &kept).pictures_in(dom.body()).join(" ")
+        });
+        let parts = code.into_iter().chain((!pictures.is_empty()).then_some(pictures));
+        let markdown = kept.restore(&parts.collect::<Vec<_>>().join("\n\n"), &mut changes.maths);
         return (markdown, changes);
     }
     let Some(dom) = Dom::parse(&protected) else {

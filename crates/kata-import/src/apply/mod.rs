@@ -7,6 +7,7 @@
 //! leaves whole batches only.
 
 mod fit;
+mod pictures;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use kata_core::CoreError;
 use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
 use kata_core::ids::CollectionId;
-use kata_core::model::CardKind;
+use kata_core::model::{CardKind, NewCard};
 use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
 
 use crate::convert::escape::encode_uri;
@@ -168,8 +169,11 @@ fn batches(plan: &ImportPlan) -> impl Iterator<Item = (Option<usize>, Vec<&Plann
 pub fn puts_back(plan: &ImportPlan, lib: &Library) -> kata_core::Result<Vec<PutBack>> {
     let mut back: Vec<PutBack> = Vec::new();
     let mut by: BTreeMap<Option<usize>, Vec<&ImportCard>> = BTreeMap::new();
-    let cards: Vec<(Option<usize>, Cow<'_, ImportCard>)> =
-        plan.cards.iter().map(|planned| (planned.into, as_stored(plan, planned))).collect();
+    let cards: Vec<(Option<usize>, Cow<'_, ImportCard>)> = plan
+        .cards
+        .iter()
+        .map(|planned| Ok((planned.into, as_stored(plan, planned, lib)?)))
+        .collect::<kata_core::Result<_>>()?;
     for (into, card) in &cards {
         by.entry(*into).or_default().push(card);
     }
@@ -187,25 +191,41 @@ pub fn puts_back(plan: &ImportPlan, lib: &Library) -> kata_core::Result<Vec<PutB
 
 /// A card already here as it would be written, with names standing in for
 /// the files not stored yet.
-fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportCard> {
-    let stand_in = |ext: &str| format!("media/{}.{ext}", "0".repeat(64));
+fn as_stored<'p>(
+    plan: &ImportPlan,
+    planned: &'p PlannedCard,
+    lib: &Library,
+) -> kata_core::Result<Cow<'p, ImportCard>> {
+    let stand_in = |n: usize, ext: &str| format!("media/{n:064}.{ext}");
     let card = &planned.card;
     let long = [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MAX_FIELD_BYTES);
-    let files = !planned.images.is_empty() || !planned.inline.is_empty() || long;
-    if card.matched.is_none() || !card.take_fields || !files {
-        return Cow::Borrowed(card);
-    }
+    let pictures = !planned.images.is_empty() || !planned.missing.is_empty() || !planned.inline.is_empty();
+    let Some(id) = card.matched.filter(|_| card.take_fields && (pictures || long)) else {
+        return Ok(Cow::Borrowed(card));
+    };
     let kept = planned.images.iter().filter(|name| plan.media.entries.contains_key(*name));
     let inline = (0..planned.inline.len()).map(|i| format!("inline:{i}"));
-    let links = kept.map(|name| encode_uri(name)).chain(inline).map(|name| (name, stand_in("png"))).collect();
+    let names = kept.map(|name| encode_uri(name)).chain(inline).enumerate();
+    let links = names.map(|(n, name)| (name, stand_in(n, "png"))).collect();
     let mut card = card.clone();
-    for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
+    for field in fields_mut(&mut card.new) {
         relink(field, &links, &HashSet::new());
+    }
+    if !planned.missing.is_empty() && !pictures::keep(&mut card.new, lib.card(id)?.as_ref(), &planned.missing)
+    {
+        card.take_fields = false;
+    }
+    for field in fields_mut(&mut card.new) {
         if field.len() > MAX_FIELD_BYTES {
-            *field = kept_apart(field, &stand_in("txt"));
+            *field = kept_apart(field, &stand_in(0, "txt"));
         }
     }
-    Cow::Owned(card)
+    Ok(Cow::Owned(card))
+}
+
+/// The fields that hold text.
+fn fields_mut(card: &mut NewCard) -> [&mut String; 3] {
+    [&mut card.front, &mut card.back, &mut card.extra]
 }
 
 /// What a card shows of a field too long for it, kept whole at `link`.
@@ -242,12 +262,15 @@ impl<L: LibraryAccess> Store<'_, L> {
     ) -> Result<Ready, ImportError> {
         let mut card = planned.card.clone();
         let mut links = HashMap::new();
+        let mut missing = planned.missing.clone();
         for name in &planned.images {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(Ready::Stopped);
             }
             if let Some(link) = self.image(name, not_kept)? {
                 links.insert(encode_uri(name), link);
+            } else {
+                missing.push(name.clone());
             }
         }
         let mut dropped = HashSet::new();
@@ -267,6 +290,10 @@ impl<L: LibraryAccess> Store<'_, L> {
         }
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
             relink(field, &links, &dropped);
+        }
+        if let Some(id) = card.matched.filter(|_| card.take_fields && !missing.is_empty()) {
+            let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
+            card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
         }
         if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES
             || [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MEDIA_BYTES)

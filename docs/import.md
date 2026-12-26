@@ -71,7 +71,7 @@ When the import is done, each collection the cards went to has a button to open 
 - Every Anki field, converted from HTML to Kata's Markdown. HTML is parsed as a browser parses it, but nothing in it runs: scripts, styles and event attributes never reach a card. A table too complex for Markdown is kept as plain HTML, and its images are stored and listed as any other.
 - Markdown typed into Anki, kept as the Markdown it is. A note type is read this way when its name or templates say so (one that loads a Markdown reader, say), or when more than half its notes hold a fence, code between backticks or bold between stars typed by hand. Headings and bullet lists count too, but plain notes have them as well, so with those it takes three quarters, and at least three notes. Only the fields a card shows are judged. In a type read as Markdown, a field the template shows as code stays code unless it starts with a fence, or most of the type's notes hold there a fence, or code between backticks or bold between stars and nothing that reads as a program. So a `#` comment is never read as a heading. Lines pasted in a code font become one block of code by the same test. A picture among code goes after it. The lines, indents and `<` that Anki's editor saves as HTML become plain text again; bold, lists and images added with its buttons become Markdown, except in code. Images typed as Markdown are linked to the file's pictures. A `<` outside code that would open a tag is escaped, so it shows.
 - Every Mochi field, already Markdown, kept as it is, except: hidden text `{{1::x}}` becomes Kata's `{{c1::x}}` and `{{x}}` takes the next number, attachments are linked to the stored files, sounds are left out and counted, and a link to another card (`[[text|id]]`) becomes its text.
-- Code blocks, with their language taken from the field, the deck's name, or a guess, in that order.
+- Code blocks, with their language taken from the field, the deck's name, or a guess, in that order. A picture inside code goes just after it.
 - Maths: `\( \)` and `\[ \]` become `$ $` and `$$ $$`.
 - Images (PNG, JPEG, GIF, WebP and SVG, up to 20 MB each), stored by their hash. An SVG is kept without anything that could run or load something, so one that moves is still. An image written into a field as a `data:` address is stored the same way.
 - A field over 256 KB is kept whole as a text file beside the card. The card shows its opening and a "Show all" link, which opens the whole text as plain text.
@@ -82,7 +82,7 @@ When the import is done, each collection the cards went to has a button to open 
 
 - Anki's image occlusion notes (Kata has no such card yet). Import the file again with "Add new only" once it does.
 - Sounds and video, and images over 20 MB.
-- Images a card shows but the file doesn't hold.
+- Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where, the card stays as it is.
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
 - Anki's manual reschedules and resets (answers with no grade).
 
