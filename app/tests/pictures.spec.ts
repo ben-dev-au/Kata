@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Picture cards on the real page: where the boxes land, what a hand does to
 // the picture, and that none of it is refused by the content policy.
-import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { near, pinch, serveCell, still, within } from "./picture-media";
 
-const CELL = readFileSync(new URL("pictures/cell.svg", import.meta.url));
 const NAME = `${"0123456789abcdef".repeat(4)}.svg`;
 
 const box = (n: string, at: string, name: string, form = "rect") => `{{c${n}::image-occlusion:${form}:${at}:name=${name}:oi=1}}`;
@@ -28,7 +27,7 @@ async function withCard(page: Page, front = FRONT): Promise<void> {
     Object.assign(window, { refusedByPolicy: seen });
     document.addEventListener("securitypolicyviolation", (e) => seen.push(`${e.violatedDirective} ${e.blockedURI}`));
   });
-  await page.route("http://kata-media.localhost/**", (route) => route.fulfill({ status: 200, contentType: "image/svg+xml", body: CELL }));
+  await serveCell(page);
   await page.goto("/?library=empty");
   await page.waitForFunction(() => "kataFake" in window);
   await page.evaluate(async (front) => {
@@ -40,51 +39,11 @@ async function withCard(page: Page, front = FRONT): Promise<void> {
   await expect(top(page).locator("[data-card-list] [data-card]").first()).toBeVisible();
 }
 
-async function still(page: Page): Promise<void> {
-  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === "running").length)).toBe(0);
-}
-
 async function review(page: Page, front = FRONT): Promise<void> {
   await withCard(page, front);
   await top(page).locator("[data-mode=review]").click();
   await expect.poll(() => sheet(page).locator("img").evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(900);
   await still(page);
-}
-
-/** Where `inner` sits in `outer`, as percentages of it. */
-async function within(inner: Locator, outer: Locator): Promise<number[]> {
-  const [a, b] = [await inner.boundingBox(), await outer.boundingBox()];
-  if (!a || !b) throw new Error("not on the page");
-  return [((a.x - b.x) / b.width) * 100, ((a.y - b.y) / b.height) * 100, (a.width / b.width) * 100, (a.height / b.height) * 100];
-}
-
-function near(is: number[], should: number[], by = 0.6): void {
-  should.forEach((s, i) => expect(Math.abs((is[i] ?? NaN) - s), `${is.join(" ")} against ${should.join(" ")}`).toBeLessThan(by));
-}
-
-/** Two fingers on the picture, from one distance apart to another, moved sideways too. */
-async function pinch(page: Page, from: number, to: number, aside = 0): Promise<void> {
-  await card(page)
-    .locator("[data-picture]")
-    .evaluate(
-      (el, { from, to, aside }) => {
-        const at = el.getBoundingClientRect();
-        const [x, y] = [at.left + at.width / 2, at.top + at.height / 2];
-        const send = (type: string, id: number, dx: number) =>
-          el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: id === 11, clientX: x + dx, clientY: y, bubbles: true, cancelable: true, buttons: 1 }));
-        send("pointerdown", 11, -from / 2);
-        send("pointerdown", 12, from / 2);
-        for (let i = 1; i <= 5; i += 1) {
-          const apart = from + ((to - from) * i) / 5;
-          const by = (aside * i) / 5;
-          send("pointermove", 11, by - apart / 2);
-          send("pointermove", 12, by + apart / 2);
-        }
-        send("pointerup", 11, aside - to / 2);
-        send("pointerup", 12, aside + to / 2);
-      },
-      { from, to, aside },
-    );
 }
 
 const scale = (page: Page) => sheet(page).evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
@@ -115,12 +74,12 @@ test("two_fingers_zoom_and_never_grade", async ({ page }) => {
   await page.keyboard.press("Space");
   await still(page);
   const asked = await card(page).getAttribute("data-prompt");
-  await pinch(page, 80, 240, 150);
+  await pinch(card(page).locator("[data-picture]"), 80, 240, 150);
   await expect.poll(() => scale(page)).toBeCloseTo(3, 1);
   await still(page);
   expect(await card(page).getAttribute("data-prompt")).toBe(asked);
   await expect(card(page)).not.toHaveClass(/lifted/);
-  await pinch(page, 240, 40);
+  await pinch(card(page).locator("[data-picture]"), 240, 40);
   await expect.poll(() => scale(page)).toBe(1);
 });
 

@@ -3,7 +3,7 @@
 // wrong options one per line, and only what changed going to the core.
 import { expect, test } from "vitest";
 import type { EditableCard } from "../core/api";
-import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd } from "./draft";
+import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd, stillNeeds, studiedNumbers } from "./draft";
 
 test("each_type_has_its_names", () => {
   expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice", "Picture"]);
@@ -82,4 +82,26 @@ test("after_adding_only_what_was_typed_is_kept_wherever_the_cursor_was", () => {
 test("the_next_card_keeps_the_type_and_tags", () => {
   const sent = { ...EMPTY, kind: "cloze" as const, front: "{{c1::a}}", tags: ["exam"] };
   expect(afterAdding(sent, sent)).toEqual({ ...EMPTY, kind: "cloze", tags: ["exam"] });
+});
+
+const BOX = "{{c1::image-occlusion:rect:left=.1:top=.1:width=.2:height=.1:oi=1}}";
+const pictured = (front: string) => ({ ...EMPTY, kind: "picture" as const, front });
+
+test("what_a_picture_card_still_needs_is_said", () => {
+  expect(stillNeeds(pictured(""))).toBe("Add a picture first.");
+  expect(stillNeeds(pictured("What is this?"))).toBe("Add a picture first.");
+  expect(stillNeeds(pictured("![](media/a.png)"))).toBe("Cover a part of the picture first.");
+  expect(stillNeeds(pictured(`![](media/a.png)\n\n${BOX}`))).toBeNull();
+});
+
+test("a_picture_card_added_leaves_no_picture_for_the_next", () => {
+  const sent = pictured(`Which?\n\n![](media/a.png)\n\n${BOX}`);
+  expect(afterAdding(sent, sent)).toMatchObject({ kind: "picture", front: "" });
+  // Typed, or another picture chosen, while it was being written: the start of the next.
+  expect(afterAdding(sent, pictured(`Which? Next\n\n![](media/a.png)\n\n${BOX}`)).front).toBe(" Next");
+  expect(afterAdding(sent, pictured(`Which?\n\n![](media/b.png)\n\n${BOX}`)).front).toBe("![](media/b.png)");
+});
+
+test("the_questions_studied_are_the_numbered_ones", () => {
+  expect(studiedNumbers(["front", "back", "c3", "c12"])).toEqual([3, 12]);
 });

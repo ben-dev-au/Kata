@@ -6,6 +6,8 @@
 <script lang="ts">
   import type { Ask } from "./ask";
   import { appIfAny } from "../nav/context";
+  import BoxShape from "./BoxShape.svelte";
+  import PictureFrame from "./PictureFrame.svelte";
   import { namesIn, type ShownBox, type ShownPicture } from "./shown-picture";
   import { onPart, WHOLE, type View } from "./zoom";
   import { zoomGestures } from "./zoom-gestures";
@@ -27,10 +29,6 @@
   /** The view last changed by a button: it glides there. */
   let glides = $state(false);
   let others = $state(false);
-  /** Width over height, once the picture is read. */
-  let shape = $state<number | null>(null);
-  let widest = $state(0);
-  let missing = $state(false);
 
   function lookOf(box: ShownBox): Look | null {
     if (box.form === "text") return "label";
@@ -51,15 +49,6 @@
 
   function says(look: Look): string | undefined {
     return look === "asked" ? "The part being asked, covered" : look === "shown" ? "The part that was asked" : undefined;
-  }
-
-  function measure(event: Event) {
-    const image = event.currentTarget as HTMLImageElement;
-    const { naturalWidth: width, naturalHeight: height } = image;
-    missing = false;
-    shape = width > 0 && height > 0 ? width / height : null;
-    // A small photograph blurs when enlarged far; a drawing never does.
-    widest = /\.svg$/.test(picture.src ?? "") ? Infinity : width * 2;
   }
 
   function zoom() {
@@ -88,46 +77,31 @@
   });
 </script>
 
-{#snippet picked()}
-  <div
-    class="sheet"
-    class:glides
-    data-picture-sheet
-    style:transform="translate({view.x * 100}%, {view.y * 100}%) scale({view.z})"
-    style:--z={view.z}
-  >
-    <img src={picture.src} alt={picture.alt} draggable="false" onload={measure} onerror={() => (missing = true)} />
-    {#if !missing}
-      {#each drawn as { box, look }, i (i)}
-        <span
-          class="box {box.form}"
-          data-look={look}
-          role={says(look) === undefined ? undefined : "img"}
-          aria-label={says(look)}
-          aria-hidden={says(look) === undefined && look !== "label" ? "true" : undefined}
-          style:left="{box.left}%"
-          style:top="{box.top}%"
-          style:width={look === "label" ? undefined : `${String(box.width)}%`}
-          style:height={look === "label" ? undefined : `${String(box.height)}%`}
-          style:font-size={look === "label" ? `${String(box.height)}cqh` : undefined}
-          style:transform={box.turn === 0 ? undefined : `rotate(${String(box.turn)}deg)`}
-        >
-          {#if box.form === "polygon"}
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polygon points={box.points} /></svg>
-          {:else if look !== "label"}<i class="fill"></i>{/if}
-          {#if look === "label"}{box.name}{:else if look === "asked"}<b>?</b>{:else if look === "read" && box.numbers.length > 0}<b class="tag">{box.numbers.join(", ")}</b>{/if}
-        </span>
-      {/each}
-    {/if}
-  </div>
+{#snippet boxes()}
+  {#each drawn as { box, look }, i (i)}
+    <span
+      class="box"
+      data-look={look}
+      role={says(look) === undefined ? undefined : "img"}
+      aria-label={says(look)}
+      aria-hidden={says(look) === undefined && look !== "label" ? "true" : undefined}
+      style:left="{box.left}%"
+      style:top="{box.top}%"
+      style:width={look === "label" ? undefined : `${String(box.width)}%`}
+      style:height={look === "label" ? undefined : `${String(box.height)}%`}
+      style:font-size={look === "label" ? `${String(box.height)}cqh` : undefined}
+      style:transform={box.turn === 0 ? undefined : `rotate(${String(box.turn)}deg)`}
+    >
+      {#if look === "label"}{box.name}{:else}<BoxShape form={box.form} points={box.points} />{/if}
+      {#if look === "asked"}<b>?</b>{:else if look === "read" && box.numbers.length > 0}<b class="tag">{box.numbers.join(", ")}</b>{/if}
+    </span>
+  {/each}
 {/snippet}
 
 {#if plain}
-  <span class="frame" class:sized={shape !== null} style:--shape={shape} style:--widest="{Math.min(widest, 9999)}px" data-picture>{@render picked()}</span>
+  <PictureFrame src={picture.src} alt={picture.alt} {view} plain>{@render boxes()}</PictureFrame>
 {:else}
-  <div class="frame" class:sized={shape !== null} style:--shape={shape} style:--widest="{Math.min(widest, 9999)}px" data-picture data-zoomed={view.z > 1 ? "" : undefined} {@attach gestures}>
-    {@render picked()}
-  </div>
+  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} {@attach gestures}>{@render boxes()}</PictureFrame>
   <!-- Pressed with a pointer, they leave the focus where it was: Space goes on to show the answer. -->
   <div class="under" {@attach leaveFocus}>
     <button type="button" onclick={zoom}>{view.z > 1 ? "Whole picture" : "Zoom in"}</button>
@@ -136,7 +110,6 @@
     {/if}
   </div>
 {/if}
-{#if missing}<p class="missing">This picture isn't on this device.</p>{/if}
 {#if ask === null && numbers.length > 0}
   <ol class="names" data-picture-names>
     {#each numbers as number (number)}
@@ -146,48 +119,6 @@
 {/if}
 
 <style>
-  .frame {
-    display: block;
-    position: relative;
-    overflow: hidden;
-    max-width: 100%;
-    margin: 0.75rem auto 0;
-    border-radius: 6px;
-    background: var(--picture-paper);
-    box-shadow: 0 0 0 1px var(--rule);
-    touch-action: pan-y;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  .sized {
-    width: min(100%, var(--widest), var(--shape) * var(--picture-tallest, 60dvh));
-    aspect-ratio: var(--shape);
-    container-type: size;
-  }
-
-  .frame[data-zoomed] {
-    touch-action: none;
-    cursor: grab;
-  }
-
-  .sheet {
-    display: block;
-    position: relative;
-    transform-origin: 0 0;
-  }
-
-  .glides {
-    transition: transform 180ms ease-out;
-  }
-
-  img {
-    display: block;
-    width: 100%;
-    max-width: none;
-    height: auto;
-  }
-
   .box {
     position: absolute;
     display: grid;
@@ -195,33 +126,6 @@
     transform-origin: 0 0;
     color: var(--picture-ink);
     line-height: 1;
-  }
-
-  .fill {
-    position: absolute;
-    inset: 0;
-    border: calc(var(--edge, 0px) / var(--z)) solid var(--edge-colour, transparent);
-    border-radius: calc(4px / var(--z));
-    background: var(--fill);
-  }
-
-  .ellipse .fill {
-    border-radius: 50%;
-  }
-
-  svg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-  }
-
-  polygon {
-    fill: var(--fill);
-    stroke: var(--edge-colour, transparent);
-    stroke-width: var(--edge, 0);
-    vector-effect: non-scaling-stroke;
   }
 
   [data-look="covered"] {
@@ -302,12 +206,6 @@
   .under button:hover {
     background: var(--sunk);
     color: var(--ink);
-  }
-
-  .missing {
-    margin: 0.5rem 0 0;
-    color: var(--muted);
-    font-size: 0.875rem;
   }
 
   .names {

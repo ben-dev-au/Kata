@@ -16,6 +16,8 @@
 
   const { kind, deck, rows = false, onkind, ondeck }: Props = $props();
   const { library } = useApp();
+  /** A picture card can't be made where no files are kept (the web demo); one that is one stays one. */
+  const kinds = $derived(KINDS.filter((k) => k.kind !== "picture" || (!rows && (kind === "picture" || library.core.capabilities.files))));
   // In the core's order, as Home lists them.
   const decks = $derived(library.decks);
 </script>
@@ -23,7 +25,7 @@
 <label class="pick"
   ><span>Card type</span>
   <select value={kind} onchange={(e) => onkind(e.currentTarget.value as CardKind)}>
-    {#each KINDS.filter((k) => !rows || k.kind !== "picture") as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
+    {#each kinds as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
   </select></label
 >
 <label class="pick"

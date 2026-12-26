@@ -11,13 +11,13 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2
 test("an_image_becomes_a_media_file_named_by_its_content", async () => {
   const kept = await keepImage(new FakeCore({ specs: [] }), new File([PNG], "chart.png", { type: "image/png" }));
   expect(kept).toMatchObject({ ok: true });
-  expect(kept.ok && kept.markdown).toMatch(/^!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
+  expect(kept.ok && kept.src).toMatch(/^media\/[0-9a-f]{64}\.png$/);
 });
 
 test("an_svg_is_kept_as_any_image_is", async () => {
   const svg = new File(['<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'], "logo.svg", { type: "image/svg+xml" });
   const kept = await keepImage(new FakeCore({ specs: [] }), svg);
-  expect(kept.ok && kept.markdown).toMatch(/^!\[\]\(media\/[0-9a-f]{64}\.svg\)$/);
+  expect(kept.ok && kept.src).toMatch(/^media\/[0-9a-f]{64}\.svg$/);
 });
 
 test("other_files_are_refused_by_what_they_hold", async () => {

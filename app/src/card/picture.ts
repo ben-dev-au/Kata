@@ -318,7 +318,7 @@ export function boxText(box: PictureBox): string {
     values.push(`angle=${String(Math.round(box.turn / 0.036))}`);
   }
   values.push(...box.rest);
-  if (box.name !== "") {
+  if (box.name.trim() !== "") {
     values.push(`${form === "text" ? "text" : "name"}=${boxValue(box.name)}`);
   }
   if (box.covers) {

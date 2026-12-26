@@ -42,6 +42,12 @@
     columns: { paths: ["M3.5 5h13v10.5h-13z", "M8 5v10.5M12.2 5v10.5"] },
     look: { paths: ["M10 3.6v12.8", "M12.6 5.6v8.8M15 7.6v4.8"], circles: [[10, 10, 6.4]] },
     info: { paths: ["M10 9v4.5M10 6.4v.1"], circles: [[10, 10, 6.4]] },
+    // Working on a picture: what a drag draws, taking it back, looking closer.
+    box: { paths: ["M3.5 5.5h13v9h-13z"] },
+    oval: { paths: ["M3 10a7 5 0 1 0 14 0a7 5 0 1 0-14 0z"] },
+    undo: { paths: ["M7 4 3.5 7.5 7 11", "M3.5 7.5H12a4.3 4.3 0 0 1 0 8.6H8.5"] },
+    zoom: { paths: ["m13 13 3.8 3.8", "M9 6.8v4.4M6.8 9h4.4"], circles: [[9, 9, 5.3]] },
+    picture: { paths: ["M3 4.5h14v11H3z", "m3.6 14 4.2-4.4 3 3 2.2-2 3.6 3.4"] },
     // Where the cards live: a cloud, a folder, this device alone.
     cloud: { paths: ["M6.2 15.5h8.1a3.2 3.2 0 0 0 .3-6.4 4.7 4.7 0 0 0-9.1 1.3 2.6 2.6 0 0 0 .7 5.1z"] },
     folder: { paths: ["M3.5 6V15a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V7.6a1 1 0 0 0-1-1H10L8.3 4.5H4.5a1 1 0 0 0-1 1z"] },

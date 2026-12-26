@@ -6,20 +6,19 @@ import { CoreError, MAX_MEDIA_BYTES, type CoreApi } from "../core/api";
 import type { EditorView } from "@codemirror/view";
 import { commands } from "./commands";
 
-export type Kept = { ok: true; markdown: string } | { ok: false; why: string };
+export type Kept = { ok: true; src: string } | { ok: false; why: string };
 
 const NOT_AN_IMAGE = "Only PNG, JPEG, GIF, WebP and SVG images can go in cards.";
 const TOO_LARGE = "That image is over 20 MB.";
 const FAILED = "Kata couldn't keep that image. Try again.";
 
-/** Keep `file` as a media file; the Markdown that shows it, or why it can't go in a card. */
+/** Keep `file` as a media file; what a card names it by, or why it can't go in a card. */
 export async function keepImage(core: CoreApi, file: File): Promise<Kept> {
   if (file.size > MAX_MEDIA_BYTES) {
     return { ok: false, why: TOO_LARGE };
   }
   try {
-    const path = await core.addMedia(new Uint8Array(await file.arrayBuffer()));
-    return { ok: true, markdown: `![](${path})` };
+    return { ok: true, src: await core.addMedia(new Uint8Array(await file.arrayBuffer())) };
   } catch (error) {
     const detail = error instanceof CoreError ? error.detail : null;
     if (detail?.kind === "notAnImage") {
@@ -37,7 +36,7 @@ export async function insertImages(core: CoreApi, view: EditorView, files: File[
   for (const file of files) {
     const kept = await keepImage(core, file);
     if (kept.ok) {
-      (place ?? ((markdown) => commands.insert(view, markdown)))(kept.markdown);
+      (place ?? ((markdown) => commands.insert(view, markdown)))(`![](${kept.src})`);
     } else {
       refused(kept.why);
     }

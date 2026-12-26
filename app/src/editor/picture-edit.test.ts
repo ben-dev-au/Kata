@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { describe, expect, it } from "vitest";
+import { readPicture } from "../card/picture";
+import { PictureEdit } from "./picture-edit.svelte";
+
+const box = (n: string, name = "", more = ":oi=1", left = 0.1) => `{{c${n}::image-occlusion:rect:left=${String(left)}:top=.2:width=.1:height=.1${name === "" ? "" : `:name=${name}`}${more}}}`;
+const front = (...boxes: string[]) => `Which?\n\n![](media/a.png)\n\n${boxes.join("\n")}`;
+const area = { left: 0.5, top: 0.5, width: 0.2, height: 0.1 };
+const asked = (edit: PictureEdit) => edit.questions.map((q) => [q.number, q.name, q.boxes.length]);
+
+describe("numbers", () => {
+  it("gives a new box a number no question had", () => {
+    const edit = new PictureEdit(front(box("1"), box("4")), []);
+    edit.add("rect", area);
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 4, 5]);
+  });
+
+  it("never gives a removed question's number to another box", () => {
+    const edit = new PictureEdit(front(box("1"), box("2")), []);
+    edit.remove(2);
+    edit.add("rect", area);
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 3]);
+  });
+
+  it("nor one studied before this card was opened, nor a broken box's", () => {
+    const edit = new PictureEdit(front(box("1"), "{{c9::image-occlusion:star:left=1}}"), [6]);
+    edit.add("ellipse", area);
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 10]);
+    expect(new PictureEdit(front(box("1")), [6]).next).toBe(7);
+  });
+
+  it("stays when a box is moved, resized, named or its picture changed", () => {
+    const edit = new PictureEdit(front(box("3", "Nucleus")), []);
+    const id = edit.boxes[0]?.id ?? -1;
+    edit.place(id, area);
+    edit.name(3, "Cell nucleus");
+    edit.setImage("media/b.png");
+    expect(readPicture(edit.front)).toMatchObject({ image: { src: "media/b.png" }, boxes: [{ numbers: [3], left: 0.5, width: 0.2, name: "Cell nucleus" }] });
+  });
+});
+
+describe("a card not added yet", () => {
+  it("numbers its questions from one with no gaps, as nothing goes by them yet", () => {
+    const edit = new PictureEdit(front(box("1", "A"), box("2", "B"), box("3", "C")), [], { fresh: true });
+    edit.remove(2);
+    expect(asked(edit)).toEqual([[1, "A", 1], [2, "C", 1]]);
+    edit.add("rect", area);
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 3]);
+    edit.undo();
+    edit.undo();
+    expect(asked(edit).map(([, name]) => name)).toEqual(["A", "B", "C"]);
+  });
+});
+
+describe("telling of a change", () => {
+  it("tells once for a whole drag, at its end, and for each letter typed", () => {
+    let told = 0;
+    const edit = new PictureEdit(front(box("1")), [], { onchange: () => (told += 1) });
+    const id = edit.boxes[0]?.id ?? -1;
+    edit.begin();
+    edit.place(id, { ...area, left: 0.6 });
+    edit.place(id, { ...area, left: 0.7 });
+    expect(told).toBe(0);
+    edit.settle();
+    expect(told).toBe(1);
+    edit.name(1, "N");
+    edit.name(1, "Nu");
+    expect(told).toBe(3);
+    edit.undo();
+    expect(told).toBe(4);
+    edit.begin();
+    edit.settle();
+    expect(told).toBe(4);
+  });
+
+  it("puts a press given up back as it was, its number too", () => {
+    const edit = new PictureEdit(front(box("1")), []);
+    const before = edit.front;
+    edit.begin();
+    edit.add("rect", area);
+    edit.abandon();
+    expect(edit.front).toBe(before);
+    expect(edit.next).toBe(2);
+  });
+});
+
+describe("another type and back", () => {
+  it("keeps the boxes, and takes the question as it reads now", () => {
+    const edit = new PictureEdit(front(box("1", "A"), "{{c2::image-occlusion:star}}"), []);
+    expect(edit.plain).toBe("Which?\n\n![](media/a.png)");
+    edit.retext("Which one?\n\n![](media/b.png)");
+    expect(edit.question).toBe("Which one?");
+    expect(readPicture(edit.front)).toMatchObject({ image: { src: "media/b.png" }, boxes: [{ name: "A" }], broken: ["{{c2::image-occlusion:star}}"] });
+  });
+});
+
+describe("what a removal loses", () => {
+  const edit = () => new PictureEdit(front(box("1"), box("1"), box("2"), box("3,4")), [2, 3]);
+  it("is each studied question with no box left", () => {
+    expect(edit().lostWith([edit().boxes[0]?.id ?? -1])).toEqual([]);
+    const now = edit();
+    const at = (i: number) => now.boxes[i]?.id ?? -1;
+    expect(now.lostWith([at(0), at(1)])).toEqual([]);
+    expect(now.lostWith([at(2)])).toEqual([2]);
+    expect(now.lostWith([at(3)])).toEqual([3]);
+  });
+});
+
+describe("the text", () => {
+  it("is left alone until something changes", () => {
+    const text = front(box("1", "A", ":fill=#fff"), box("2"));
+    expect(new PictureEdit(text, []).front).toBe(text);
+  });
+
+  it("keeps a broken box until it is taken out", () => {
+    const edit = new PictureEdit(front(box("1"), "{{c2::image-occlusion:star}}"), []);
+    edit.add("rect", area);
+    expect(edit.front).toContain("{{c2::image-occlusion:star}}");
+    edit.dropBroken();
+    expect(edit.front).not.toContain("star");
+  });
+
+  it("has the question as typed", () => {
+    const edit = new PictureEdit("", []);
+    edit.setQuestion("What is\n\nthis?");
+    edit.setImage("media/a.png");
+    expect(edit.front).toBe("What is\n\nthis?\n\n![](media/a.png)");
+  });
+});
+
+describe("joining", () => {
+  it("makes two questions one, under the first chosen", () => {
+    const edit = new PictureEdit(front(box("1", "A"), box("2", "B"), box("3", "C")), []);
+    edit.join(3, 1);
+    expect(asked(edit)).toEqual([[2, "B", 1], [3, "A, C", 2]]);
+  });
+
+  it("keeps the number studied, whichever was chosen first", () => {
+    const edit = new PictureEdit(front(box("1", "A"), box("2", "B")), [2]);
+    expect(edit.keptOf(1, 2)).toBe(2);
+    expect(edit.keptOf(2, 1)).toBe(2);
+    expect(new PictureEdit(front(box("1"), box("2")), [1, 2]).keptOf(2, 1)).toBe(2);
+  });
+
+  it("is undone by separating, each other box with a number of its own", () => {
+    const edit = new PictureEdit(front(box("1", "A"), box("1", "B"), box("1", "C")), []);
+    edit.separate(1);
+    expect(asked(edit)).toEqual([[1, "A", 1], [2, "B", 1], [3, "C", 1]]);
+  });
+
+  it("names all its boxes at once", () => {
+    const edit = new PictureEdit(front(box("1", "A"), box("1", "B")), []);
+    edit.name(1, "Mitochondria");
+    expect(asked(edit)).toEqual([[1, "Mitochondria", 2]]);
+    expect(readPicture(edit.front).boxes.map((b) => b.name)).toEqual(["Mitochondria", ""]);
+  });
+
+  it("removes a question from a box asked in two without removing the box", () => {
+    const edit = new PictureEdit(front(box("1,2", "A"), box("2", "B")), []);
+    edit.remove(2);
+    expect(asked(edit)).toEqual([[1, "A", 1]]);
+  });
+});
+
+describe("covering", () => {
+  it("covers every part to begin with, and for every box once changed", () => {
+    const edit = new PictureEdit(front(), []);
+    edit.add("rect", area);
+    expect(edit.covers).toBe(true);
+    edit.coverAll(false);
+    edit.add("rect", area);
+    expect(readPicture(edit.front).boxes.map((b) => b.covers)).toEqual([false, false]);
+  });
+
+  it("follows the card, and a mixed one is neither", () => {
+    const one = new PictureEdit(front(box("1", "", "")), []);
+    expect(one.covers).toBe(false);
+    one.add("rect", area);
+    expect(one.covers).toBe(false);
+    expect(new PictureEdit(front(box("1", "", ""), box("2")), []).covers).toBeNull();
+  });
+});
+
+describe("undo", () => {
+  it("takes back one thing at a time", () => {
+    const edit = new PictureEdit(front(box("1", "A")), []);
+    const before = edit.front;
+    const id = edit.boxes[0]?.id ?? -1;
+    edit.begin();
+    edit.place(id, { ...area, left: 0.6 });
+    edit.place(id, { ...area, left: 0.7 });
+    edit.settle();
+    edit.add("rect", area);
+    edit.undo();
+    expect(edit.boxes).toHaveLength(1);
+    edit.undo();
+    expect(edit.front).toBe(before);
+    expect(edit.canUndo).toBe(false);
+  });
+
+  it("keeps a name typed since, and brings a removed question back under its number", () => {
+    const edit = new PictureEdit(front(box("1"), box("2", "B")), []);
+    edit.remove(2);
+    edit.name(1, "Typed since");
+    edit.undo();
+    expect(asked(edit)).toEqual([[1, "Typed since", 1], [2, "B", 1]]);
+  });
+
+  it("takes back a change of picture, but not the first one chosen", () => {
+    const edit = new PictureEdit("", []);
+    edit.setImage("media/a.png");
+    expect(edit.canUndo).toBe(false);
+    edit.setImage("media/b.png");
+    edit.undo();
+    expect(edit.image?.src).toBe("media/a.png");
+  });
+
+  it("has nothing to take back after a press that changed nothing", () => {
+    const edit = new PictureEdit(front(box("1")), []);
+    edit.begin();
+    edit.settle();
+    expect(edit.canUndo).toBe(false);
+  });
+});
+
+it("lists a label apart from the questions", () => {
+  const edit = new PictureEdit(front(box("1"), "{{c0::image-occlusion:text:left=.1:top=.1:text=Heart}}"), []);
+  expect(asked(edit)).toEqual([[1, "", 1]]);
+  expect(edit.loose.map((b) => b.box.name)).toEqual(["Heart"]);
+});

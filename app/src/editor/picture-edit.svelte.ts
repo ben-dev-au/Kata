@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A picture card while it's written: its question, its picture and the boxes
+// over it. A box keeps its number whatever is done to it, as its progress
+// goes by that; a number once used is never given to another.
+/* eslint-disable svelte/prefer-svelte-reactivity -- each set here is made and read in one go, never kept to be watched */
+import { liftPicture, namesOf, readPicture, writePicture, type BoxForm, type PictureBox, type PictureCard } from "../card/picture";
+
+export interface EditBox {
+  /** Its own while the card is open, so a selection outlives a change. */
+  readonly id: number;
+  readonly box: PictureBox;
+}
+
+/** One question: the boxes asked together under a number. */
+export interface Question {
+  readonly number: number;
+  readonly name: string;
+  readonly boxes: readonly EditBox[];
+}
+
+/** A place on the picture, in parts of its width and height. */
+export type Area = Pick<PictureBox, "left" | "top" | "width" | "height">;
+
+interface Moment {
+  readonly boxes: readonly EditBox[];
+  readonly image: PictureCard["image"];
+}
+
+interface Options {
+  /** Not added yet: nothing goes by its numbers, so they run from one with no gaps. */
+  fresh?: boolean;
+  /** Something the card keeps has changed: once for a whole press, at its end. */
+  onchange?: () => void;
+}
+
+const MOST_UNDONE = 100;
+
+/** The highest number a broken box was written with. */
+function numberIn(broken: string): number {
+  return Math.max(0, ...(/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n <= 65_535));
+}
+
+/** `boxes` with their questions numbered from one, in the same order, with no gaps. */
+function closedUp(boxes: readonly EditBox[]): readonly EditBox[] {
+  const had = [...new Set(boxes.flatMap((b) => b.box.numbers))].sort((a, b) => a - b);
+  if (had.every((n, i) => n === i + 1)) {
+    return boxes;
+  }
+  const now = new Map(had.map((n, i) => [n, i + 1]));
+  return boxes.map(({ id, box }) => ({ id, box: { ...box, numbers: box.numbers.map((n) => now.get(n) ?? n), text: null } }));
+}
+
+export class PictureEdit {
+  boxes = $state.raw<readonly EditBox[]>([]);
+  image = $state.raw<PictureCard["image"]>(null);
+  broken = $state.raw<readonly string[]>([]);
+  selected = $state<number | null>(null);
+  #question = $state("");
+  #past = $state.raw<readonly Moment[]>([]);
+  /** As it was when a press began, until it ends. */
+  #began: (Moment & { readonly next: number; readonly untouched: string | null }) | null = null;
+  /** Above every number a question of this card has had. */
+  #next: number;
+  readonly #studied: ReadonlySet<number>;
+  readonly #fresh: boolean;
+  readonly #onchange: () => void;
+  #ids = 0;
+  /** What is to be covered, chosen while there was no box to say. */
+  #coverNew = $state(true);
+  /** The text it was opened from, while nothing has changed. */
+  #untouched = $state.raw<string | null>(null);
+
+  /** `studied`: numbers with progress behind them, though the card may not ask them now. */
+  constructor(front: string, studied: readonly number[], { fresh = false, onchange = () => undefined }: Options = {}) {
+    this.#studied = new Set(studied);
+    this.#fresh = fresh;
+    this.#onchange = onchange;
+    const card = readPicture(front);
+    this.#question = card.question;
+    this.image = card.image;
+    this.boxes = card.boxes.map((box) => this.#made(box));
+    this.broken = card.broken;
+    this.#next = Math.max(0, ...studied, ...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)) + 1;
+    this.#untouched = front;
+  }
+
+  readonly questions = $derived.by((): Question[] => {
+    const numbers = [...new Set(this.boxes.flatMap((b) => b.box.numbers))].sort((a, b) => a - b);
+    return numbers.map((number) => {
+      const boxes = this.boxes.filter((b) => b.box.numbers.includes(number));
+      return { number, name: namesOf(boxes.map((b) => b.box), number).join(", "), boxes };
+    });
+  });
+
+  /** Boxes that ask nothing: labels, and plain covers. */
+  readonly loose = $derived(this.boxes.filter((b) => b.box.numbers.length === 0));
+
+  /** Whether every part stays covered while one is asked; `null` for a card where only some do. */
+  readonly covers = $derived.by((): boolean | null => {
+    const covering = this.boxes.filter((b) => b.box.form !== "text").map((b) => b.box.covers);
+    if (covering.length === 0) return this.#coverNew;
+    return covering.every((c) => c === covering[0]) ? (covering[0] ?? true) : null;
+  });
+
+  /** The card's front, as text. */
+  readonly front = $derived(this.#untouched ?? writePicture({ question: this.#question, image: this.image, boxes: this.boxes.map((b) => b.box), broken: [...this.broken] }));
+
+  /** The front with no boxes: what it reads as another type of card. */
+  readonly plain = $derived(writePicture({ question: this.#question, image: this.image, boxes: [], broken: [] }));
+
+  get question(): string {
+    return this.#question;
+  }
+
+  /** The number the next question takes. */
+  get next(): number {
+    return this.#tidies ? this.questions.length + 1 : this.#next;
+  }
+
+  /** Whether numbers may still change: a broken box's can't, so then none do. */
+  get #tidies(): boolean {
+    return this.#fresh && this.broken.length === 0;
+  }
+
+  get canUndo(): boolean {
+    return this.#past.length > 0;
+  }
+
+  #made(box: PictureBox): EditBox {
+    this.#ids += 1;
+    return { id: this.#ids, box };
+  }
+
+  #change(boxes: readonly EditBox[]): void {
+    this.boxes = this.#tidies ? closedUp(boxes) : boxes;
+    this.#untouched = null;
+    if (!boxes.some((b) => b.id === this.selected)) {
+      this.selected = null;
+    }
+  }
+
+  /** `id`'s box with `parts` set, to be written anew. */
+  #with(id: number, parts: (box: PictureBox) => Partial<PictureBox>): readonly EditBox[] {
+    return this.boxes.map((b) => (b.id === id ? { id, box: { ...b.box, ...parts(b.box), text: null } } : b));
+  }
+
+  /** Something that can be taken back is about to change. */
+  begin(): void {
+    this.#began ??= { boxes: this.boxes, image: this.image, next: this.#next, untouched: this.#untouched };
+  }
+
+  /** It has: one Undo takes back all of it since `begin`. */
+  settle(): void {
+    const was = this.#began;
+    this.#began = null;
+    if (was && (was.boxes !== this.boxes || was.image !== this.image)) {
+      this.#past = [...this.#past.slice(1 - MOST_UNDONE), { boxes: was.boxes, image: was.image }];
+      this.#onchange();
+    }
+  }
+
+  /** Put back what `begin` saw, as if the press never was. */
+  abandon(): void {
+    const was = this.#began;
+    this.#began = null;
+    if (was) {
+      this.#change(was.boxes);
+      this.image = was.image;
+      this.#next = was.next;
+      this.#untouched = was.untouched;
+    }
+  }
+
+  #once(change: () => void): void {
+    const inside = this.#began !== null;
+    this.begin();
+    change();
+    if (!inside) {
+      this.settle();
+    }
+  }
+
+  undo(): void {
+    const was = this.#past.at(-1);
+    if (!was) {
+      return;
+    }
+    this.#past = this.#past.slice(0, -1);
+    // A name isn't drawn: one typed since stays.
+    const now = new Map(this.boxes.map((b) => [b.id, b.box.name]));
+    const boxes = was.boxes.map((b) => {
+      const name = now.get(b.id) ?? b.box.name;
+      return name === b.box.name ? b : { id: b.id, box: { ...b.box, name, text: null } };
+    });
+    this.image = was.image;
+    this.#change(boxes);
+    this.#onchange();
+  }
+
+  setQuestion(text: string): void {
+    this.#question = text;
+    this.#untouched = null;
+    this.#onchange();
+  }
+
+  /** Back from another type of card: its front as it reads now, under the boxes it had. */
+  retext(front: string): void {
+    const { question, image } = readPicture(liftPicture(front));
+    this.#question = question;
+    this.image = image;
+    this.#untouched = null;
+  }
+
+  /** The studied questions left with no box if those of `ids` went. */
+  lostWith(ids: readonly number[]): number[] {
+    const kept = new Set(this.boxes.filter((b) => !ids.includes(b.id)).flatMap((b) => b.box.numbers));
+    return this.questions.map((q) => q.number).filter((n) => this.isStudied(n) && !kept.has(n));
+  }
+
+  isStudied(number: number): boolean {
+    return this.#studied.has(number);
+  }
+
+  /** The number two questions keep once joined: the first's, unless only the other has progress behind it. */
+  keptOf(first: number, other: number): number {
+    return this.isStudied(other) && !this.isStudied(first) ? other : first;
+  }
+
+  /** Another picture, or its first: the boxes stay where they are. Undo brings back one it replaced. */
+  setImage(src: string): void {
+    const had = this.image;
+    const change = () => {
+      const alt = /^!\[(.*)\]\(/.exec(had?.line ?? "")?.[1] ?? "";
+      this.image = { alt: had?.alt ?? "", src, line: `![${alt}](${src})` };
+      this.#untouched = null;
+    };
+    if (had) {
+      this.#once(change);
+    } else {
+      change();
+      this.#onchange();
+    }
+  }
+
+  /** A new box, asking a question of its own; its id. */
+  add(form: Extract<BoxForm, "rect" | "ellipse">, area: Area): number {
+    const made = this.#made({ numbers: [this.next], form, ...area, turn: 0, points: [], covers: this.covers ?? true, name: "", text: null, rest: [] });
+    this.#next += 1;
+    this.selected = made.id;
+    this.#once(() => this.#change([...this.boxes, made]));
+    return made.id;
+  }
+
+  place(id: number, area: Area): void {
+    this.#once(() => this.#change(this.#with(id, () => area)));
+  }
+
+  /** What question `number`'s part is called: said once, however many boxes it has. */
+  name(number: number, name: string): void {
+    const first = this.boxes.find((b) => b.box.numbers.includes(number));
+    this.#rename(first?.id, name, (b) => b.box.numbers.includes(number));
+  }
+
+  /** The words of a box that asks nothing. */
+  nameLoose(id: number, name: string): void {
+    this.#rename(id, name, () => false);
+  }
+
+  #rename(id: number | undefined, name: string, cleared: (b: EditBox) => boolean): void {
+    this.#change(
+      this.boxes.map((b) => {
+        const now = b.id === id ? name : cleared(b) ? "" : b.box.name;
+        return now === b.box.name ? b : { id: b.id, box: { ...b.box, name: now, text: null } };
+      }),
+    );
+    this.#onchange();
+  }
+
+  /** Ask question `number` no more: its boxes go, unless they are in another too. */
+  remove(number: number): void {
+    this.#once(() =>
+      this.#change(
+        this.boxes.flatMap((b) => {
+          if (!b.box.numbers.includes(number)) return [b];
+          const numbers = b.box.numbers.filter((n) => n !== number);
+          return numbers.length === 0 ? [] : [{ id: b.id, box: { ...b.box, numbers, text: null } }];
+        }),
+      ),
+    );
+  }
+
+  removeBox(id: number): void {
+    this.#once(() => this.#change(this.boxes.filter((b) => b.id !== id)));
+  }
+
+  dropBroken(): void {
+    this.broken = [];
+    this.#change(this.boxes);
+    this.#onchange();
+  }
+
+  /** Ask `other`'s boxes with `number`'s, as one question. */
+  join(number: number, other: number): void {
+    this.#once(() =>
+      this.#change(
+        this.boxes.map((b) => {
+          if (!b.box.numbers.includes(other)) return b;
+          const numbers = [...new Set(b.box.numbers.map((n) => (n === other ? number : n)))].sort((x, y) => x - y);
+          return { id: b.id, box: { ...b.box, numbers, text: null } };
+        }),
+      ),
+    );
+  }
+
+  /** Give each of question `number`'s boxes after the first a question of its own. */
+  separate(number: number): void {
+    let first = true;
+    this.#once(() =>
+      this.#change(
+        this.boxes.map((b) => {
+          if (!b.box.numbers.includes(number)) return b;
+          if (first) {
+            first = false;
+            return b;
+          }
+          const taken = this.#next;
+          const numbers = b.box.numbers.map((n) => (n === number ? taken : n)).sort((x, y) => x - y);
+          this.#next += 1;
+          return { id: b.id, box: { ...b.box, numbers, text: null } };
+        }),
+      ),
+    );
+  }
+
+  /** While a part is asked, cover the others too, or only it. */
+  coverAll(all: boolean): void {
+    this.#coverNew = all;
+    this.#once(() => this.#change(this.boxes.map((b) => (b.box.form === "text" || b.box.covers === all ? b : { id: b.id, box: { ...b.box, covers: all, text: null } }))));
+  }
+}

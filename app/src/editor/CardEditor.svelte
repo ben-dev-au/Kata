@@ -16,12 +16,17 @@
   import { clangDownload } from "./formatters/download";
   import { offeredTools, type Tools } from "./formatters/index";
   import { Question } from "./formatters/question.svelte";
-  import { EMPTY, MAX_CHOICES, afterAdding, draftOf, inputOf, kindOf, overChoices, readyToAdd, type Draft } from "./draft";
+  import { EMPTY, MAX_CHOICES, afterAdding, draftOf, inputOf, kindOf, overChoices, stillNeeds, studiedNumbers, type Draft } from "./draft";
   import type { FieldHandle } from "./field";
   import FieldEditor from "./FieldEditor.svelte";
   import type { FieldHooks } from "./hooks";
-  import { ImagesInFlight, insertImages } from "./images";
+  import { ImagesInFlight, insertImages, keepImage } from "./images";
   import LanguageMenu from "./LanguageMenu.svelte";
+  import PictureEditor from "./PictureEditor.svelte";
+  import PictureTools from "./PictureTools.svelte";
+  import { PictureDesk } from "./picture-desk.svelte";
+  import { PictureEdit } from "./picture-edit.svelte";
+  import { liftPicture } from "../card/picture";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
   import { LeaveGuard, type Stray } from "./leave.svelte";
@@ -53,7 +58,8 @@
   // The props are where it starts: the editor owns the draft from then on.
   const first = (() => ({ card, deck: startDeck }))();
   const saver = first.card ? new CardSaver(core, first.card, () => void library.settle()) : null;
-  let draft = $state<Draft>(first.card ? draftOf(first.card) : { ...EMPTY });
+  const opened = first.card ? draftOf(first.card) : { ...EMPTY };
+  let draft = $state<Draft>(opened);
   /** What is typed in Tags and not a tag yet. */
   let typedTag = $state("");
   let deck = $state(first.card?.deck ?? first.deck);
@@ -73,9 +79,18 @@
   let root: HTMLDivElement;
   let fileInput: HTMLInputElement;
 
+  /** The picture and boxes of a picture card, kept while the card is another type, to come back to. */
+  let picture = $state.raw<PictureEdit | null>(opened.kind === "picture" ? pictureOf(opened.front, first.card?.studied) : null);
+  let desk = $state.raw(new PictureDesk());
+  /** The picture's own field for choosing a file was asked for, not the image button of a text field. */
+  let pickingPicture = false;
+  /** A picture card has no Back of its own: only one brought from another type shows. */
+  let backShown = $state(opened.back !== "");
+
   const labels = $derived(kindOf(draft.kind));
+  const pictured = $derived(draft.kind === "picture" ? picture : null);
   const deckName = $derived(library.deck(deck)?.name ?? "");
-  const stray = $derived(draft.kind !== "cloze" && clozeNumbers(draft.front).length > 0);
+  const stray = $derived(draft.kind !== "cloze" && clozeNumbers(pictured ? pictured.question : draft.front).length > 0);
 
   const hooks: FieldHooks = {
     save: () => {
@@ -102,6 +117,19 @@
     cursor: (view) => {
       place = view.hasFocus ? view : place === view ? null : place;
       moved += 1;
+    },
+  };
+
+  /** The question's: an image put in it is the card's picture, while it has none. */
+  const questionHooks: FieldHooks = {
+    ...hooks,
+    files: (view, files) => {
+      const [file] = files;
+      if (!file || !pickImage || !picture || picture.image) {
+        return hooks.files?.(view, files) ?? false;
+      }
+      void usePicture(file);
+      return true;
     },
   };
 
@@ -132,7 +160,13 @@
     core.capabilities.formatters,
   );
   /** Picking an image file, where the build has files. */
-  const pickImage = core.capabilities.files ? () => fileInput.click() : undefined;
+  const pickImage = core.capabilities.files ? () => pickFor(false) : undefined;
+  const pickPicture = core.capabilities.files ? () => pickFor(true) : undefined;
+
+  function pickFor(card: boolean) {
+    pickingPicture = card;
+    fileInput.click();
+  }
 
   async function format(view: FieldHandle["view"], from: number) {
     note = await formatBlock(view, from, editor.width, tools);
@@ -178,9 +212,48 @@
     save();
   }
 
+  function pictureOf(front: string, studied: readonly string[] = []): PictureEdit {
+    const made: PictureEdit = new PictureEdit(front, studiedNumbers(studied), { fresh: saver === null, onchange: () => set("front", made.front) });
+    return made;
+  }
+
   function setKind(kind: Draft["kind"]) {
-    draft = { ...draft, kind };
+    if (kind === "picture" && !pictured) {
+      if (picture) {
+        picture.retext(draft.front);
+      } else {
+        picture = pictureOf(liftPicture(draft.front), first.card?.studied);
+      }
+      backShown = draft.back !== "";
+      draft = { ...draft, kind, front: picture.front };
+    } else {
+      // Its boxes mean nothing to another type, and would show as text.
+      draft = { ...draft, kind, front: pictured && kind !== "picture" ? pictured.plain : draft.front };
+    }
     save();
+  }
+
+  /** The fields are to be drawn again, as the draft has changed under them. */
+  function redraw(studied?: readonly string[]) {
+    picture = draft.kind === "picture" ? pictureOf(draft.front, studied) : null;
+    desk = new PictureDesk();
+    backShown = draft.back !== "";
+    drawn += 1;
+  }
+
+  /** `file` as the card's picture; boxes already drawn stay where they are. */
+  function usePicture(file: File): Promise<void> {
+    const into = picture;
+    return inFlight.track(
+      keepImage(core, file).then((kept) => {
+        if (kept.ok) {
+          into?.setImage(kept.src);
+          note = "";
+        } else {
+          refuse(kept.why);
+        }
+      }),
+    );
   }
 
   /** The button goes with the note: writing carries on in the field last written in. */
@@ -221,8 +294,9 @@
     if (refused !== before) {
       return;
     }
-    if (!readyToAdd(draft)) {
-      note = draft.front.trim() === "" ? `Write the ${labels.front.toLowerCase()} first.` : "Add a cloze first: select words, then press Cloze.";
+    const needs = stillNeeds(draft);
+    if (needs !== null) {
+      note = needs;
       return;
     }
     adding = true;
@@ -239,7 +313,7 @@
       // Carry on where the typing went; Front when nothing was typed. In Tags, not drawn again, the cursor is there still.
       const inTags = typedTag !== "" && document.activeElement?.closest("[data-tag-field]") != null;
       focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? (inTags ? null : "front");
-      drawn += 1;
+      redraw();
       void library.reload().catch(() => undefined);
     } catch (error) {
       note = couldntAdd(error);
@@ -300,10 +374,11 @@
 
   function useTheirs() {
     if (saver) {
+      const studied = saver.theirs?.studied;
       draft = saver.useTheirs();
       typedTag = "";
       deck = saver.deck;
-      drawn += 1;
+      redraw(studied);
     }
   }
 
@@ -324,6 +399,12 @@
   async function picked() {
     const files = [...(fileInput.files ?? [])];
     fileInput.value = "";
+    if (pickingPicture) {
+      if (files[0]) {
+        await usePicture(files[0]);
+      }
+      return;
+    }
     const field = active;
     if (field && files.length > 0) {
       await addImages(field.view, files);
@@ -398,7 +479,7 @@
   });
 </script>
 
-<div class="editor" data-editor bind:this={root}>
+<div class="editor" class:pictured data-editor bind:this={root}>
   <div class="choose">
     <ChooseCard kind={draft.kind} {deck} onkind={setKind} ondeck={setDeck} />
     <button class="preview-toggle" aria-pressed={previewing} onclick={togglePreview}>Preview</button>
@@ -422,36 +503,57 @@
     <div class="card"><Preview card={inputOf(draft)} /></div>
   {/if}
   <div class="writing" hidden={previewing} inert={writingAgain}>
-    <div class="top-tools">
-      <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
-    </div>
+    {#if pictured}
+      <PictureTools edit={pictured} {desk} onpick={pickPicture} away={place !== null || desk.typing} />
+    {:else}
+      <div class="top-tools">
+        <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
+      </div>
+    {/if}
     <div class="card" data-kind={draft.kind}>
       <!-- Redrawn only when the text is replaced whole (a card added, theirs kept), not by a type change. -->
       {#key drawn}
-        <FieldEditor
-          name="front"
-          label={labels.front}
-          value={draft.front}
-          live={!editor.source}
-          {hooks}
-          startFocused={focusOn === "front"}
-          onchange={(t) => set("front", t)}
-          onfocus={(f) => (active = f)}
-          onrefused={() => refuse(PAST_LIMIT)}
-        />
-        <div class="rule" class:red={draft.kind !== "cloze"}></div>
-        <FieldEditor
-          name="back"
-          startFocused={focusOn === "back"}
-          label={labels.back}
-          aside={draft.kind === "cloze" ? "optional" : undefined}
-          value={draft.back}
-          live={!editor.source}
-          {hooks}
-          onchange={(t) => set("back", t)}
-          onfocus={(f) => (active = f)}
-          onrefused={() => refuse(PAST_LIMIT)}
-        />
+        {#if pictured}
+          <PictureEditor
+            edit={pictured}
+            {desk}
+            live={!editor.source}
+            hooks={questionHooks}
+            startFocused={focusOn === "front"}
+            onfocus={(f) => (active = f)}
+            onrefused={() => refuse(PAST_LIMIT)}
+            onpick={pickPicture}
+            onfile={(file) => void usePicture(file)}
+            onsave={() => void commit()}
+          />
+        {:else}
+          <FieldEditor
+            name="front"
+            label={labels.front}
+            value={draft.front}
+            live={!editor.source}
+            {hooks}
+            startFocused={focusOn === "front"}
+            onchange={(t) => set("front", t)}
+            onfocus={(f) => (active = f)}
+            onrefused={() => refuse(PAST_LIMIT)}
+          />
+        {/if}
+        {#if !pictured || backShown}
+          <div class="rule" class:red={draft.kind !== "cloze"}></div>
+          <FieldEditor
+            name="back"
+            startFocused={focusOn === "back"}
+            label={labels.back}
+            aside={draft.kind === "cloze" || pictured ? "optional" : undefined}
+            value={draft.back}
+            live={!editor.source}
+            {hooks}
+            onchange={(t) => set("back", t)}
+            onfocus={(f) => (active = f)}
+            onrefused={() => refuse(PAST_LIMIT)}
+          />
+        {/if}
         {#if draft.kind === "multiple_choice"}
           <div class="rule"></div>
           <FieldEditor
@@ -525,6 +627,11 @@
     display: grid;
     gap: 0.75rem;
     max-width: 44rem;
+  }
+
+  /* Room for the picture with its questions beside it. */
+  .pictured {
+    max-width: 68rem;
   }
 
   .choose {

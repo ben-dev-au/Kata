@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Making a picture card on the real page: drawing, moving, sizing, joining
+// and undoing its boxes by hand and by keyboard, zooming while it's drawn
+// on, and what the card then holds.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { CELL, near, pinch, serveCell, still, within } from "./picture-media";
+
+interface Fake {
+  createDeck(name: string, collection: null): Promise<string>;
+  addCard(deck: string, kind: string, front: string, back: string): string;
+  cardForEdit(id: string): Promise<{ kind: string; front: string; back: string } | null>;
+  browse(query: { text: string; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
+  review(prompt: { card: string; key: string }, grade: string, mode: string, durationMs: number): Promise<unknown>;
+}
+
+const top = (page: Page): Locator => page.locator("[data-page][data-top]");
+const sheet = (page: Page) => top(page).locator("[data-picture-sheet]");
+const boxes = (page: Page) => sheet(page).locator("[data-box]");
+const names = (page: Page) => top(page).locator("[data-question] input");
+const undo = (page: Page) => top(page).getByRole("button", { name: "Undo" });
+
+async function open(page: Page, front?: string, studied: string[] = []): Promise<void> {
+  await serveCell(page);
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(
+    async ({ front, studied }) => {
+      const fake = (window as unknown as { kataFake: Fake }).kataFake;
+      const deck = await fake.createDeck("Plant cells", null);
+      if (front !== undefined) {
+        const card = fake.addCard(deck, "picture", front, "");
+        for (const key of studied) await fake.review({ card, key }, "good", "flip", 1000);
+      }
+      window.dispatchEvent(new Event("focus"));
+    },
+    { front, studied },
+  );
+  await page.locator("[data-page=home] [data-deck]").first().click();
+  await still(page);
+}
+
+async function pick(page: Page, button: string): Promise<void> {
+  const choosing = page.waitForEvent("filechooser");
+  await top(page).getByRole("button", { name: button }).filter({ visible: true }).click();
+  await (await choosing).setFiles({ name: "cell.svg", mimeType: "image/svg+xml", buffer: CELL });
+}
+
+/** Once the picture is read, and so has the size it stays. */
+async function settled(page: Page): Promise<void> {
+  await expect(top(page).locator("[data-picture]")).toHaveClass(/sized/);
+  await still(page);
+}
+
+/** A new picture card, its picture chosen. */
+async function newPicture(page: Page): Promise<void> {
+  await open(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await still(page);
+  await top(page).getByLabel("Card type").selectOption("picture");
+  await pick(page, "Choose a picture");
+  await settled(page);
+}
+
+async function drag(page: Page, from: [number, number], to: [number, number]): Promise<void> {
+  const at = await sheet(page).boundingBox();
+  if (!at) throw new Error("no picture");
+  const point = ([x, y]: [number, number]) => [at.x + (x / 100) * at.width, at.y + (y / 100) * at.height] as const;
+  await page.mouse.move(...point(from));
+  await page.mouse.down();
+  await page.mouse.move(...point(to), { steps: 4 });
+  await page.mouse.up();
+}
+
+/** The one card's front as the core has it, once it is written. */
+function front(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const { rows } = await fake.browse({ text: "", deck: null }, null, 10);
+    return (await fake.cardForEdit(rows[0]?.id ?? ""))?.front ?? "";
+  });
+}
+
+test("a_card_is_made_by_dragging_over_its_labels", async ({ page }) => {
+  await newPicture(page);
+  await top(page).locator("[data-field=front] .cm-content").fill("What is this part?");
+  await drag(page, [4, 27], [17, 33]);
+  near(await within(boxes(page).first(), sheet(page)), [4, 27, 13, 6]);
+  await names(page).last().fill("Nucleus: the core");
+  // Done with the names: a phone's tools come back as its keyboard goes.
+  await names(page).last().press("Enter");
+  await top(page).getByRole("button", { name: "Oval" }).click();
+  await drag(page, [94, 58], [82, 48]);
+  near(await within(boxes(page).nth(1), sheet(page)), [82, 48, 12, 10]);
+  await top(page).getByRole("button", { name: "Add card" }).click();
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Plant cells.");
+  // Clear for the next, still a picture card.
+  await expect(top(page).getByRole("button", { name: "Choose a picture" })).toBeVisible();
+  await expect(top(page).getByLabel("Card type")).toHaveValue("picture");
+  expect(await front(page)).toMatch(
+    /^What is this part\?\n\n!\[\]\(media\/[0-9a-f]{64}\.svg\)\n\n\{\{c1::image-occlusion:rect:left=[\d.]+:top=[\d.]+:width=[\d.]+:height=[\d.]+:name=Nucleus\\: the core:oi=1\}\}\n\{\{c2::image-occlusion:ellipse:left=[\d.]+:top=[\d.]+:rx=[\d.]+:ry=[\d.]+:oi=1\}\}$/,
+  );
+});
+
+test("a_card_with_nothing_to_ask_says_what_it_needs", async ({ page }) => {
+  await newPicture(page);
+  await top(page).getByRole("button", { name: "Add card" }).click();
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Cover a part of the picture first.");
+});
+
+test("a_box_is_moved_sized_and_put_back", async ({ page }) => {
+  await newPicture(page);
+  await drag(page, [20, 20], [40, 40]);
+  await drag(page, [30, 30], [50, 60]);
+  near(await within(boxes(page).first(), sheet(page)), [40, 50, 20, 20]);
+  // From its corner.
+  await drag(page, [60, 70], [70, 80]);
+  near(await within(boxes(page).first(), sheet(page)), [40, 50, 30, 30]);
+  await expect(boxes(page)).toHaveCount(1);
+  // Never off the picture.
+  await drag(page, [50, 60], [99, 99]);
+  near(await within(boxes(page).first(), sheet(page)), [70, 70, 30, 30]);
+  await undo(page).click();
+  await undo(page).click();
+  near(await within(boxes(page).first(), sheet(page)), [40, 50, 20, 20]);
+  await undo(page).click();
+  await undo(page).click();
+  await expect(boxes(page)).toHaveCount(0);
+});
+
+test("a_press_that_hardly_moves_makes_nothing", async ({ page }) => {
+  await newPicture(page);
+  await drag(page, [30, 30], [30.4, 30.4]);
+  await drag(page, [30, 30], [60, 30.2]);
+  await expect(boxes(page)).toHaveCount(0);
+  await expect(undo(page)).toHaveAttribute("aria-disabled", "true");
+});
+
+test("drawn_zoomed_in_a_box_lands_where_it_was_drawn", async ({ page }) => {
+  await newPicture(page);
+  await top(page).getByRole("button", { name: "Zoom in" }).click();
+  await still(page);
+  await drag(page, [40, 40], [50, 50]);
+  await top(page).getByRole("button", { name: "Whole picture" }).click();
+  await still(page);
+  near(await within(boxes(page).first(), sheet(page)), [40, 40, 10, 10]);
+});
+
+test("two_fingers_zoom_and_draw_nothing", async ({ page }) => {
+  await newPicture(page);
+  await pinch(top(page).locator("[data-picture]"), 80, 200, 0, 30);
+  expect(await sheet(page).evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a)).toBeCloseTo(2.5, 1);
+  await expect(boxes(page)).toHaveCount(0);
+  await expect(undo(page)).toHaveAttribute("aria-disabled", "true");
+});
+
+test("boxes_are_joined_into_one_question_and_separated", async ({ page }) => {
+  await newPicture(page);
+  await drag(page, [10, 10], [20, 20]);
+  await names(page).last().fill("Mitochondrion");
+  await drag(page, [40, 40], [50, 50]);
+  await drag(page, [70, 70], [80, 80]);
+  await boxes(page).first().click();
+  await top(page).getByRole("button", { name: "Join with another" }).click();
+  await expect(top(page).locator("[data-picture-hint]")).toContainText("Choose the question to join to 1.");
+  await boxes(page).nth(2).click();
+  await expect(top(page).locator("[data-question]")).toHaveCount(2);
+  await expect(top(page).locator("[data-question='1']")).toContainText("2 boxes");
+  await top(page).getByRole("button", { name: "Separate its boxes" }).click();
+  await expect(top(page).locator("[data-question]")).toHaveCount(3);
+});
+
+test("a_box_is_made_and_changed_by_the_keyboard", async ({ page }) => {
+  await newPicture(page);
+  await sheet(page).locator("img").waitFor();
+  await top(page).locator("[data-put]").focus();
+  await page.keyboard.press("Enter");
+  await expect(boxes(page).first()).toBeFocused();
+  near(await within(boxes(page).first(), sheet(page)), [40, 45, 20, 10]);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowDown");
+  near(await within(boxes(page).first(), sheet(page)), [39, 44, 21, 11]);
+  await page.keyboard.press("Delete");
+  await expect(boxes(page)).toHaveCount(0);
+  await expect(top(page).locator("[data-put]")).toBeFocused();
+});
+
+test("another_type_and_back_keeps_the_boxes", async ({ page }) => {
+  await newPicture(page);
+  await drag(page, [10, 10], [30, 30]);
+  await top(page).getByLabel("Card type").selectOption("basic");
+  await expect(top(page).locator("[data-field=front]")).not.toContainText("image-occlusion");
+  await top(page).getByLabel("Card type").selectOption("picture");
+  near(await within(boxes(page).first(), sheet(page)), [10, 10, 20, 20]);
+});
+
+const box = (n: number, left: number, name: string) => `{{c${String(n)}::image-occlusion:rect:left=${String(left)}:top=.4:width=.1:height=.1:name=${name}:oi=1}}`;
+const STUDIED = `Which?\n\n![](media/${"0123456789abcdef".repeat(4)}.svg)\n\n${box(1, 0.1, "Nucleus")}\n${box(2, 0.4, "Vacuole")}`;
+
+async function edit(page: Page, front: string, studied: string[]): Promise<void> {
+  await open(page, front, studied);
+  await top(page).locator("[data-card]").first().click();
+  await top(page).getByRole("button", { name: "Edit", exact: true }).click();
+  await settled(page);
+}
+
+test("removing_a_studied_question_asks_first", async ({ page }) => {
+  await edit(page, STUDIED, ["c1"]);
+  // Not studied: gone at once, and back by Undo.
+  await top(page).getByRole("button", { name: "Remove question 2" }).click();
+  await expect(boxes(page)).toHaveCount(1);
+  await undo(page).click();
+  await top(page).getByRole("button", { name: "Remove question 1" }).click();
+  await expect(page.locator("[data-ask]")).toContainText("Remove Nucleus?");
+  await page.locator("[data-ask]").getByRole("button", { name: "Cancel" }).click();
+  await expect(boxes(page)).toHaveCount(2);
+  await top(page).getByRole("button", { name: "Remove question 1" }).click();
+  await page.locator("[data-ask]").getByRole("button", { name: "Remove" }).click();
+  await expect(boxes(page)).toHaveCount(1);
+  // A new one never takes its number, or the progress behind that.
+  await drag(page, [70, 70], [80, 80]);
+  await expect.poll(() => front(page)).toMatch(/\{\{c2::[^\n]+\n\{\{c3::/);
+});
+
+test("a_box_that_cannot_be_read_is_said_and_kept_until_taken_out", async ({ page }) => {
+  await edit(page, `${STUDIED}\n{{c7::image-occlusion:star:left=.1}}`, []);
+  await expect(top(page).locator("[data-broken-boxes]")).toContainText("A box can't be read, so it asks nothing:");
+  await drag(page, [70, 70], [80, 80]);
+  await expect.poll(() => front(page)).toMatch(/\{\{c8::[\s\S]*image-occlusion:star/);
+  await top(page).getByRole("button", { name: "Take it out" }).click();
+  await expect.poll(() => front(page)).not.toContain("star");
+});
+
+test("another_picture_goes_under_the_same_boxes", async ({ page }) => {
+  await edit(page, STUDIED, ["c1"]);
+  await pick(page, "Change picture");
+  await expect.poll(() => front(page)).not.toContain("0123456789abcdef0123456789abcdef");
+  expect(await front(page)).toContain(box(1, 0.1, "Nucleus"));
+  await expect(boxes(page)).toHaveCount(2);
+});
+
+test("a_phone_s_tools_sit_at_the_bottom_and_give_way_to_the_keyboard", async ({ page }) => {
+  test.skip(!test.info().project.name.startsWith("phone"), "phones only");
+  await newPicture(page);
+  await drag(page, [10, 10], [30, 30]);
+  const tools = top(page).locator("[data-picture-tools]");
+  const width = page.viewportSize()?.width ?? 0;
+  const at = await tools.boundingBox();
+  const tabs = await page.locator("[data-tabs]").boundingBox();
+  expect(at?.width).toBe(width);
+  expect((at?.y ?? 0) + (at?.height ?? 0)).toBeCloseTo(tabs?.y ?? 0, 0);
+  // The page's end scrolls clear of them.
+  await top(page).locator("summary").scrollIntoViewIfNeeded();
+  await top(page).evaluate((el) => {
+    for (let up: Element | null = el.querySelector("summary"); up; up = up.parentElement) up.scrollTop = up.scrollHeight;
+  });
+  const more = await top(page).locator("summary").boundingBox();
+  expect((more?.y ?? 0) + (more?.height ?? 0)).toBeLessThanOrEqual(at?.y ?? 0);
+  await names(page).first().click();
+  await expect(tools).toBeHidden();
+  await names(page).first().blur();
+  await expect(tools).toBeVisible();
+  await top(page).locator("[data-field=front] .cm-content").click();
+  await expect(tools).toBeHidden();
+  await expect(page.locator("[data-tool-row]")).toBeVisible();
+});
