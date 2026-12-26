@@ -263,6 +263,45 @@ impl Dom {
         out
     }
 
+    /// The text below `id` as the lines it shows on: each `br` ends one,
+    /// and so does each edge of an element `block` picks.
+    pub(crate) fn text_lines(&self, id: Id, block: impl Fn(&str) -> bool) -> String {
+        let mut out = String::new();
+        // An edge was passed since the last text; a `br` just before one
+        // has ended the line already.
+        let (mut edge, mut broke) = (false, false);
+        // Each step either opens a node or closes an element.
+        let mut stack: Vec<(Id, bool)> = self.children(id).iter().rev().map(|&n| (n, false)).collect();
+        while let Some((n, closing)) = stack.pop() {
+            let line = |out: &mut String, edge: &mut bool| {
+                if std::mem::take(edge) && !out.is_empty() {
+                    out.push('\n');
+                }
+            };
+            match &self.nodes[n].kind {
+                Kind::Text(t) => {
+                    line(&mut out, &mut edge);
+                    out.push_str(t);
+                    broke = false;
+                }
+                Kind::Element { name, html: true, .. } if name == "br" => {
+                    line(&mut out, &mut edge);
+                    out.push('\n');
+                    broke = true;
+                }
+                Kind::Element { name, html, .. } => {
+                    edge |= *html && block(name) && !broke;
+                    if !closing {
+                        stack.push((n, true));
+                        stack.extend(self.nodes[n].children.iter().rev().map(|&n| (n, false)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// The element as HTML, keeping only the attributes `keep` allows
     /// (asked with whether the element is `id` itself) and leaving out the
     /// elements `drop` names, with text escaped as a browser writes it.

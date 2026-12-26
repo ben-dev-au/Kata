@@ -123,6 +123,33 @@ impl<'a> Walker<'a> {
         ["monospace", "courier", "consolas", "menlo", "monaco"].iter().any(|f| style.contains(f))
     }
 
+    /// Whether `id` is a line of its own in a code font, as an editor
+    /// pastes code.
+    pub(super) fn mono_line(&self, id: Id) -> bool {
+        matches!(self.dom.tag(id), Some("div" | "p")) && self.mono(id)
+    }
+
+    /// The lines in a code font that `kids` starts with, and how many of
+    /// `kids` they take with the space between them.
+    pub(super) fn mono_run(&self, kids: &[Id]) -> (Vec<Id>, usize) {
+        let blank = |n: Id| self.dom.text(n).is_some_and(|t| trim(t).is_empty());
+        let past = kids.iter().take_while(|&&n| self.mono_line(n) || blank(n)).count();
+        (kids[..past].iter().copied().filter(|&n| self.mono_line(n)).collect(), past)
+    }
+
+    /// Whether `id` is what a highlighter wraps its code in.
+    pub(super) fn highlighted(&self, id: Id) -> bool {
+        let class = self.class(id);
+        match self.dom.tag(id) {
+            Some("table") => class.contains("highlighttable"),
+            Some("div") => {
+                ["highlight", "codehilite", "sourceCode"].iter().any(|c| class.contains(c))
+                    && self.find(id, |d| self.dom.tag(d) == Some("pre")).is_some()
+            }
+            _ => false,
+        }
+    }
+
     fn class(&self, id: Id) -> &str {
         self.dom.attr(id, "class").unwrap_or("")
     }
@@ -564,30 +591,21 @@ impl<'a> Walker<'a> {
                 continue;
             };
             // Runs of monospace lines (code typed straight into Anki) become one code block.
-            if matches!(t, "div" | "p") && self.mono(n) {
+            if self.mono_line(n) {
                 flush(&mut line, &mut parts);
-                let mut lines = Vec::new();
-                while let Some(&m) = kids.get(k) {
-                    if matches!(self.dom.tag(m), Some("div" | "p")) && self.mono(m) {
-                        lines
-                            .push(self.kept.written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
-                    } else if !self.dom.text(m).is_some_and(|t| trim(t).is_empty()) {
-                        break;
-                    }
-                    k += 1;
-                }
-                let code = lines.join("\n");
+                let (run, past) = self.mono_run(&kids[k..]);
+                k += past;
+                let lines = run
+                    .into_iter()
+                    .map(|m| self.kept.written(&self.dom.text_content(m, false)).replace('\u{a0}', " "));
+                let code = lines.collect::<Vec<_>>().join("\n");
                 let language = self.language_from_deck_or_guess(&code);
                 self.structures += 1;
                 parts.push(Part::Hard(fence(&code, language.unwrap_or(""))));
                 continue;
             }
             flush(&mut line, &mut parts);
-            let class = self.class(n);
-            let highlighted = (t == "table" && class.contains("highlighttable"))
-                || (t == "div"
-                    && ["highlight", "codehilite", "sourceCode"].iter().any(|c| class.contains(c))
-                    && self.find(n, |d| self.dom.tag(d) == Some("pre")).is_some());
+            let highlighted = self.highlighted(n);
             let heading = t.strip_prefix('h').and_then(|l| l.parse::<usize>().ok());
             if t == "pre"
                 || highlighted
@@ -645,7 +663,7 @@ impl<'a> Walker<'a> {
     }
 
     /// The deck's language, else a guess from the code, counted.
-    fn language_from_deck_or_guess(&mut self, code: &str) -> Option<&'a str> {
+    pub(super) fn language_from_deck_or_guess(&mut self, code: &str) -> Option<&'a str> {
         self.changes.code_blocks += 1;
         if let Some(hint) = self.options.language_hint {
             self.changes.code_from_deck += 1;

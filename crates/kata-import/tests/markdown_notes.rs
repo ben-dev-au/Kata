@@ -20,6 +20,15 @@ fn converted(html: &str) -> (String, Changes) {
     markdown_as_written(html, &options, &mut Vec::new())
 }
 
+/// A picture the file holds as `name`, typed as `typed`: what is written,
+/// and whether it is linked.
+fn pictured(name: &str, typed: &str) -> (String, bool) {
+    let media = BTreeSet::from([name.to_string()]);
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    let (markdown, changes) = markdown_as_written(typed, &options, &mut Vec::new());
+    (markdown, changes.linked == [name] && changes.missing.is_empty())
+}
+
 fn written(html: &str) -> String {
     converted(html).0
 }
@@ -156,6 +165,11 @@ fn a_hostile_field_reads_quickly() {
         "$a\\".repeat(100_000),
         format!("{}$\\)", "\\( ".repeat(100_000)),
         "$<b>".repeat(20_000),
+        format!("{}{}\\)", "\\( ".repeat(90_000), "\\".repeat(200_000)),
+        format!("{}{}\\)", "\\(`x".repeat(90_000), " ".repeat(200_000)),
+        "![a](&lt;b ".repeat(40_000),
+        "![a](b(".repeat(40_000),
+        format!("{}<div {MONO}>```</div>", format!("<div {MONO}>a</div>").repeat(20_000)),
         "<code>a</code>`".repeat(40_000),
     ] {
         let started = std::time::Instant::now();
@@ -388,4 +402,161 @@ fn indented_code_is_told_from_an_indented_line() {
     assert_eq!(written(&format!("a<br>{indent}&lt;b&gt;")), "a\n    \\<b>");
     assert_eq!(written(&format!("- a<br><br>{indent}&lt;b&gt;")), "- a\n\n    \\<b>");
     assert_eq!(written(&format!("{indent}```<br>&lt;b&gt;")), "    ```\n\\<b>");
+}
+
+const MONO: &str = "style=\"font-family: Menlo, monospace\"";
+
+#[test]
+fn code_pasted_in_a_code_font_is_code() {
+    let line = |text: &str| format!("<div {MONO}>{text}</div>");
+    let lines = [line("# add two"), line("def add(a, b):"), line("&nbsp; &nbsp; return a + b")].concat();
+    let one = format!(
+        "<div {MONO}><div># add two</div><div>def add(a, b):</div><div>&nbsp; &nbsp; return a + b</div></div>"
+    );
+    let fence = "```python\n# add two\ndef add(a, b):\n    return a + b\n```";
+    for html in [&lines, &one] {
+        assert_eq!(written(html), fence);
+        let notes = [("a", html.as_str()), ("b", html), ("c", html), ("d", "plain")];
+        assert!(!planned(&package("Basic", "{{Front}}", &notes)).types[0].markdown);
+    }
+    assert_eq!(written(&format!("Say <span {MONO}># a comment</span>")), "Say `# a comment`");
+    // Markdown typed in a code font still says so with a fence.
+    let typed = [line("Run:"), line("```sh"), line("ls"), line("```")].concat();
+    assert_eq!(written(&typed), "Run:\n```sh\nls\n```");
+}
+
+#[test]
+fn a_code_field_is_code_whatever_signs_its_language_has() {
+    let front = "<pre><code>{{Front}}</code></pre><script>marked.parse(q)</script>";
+    let read = |code: &str| planned(&package("Notes", front, &[(code, "x")])).cards[0].card.new.front.clone();
+    let script = read("const s = `a ${x}`;<br>if (a &lt; b) {<br>&nbsp; f(*p);<br>}");
+    assert!(script.starts_with("```") && script.contains("\nif (a < b) {\n  f(*p);\n}\n```"), "{script}");
+    assert!(read("d=`date`<br># say it<br>echo $d").contains("\n# say it\n"));
+    assert!(read("def f(**a):<br>&nbsp; g(**a)").contains("\n  g(**a)\n"));
+    // A fence inside a comment or a docstring is the code's own.
+    let doc = read("/// ```<br>/// add(1);<br>/// ```<br>fn add&lt;T&gt;(a: T) {}<br># x");
+    assert!(doc.starts_with("````") || doc.starts_with("```"), "{doc}");
+    assert!(doc.contains("\nfn add<T>(a: T) {}\n# x\n"), "{doc}");
+    // A fence typed first is the field's own.
+    assert_eq!(read("```rust<br>let a = 1;<br>```"), "```rust\nlet a = 1;\n```");
+}
+
+#[test]
+fn a_price_or_a_variable_beside_bold_is_not_maths() {
+    for (html, shown) in [
+        ("Set $PATH or <b>$HOME</b> first", "Set \\$PATH or **\\$HOME** first"),
+        ("echo $USER <i>$SHELL</i>", "echo \\$USER *\\$SHELL*"),
+    ] {
+        assert_eq!(written(html), shown);
+        assert_eq!(converted(html).1.maths, 0);
+    }
+    assert_eq!(written("<b>$x$</b>2"), "<b>$x$</b>2", "maths in bold stays maths");
+    assert_eq!(written("costs $5 or $6 &lt;b&gt;"), "costs $5 or $6 \\<b>", "a digit after it ends no maths");
+}
+
+#[test]
+fn a_line_that_starts_with_a_bar_is_a_table_only_over_a_rule() {
+    assert_eq!(written("$$<br>|x|&lt;y<br>$$"), "$$\n|x|<y\n$$");
+    assert_eq!(written("\\[<br>|x| &lt; \\epsilon<br>\\]"), "$$|x| < \\epsilon$$");
+    let table = "| a | b |<br>|---|:-:|<br>| `x` | &lt;b&gt; |";
+    assert_eq!(written(table), "| a | b |\n|---|:-:|\n| `x` | \\<b> |");
+}
+
+#[test]
+fn what_no_card_shows_says_nothing_of_the_type() {
+    let mut package = package("Basic", "{{Front}}", &[("5*3*2 and __init__", "see `x`"), ("a", "use `y`")]);
+    for t in package.types.values_mut() {
+        t.templates[0].back = "{{Front}}".into();
+    }
+    assert!(!planned(&package).types[0].markdown);
+}
+
+#[test]
+fn words_from_other_scripts_and_a_style_are_not_markdown() {
+    let read =
+        |front: &str, notes: &[(&str, &str)]| planned(&package("Basic", front, notes)).types[0].markdown;
+    assert!(!read("{{Front}}", &[("al-`ilm wa-l-`amal", "knowledge"), ("al-`ayn wa-l-`aql", "eye")]));
+    assert!(!read("<div class=\"markdown-body\">{{Front}}</div>", &[("5*3*2", "30")]));
+    // Stars after a bullet are a footnote's, or a sum's.
+    assert!(!read("{{Front}}", &[("* see *b*", "x"), ("* 2 * 3", "y")]));
+}
+
+#[test]
+fn a_line_of_only_space_is_a_blank_line() {
+    let html = "<div>```py</div><div>a = 1</div><div>&nbsp;</div><div>b = 2</div><div>```</div>";
+    assert_eq!(written(html), "```py\na = 1\n \nb = 2\n```");
+    assert_eq!(written("<div>- a</div><div>&nbsp;</div><div>para</div>"), "- a\n\npara");
+    assert_eq!(written("<div>a</div><div>&nbsp;</div><div><br></div><div>b</div>"), "a\n\nb");
+    assert_eq!(written("<div>```</div><div>&nbsp; &nbsp; <i>x</i></div><div>```</div>"), "```\n    x\n```");
+}
+
+#[test]
+fn a_typed_picture_is_brought_in_however_it_is_named() {
+    for (name, typed, shown) in [
+        ("cell.png", "![a `b` c](cell.png)", "![a `b` c](cell.png)"),
+        ("cell.png", "![cost $x$ y](cell.png)", "![cost $x$ y](cell.png)"),
+        ("my pic.png", "![x](&lt;my pic.png&gt;)", "![x](my%20pic.png)"),
+        ("fig(1).png", "![x](fig(1).png) b", "![x](fig(1).png) b"),
+    ] {
+        assert_eq!(pictured(name, typed), (shown.to_string(), true), "{typed}");
+    }
+    assert_eq!(written("`![x](cell.png)`"), "`![x](cell.png)`");
+    assert_eq!(written("[text](&lt;a b&gt;)"), "[text](<a b>)");
+}
+
+#[test]
+fn a_cell_a_marker_and_a_highlighter_keep_what_they_show() {
+    assert_eq!(
+        written("<table><tr><td><code>a<br>b</code></td><td>c</td></tr></table>"),
+        "| `a`<br>`b` | c |\n| --- | --- |"
+    );
+    assert_eq!(written("<b>*</b> footnote"), "<b>*</b> footnote");
+    assert_eq!(written("<b>1.</b> first"), "**1.** first");
+    let table = "<table class=\"highlighttable\"><tr><td class=\"linenos\"><pre>1\n2</pre></td>\
+                 <td class=\"code\"><pre>a = 1\nb = 2</pre></td></tr></table>";
+    assert!(written(table).ends_with("a = 1\nb = 2\n```"), "{}", written(table));
+}
+
+#[test]
+fn a_mark_whose_other_half_is_in_code_is_left_out() {
+    assert_eq!(written("`a <b>b` c</b> d"), "`a b` c d");
+    assert_eq!(written("<b>a `b</b> c` d"), "a `b c` d");
+}
+
+#[test]
+fn marks_that_pair_with_code_or_maths_go() {
+    assert_eq!(written("$a <b>b$ c</b> d"), "$a b$ c d");
+    assert_eq!(written("<b>a $b</b> c$ d"), "a $b c$ d");
+}
+
+#[test]
+fn a_cards_changes_count_once_however_many_fields_have_them() {
+    let red = "<span style=\"color: red\">one</span> \\(a\\)";
+    let front = "{{Front}}<script>markdownit()</script>";
+    let plan = planned(&package("Basic", front, &[(red, red), ("a", "b")]));
+    assert_eq!((plan.content.colour, plan.content.maths), (1, 1));
+}
+
+#[test]
+fn colour_on_nothing_isnt_counted() {
+    assert_eq!(converted("a<span style=\"color: red\"> </span>b").1.colour, 0);
+}
+
+#[test]
+fn code_by_an_element_keeps_apart_from_a_typed_backtick() {
+    assert_eq!(written("<code>a</code>`b`"), "`a` `b`");
+    assert_eq!(written("`b`<code>a</code>"), "`b` `a`");
+}
+
+#[test]
+fn space_between_a_lists_items_is_not_an_item() {
+    assert_eq!(written("<ul> <li>a</li> \n <li>b</li> </ul>"), "- a\n- b");
+}
+
+#[test]
+fn a_long_file_is_judged_all_through() {
+    // The first notes are plain, and most of the rest are Markdown.
+    let notes: Vec<(&str, &str)> =
+        (0..1000).map(|i| if i < 420 { ("a", "b") } else { ("a", "a `b`") }).collect();
+    assert!(planned(&package("Basic", "{{Front}}", &notes)).types[0].markdown);
 }

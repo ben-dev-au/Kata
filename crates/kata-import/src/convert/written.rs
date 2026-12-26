@@ -26,6 +26,46 @@ pub(super) fn written(walker: &mut Walker<'_>, body: Id) -> String {
     lines.out
 }
 
+/// The text below `el` without what the page shows as code, which stands
+/// as one mark; what holds a typed fence is read whole.
+pub(super) fn typed_text(w: &Walker<'_>, el: Id) -> String {
+    const SHOWN_AS_CODE: &str = "\u{fffc}";
+    let dom = w.dom;
+    let mut out = String::new();
+    // Each step opens a node, or ends a block; and whether it is in one
+    // read whole.
+    let mut stack: Vec<(Option<Id>, bool)> = vec![(Some(el), false)];
+    while let Some((n, whole)) = stack.pop() {
+        let Some(n) = n else {
+            out.push('\n');
+            continue;
+        };
+        if let Some(text) = dom.text(n) {
+            out.push_str(&text.replace('\u{a0}', " "));
+            continue;
+        }
+        let tag = dom.tag(n);
+        if dom.any_tag(n).is_some_and(is_dropped) {
+            continue;
+        }
+        let code = !whole && (matches!(tag, Some("pre" | "code" | "kbd" | "tt")) || w.mono(n));
+        let fenced = code && holds_fence(&dom.text_lines(n, is_block));
+        let block = tag.is_some_and(|t| t == "br" || t == "tr" || is_block(t));
+        if block {
+            out.push('\n');
+        }
+        if code && !fenced {
+            out.push_str(SHOWN_AS_CODE);
+        } else {
+            if block {
+                stack.push((None, whole));
+            }
+            stack.extend(dom.children(n).iter().rev().map(|&k| (Some(k), whole || fenced)));
+        }
+    }
+    out
+}
+
 /// Text that isn't a page, as [`written`] gives it.
 pub(super) fn text(text: &str) -> String {
     let mut lines = Lines::default();
@@ -40,6 +80,7 @@ struct Nest {
     rest: String,
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "separate facts about the last line and what is around it")]
 struct Lines {
     out: String,
     nest: Vec<Nest>,
@@ -65,6 +106,8 @@ struct Lines {
     /// The fence the finished lines leave open, and how deep it was opened.
     fences: Fences,
     fence_depth: usize,
+    /// In a table's cell, which holds no block of code.
+    cell: bool,
     /// Formatting already around these lines.
     active: Vec<Format>,
 }
@@ -84,6 +127,7 @@ impl Default for Lines {
             broke: false,
             fences: Fences::default(),
             fence_depth: 0,
+            cell: false,
             active: Vec::new(),
         }
     }
@@ -92,7 +136,7 @@ impl Default for Lines {
 impl Lines {
     /// Lines of their own, with the formatting and nesting around them.
     fn apart_from(&self) -> Lines {
-        Lines { deep: self.deep, active: self.active.clone(), ..Lines::default() }
+        Lines { deep: self.deep, cell: self.cell, active: self.active.clone(), ..Lines::default() }
     }
 
     /// Lines that carry on from these, for [`Lines::join`].
@@ -203,7 +247,7 @@ impl Lines {
     fn text(&mut self, text: &str) {
         // The source's own spacing between blocks isn't a line, nor is its
         // break after a `<br>` or a block.
-        if self.gap > 0 && trim(text).is_empty() {
+        if self.gap > 0 && text.chars().all(|c| c.is_ascii_whitespace()) {
             return;
         }
         let text = if self.broke || self.gap > 0 { text.strip_prefix('\n').unwrap_or(text) } else { text };
@@ -273,9 +317,36 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
     if depth >= MAX_DEPTH {
         return lines.text(&w.dom.text_content(el, true));
     }
-    for n in w.dom.children(el).to_vec() {
+    let kids = w.dom.children(el).to_vec();
+    let mut k = 0;
+    // Where a run of lines in a code font that isn't one block ends.
+    let mut tried = 0;
+    while let Some(&n) = kids.get(k) {
+        if k >= tried && w.mono_line(n) && !lines.in_code() {
+            let (run, past) = w.mono_run(&kids[k..]);
+            tried = k + past;
+            if code_lines(w, &run, lines) {
+                k = tried;
+                continue;
+            }
+        }
         node(w, n, lines, depth);
+        k += 1;
     }
+}
+
+/// Lines pasted in a code font, as one block of code; not when they hold a
+/// typed fence, which says itself which of them are code.
+fn code_lines(w: &mut Walker<'_>, run: &[Id], lines: &mut Lines) -> bool {
+    let text: Vec<String> =
+        run.iter().map(|&n| w.dom.text_lines(n, is_block).replace('\u{a0}', " ")).collect();
+    let text = text.join("\n");
+    if lines.cell || holds_fence(&text) || trim(&text).is_empty() {
+        return false;
+    }
+    let language = w.language_from_deck_or_guess(&text);
+    lines.block(&fence(text.trim_matches('\n'), language.unwrap_or("")));
+    true
 }
 
 fn node(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
@@ -329,9 +400,13 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
                 lines.block(&code);
             }
         }
+        _ if w.highlighted(n) => {
+            let code = w.blocks(&[n]);
+            lines.block(&code);
+        }
         Some("table") => {
             let table = w.table_of(n, &mut |w, cell| {
-                let mut inner = lines.apart_from();
+                let mut inner = Lines { cell: true, ..lines.apart_from() };
                 walk(w, cell, &mut inner, depth + 1);
                 inner.out
             });
@@ -374,7 +449,7 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         Some("sub") => format(w, n, lines, depth, &[Format::Sub]),
         Some("sup") => format(w, n, lines, depth, &[Format::Sup]),
         Some("span" | "font")
-            if w.mono(n) && signs(&dom.text_content(n, true).replace('\u{a0}', " ")) == Signs::None =>
+            if w.mono(n) && signs(&dom.text_content(n, true).replace('\u{a0}', " ")) < Signs::Strong =>
         {
             code(w, n, lines, depth);
         }
@@ -465,6 +540,11 @@ fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     let text = text.trim_matches('\n');
     if holds_fence(text) {
         walk(w, n, lines, depth + 1);
+    } else if text.contains('\n') && lines.cell {
+        for line in text.split('\n').filter(|line| !trim(line).is_empty()) {
+            lines.line();
+            lines.push(&format!("{CODE}{line}{CODE}"));
+        }
     } else if text.contains('\n') {
         lines.edge();
         // The line before may have opened a fence of its own.

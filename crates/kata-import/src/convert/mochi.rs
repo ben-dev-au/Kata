@@ -100,34 +100,50 @@ const SOUNDS: [&str; 4] = [".mp3", ".ogg", ".wav", ".m4a"];
 /// `![alt](name)` and the older `![alt](@media/name)`: the file's images
 /// are linked for the import to store, a missing one is listed, a sound
 /// is left out (Kata doesn't play sounds), and a web address stays.
-pub(super) fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> String {
+fn attachments(text: &str, options: &ConvertOptions, changes: &mut Changes) -> String {
+    pictures(text, text, options, changes)
+}
+
+/// As [`attachments`], finding the images in `seen`: `text` with what isn't
+/// to be read, its code and maths, blotted out byte for byte.
+pub(super) fn pictures(text: &str, seen: &str, options: &ConvertOptions, changes: &mut Changes) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     let mut from = 0;
     let mut close = Next::new(|c| c == ']');
     let mut stop = Next::new(|c| c == ')' || c.is_whitespace());
+    let mut angle = Next::new(|c| c == '>' || c == '\n');
     let mut quote = Next::new(|c| c == '"');
     let mut apostrophe = Next::new(|c| c == '\'');
     // Where a run of spaces ends, before a title and after it.
     let mut before = Next::new(not_space as fn(char) -> bool);
     let mut after = Next::new(not_space as fn(char) -> bool);
-    while let Some(bang) = text[from..].find("![").map(|i| from + i) {
+    while let Some(bang) = seen[from..].find("![").map(|i| from + i) {
         // Every `![` before the next `]` ends its words there.
-        let Some(alt_end) = close.after(text, bang + 2) else { break };
+        let Some(alt_end) = close.after(seen, bang + 2) else { break };
         let alt = &text[bang + 2..alt_end];
         let target_start = alt_end + 2;
-        let target_end =
-            if text[alt_end + 1..].starts_with('(') { stop.after(text, target_start) } else { None };
+        let opens = seen[alt_end + 1..].starts_with('(');
+        // A name in angle brackets may hold spaces; one without may hold
+        // round brackets in pairs, which the file's own names settle.
+        let bracketed = opens && seen[target_start..].starts_with('<');
+        let target_end = if bracketed {
+            angle.after(seen, target_start).map(|end| end + 1)
+        } else if opens {
+            stop.after(seen, target_start).map(|end| paired(text, target_start, end, options))
+        } else {
+            None
+        };
         let Some(target_end) = target_end.filter(|&e| e > target_start) else {
             from = alt_end + 1;
             continue;
         };
         // Then `)`, or a title in quotes and then `)`.
-        let title = if text[target_end..].starts_with(')') {
+        let title = if seen[target_end..].starts_with(')') {
             Some((target_end, target_end))
         } else {
             title_after(
-                text,
+                seen,
                 target_end,
                 &mut Quotes {
                     quote: &mut quote,
@@ -143,6 +159,7 @@ pub(super) fn attachments(text: &str, options: &ConvertOptions, changes: &mut Ch
         };
         out.push_str(&text[at..bang]);
         let target = &text[target_start..target_end];
+        let target = target.strip_prefix('<').and_then(|t| t.strip_suffix('>')).unwrap_or(target);
         let target = target.strip_prefix("@media/").unwrap_or(target);
         let name = decode_uri_component(target).unwrap_or_else(|| target.to_string());
         let lower = name.to_ascii_lowercase();
@@ -166,6 +183,32 @@ pub(super) fn attachments(text: &str, options: &ConvertOptions, changes: &mut Ch
     out.push_str(&text[at..]);
     out
 }
+
+/// Where a picture's name that seems to end at `end` does end: past the
+/// round brackets it holds, when that names one of the file's pictures.
+fn paired(text: &str, start: usize, end: usize, options: &ConvertOptions) -> usize {
+    if !text[start..end].contains('(') {
+        return end;
+    }
+    let mut depth = 0_usize;
+    for (i, c) in text[start..].char_indices().take_while(|&(i, _)| i <= LONGEST_NAME) {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                let name = &text[start..start + i];
+                let name = decode_uri_component(name).unwrap_or_else(|| name.to_string());
+                return if options.media.contains(&name) { start + i } else { end };
+            }
+            ')' => depth -= 1,
+            '\n' => break,
+            _ => {}
+        }
+    }
+    end
+}
+
+/// The longest name a file may have, once its odd characters are encoded.
+pub(super) const LONGEST_NAME: usize = 765;
 
 fn not_space(c: char) -> bool {
     c != ' ' && c != '\t'

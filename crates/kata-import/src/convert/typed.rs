@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use super::escape::{entity_like, trim};
+use super::escape::{entity_like, space, trim};
 use super::lines::{Fences, Lead, Place, holds_fence};
 use super::{Changes, ConvertOptions, code, mochi};
 
@@ -84,7 +84,11 @@ pub(super) fn formatted(text: &str, format: Format, tag: bool) -> String {
         return text.to_string();
     }
     let lines = text.split('\n').map(|line| {
-        let (before, rest) = line.split_at(Lead::of(line).len);
+        let lead = Lead::of(line);
+        // A marker with nothing after it is what the formatting is for, not
+        // the start of a list or a heading.
+        let alone = lead.len == line.len() && lead.quotes == 0;
+        let (before, rest) = line.split_at(if alone { 0 } else { lead.len });
         let (lead, mid, trail) = super::escape::split_space(rest);
         if mid.is_empty() || mid.starts_with(['|', '<']) {
             return line.to_string();
@@ -117,6 +121,8 @@ pub(super) fn finish(text: &str, options: &ConvertOptions, changes: &mut Changes
         }
         match block {
             Block::Code => out.push_str(&plain(&text[range])),
+            // A line of only space is a blank one.
+            Block::Prose if trim(&text[range.clone()]).is_empty() => {}
             Block::Prose => maths |= prose(&text[range], options, changes, &mut out),
         }
     }
@@ -134,20 +140,24 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
     let mut open: Option<(Range<usize>, usize)> = None;
     // Whether the line before would take an indented one into its paragraph.
     let mut carries_on = false;
+    let mut table = false;
     let mut at = 0;
-    for line in text.split('\n') {
+    let mut lines = text.split('\n').peekable();
+    while let Some(line) = lines.next() {
         let range = at..at + line.len();
         at = range.end + 1;
         let place = fences.read(line);
         if matches!(place, Place::Inside | Place::Closes) {
             out.push((range, Block::Code));
-            carries_on = false;
+            (carries_on, table) = (false, false);
             continue;
         }
         let lead = Lead::of(line);
         let opens = place == Place::Opens;
         let blank = !lead.item && !lead.heading && trim(&line[lead.len..]).is_empty();
-        let table = line[lead.len..].starts_with('|');
+        // Each row of a table is its own; a bar starts one only over a rule.
+        table = line[lead.len..].starts_with('|')
+            && (table || lines.peek().is_some_and(|next| is_rule(&next[Lead::of(next).len..])));
         let raw = line[lead.len..].starts_with("<table");
         let starts = opens
             || blank
@@ -176,6 +186,13 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
     out
 }
 
+/// Whether `line` is the rule under a table's first row.
+fn is_rule(line: &str) -> bool {
+    line.contains('|')
+        && line.contains('-')
+        && line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
 /// The text alone, as code shows it.
 pub(super) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -200,12 +217,19 @@ pub(super) fn plain(text: &str) -> String {
 /// whether it holds maths.
 fn prose(text: &str, options: &ConvertOptions, changes: &mut Changes, out: &mut String) -> bool {
     let spans = spans(text);
-    let parts =
-        Parts { text, lost: halved(text, &spans), signs: spans.iter().any(|s| s.kind != Kind::Typed) };
+    let parts = Parts {
+        text,
+        lost: halved(text, &spans),
+        signs: spans.iter().any(|s| s.kind != Kind::Typed),
+        dollars: text.contains(MARK) && loose_dollars(text, &spans) > 1,
+    };
     let mut maths = false;
     let mut at = 0;
+    let mut done = String::with_capacity(text.len());
+    // Where the code and maths are in what is written.
+    let mut hidden = Vec::with_capacity(spans.len());
     for (i, span) in spans.iter().enumerate() {
-        parts.words(at..span.range.start, options, changes, out);
+        parts.words(at..span.range.start, &mut done);
         let inner = plain(&text[span.range.clone()]);
         let written = match span.kind {
             Kind::Typed => inner,
@@ -218,21 +242,44 @@ fn prose(text: &str, options: &ConvertOptions, changes: &mut Changes, out: &mut 
         if span.kind != Kind::Typed {
             // Its signs would be read with the same ones just before it,
             // and a backslash there would escape the first.
-            if out.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1 {
-                out.push('\\');
-            } else if out.chars().next_back() == written.chars().next() {
-                out.push(' ');
+            if done.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1 {
+                done.push('\\');
+            } else if done.chars().next_back() == written.chars().next() {
+                done.push(' ');
             }
         }
-        out.push_str(&written);
+        let from = done.len();
+        done.push_str(&written);
+        hidden.push(from..done.len());
         at = span.range.end;
         let touches = spans.get(i + 1).is_some_and(|next| next.range.start == at);
         if span.kind == Kind::Element && touches && text[at..].starts_with('`') {
-            out.push(' ');
+            done.push(' ');
         }
     }
-    parts.words(at..text.len(), options, changes, out);
+    parts.words(at..text.len(), &mut done);
+    // Images typed as Markdown name the file's pictures as `<img>` does. One
+    // in code isn't an image, and code in one's words doesn't end them.
+    if done.contains("![") {
+        let seen = blotted(&done, &hidden);
+        done = mochi::pictures(&done, &seen, options, changes);
+    }
+    out.extend(done.chars().map(|c| if c == IMAGE { '!' } else { c }));
     maths
+}
+
+/// `text` with each letter and sign of the `hidden` parts blotted out, and
+/// every byte where it was.
+fn blotted(text: &str, hidden: &[Range<usize>]) -> String {
+    let mut seen = String::with_capacity(text.len());
+    let mut at = 0;
+    for range in hidden {
+        seen.push_str(&text[at..range.start]);
+        seen.extend(text[range.clone()].chars().map(|c| if c.is_ascii() { 'x' } else { c }));
+        at = range.end;
+    }
+    seen.push_str(&text[at..]);
+    seen
 }
 
 /// A paragraph, to write the parts of it that aren't code or maths.
@@ -243,10 +290,13 @@ struct Parts<'a> {
     /// Code or maths in it gets signs that weren't typed, so a typed one
     /// that opens nothing is escaped, or it would pair with them.
     signs: bool,
+    /// Formatting is written between its dollars, and the renderer would
+    /// read the marker as what is beside them.
+    dollars: bool,
 }
 
 impl Parts<'_> {
-    fn words(&self, range: Range<usize>, options: &ConvertOptions, changes: &mut Changes, out: &mut String) {
+    fn words(&self, range: Range<usize>, out: &mut String) {
         let part = &self.text[range.clone()];
         let mut run = String::with_capacity(part.len());
         let mut chars = part.char_indices().peekable();
@@ -257,6 +307,7 @@ impl Parts<'_> {
             let rest = &part[i + c.len_utf8()..];
             address = !c.is_whitespace() && (address || rest.starts_with("://") || rest.starts_with("ww."));
             match c {
+                LESS if run.ends_with("](") && in_brackets(rest) => run.push('<'),
                 LESS if address && opens_tag(rest) => run.push_str(" \\<"),
                 '\\' => {
                     run.push('\\');
@@ -275,6 +326,7 @@ impl Parts<'_> {
                 AND => run.push_str(if entity_like(rest) { "\\&" } else { "&" }),
                 CODE => {}
                 '`' | '$' if self.signs => run.extend(['\\', c]),
+                '$' if self.dollars => run.push_str("\\$"),
                 MARK => {
                     if let Some((_, code)) = chars.next()
                         && !self.lost.contains(&(range.start + i))
@@ -285,11 +337,7 @@ impl Parts<'_> {
                 c => run.push(c),
             }
         }
-        // Images typed as Markdown name the file's pictures as `<img>` does.
-        if run.contains("![") {
-            run = mochi::attachments(&run, options, changes);
-        }
-        out.extend(run.chars().map(|c| if c == IMAGE { '!' } else { c }));
+        out.push_str(&run);
     }
 }
 
@@ -298,6 +346,24 @@ impl Parts<'_> {
 fn opens_tag(rest: &str) -> bool {
     let tag = rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
     tag && !["http://", "https://", "mailto:"].iter().any(|p| rest.starts_with(p))
+}
+
+/// Whether `rest`, after `](<`, is a link's address up to the `>`.
+fn in_brackets(rest: &str) -> bool {
+    let end = rest.char_indices().take_while(|&(i, c)| i <= mochi::LONGEST_NAME && c != '\n');
+    let Some(end) = end.filter(|&(_, c)| c == '>').map(|(i, _)| i).next() else { return false };
+    rest[end + 1..].starts_with([')', ' '])
+}
+
+/// How many dollars of a paragraph open and close no maths.
+fn loose_dollars(text: &str, spans: &[Span]) -> usize {
+    let mut at = 0;
+    let mut loose = 0;
+    for span in spans {
+        loose += text[at..span.range.start].matches('$').count();
+        at = span.range.end;
+    }
+    loose + text[at..].matches('$').count()
 }
 
 /// The marks whose other half is in code or maths, by where they are: one
@@ -356,16 +422,28 @@ struct Span {
 /// Where each thing looked for is next, remembered: asked from places that
 /// only move forward, the text is searched once for each in all.
 #[derive(Default)]
-struct Ahead(HashMap<&'static str, Option<usize>>);
+struct Ahead {
+    next: HashMap<&'static str, Option<usize>>,
+    /// For each end asked about, where the words before it end, and where
+    /// the backslashes those end with start.
+    tails: HashMap<usize, (usize, usize)>,
+}
 
 impl Ahead {
+    fn tail(&mut self, text: &str, end: usize) -> (usize, usize) {
+        *self.tails.entry(end).or_insert_with(|| {
+            let words = text[..end].trim_end_matches(space);
+            (words.len(), words.trim_end_matches('\\').len())
+        })
+    }
+
     fn find(&mut self, text: &str, what: &'static str, from: usize) -> Option<usize> {
-        match self.0.get(what) {
+        match self.next.get(what) {
             Some(&None) => None,
             Some(&Some(at)) if at >= from => Some(at),
             _ => {
                 let found = text[from..].find(what).map(|i| from + i);
-                self.0.insert(what, found);
+                self.next.insert(what, found);
                 found
             }
         }
@@ -436,9 +514,10 @@ fn anki_maths(text: &str, at: usize, ahead: &mut Ahead) -> Option<(usize, Kind)>
     if ["$", "\u{fdd8}"].iter().any(|what| ahead.find(text, what, from).is_some_and(|i| i < end)) {
         return None;
     }
-    let inner = trim(&text[from..end]);
-    let escapes = inner.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
-    (!inner.is_empty() && !inner.starts_with('`') && !escapes)
+    let starts = shown_after(text, from, |c| !space(c));
+    let (words_end, slashes) = ahead.tail(text, end);
+    let escapes = words_end.saturating_sub(slashes.max(from)) % 2 == 1;
+    (starts.is_some_and(|(i, c)| i < end && c != '`') && !escapes)
         .then_some((end + close.len(), Kind::Anki { open, close, fence }))
 }
 
@@ -478,7 +557,7 @@ fn ticked_end(text: &str, at: usize, ticks: &HashMap<usize, Vec<usize>>) -> Opti
 fn dollars_end(text: &str, at: usize, width: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let from = at + width;
-    if width == 1 && shown_after(text, from).is_none_or(|c| c.is_ascii_whitespace()) {
+    if width == 1 && shown_after(text, from, |_| true).is_none_or(|(_, c)| c.is_ascii_whitespace()) {
         return None;
     }
     let mut i = from;
@@ -494,7 +573,7 @@ fn dollars_end(text: &str, at: usize, width: usize) -> Option<usize> {
         }
         let run = bytes[dollar..].iter().take(width).take_while(|&&b| b == b'$').count();
         i = dollar + run;
-        if width == 1 && shown_after(text, i).is_some_and(|c| c.is_ascii_digit()) {
+        if width == 1 && text[i..].starts_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
         if run == width {
@@ -504,15 +583,18 @@ fn dollars_end(text: &str, at: usize, width: usize) -> Option<usize> {
     None
 }
 
-/// The character shown after `at`, past any formatting's marks.
-fn shown_after(text: &str, at: usize) -> Option<char> {
-    let mut chars = text[at..].chars();
-    loop {
-        match chars.next()? {
-            MARK => chars.next(),
-            c => return Some(c),
-        };
+/// The first character shown from `at` that `found` picks, past any
+/// formatting's marks, and where it is.
+fn shown_after(text: &str, at: usize, found: impl Fn(char) -> bool) -> Option<(usize, char)> {
+    let mut chars = text[at..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == MARK {
+            chars.next();
+        } else if found(c) {
+            return Some((at + i, c));
+        }
     }
+    None
 }
 
 /// The character shown before `at`.
@@ -554,11 +636,24 @@ pub(super) fn signs(text: &str) -> Signs {
     if text.lines().any(block) { Signs::Weak } else { Signs::None }
 }
 
-/// Whether some line holds `mark`, words, and `mark` again.
+/// Whether some line holds `mark`, words, and `mark` again. One that reads
+/// as an apostrophe or an opening quote, as in some spellings of names from
+/// other scripts, or that a shell runs, is not Markdown's.
 fn pair(text: &str, mark: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     text.lines().any(|line| {
-        let mut parts = line.split(mark);
-        parts.next();
-        parts.next().is_some_and(|inner| !inner.trim().is_empty()) && parts.next().is_some()
+        let mut opened = false;
+        let mut at = 0;
+        for (i, _) in line.match_indices(mark) {
+            let before = line[..i].chars().next_back();
+            let after = line[i + mark.len()..].chars().next();
+            let opens = !word(before) && before != Some('=') && word(after);
+            if opened && !opens && !line[at..i].trim().is_empty() {
+                return true;
+            }
+            opened = !word(before) && before != Some('=');
+            at = i + mark.len();
+        }
+        false
     })
 }

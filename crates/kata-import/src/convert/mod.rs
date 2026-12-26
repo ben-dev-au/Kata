@@ -173,14 +173,14 @@ pub fn to_markdown_after(
 
 /// A field that holds Markdown already, typed where HTML is saved: the
 /// Markdown as it was typed. A field the note type shows as code is code,
-/// unless a fence says which part of it is. Its inline images are added to
-/// `images`, as [`to_markdown_after`] adds them.
+/// unless it starts with a fence. Its inline images are added to `images`,
+/// as [`to_markdown_after`] adds them.
 pub fn markdown_as_written(
     html: &str,
     options: &ConvertOptions,
     images: &mut Vec<Vec<u8>>,
 ) -> (String, Changes) {
-    if options.code_field && !["```", "~~~"].iter().any(|mark| html.contains(mark)) {
+    if options.code_field && !starts_with_fence(html) {
         return to_markdown_after(html, options, images);
     }
     let mut changes = Changes::default();
@@ -202,35 +202,38 @@ pub fn markdown_as_written(
 /// The signs of Markdown in a field's text, but not in what the field shows
 /// as code already.
 pub(crate) fn markdown_signs(html: &str) -> Signs {
-    typed::signs(&strip_tags(&divs_as_lines(&without_code(html))).replace('\u{a0}', " "))
+    let Some(dom) = Dom::parse(html) else {
+        return typed::signs(&strip_tags(&divs_as_lines(html)).replace('\u{a0}', " "));
+    };
+    let (mut changes, mut images) = (Changes::default(), Vec::new());
+    let (media, kept) = (BTreeSet::new(), Kept::default());
+    let options = ConvertOptions { media: &media, code_field: false, language_hint: None };
+    typed::signs(&written::typed_text(
+        &Walker::new(&dom, &options, &mut changes, &mut images, &kept),
+        dom.body(),
+    ))
 }
 
-/// The field without its `<pre>` and `<code>` elements, each a line of its
-/// own, except those round a typed fence.
-fn without_code(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len());
-    let mut at = 0;
-    let mut from = 0;
-    while let Some(start) = lower[from..].find('<').map(|i| from + i) {
-        from = start + 1;
-        let Some(name) = ["pre", "code"].into_iter().find(|name| {
-            let after = lower[from..].strip_prefix(name);
-            after.is_some_and(|a| a.starts_with(|c: char| c == '>' || c.is_whitespace()))
-        }) else {
-            continue;
-        };
-        let close = format!("</{name}>");
-        let Some(end) = lower[from..].find(&close).map(|i| from + i + close.len()) else { break };
-        from = end;
-        if !["```", "~~~"].iter().any(|mark| html[start..end].contains(mark)) {
-            out.push_str(&html[at..start]);
-            out.push_str("<br>");
-            at = end;
-        }
+/// Whether a field a note type shows as code reads as Markdown all the same,
+/// as one does that a template keeps in a `<pre>` for its lines: it holds a
+/// fence, or signs of Markdown and nothing of a program.
+pub(crate) fn is_markdown_in_pre(html: &str) -> bool {
+    let text = strip_tags(&divs_as_lines(html)).replace('\u{a0}', " ");
+    let program = || {
+        guess_language(&text).is_some() || text.lines().any(|line| line.trim_end().ends_with([';', '{', '}']))
+    };
+    lines::holds_fence(&text) || (typed::signs(&text) == Signs::Strong && !program())
+}
+
+/// Whether a field a note type shows as code is typed as a fence, so that
+/// it is Markdown and not the code itself: its first line opens one. A
+/// fence further in may be part of the code, in a comment say.
+pub(crate) fn starts_with_fence(html: &str) -> bool {
+    if !["```", "~~~"].iter().any(|mark| html.contains(mark)) {
+        return false;
     }
-    out.push_str(&html[at..]);
-    out
+    let text = strip_tags(&divs_as_lines(html)).replace('\u{a0}', " ");
+    text.lines().find(|line| !line.trim().is_empty()).is_some_and(lines::holds_fence)
 }
 
 /// A field the note type shows as code: its lines and indents kept exactly.

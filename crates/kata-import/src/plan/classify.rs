@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use kata_core::model::CardKind;
 
 use super::{Side, TypeKind};
-use crate::convert::{Signs, markdown_signs};
+use crate::convert::{Signs, is_markdown_in_pre, markdown_signs};
 use crate::package::{Note, NoteType};
 
 /// A note type, read.
@@ -135,11 +135,14 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         // A template that reads Markdown may keep it in a `<pre>` for its
         // lines: only a field that isn't Markdown there is code.
         for (i, code) in code.iter_mut().enumerate().filter(|(_, code)| **code) {
-            let signs = |n: &Note| n.fields.get(i).map_or(Signs::None, |f| markdown_signs(f));
+            let signs = |n: &Note| match n.fields.get(i) {
+                Some(field) if is_markdown_in_pre(field) => Signs::Strong,
+                _ => Signs::None,
+            };
             *code = !Judged::of(notes.clone(), signs).strong_in_most();
         }
     }
-    let markdown = said || mostly_markdown(notes, &code);
+    let markdown = said || mostly_markdown(notes, |i| !code[i] && sides[i] != Side::Out);
     Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
 }
 
@@ -147,7 +150,8 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
 /// that runs a Markdown reader over them does.
 fn reads_markdown(t: &NoteType) -> bool {
     let said = |text: &str| {
-        let text = text.to_lowercase();
+        // A style for pages made from Markdown says nothing of the fields.
+        let text = text.to_lowercase().replace("markdown-body", "");
         ["markdown", "marked.parse", "marked.min.js", "showdown.", "new remarkable"]
             .iter()
             .any(|word| text.contains(word))
@@ -155,16 +159,20 @@ fn reads_markdown(t: &NoteType) -> bool {
     said(&t.name) || t.templates.iter().any(|x| said(&x.front) || said(&x.back))
 }
 
-/// Whether a type's notes read as Markdown, leaving out the fields it shows
-/// as code. Fences, backticks and bold need more than half the notes; with
-/// headings and lists, which plain notes have too, three quarters.
-fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone, code: &[bool]) -> bool {
+/// Whether a type's notes read as Markdown, from the fields `read` picks:
+/// those a card shows, and not as code. Fences, backticks and bold need more
+/// than half the notes; headings and lists, which plain notes have too, need
+/// three quarters, and enough notes to be a habit.
+fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone, read: impl Fn(usize) -> bool) -> bool {
     let judged = Judged::of(notes, |note| {
-        let fields = note.fields.iter().enumerate().filter(|(i, _)| !code.get(*i).unwrap_or(&false));
+        let fields = note.fields.iter().enumerate().filter(|&(i, _)| read(i));
         fields.map(|(_, f)| markdown_signs(f)).max().unwrap_or(Signs::None)
     });
-    judged.strong_in_most() || (judged.any > 0 && judged.any * 4 >= judged.notes * 3)
+    judged.strong_in_most() || (judged.any >= HABIT && judged.any * 4 >= judged.notes * 3)
 }
+
+/// The fewest notes whose headings and lists say a type is Markdown.
+const HABIT: usize = 3;
 
 /// How many of a type's notes are read to tell whether it holds Markdown.
 const JUDGED: usize = 400;
