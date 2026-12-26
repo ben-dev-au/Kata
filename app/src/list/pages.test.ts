@@ -34,7 +34,7 @@ class Source {
   async #answer(start: number, counted: boolean): Promise<BrowsePage> {
     // Answer from the rows as they are when asked, however late the answer comes.
     const slice = this.ids.slice(start, start + ROWS + 1);
-    const rows: BrowseRow[] = slice.slice(0, ROWS).map((id) => ({ id, deck: "d", kind: "basic", front: id, state: "new", draft: null }));
+    const rows: BrowseRow[] = slice.slice(0, ROWS).map((id) => ({ id, deck: "d", kind: "basic", front: id, state: "new", draft: null, due: null, studied: null, added: 0, known: null, suspended: false }));
     const answer = { total: counted ? this.ids.length : null, rows, next: slice.length > ROWS ? (rows.at(-1)?.id ?? null) : null };
     if (this.holding) {
       await new Promise<void>((resolve) => this.held.push(resolve));

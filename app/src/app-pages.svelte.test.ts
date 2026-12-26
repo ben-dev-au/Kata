@@ -624,7 +624,7 @@ describe("Back and the controls that open pages", () => {
       press: async (app) => {
         const core = made;
         if (!core) throw new Error("no app mounted");
-        const [row] = (await core.browse({ text: "", state: null, deck: null }, null, 1)).rows;
+        const [row] = (await core.browse({ text: "", deck: null }, null, 1)).rows;
         core.browseAsked("", row?.id ?? null);
         await onTop(app, "card");
       },

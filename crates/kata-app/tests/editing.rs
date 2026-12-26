@@ -5,7 +5,7 @@
 use kata_app::commands::{self, CardEdit, CardInput, CommandError, EditOutcomeView, FieldName};
 use kata_app::state::open_library;
 use kata_core::clock::ManualClock;
-use kata_core::event::MAX_FIELD_BYTES;
+use kata_core::event::{CardField, MAX_FIELD_BYTES};
 use kata_core::model::{CardKind, StudyMode};
 use kata_core::store::Library;
 
@@ -65,7 +65,7 @@ fn cards_added_read_back_for_editing() {
         (CardKind::MultipleChoice, "Capital of Peru?", "Lima")
     );
     assert_eq!(card.choices, ["Quito", "La Paz"]);
-    assert_eq!(card.seen.len(), 2 * 7 * 29, "each edited field's clock, as hex");
+    assert_eq!(card.seen.len(), 2 * 8 * 29, "each edited field's clock, as hex");
     assert_eq!(commands::card_for_edit(&lib, "0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b").unwrap(), None);
     assert!(matches!(commands::card_for_edit(&lib, "nope"), Err(CommandError::BadId { .. })));
     assert!(matches!(
@@ -219,16 +219,70 @@ fn a_cards_nice_mark_is_an_edit() {
 }
 
 #[test]
-fn the_editor_doesnt_save_tags_it_cant_check() {
-    // Tags aren't in an edit's stamps, so a save from an old read would
-    // overwrite newer ones; the editor sends none, and none are taken.
+fn a_cards_tags_are_an_edit_and_meet_a_change_made_elsewhere() {
+    let (mut lib, deck) = library();
+    let mut card = input(CardKind::Basic, "France", "Paris");
+    card.tags = vec!["europe".into()];
+    let id = commands::add_cards(&mut lib, &deck, vec![card]).unwrap().remove(0);
+    let read = commands::card_for_edit(&lib, &id).unwrap().unwrap();
+    assert_eq!(read.tags, ["europe"]);
+    let tagged =
+        |tags: &[&str]| CardEdit { tags: Some(tags.iter().map(|t| (*t).into()).collect()), ..edit() };
+    let saved = commands::edit_card(&mut lib, &id, &read.seen, tagged(&["europe", "capital::west"])).unwrap();
+    assert!(matches!(saved, EditOutcomeView::Saved { .. }), "{saved:?}");
+    // From the old read, a change of tags meets the one just made; of the back, it stands beside it.
+    let met = commands::edit_card(&mut lib, &id, &read.seen, tagged(&["mine"])).unwrap();
+    let EditOutcomeView::ChangedElsewhere { card } = met else { panic!("{met:?}") };
+    assert_eq!(card.tags, ["europe", "capital::west"]);
+    let back = CardEdit { back: Some("Paris, France".into()), ..edit() };
+    let beside = commands::edit_card(&mut lib, &id, &read.seen, back).unwrap();
+    assert!(matches!(beside, EditOutcomeView::Saved { .. }), "{beside:?}");
+}
+
+#[test]
+fn a_card_with_a_two_word_tag_can_be_added_again() {
+    // As the editor does with an imported card deleted while it was open.
+    let (mut lib, deck) = library();
+    let mut card = input(CardKind::Basic, "France", "Paris");
+    card.tags = vec!["west europe".into()];
+    let id = commands::add_cards(&mut lib, &deck, vec![card]).unwrap().remove(0);
+    assert_eq!(commands::card_for_edit(&lib, &id).unwrap().unwrap().tags, ["west europe"]);
+}
+
+#[test]
+fn a_tag_of_two_words_from_an_import_stays_as_others_change() {
+    let (mut lib, deck) = library();
+    let id = commands::add_cards(&mut lib, &deck, vec![input(CardKind::Basic, "France", "Paris")])
+        .unwrap()
+        .remove(0);
+    lib.edit_card(id.parse().unwrap(), vec![CardField::Tags(vec!["west europe".into()])]).unwrap();
+    let read = commands::card_for_edit(&lib, &id).unwrap().unwrap();
+    let change = CardEdit { tags: Some(vec!["west europe".into(), "capital".into()]), ..edit() };
+    let saved = commands::edit_card(&mut lib, &id, &read.seen, change).unwrap();
+    assert!(matches!(saved, EditOutcomeView::Saved { .. }), "{saved:?}");
+    assert_eq!(commands::card_for_edit(&lib, &id).unwrap().unwrap().tags, ["west europe", "capital"]);
+}
+
+#[test]
+fn a_card_is_suspended_and_brought_back() {
     let (mut lib, deck) = library();
     let id = commands::add_cards(&mut lib, &deck, vec![input(CardKind::Basic, "France", "Paris")])
         .unwrap()
         .remove(0);
     let read = commands::card_for_edit(&lib, &id).unwrap().unwrap();
-    let mut tags = edit();
-    tags.tags = Some(vec!["europe".into()]);
-    let refused = commands::edit_card(&mut lib, &id, &read.seen, tags);
-    assert!(matches!(refused, Err(CommandError::BadInput { .. })), "{refused:?}");
+    let suspended = |lib: &Library| commands::card(lib, &id).unwrap().unwrap().suspended;
+    assert!(!suspended(&lib));
+    commands::suspend_card(&mut lib, &id, true).unwrap();
+    assert!(suspended(&lib));
+    assert_eq!(commands::study_card(&lib, &id, StudyMode::Flip).unwrap(), []);
+    // An edit under way isn't met by it.
+    let back = CardEdit { back: Some("Paris, France".into()), ..edit() };
+    let saved = commands::edit_card(&mut lib, &id, &read.seen, back).unwrap();
+    assert!(matches!(saved, EditOutcomeView::Saved { .. }), "{saved:?}");
+    commands::suspend_card(&mut lib, &id, false).unwrap();
+    assert!(!suspended(&lib));
+    assert_eq!(commands::study_card(&lib, &id, StudyMode::Flip).unwrap().len(), 1);
+    assert!(matches!(commands::suspend_card(&mut lib, "nope", true), Err(CommandError::BadId { .. })));
+    let gone = commands::suspend_card(&mut lib, "0193a4f0-1c2d-7e3f-8a9b-0c1d2e3f4a5b", true);
+    assert!(matches!(gone, Err(CommandError::Gone)), "{gone:?}");
 }

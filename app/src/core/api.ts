@@ -65,14 +65,38 @@ export type CardState = "new" | "learning" | "mastered" | "due";
 
 export type CardKind = "basic" | "reversed" | "cloze" | "typed" | "multiple_choice";
 
-/** What a list shows: cards holding every word of `text` (case and accents ignored), in `state`, in `deck` or a deck inside it (only `deck` itself when `own`). */
+/** What a list of cards can be sorted by, each from its least: the oldest, the soonest, the longest ago, the least known, A to Z. */
+export type CardSortKey = "added" | "due" | "studied" | "known" | "question";
+
+/** How a list is sorted. A card with nothing to sort by (never studied, or with no question) goes last either way. */
+export interface CardSort {
+  key: CardSortKey;
+  reversed: boolean;
+}
+
+/**
+ * What a list shows: cards holding every word of `text` (case and accents ignored), in `deck` or a deck inside it
+ * (only `deck` itself when `own`), that every filter lets through. A filter left out or `null` lets every card
+ * through; an empty choice lets none.
+ */
 export interface BrowseQuery {
   text: string;
-  state: CardState | null;
   deck: string | null;
   own?: boolean;
   /** Only drafts and cards with a suggested change; left out, drafts are left out. */
   drafts?: boolean;
+  states?: readonly CardState[] | null;
+  /** Only cards in one of these decks themselves, not in decks inside them. */
+  decks?: readonly string[] | null;
+  kinds?: readonly CardKind[] | null;
+  /** Only cards with one of these tags, or one under it (`a::b` is under `a`), case ignored. */
+  tags?: readonly string[] | null;
+  /** Only cards with a prompt learnt and then got wrong 4 times or more. */
+  forgotten?: boolean;
+  /** Only suspended cards, or none of them. */
+  suspended?: boolean | null;
+  /** Left out: deck by deck, each deck's oldest card first. */
+  sort?: CardSort | null;
 }
 
 /** Who wrote a draft or a suggested change, and what from. */
@@ -167,6 +191,15 @@ export interface BrowseRow {
   state: CardState;
   /** Who wrote it, while it is a draft. */
   draft: DraftNote | null;
+  /** When it is next asked (ms); `null` when never studied or suspended. */
+  due: number | null;
+  /** When it was last answered (ms). */
+  studied: number | null;
+  /** When it was added (ms). */
+  added: number;
+  /** Whole days it is likely to be remembered, by its weakest prompt; `null` when never studied. */
+  known: number | null;
+  suspended: boolean;
 }
 
 export interface BrowsePage {
@@ -186,6 +219,9 @@ export interface CardView {
   backHtml: string;
   extraHtml: string;
   state: CardState;
+  /** Never asked until it is brought back. */
+  suspended: boolean;
+  tags: string[];
 }
 
 /** How a session asks: Flip schedules; the practice modes ask by typing, picking or pairing; Cram asks everything. */
@@ -473,8 +509,11 @@ export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 /** The longest deck code language name, in characters. */
 export const MAX_LANGUAGE = 32;
 
+/** The longest tag, in characters. */
+export const MAX_TAG = 120;
+
 /** A field the editor writes, named when it is too large. */
-export type FieldName = "front" | "back" | "extra" | "choices" | "image";
+export type FieldName = "front" | "back" | "extra" | "choices" | "tags" | "image";
 
 /** A card to add. */
 export interface CardInput {
@@ -484,6 +523,8 @@ export interface CardInput {
   extra: string;
   /** A multiple-choice card's own wrong options. */
   choices: string[];
+  /** None when left out. Typed ones are one word each (`MAX_TAG`); an imported card's may be more. */
+  tags?: string[];
 }
 
 /** A card as the editor shows it. `seen` goes back with the next edit. */
@@ -497,6 +538,7 @@ export interface EditableCard {
   choices: string[];
   /** Nice to learn by its own mark (not its deck's). */
   nice: boolean;
+  tags: string[];
   seen: string;
 }
 
@@ -510,6 +552,8 @@ export interface CardEdit {
   choices?: string[];
   /** Nice to learn by its own mark. */
   nice?: boolean;
+  /** Every tag it has after. */
+  tags?: string[];
 }
 
 /** What the computer's rustfmt gave. */
@@ -932,6 +976,8 @@ export interface CoreApi {
    * for a jump, or reading a list again after the library changed; scrolling on uses `browse` with `next`.
    */
   browseAt(query: BrowseQuery, index: number, limit: number): Promise<BrowsePage>;
+  /** The tags on the cards in `deck` and the decks inside it, or on every card for `null`: each once, A to Z. */
+  tagsUsed(deck: string | null): Promise<string[]>;
   /** The card, or `null` when it is missing or deleted. */
   card(id: string): Promise<CardView | null>;
   /** Make a deck; its id. Names are trimmed and checked. */
@@ -1010,6 +1056,8 @@ export interface CoreApi {
   cardForEdit(id: string): Promise<EditableCard | null>;
   /** Save `edit` if none of the fields it sets changed since the read that gave `seen` (the kind counts for the text); a change to another field stands beside it. */
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome>;
+  /** Suspend the card, so it is never asked, or bring it back. */
+  suspendCard(id: string, on: boolean): Promise<void>;
   /**
    * Queue `edit` from the editor labelled `editor`, written `EDIT_DELAY_MS`
    * after the card's last change, as `editCard` would; its number. A newer

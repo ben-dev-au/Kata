@@ -45,6 +45,16 @@ pub async fn edit_card(
     write_after_writes(shared, timing, move |lib| commands::edit_card(lib, &id, &seen, edit)).await
 }
 
+#[tauri::command]
+pub async fn suspend_card(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+    on: bool,
+) -> Result<(), CommandError> {
+    write_after_writes(shared, timing, move |lib| commands::suspend_card(lib, &id, on)).await
+}
+
 /// Queue an editor's edit, written half a second after the last change;
 /// its number.
 #[tauri::command]

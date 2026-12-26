@@ -119,6 +119,10 @@ export class CommandCore implements CoreApi {
     return this.send("browse_at", { query, index, limit });
   }
 
+  tagsUsed(deck: string | null): Promise<string[]> {
+    return this.send("tags_used", { deck });
+  }
+
   card(id: string): Promise<CardView | null> {
     return this.send("card", { id });
   }
@@ -250,6 +254,10 @@ export class CommandCore implements CoreApi {
 
   editCard(id: string, seen: string, edit: CardEdit): Promise<EditOutcome> {
     return this.send("edit_card", { id, seen, edit });
+  }
+
+  suspendCard(id: string, on: boolean): Promise<void> {
+    return this.send("suspend_card", { id, on });
   }
 
   editCardLater(id: string, editor: string, seen: string, edit: CardEdit): Promise<number> {

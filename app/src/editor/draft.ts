@@ -17,9 +17,10 @@ export interface Draft {
   choices: string;
   /** Nice to learn by its own mark: can wait when the day is full. */
   nice: boolean;
+  tags: readonly string[];
 }
 
-export const EMPTY: Readonly<Draft> = { kind: "basic", front: "", back: "", extra: "", choices: "", nice: false };
+export const EMPTY: Readonly<Draft> = { kind: "basic", front: "", back: "", extra: "", choices: "", nice: false, tags: [] };
 
 export interface KindLabels {
   kind: CardKind;
@@ -59,13 +60,13 @@ export function overChoices(text: string): boolean {
   return lines(text).length > MAX_CHOICES;
 }
 
-export function inputOf(draft: Draft): CardInput {
+export function inputOf(draft: Draft): Required<CardInput> {
   const { kind, front, back, extra } = draft;
-  return { kind, front, back, extra, choices: kind === "multiple_choice" ? choicesOf(draft.choices) : [] };
+  return { kind, front, back, extra, choices: kind === "multiple_choice" ? choicesOf(draft.choices) : [], tags: [...draft.tags] };
 }
 
 export function draftOf(card: EditableCard): Draft {
-  return { kind: card.kind, front: card.front, back: card.back, extra: card.extra, choices: card.choices.join("\n"), nice: card.nice };
+  return { kind: card.kind, front: card.front, back: card.back, extra: card.extra, choices: card.choices.join("\n"), nice: card.nice, tags: card.tags };
 }
 
 /** What changed from `before` to `now`, as an edit: a field left out is left as it is. */
@@ -86,6 +87,9 @@ export function changesFrom(before: Draft, now: Draft): CardEdit {
   }
   if (now.nice !== before.nice) {
     edit.nice = now.nice;
+  }
+  if (is.tags.join("\n") !== was.tags.join("\n")) {
+    edit.tags = is.tags;
   }
   return edit;
 }
@@ -125,10 +129,11 @@ function typedInto(was: string, is: string): string {
 /**
  * The fields once `sent` is added, while `now` is what they hold: what was
  * typed after Add, wherever the cursor was, is the start of the next card,
- * and the rest clears.
+ * and the rest clears. The type and tags stay: cards written in a run
+ * mostly share them.
  */
 export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft {
-  const next: Draft = { ...EMPTY, kind: now.kind };
+  const next: Draft = { ...EMPTY, kind: now.kind, tags: now.tags };
   for (const key of TEXTS) {
     next[key] = typedInto(sent[key], now[key]);
   }

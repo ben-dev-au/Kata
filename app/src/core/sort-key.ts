@@ -9,6 +9,11 @@ export function sortKey(text: string): string {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
+/** The core's `lower_text`, which tags are matched by: Greek's final sigma is σ, wherever it stands. */
+export function lowerText(text: string): string {
+  return text.toLowerCase().replaceAll("ς", "σ");
+}
+
 const encoder = new TextEncoder();
 
 /** Negative when name `a` comes before `b` in the core's order, positive after, 0 for the same key. */

@@ -5,7 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 interface Fake {
-  browse(query: { text: string; deck: null; state: null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
+  browse(query: { text: string; deck: null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
   review(prompt: { card: string; key: string }, grade: string, mode: string, durationMs: number): Promise<unknown>;
   failWrites(fail: boolean): void;
   requestQuit(): Promise<void>;
@@ -19,7 +19,7 @@ async function quitWhileSaving(page: Page): Promise<void> {
   await expect(page.locator("[data-page=home]")).toBeVisible();
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    const { rows } = await fake.browse({ text: "", deck: null, state: null }, null, 2);
+    const { rows } = await fake.browse({ text: "", deck: null }, null, 2);
     fake.failWrites(true);
     for (const row of rows) {
       await fake.review({ card: row.id, key: "front" }, "good", "flip", 1_000);

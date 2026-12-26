@@ -4,6 +4,7 @@
 // tree does, each collection then its decks by name; typing narrows it to
 // decks whose names hold the words, each with where it is.
 import type { CollectionSummary, DeckSummary } from "../core/api";
+import { lowerText } from "../core/sort-key";
 
 export interface Target {
   /** The deck to go inside, or `null` for a collection's top. */
@@ -43,10 +44,10 @@ export function moveTargets(moving: DeckSummary, decks: readonly DeckSummary[], 
     return [top, ...names].join(" › ");
   };
 
-  const words = query.trim().toLocaleLowerCase("en-AU");
+  const words = lowerText(query.trim());
   if (words !== "") {
     return decks
-      .filter((d) => d.name.toLocaleLowerCase("en-AU").includes(words) && !inside.has(d.id))
+      .filter((d) => lowerText(d.name).includes(words) && !inside.has(d.id))
       .sort((a, b) => collator.compare(a.name, b.name))
       .map((d) => ({ parent: d.id, collection: d.collection, name: d.name, path: where(d), depth: 0, tag: tag(d) }));
   }

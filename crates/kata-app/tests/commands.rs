@@ -12,7 +12,7 @@ use kata_core::clock::WallClock;
 use kata_core::day::Day;
 use kata_core::event::EntityRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{Ask, BrowseQuery, CardState, Library};
+use kata_core::store::{Ask, BrowseQuery, CardSort, CardState, Library, SortKey};
 
 const T0: i64 = 1_764_800_000_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -142,17 +142,45 @@ fn deck_named(lib: &Library, name: &str) -> kata_core::store::DeckSummary {
 }
 
 fn all_cards() -> BrowseInput {
-    BrowseInput { text: String::new(), state: None, deck: None, own: false, drafts: false }
+    BrowseInput::default()
+}
+
+#[test]
+fn a_list_is_asked_for_as_the_page_writes_it() {
+    let lib = library();
+    let deck = deck_named(&lib, "Spanish").id;
+    let asked: BrowseInput = serde_json::from_value(serde_json::json!({
+        "text": "q", "deck": null, "states": ["new", "due"], "decks": [deck.to_string()],
+        "kinds": ["basic", "multiple_choice"], "tags": null, "forgotten": false, "suspended": false,
+        "sort": { "key": "question", "reversed": true },
+    }))
+    .unwrap();
+    let core = BrowseQuery {
+        text: "q".into(),
+        states: Some(vec![CardState::New, CardState::Due]),
+        decks: Some(vec![deck]),
+        kinds: Some(vec![CardKind::Basic, CardKind::MultipleChoice]),
+        suspended: Some(false),
+        sort: Some(CardSort { key: SortKey::Question, reversed: true }),
+        ..BrowseQuery::default()
+    };
+    let page = commands::browse(&lib, asked, None, 50).unwrap();
+    assert_ne!(page.rows, [], "the list must hold cards to compare");
+    assert_eq!(page, lib.browse(&core, None, 50).unwrap());
+    let bad = BrowseInput { decks: Some(vec!["x".into()]), ..BrowseInput::default() };
+    let bad_id = CommandError::BadId { id: "x".into() };
+    assert_eq!(commands::browse(&lib, bad, None, 50), Err(bad_id.clone()));
+    assert_eq!(commands::tags_used(&lib, Some("x")), Err(bad_id));
+    assert_eq!(commands::tags_used(&lib, None).unwrap(), lib.tags_used(None).unwrap());
 }
 
 #[test]
 fn each_new_command_matches_the_library() {
     let mut lib = library();
     let query =
-        BrowseInput { text: "q".into(), state: Some(CardState::New), deck: None, own: false, drafts: false };
+        BrowseInput { text: "q".into(), states: Some(vec![CardState::New]), ..BrowseInput::default() };
     let page = commands::browse(&lib, query.clone(), None, 2).unwrap();
-    let core =
-        BrowseQuery { text: "q".into(), state: Some(CardState::New), deck: None, own: false, drafts: false };
+    let core = BrowseQuery { text: "q".into(), states: Some(vec![CardState::New]), ..BrowseQuery::default() };
     assert_eq!(page, lib.browse(&core, None, 2).unwrap());
     let rest = commands::browse(&lib, query.clone(), page.next.as_deref(), 2).unwrap();
     assert_eq!((rest.rows.len(), rest.next), (1, None));

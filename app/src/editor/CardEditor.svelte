@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- One card, written as it's studied: its type and deck, Front above the
      red rule and Back below, Extra under More. A new card is added with
-     Add (Cmd+Enter) and the fields clear for the next, keeping the type; an
+     Add (Cmd+Enter) and the fields clear for the next, keeping the type and
+     tags; an
      open card saves as you go. -->
 <script lang="ts">
   import { tick } from "svelte";
@@ -23,9 +24,11 @@
   import LanguageMenu from "./LanguageMenu.svelte";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
-  import { LeaveGuard } from "./leave.svelte";
+  import { LeaveGuard, type Stray } from "./leave.svelte";
   import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
+  import TagField from "./TagField.svelte";
+  import { taking } from "./tags";
   import ToolRow from "./ToolRow.svelte";
   import Setting from "../settings/Setting.svelte";
   import Switch from "../settings/Switch.svelte";
@@ -35,11 +38,13 @@
     deck: string;
     /** The card to change, or `null` to write new ones. */
     card: EditableCard | null;
-    /** The open card was added again after it was deleted elsewhere. */
+    /** The open card was added again after it was deleted elsewhere: nothing more typed here is saved. */
     onreadded?: () => void;
+    /** Left without saving: nothing more typed here is saved. */
+    onleft?: () => void;
   }
 
-  const { deck: startDeck, card, onreadded }: Props = $props();
+  const { deck: startDeck, card, onreadded, onleft }: Props = $props();
   const { library, editor, router } = useApp();
   const core = library.core;
   const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
@@ -49,6 +54,8 @@
   const first = (() => ({ card, deck: startDeck }))();
   const saver = first.card ? new CardSaver(core, first.card, () => void library.settle()) : null;
   let draft = $state<Draft>(first.card ? draftOf(first.card) : { ...EMPTY });
+  /** What is typed in Tags and not a tag yet. */
+  let typedTag = $state("");
   let deck = $state(first.card?.deck ?? first.deck);
   /** Bumped to draw the fields again from the draft. */
   let drawn = $state(0);
@@ -57,7 +64,7 @@
   let previewing = $state(false);
   let adding = $state(false);
   let note = $state("");
-  let more = $state(first.card ? first.card.extra !== "" : false);
+  let more = $state(first.card ? first.card.extra !== "" || first.card.tags.length > 0 : false);
   let menu = $state.raw<{ anchor: HTMLElement; field: FieldHandle; from: number; info: string } | null>(null);
   let active: FieldHandle | null = null;
   // The field in use, for the phone's tool row; `moved` counts its cursor's moves.
@@ -141,19 +148,39 @@
     void format(field.view, block.from).then(() => field.focus());
   }
 
+  /** The card as it reads now, with a tag still being typed. */
+  function whole(): Draft {
+    return { ...draft, tags: taking(draft.tags, typedTag).tags };
+  }
+
+  /** Hand the card as it reads now to the saver, when it is an open one. */
+  function save() {
+    saver?.change(whole(), deck);
+  }
+
+  function setTyped(text: string) {
+    typedTag = text;
+    save();
+  }
+
   function set(part: "front" | "back" | "extra" | "choices", text: string) {
     draft = { ...draft, [part]: text };
-    saver?.change(draft, deck);
+    save();
   }
 
   function setNice(nice: boolean) {
     draft = { ...draft, nice };
-    saver?.change(draft, deck);
+    save();
+  }
+
+  function setTags(tags: readonly string[]) {
+    draft = { ...draft, tags };
+    save();
   }
 
   function setKind(kind: Draft["kind"]) {
     draft = { ...draft, kind };
-    saver?.change(draft, deck);
+    save();
   }
 
   /** The button goes with the note: writing carries on in the field last written in. */
@@ -165,7 +192,7 @@
 
   function setDeck(id: string) {
     deck = id;
-    saver?.change(draft, deck);
+    save();
   }
 
   /** Cmd+Enter: add a new card, or save an open one now. */
@@ -181,10 +208,19 @@
     if (adding) {
       return;
     }
+    // A tag still being typed goes in this card: a tap on Add needn't take the cursor out of Tags.
+    const taken = taking(draft.tags, typedTag);
+    draft = { ...draft, tags: taken.tags };
+    typedTag = taken.left;
     // An image pasted just before Add goes in this card, not the next.
     adding = true;
+    const before = refused;
     await inFlight.settled();
     adding = false;
+    // One refused is said first.
+    if (refused !== before) {
+      return;
+    }
     if (!readyToAdd(draft)) {
       note = draft.front.trim() === "" ? `Write the ${labels.front.toLowerCase()} first.` : "Add a cloze first: select words, then press Cloze.";
       return;
@@ -198,10 +234,11 @@
       await inFlight.settled();
       note = `Added to ${deckName}.`;
       draft = afterAdding(sent, draft);
-      // Closed again, unless Extra keeps what was typed after Add.
-      more = draft.extra !== "";
-      // Carry on where the typing went; Front when nothing was typed.
-      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? "front";
+      // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
+      more = draft.extra !== "" || draft.tags.length > 0 || typedTag !== "";
+      // Carry on where the typing went; Front when nothing was typed. In Tags, not drawn again, the cursor is there still.
+      const inTags = typedTag !== "" && document.activeElement?.closest("[data-tag-field]") != null;
+      focusOn = (["front", "back", "choices", "extra"] as const).find((key) => draft[key] !== "") ?? (inTags ? null : "front");
       drawn += 1;
       void library.reload().catch(() => undefined);
     } catch (error) {
@@ -222,6 +259,8 @@
 
   /** An "add it as a new card" on its way: a second press waits for it. */
   let addingAgain = false;
+  /** It is being written: nothing more can be typed, as it would be in no card. */
+  let writingAgain = $state(false);
 
   async function addAgain() {
     if (guard.released || addingAgain) {
@@ -230,30 +269,56 @@
     // Leaving stays held until the card is in: an add that fails keeps what was typed.
     addingAgain = true;
     try {
-      await core.addCards(deck, [inputOf(draft)]);
+      // An image pasted just before goes in the new card, as with Add.
+      const before = refused;
+      await inFlight.settled();
+      // Left without saving meanwhile: it isn't wanted. An image refused is said first.
+      if (guard.released || refused !== before) {
+        return;
+      }
+      const left = longTag.why();
+      if (left !== null) {
+        note = left;
+        return;
+      }
+      writingAgain = true;
+      await core.addCards(deck, [inputOf(whole())]);
+      void library.reload().catch(() => undefined);
+      if (guard.released) {
+        return;
+      }
       guard.release();
       note = "Added as a new card.";
-      void library.reload().catch(() => undefined);
       onreadded?.();
     } catch (error) {
       note = couldntAdd(error);
     } finally {
       addingAgain = false;
+      writingAgain = false;
     }
   }
 
   function useTheirs() {
     if (saver) {
       draft = saver.useTheirs();
+      typedTag = "";
       deck = saver.deck;
       drawn += 1;
     }
   }
 
   const inFlight = new ImagesInFlight();
+  /** Images and pastes that couldn't go in, each said in the note. */
+  let refused = 0;
 
   function addImages(view: FieldHandle["view"], files: File[]): Promise<void> {
-    return inFlight.track(insertImages(core, view, files, (why) => (note = why)));
+    return inFlight.track(insertImages(core, view, files, refuse));
+  }
+
+  /** Say why something couldn't go in. */
+  function refuse(why: string) {
+    refused += 1;
+    note = why;
   }
 
   async function picked() {
@@ -295,7 +360,24 @@
     await tick();
   }
 
-  const guard = new LeaveGuard(saver, inFlight);
+  /** A tag too long to be one is in no save. */
+  const longTag: Stray = {
+    why: () => (taking([], typedTag).left === "" ? null : "A tag isn't saved: it's too long. Shorten it under More first."),
+    leave: "Leave without that tag",
+    drop: () => {
+      setTags(whole().tags);
+      typedTag = "";
+    },
+  };
+  const guard = new LeaveGuard(saver, inFlight, longTag);
+
+  function leaveAnyway() {
+    guard.leaveAnyway();
+    if (guard.released) {
+      onleft?.();
+    }
+  }
+
   $effect(() => guard.attach(router));
 
   /**
@@ -331,7 +413,7 @@
   {#if guard.held}
     <p class="held" role="alert" data-leave-held>
       {guard.held}
-      <button class="link" onclick={() => guard.leaveAnyway()}>Leave without saving</button>
+      <button class="link" onclick={leaveAnyway}>{guard.leaveWords}</button>
     </p>
   {/if}
 
@@ -339,7 +421,7 @@
   {#if previewing}
     <div class="card"><Preview card={inputOf(draft)} /></div>
   {/if}
-  <div class="writing" hidden={previewing}>
+  <div class="writing" hidden={previewing} inert={writingAgain}>
     <div class="top-tools">
       <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
     </div>
@@ -355,7 +437,7 @@
           startFocused={focusOn === "front"}
           onchange={(t) => set("front", t)}
           onfocus={(f) => (active = f)}
-          onrefused={() => (note = PAST_LIMIT)}
+          onrefused={() => refuse(PAST_LIMIT)}
         />
         <div class="rule" class:red={draft.kind !== "cloze"}></div>
         <FieldEditor
@@ -368,7 +450,7 @@
           {hooks}
           onchange={(t) => set("back", t)}
           onfocus={(f) => (active = f)}
-          onrefused={() => (note = PAST_LIMIT)}
+          onrefused={() => refuse(PAST_LIMIT)}
         />
         {#if draft.kind === "multiple_choice"}
           <div class="rule"></div>
@@ -382,11 +464,13 @@
             {hooks}
             onchange={(t) => set("choices", t)}
             onfocus={(f) => (active = f)}
-            onrefused={() => (note = PAST_LIMIT)}
+            onrefused={() => refuse(PAST_LIMIT)}
           />
         {/if}
-        <details class="more" bind:open={more}>
-          <summary>More</summary>
+      {/key}
+      <details class="more" bind:open={more}>
+        <summary>More</summary>
+        {#key drawn}
           <FieldEditor
             name="extra"
             startFocused={focusOn === "extra"}
@@ -397,17 +481,19 @@
             {hooks}
             onchange={(t) => set("extra", t)}
             onfocus={(f) => (active = f)}
-            onrefused={() => (note = PAST_LIMIT)}
+            onrefused={() => refuse(PAST_LIMIT)}
           />
-          {#if saver}
-            <div class="nice">
-              <Setting name="Nice to learn" note="This card can wait when your day is full.">
-                {#snippet children(named)}<Switch {...named} on={draft.nice} onswitch={setNice} />{/snippet}
-              </Setting>
-            </div>
-          {/if}
-        </details>
-      {/key}
+        {/key}
+        <!-- Not redrawn: a tag typed as a card is added carries on, for the next. -->
+        <TagField tags={draft.tags} {deck} onchange={setTags} typed={typedTag} ontype={setTyped} onsave={() => void commit()} />
+        {#if saver}
+          <div class="nice">
+            <Setting name="Nice to learn" note="This card can wait when your day is full.">
+              {#snippet children(named)}<Switch {...named} on={draft.nice} onswitch={setNice} />{/snippet}
+            </Setting>
+          </div>
+        {/if}
+      </details>
       {#if labels.note}<p class="kind-note">{labels.note}</p>{/if}
     </div>
   </div>

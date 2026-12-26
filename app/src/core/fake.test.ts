@@ -396,3 +396,26 @@ test("a seeded due prompt's first answer here is timed as a seen prompt's, as a 
   await core.review(prompt, "good", "flip", 100_000);
   expect((await core.today(today())).usedMs).toBe(10_000);
 });
+
+test("scrolling on in a sorted list keeps the order it began with, as in the core", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(2026, 5, 10, 12).getTime());
+    const core = new FakeCore({ specs: [] });
+    const deck = await core.createDeck("Course", null);
+    const ids = await core.addCards(deck, ["q0", "q1", "q2", "q3"].map((front) => ({ kind: "basic" as const, front, back: "b", extra: "", choices: [] })));
+    for (const card of ids) await core.review({ card, key: "front" }, "good", "flip", 1_000);
+    const query = { text: "", deck, states: ["learning" as const], sort: { key: "question" as const, reversed: false } };
+    const first = await core.browse(query, null, 2);
+    expect(first.rows.map((r) => r.id)).toEqual(ids.slice(0, 2));
+    // Every one comes due meanwhile: no row is missed, and each says how it stands now.
+    vi.setSystemTime(Date.now() + 400 * 86_400_000);
+    const on = await core.browse(query, first.next, 2);
+    expect(on.rows.map((r) => [r.id, r.state])).toEqual(ids.slice(2).map((id) => [id, "due"]));
+    // Read again from its top or by row number, it is as things stand now.
+    expect((await core.browseAt(query, 1, 2)).total).toBe(0);
+    expect((await core.browse(query, null, 2)).total).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -269,6 +269,19 @@ fn delete_cards_is_one_recently_deleted_entry() {
 }
 
 #[test]
+fn greek_tags_are_one_whichever_sigma_ends_them() {
+    let mut lib = library();
+    lib.create_deck("Nouns", None).unwrap();
+    let cards = json!([{ "kind": "basic", "front": "Q", "back": "A", "tags": ["ΟΣ", "keep"] }]);
+    let id =
+        ids(ok(&mut lib, &Caller::Cli, "addCards", json!({ "deck": "Nouns", "cards": cards }))).remove(0);
+    ok(&mut lib, &Caller::Cli, "setTags", json!({ "ids": [id], "add": ["οσ"] }));
+    assert_eq!(lib.card(card_id(&id)).unwrap().unwrap().tags, ["ΟΣ", "keep"]);
+    ok(&mut lib, &Caller::Cli, "setTags", json!({ "ids": [id], "remove": ["οσ"] }));
+    assert_eq!(lib.card(card_id(&id)).unwrap().unwrap().tags, ["keep"]);
+}
+
+#[test]
 fn set_tags_adds_and_removes() {
     let mut lib = library();
     lib.create_deck("Biology", None).unwrap();

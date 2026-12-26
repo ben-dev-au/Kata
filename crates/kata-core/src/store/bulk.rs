@@ -76,6 +76,32 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The tags on the cards a list shows (drafts have a list of their own),
+    /// in `deck` with the decks inside it, or in the whole library for
+    /// `None`: each once, case aside, A to Z.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn tags_used(&self, deck: Option<DeckId>) -> Result<Vec<String>> {
+        let within = match deck {
+            None => String::new(),
+            Some(_) => format!(" AND k.deck IN ({})", super::tree::subtree_sql("?1")),
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT DISTINCT t.value FROM cards k, json_each(k.tags) t
+             WHERE k.live = 1 AND k.draft IS NULL AND k.tags != '[]'{within} ORDER BY t.value"
+        ))?;
+        let deck = deck.map(|d| d.as_uuid());
+        let mut tags: Vec<(String, String)> = stmt
+            .query_map(rusqlite::params_from_iter(deck.iter()), |r| r.get::<_, String>(0))?
+            .map(|tag| tag.map(|tag| (super::fold::lower_text(&tag), tag)))
+            .collect::<rusqlite::Result<_>>()?;
+        // Read in byte order, so of `Cells` and `cells` the capital stays.
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        tags.dedup_by(|a, b| a.0 == b.0);
+        Ok(tags.into_iter().map(|(_, tag)| tag).collect())
+    }
+
     /// Which of `among` are the front of a live card (drafts included) in
     /// `deck`, with the decks inside it when `children`, or in the whole
     /// library for `None`. Only the fronts asked about are looked for, so a

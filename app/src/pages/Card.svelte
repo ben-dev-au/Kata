@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- A card on its own, to read: front and back as the core renders them,
-     and Edit to change it. -->
+     Edit to change it, and Suspend to stop it being asked. -->
 <script lang="ts">
   import CardHtml from "../card/CardHtml.svelte";
-  import type { CardView } from "../core/api";
+  import { isGone, type CardView } from "../core/api";
   import StateMark from "../list/StateMark.svelte";
   import { STATE_NAMES } from "../list/states";
   import type { Params } from "../nav/router.svelte";
@@ -38,6 +38,26 @@
     );
   });
 
+  /** Suspending or bringing back, while it saves; and why it couldn't. */
+  let saving = false;
+  let problem = $state(false);
+
+  async function suspend(on: boolean) {
+    if (saving) return;
+    saving = true;
+    problem = false;
+    try {
+      await library.core.suspendCard(id, on);
+      await library.settle();
+    } catch (error) {
+      // Deleted meanwhile: the page says so once it reads again.
+      if (isGone(error)) void library.settle();
+      else problem = true;
+    } finally {
+      saving = false;
+    }
+  }
+
   const deckName = $derived(view ? (library.deck(view.deck)?.name ?? "") : "");
 </script>
 
@@ -49,11 +69,18 @@
   <PageHead title="Card" back />
   <div class="actions">
     <button class="edit" data-edit-card onclick={(e) => router.push("editor", { id }, e.currentTarget)}>Edit</button>
+    <button class="suspend" data-suspend-card onclick={() => void suspend(!view?.suspended)}>{view.suspended ? "Bring back" : "Suspend"}</button>
   </div>
+  {#if problem}<p class="problem" role="alert" data-suspend-problem>Kata couldn't save that. Try again.</p>{/if}
   <p class="about">
-    <span class="state"><StateMark state={view.state} /><span data-card-state>{STATE_NAMES[view.state]}</span></span>
+    <span class="state"><StateMark state={view.suspended ? "suspended" : view.state} /><span data-card-state aria-live="polite">{view.suspended ? "Suspended: not asked until you bring it back" : STATE_NAMES[view.state]}</span></span>
     <span class="deck" data-card-deck dir="auto">{deckName}</span>
   </p>
+  {#if view.tags.length > 0}
+    <ul class="tags" aria-label="Tags" data-card-tags>
+      {#each view.tags as tag, i (i)}<li dir="auto">{tag}</li>{/each}
+    </ul>
+  {/if}
   <section class="side" data-side="front" aria-label="Front">
     <CardHtml html={view.frontHtml} />
   </section>
@@ -70,10 +97,13 @@
 <style>
   .actions {
     display: flex;
-    margin: -0.5rem 0 1rem;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: -0.5rem 0 0.75rem;
   }
 
-  .edit {
+  .edit,
+  .suspend {
     min-height: 2.5rem;
     padding: 0 1.125rem;
     border: 0;
@@ -85,11 +115,41 @@
     cursor: pointer;
   }
 
+  .suspend {
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    color: var(--ink);
+  }
+
+  .problem {
+    margin: 0 0 1rem;
+    font-size: 0.875rem;
+  }
+
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin: 0 0 1rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  .tags li {
+    max-width: 100%;
+    padding: 0.1875rem 0.625rem;
+    border-radius: 999px;
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--muted);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+
   .about {
     display: flex;
     flex-wrap: wrap;
     gap: 0.25rem 1rem;
-    margin: -0.75rem 0 1rem;
+    margin: 0 0 1rem;
     color: var(--muted);
     font-size: 0.875rem;
   }

@@ -208,6 +208,15 @@ async fn browse_at(
 }
 
 #[tauri::command]
+async fn tags_used(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    deck: Option<String>,
+) -> Result<Vec<String>, CommandError> {
+    after_own_writes(shared, timing, move |lib| commands::tags_used(lib, deck.as_deref())).await
+}
+
+#[tauri::command]
 async fn card(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,

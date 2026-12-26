@@ -16,7 +16,7 @@ interface Fake {
   deleteCard(card: string): void;
   slowWrites(ms: number): void;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; extra: string; choices: string[] } | null>;
-  browse(query: { text: string; state: null; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
+  browse(query: { text: string; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
 }
 
 function top(page: Page): Locator {
@@ -225,7 +225,7 @@ test("cmd_enter_adds_and_keeps_the_type", async ({ page }) => {
   await expect(field(page, "front")).toHaveText("Gato");
   const ids = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+    return (await fake.browse({ text: "", deck: null }, null, 10)).rows.map((r) => r.id);
   });
   expect(ids).toHaveLength(1);
   expect(await stored(page, ids[0] ?? "")).toMatchObject({ kind: "reversed", front: "Perro", back: "Dog" });
@@ -351,7 +351,7 @@ test("multiple_choice_options_edit_one_per_line", async ({ page }) => {
   await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
   const [id] = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+    return (await fake.browse({ text: "", deck: null }, null, 10)).rows.map((r) => r.id);
   });
   expect(await stored(page, id ?? "")).toMatchObject({ kind: "multiple_choice", back: "Lima", choices: ["Quito", "La Paz", "Bogota"] });
 });
@@ -403,7 +403,7 @@ test("the_decks_code_language_starts_new_code_blocks", async ({ page }) => {
   await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
   const [id] = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+    return (await fake.browse({ text: "", deck: null }, null, 10)).rows.map((r) => r.id);
   });
   expect((await stored(page, id ?? ""))?.front).toBe("```rust\nlet x = 1;\n```");
 });
@@ -426,7 +426,7 @@ test("the_toolbar_changes_a_blocks_language_from_the_keyboard", async ({ page })
   await page.keyboard.press("ControlOrMeta+Enter");
   const [id] = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+    return (await fake.browse({ text: "", deck: null }, null, 10)).rows.map((r) => r.id);
   });
   expect((await stored(page, id ?? ""))?.front).toBe("```python\nx = 10\n```");
 });
@@ -548,7 +548,7 @@ test("typed_spaces_stay_plain_spaces_under_the_apps_content_policy", async ({ pa
   await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
   const [id] = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    return (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows.map((r) => r.id);
+    return (await fake.browse({ text: "", deck: null }, null, 10)).rows.map((r) => r.id);
   });
   const front = (await stored(page, id ?? ""))?.front ?? "";
   expect([...front].filter((c) => c === "\u00a0")).toEqual([]);
@@ -816,7 +816,7 @@ test("a_card_deleted_elsewhere_is_added_again_once", async ({ page }) => {
   await expect(top(page)).not.toHaveAttribute("data-page", "editor");
   const fronts = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
     return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
   });
   expect(fronts).toEqual(["France (mine)"]);
@@ -878,7 +878,7 @@ test("typing_while_a_card_is_added_starts_the_next", async ({ page }) => {
   await expect(field(page, "front")).toHaveText("Gatos");
   const fronts = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
     return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
   });
   expect(fronts).toEqual(["Perro"]);
@@ -943,7 +943,7 @@ test("an_image_pasted_just_before_add_goes_in_the_card", async ({ page }) => {
   await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
   const backs = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
     return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.back));
   });
   expect(backs).toHaveLength(1);
@@ -968,7 +968,7 @@ test("an_image_pasted_while_a_card_is_added_starts_the_next_card", async ({ page
   const cards = () =>
     page.evaluate(async () => {
       const fake = (window as unknown as { kataFake: Fake }).kataFake;
-      const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+      const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
       return (await Promise.all(rows.map((r) => fake.cardForEdit(r.id)))).map((c) => `${c?.front ?? ""} / ${c?.back ?? ""}`).sort();
     });
   await expect.poll(async () => (await cards()).length).toBe(2);

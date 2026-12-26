@@ -168,6 +168,11 @@
 
   const what = $derived(scope.kind === "all" ? "Today" : (library.deck(scope.deck)?.name ?? ""));
   const current = $derived(session.current);
+  /** What is asked of which card; empty once there is nothing left to ask. */
+  const asking = $derived(current ? `${current.view.prompt.card} ${current.view.prompt.key}` : "");
+  /** A deleted card was just added again: said over the card that took its place, until the next move. */
+  let added = $state(false);
+  const addedWords = $derived(added ? "Added as a new card." : "");
   const deckName = $derived(scope.kind === "all" && current ? (library.deck(current.view.deck)?.name ?? "") : null);
 
   async function begin() {
@@ -256,6 +261,7 @@
     }
     session.drop(shown);
     revealed = false;
+    added = false;
     void tick().then(focusAct);
   }
 
@@ -268,6 +274,7 @@
     }
     session.answer(given);
     revealed = false;
+    added = false;
     lit = null;
     hint = HINT;
     void tick().then(focusAct);
@@ -279,12 +286,14 @@
     }
     session.undo();
     revealed = false;
+    added = false;
     void tick().then(focusAct);
   }
 
   function skip() {
     session.skip();
     revealed = false;
+    added = false;
     void tick().then(focusAct);
   }
 
@@ -390,6 +399,7 @@
       return;
     }
     editProblem = "";
+    added = false;
     try {
       const card = await library.core.cardForEdit(shown.view.prompt.card);
       if (card) {
@@ -412,14 +422,30 @@
     if (!anyway && editor && !(await editor.finish(() => void doneEditing(true)))) {
       return;
     }
+    // Closed another way while this waited: an editor opened since isn't this one's to close.
+    if (editing !== card) {
+      return;
+    }
     editing = null;
     try {
-      session.refreshCard(card.id, await library.core.studyCard(card.id, mode));
+      const fresh = await library.core.studyCard(card.id, mode);
+      const before = asking;
+      session.refreshCard(card.id, fresh);
+      // Set aside, the one that takes its place comes with its answer hidden.
+      if (asking !== before) {
+        revealed = false;
+      }
     } catch {
       // Asked as it was: the edit is saved and shows next session.
     }
     await tick();
     stage.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+  }
+
+  /** The card edited was gone and is added as a new one: its editor saves nothing more, so it closes. */
+  async function readded() {
+    await doneEditing(true);
+    added = true;
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -556,7 +582,7 @@
           <h2 id="edit-card">Edit card</h2>
           <button class="btn primary" onclick={() => void doneEditing()}>Done</button>
         </div>
-        <CardEditor bind:this={editor} deck={editing.deck} card={editing} />
+        <CardEditor bind:this={editor} deck={editing.deck} card={editing} onreadded={() => void readded()} onleft={() => void doneEditing(true)} />
       </section>
     {/if}
     <div class="stage" class:away={editing} class:matching inert={waiting} bind:this={stage}>
@@ -598,7 +624,8 @@
 
     <div class="acts" class:away={editing}>
       <!-- Always here, so what comes into it is heard; words only, so its buttons aren't read out with it. -->
-      <p class="unseen" role="status" data-review-status>{savingWords}</p>
+      <p class="unseen" role="status" data-review-status>{savingWords || addedWords}</p>
+      {#if addedWords}<p class="saving" aria-hidden="true" data-added-again>{addedWords}</p>{/if}
       {#if editProblem}<p class="saving" role="alert" data-edit-failed>{editProblem}</p>{/if}
       {#if waiting}
         <p class="saving" data-closing>

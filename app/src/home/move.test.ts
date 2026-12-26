@@ -80,3 +80,8 @@ test("typing_finds_decks_by_name_with_where_they_are", () => {
   // Not the deck itself, nor what is inside it.
   expect(moveTargets(named("Biology"), DECKS, COLLECTIONS, "e").map((t) => t.name)).toEqual(["Chemistry", "Loose"]);
 });
+
+test("typing_finds_a_greek_deck_whichever_sigma_is_typed", () => {
+  const decks = [...DECKS, deck("ΝΟΣΟΣ", null, null)];
+  for (const typed of ["ΝΟΣ", "νοσος"]) expect(moveTargets(named("Rust"), decks, COLLECTIONS, typed).map((t) => t.name), typed).toEqual(["ΝΟΣΟΣ"]);
+});

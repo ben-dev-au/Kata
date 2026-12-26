@@ -76,6 +76,7 @@ pub const AFTER_WRITES: &[&str] = &[
     "decks",
     "browse",
     "browse_at",
+    "tags_used",
     "draft_counts",
     "draft_ids",
     "draft_cards",
@@ -94,13 +95,15 @@ pub const AFTER_WRITES: &[&str] = &[
     "discard_cards",
     "add_cards",
     "edit_card",
+    "suspend_card",
     "retry_writes",
 ];
 
 /// Of [`AFTER_WRITES`], those the app doesn't run past a write that has
 /// failed: its direct writes. Its reads go on regardless, and a retry
 /// answers too, the queue's state saying whether it worked.
-const STOPPED_BY_A_FAILED_WRITE: &[&str] = &["keep_cards", "discard_cards", "add_cards", "edit_card"];
+const STOPPED_BY_A_FAILED_WRITE: &[&str] =
+    &["keep_cards", "discard_cards", "add_cards", "edit_card", "suspend_card"];
 
 /// What the page is told when it asks for something only the app does.
 pub const ONLY_IN_THE_APP: &str = "The web demo doesn't do this; the app does.";
@@ -348,6 +351,7 @@ fn on_library(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comm
             let (query, index, limit) = take!(value, { query: BrowseInput, index: u32, limit: u32 });
             answer(crate::browse_at(lib, query, index, limit)?)
         }
+        "tags_used" => answer(crate::tags_used(lib, take!(value, { deck: Option<String> }).as_deref())?),
         "card" => answer(crate::card(lib, &take!(value, { id: String }))?),
         "create_deck" => {
             let (name, collection) = take!(value, { name: String, collection: Option<String> });
@@ -436,6 +440,10 @@ fn studying(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comman
         "edit_card" => {
             let (id, seen, edit) = take!(value, { id: String, seen: String, edit: CardEdit });
             answer(crate::edit_card(lib, &id, &seen, edit)?)
+        }
+        "suspend_card" => {
+            let (id, on) = take!(value, { id: String, on: bool });
+            answer(crate::suspend_card(lib, &id, on)?)
         }
         "rewind_points" => answer(crate::rewind_points(lib)?),
         "rewind_preview" => answer(crate::rewind_preview(lib, &take!(value, { point: String }))?),

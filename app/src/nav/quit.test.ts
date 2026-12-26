@@ -28,7 +28,7 @@ async function heldQuit(): Promise<{ core: FakeCore; guard: QuitGuard; stop: () 
   const core = new FakeCore({ specs: [{ name: "Capitals", collection: null, cards: 1, due: 1, mastered: 0, reviewedToday: 0 }] });
   const guard = new QuitGuard(core);
   const stop = guard.watch();
-  const [row] = (await core.browse({ text: "", deck: null, state: null }, null, 1)).rows;
+  const [row] = (await core.browse({ text: "", deck: null }, null, 1)).rows;
   core.failWrites(true);
   await core.review({ card: row?.id ?? "", key: "front" }, "good", "flip", 1_000);
   await core.review({ card: row?.id ?? "", key: "front" }, "easy", "flip", 1_000);

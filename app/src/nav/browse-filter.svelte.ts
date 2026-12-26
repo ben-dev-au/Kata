@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // What Browse is showing: kept while you go elsewhere, and set by the
 // sidebar's field and other apps.
-import type { CardState } from "../core/api";
+import { NO_FILTER, type CardFilter } from "../list/filter";
 
 export class BrowseFilter {
   text = $state("");
-  state = $state<CardState | null>(null);
+  filter = $state.raw<CardFilter>(NO_FILTER);
   /** Showing the drafts and suggested changes waiting, instead of the cards. */
   drafts = $state(false);
   /** Bumped to ask Browse to focus its search field. */
@@ -21,7 +21,7 @@ export class BrowseFilter {
   /** Show what `text` finds, as another app asked. */
   search(text: string): void {
     this.text = text;
-    this.state = null;
+    this.filter = NO_FILTER;
     this.drafts = false;
   }
 }

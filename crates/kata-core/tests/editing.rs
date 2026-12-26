@@ -217,6 +217,21 @@ fn a_seen_stamp_round_trips_as_text() {
 }
 
 #[test]
+fn a_stamp_kept_before_tags_were_edited_still_saves() {
+    let (mut lib, _) = device_at(T0);
+    let id = add(&mut lib);
+    let token = lib.card_for_edit(id).unwrap().unwrap().seen.token();
+    // An edit kept on disk by an older app holds a clock fewer, its last.
+    let old = EditStamp::from_token(&token[..token.len() - 2 * 29]).unwrap();
+    let outcome = lib.edit_card_if(id, &old, vec![CardField::Back("Kept".into())]).unwrap();
+    let EditOutcome::Saved { seen } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(lib.card_for_edit(id).unwrap().unwrap().back, "Kept");
+    // It never read the tags, so it can't set them unseen.
+    let tags = lib.edit_card_if(id, &seen, vec![CardField::Tags(vec!["mine".into()])]).unwrap();
+    assert!(matches!(tags, EditOutcome::ChangedElsewhere(_)), "{tags:?}");
+}
+
+#[test]
 fn the_decks_language_round_trips_and_syncs() {
     let (mut a, clock_a) = device_at(T0);
     let (mut b, clock_b) = device_at(T0);

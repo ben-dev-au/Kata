@@ -56,6 +56,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.collections();
         case "browse":
           return await fake.browse(a["query"] as BrowseQuery, maybe("after"), a["limit"] as number);
+        case "tags_used":
+          return await fake.tagsUsed(maybe("deck"));
         case "browse_at":
           return await fake.browseAt(a["query"] as BrowseQuery, a["index"] as number, a["limit"] as number);
         case "card":
@@ -112,6 +114,8 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.cardForEdit(text("id"));
         case "edit_card":
           return await fake.editCard(text("id"), text("seen"), a["edit"] as CardEdit);
+        case "suspend_card":
+          return await fake.suspendCard(text("id"), a["on"] as boolean);
         case "edit_card_later":
           return await fake.editCardLater(text("id"), text("editor"), text("seen"), a["edit"] as CardEdit);
         case "settle_edit":
@@ -202,7 +206,7 @@ function tauriOver(fake: FakeCore): TauriCore {
   return new TauriCore();
 }
 
-const ALL: BrowseQuery = { text: "", state: null, deck: null };
+const ALL: BrowseQuery = { text: "", deck: null };
 
 /** Every row `query` matches, page by page. */
 async function everyRow(core: CoreApi, query: BrowseQuery, limit: number): Promise<BrowseRow[]> {
@@ -302,7 +306,7 @@ describe.each(implementations)("%s", (_, make) => {
 
   test("a page at a row number is the page a walk reaches", async () => {
     const core = make();
-    for (const query of [ALL, { ...ALL, state: "due" as const }, { ...ALL, text: "the" }]) {
+    for (const query of [ALL, { ...ALL, states: ["due" as const] }, { ...ALL, sort: { key: "due" as const, reversed: false } }, { ...ALL, text: "the" }]) {
       const rows = (await everyRow(core, query, 37)).map((r) => r.id);
       expect(rows.length).toBeGreaterThan(37);
       for (const at of [0, 1, 37, rows.length - 1, rows.length, rows.length + 9]) {
@@ -324,10 +328,92 @@ describe.each(implementations)("%s", (_, make) => {
   test("a state filter keeps only that state", async () => {
     const core = make();
     for (const state of ["new", "learning", "mastered", "due"] as const) {
-      const rows = await everyRow(core, { ...ALL, state }, MAX_PAGE);
+      const rows = await everyRow(core, { ...ALL, states: [state] }, MAX_PAGE);
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((r) => r.state === state)).toBe(true);
     }
+  });
+
+  test("each filter keeps only the cards it names, and an empty choice none", async () => {
+    const core = make();
+    const all = await everyRow(core, ALL, MAX_PAGE);
+    const deck = all[0]?.deck ?? "";
+    const ids = (rows: BrowseRow[]) => rows.map((r) => r.id);
+    const kept = async (filter: Partial<BrowseQuery>) => ids(await everyRow(core, { ...ALL, ...filter }, MAX_PAGE));
+    const those = (keep: (row: BrowseRow) => boolean) => ids(all.filter(keep));
+    expect(await kept({ states: ["due", "learning", "new"] })).toEqual(those((r) => r.state !== "mastered"));
+    expect(await kept({ decks: [deck] })).toEqual(those((r) => r.deck === deck));
+    expect(await kept({ kinds: ["cloze", "typed"] })).toEqual(those((r) => r.kind === "cloze" || r.kind === "typed"));
+    expect(await kept({ suspended: false })).toEqual(ids(all));
+    expect(await kept({ suspended: true })).toEqual([]);
+    const forgotten = await kept({ forgotten: true });
+    expect(forgotten.length).toBeGreaterThan(0);
+    expect(forgotten.length).toBeLessThan(all.length);
+    for (const none of [{ states: [] }, { decks: [] }, { kinds: [] }, { tags: [] }]) {
+      expect(await kept(none)).toEqual([]);
+    }
+  });
+
+  test("the tags in use are listed, and each finds its cards and those under it", async () => {
+    const core = make();
+    expect(await core.tagsUsed(null)).toEqual(["chapter::1", "chapter::2", "exam", "tricky"]);
+    const tagged = async (tags: string[]) => (await everyRow(core, { ...ALL, tags }, MAX_PAGE)).length;
+    const under = (await tagged(["chapter::1"])) + (await tagged(["chapter::2"]));
+    expect(under).toBeGreaterThan(0);
+    expect(await tagged(["CHAPTER"])).toBe(under);
+    expect(await tagged(["chap"])).toBe(0);
+    expect((await failure(core.tagsUsed("x"))).kind).toBe("badId");
+  });
+
+  test("a sorted list goes by its key, those with nothing to sort by last either way", async () => {
+    const core = make();
+    const count = (await core.browse(ALL, null, 1)).total ?? 0;
+    for (const key of ["added", "due", "studied", "known", "question"] as const) {
+      for (const reversed of [false, true]) {
+        const rows = await everyRow(core, { ...ALL, sort: { key, reversed } }, 97);
+        expect(rows).toHaveLength(count);
+        expect(new Set(rows.map((r) => r.id)).size).toBe(count);
+        if (key === "question") continue;
+        const values = rows.map((r) => r[key]);
+        const some = values.filter((v) => v !== null);
+        expect(values.slice(0, some.length), `${key} ${String(reversed)}`).toEqual(some);
+        expect(some).toEqual([...some].sort((a, b) => (reversed ? b - a : a - b)));
+      }
+    }
+  });
+
+  test("questions sort from their first letter or digit, case and accents aside", async () => {
+    const core = make();
+    const deck = await core.createDeck("Sorted", null);
+    const fronts = ["**beta**", "\u00C9clair", "delta", "- alpha"];
+    await core.addCards(
+      deck,
+      fronts.map((front) => ({ kind: "basic", front, back: "", extra: "", choices: [] })),
+    );
+    const sorted = async (reversed: boolean) => (await everyRow(core, { ...ALL, deck, sort: { key: "question", reversed } }, 3)).map((r) => fronts.indexOf(r.front));
+    expect(await sorted(false)).toEqual([3, 0, 2, 1]);
+    expect(await sorted(true)).toEqual([1, 2, 0, 3]);
+  });
+
+  test("a card in an archived deck has no day it is asked", async () => {
+    const core = make();
+    const row = (await everyRow(core, { ...ALL, states: ["due"] }, MAX_PAGE))[0];
+    if (!row) throw new Error("no due card");
+    expect(row.due).not.toBeNull();
+    await core.setArchived("deck", row.deck, true);
+    const after = (await everyRow(core, { ...ALL, deck: row.deck }, MAX_PAGE)).find((r) => r.id === row.id);
+    expect(after).toMatchObject({ due: null, studied: row.studied });
+    expect(after?.state).not.toBe("due");
+    expect((await core.card(row.id))?.state).toBe(after?.state);
+  });
+
+  test("a sorted list's position is no other list's", async () => {
+    const core = make();
+    const sort = { key: "due", reversed: false } as const;
+    const plain = (await core.browse(ALL, null, 10)).next;
+    const ordered = (await core.browse({ ...ALL, sort }, null, 10)).next;
+    expect((await failure(core.browse({ ...ALL, sort }, plain, 10))).kind).toBe("badInput");
+    expect((await failure(core.browse(ALL, ordered, 10))).kind).toBe("badInput");
   });
 
   test("search finds every word, ignoring case and accents", async () => {
@@ -585,6 +671,7 @@ test("each argument reaches its command by name", async () => {
   const day: Day = { zone: "Australia/Lord_Howe", now: 5 };
   await core.decks(day);
   await core.browse(ALL, "c", 9);
+  await core.tagsUsed("d");
   await core.card("i");
   await core.createDeck("n", "c");
   await core.createCollection("n");
@@ -618,6 +705,7 @@ test("each argument reaches its command by name", async () => {
   await core.addCards("d", [card]);
   await core.cardForEdit("i");
   await core.editCard("i", "s", { back: "b" });
+  await core.suspendCard("i", true);
   await core.editCardLater("i", "e", "s", { back: "b" });
   await core.settleEdit("i", "e");
   await core.flushEdit("i", "e");
@@ -645,6 +733,7 @@ test("each argument reaches its command by name", async () => {
   expect(calls).toEqual([
     ["decks", { day }],
     ["browse", { query: ALL, after: "c", limit: 9 }],
+    ["tags_used", { deck: "d" }],
     ["card", { id: "i" }],
     ["create_deck", { name: "n", collection: "c" }],
     ["create_collection", { name: "n" }],
@@ -675,6 +764,7 @@ test("each argument reaches its command by name", async () => {
     ["add_cards", { deck: "d", cards: [card] }],
     ["card_for_edit", { id: "i" }],
     ["edit_card", { id: "i", seen: "s", edit: { back: "b" } }],
+    ["suspend_card", { id: "i", on: true }],
     ["edit_card_later", { id: "i", editor: "e", seen: "s", edit: { back: "b" } }],
     ["settle_edit", { id: "i", editor: "e" }],
     ["flush_edit", { id: "i", editor: "e" }],
@@ -1105,12 +1195,46 @@ describe.each(studyCores)("%s study", (_, over) => {
     if (!before) throw new Error("no deck");
     const asked = await session(core, { ...flip(), mode: "cram" }, 50);
     const card = asked.prompts[0]?.view.prompt.card ?? "";
-    fake.suspendCard(card);
+    fake.suspendElsewhere(card);
     const [after] = (await core.decks(today())).decks;
     expect(after?.total).toBe(before.total);
     expect((after?.mastered ?? 0) + (after?.learning ?? 0) + (after?.unreviewed ?? 0)).toBe(before.mastered + before.learning + before.unreviewed - 1);
     const again = await session(core, { ...flip(), mode: "cram" }, 50);
     expect(again.prompts.some((p) => p.view.prompt.card === card)).toBe(false);
+  });
+
+  test("a card is suspended and brought back", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [first] = (await core.study(flip(), null, 1)).prompts;
+    const id = first?.view.prompt.card ?? "";
+    const read = await core.cardForEdit(id);
+    await core.suspendCard(id, true);
+    expect((await core.card(id))?.suspended).toBe(true);
+    expect(await core.studyCard(id, "flip")).toEqual([]);
+    // An edit under way isn't met by it.
+    expect((await core.editCard(id, read?.seen ?? "", { back: "new" })).kind).toBe("saved");
+    await core.suspendCard(id, false);
+    expect((await core.card(id))?.suspended).toBe(false);
+    expect((await core.studyCard(id, "flip")).length).toBeGreaterThan(0);
+    expect((await failure(core.suspendCard("x", true))).kind).toBe("badId");
+    expect((await failure(core.suspendCard("00000000-0000-7000-8000-000000000000", true))).kind).toBe("gone");
+  });
+
+  test("tags are added, edited, and met when changed elsewhere", async () => {
+    const core = over(new FakeCore({ specs: STUDY }));
+    const [deck] = (await core.decks(today())).decks;
+    const card: CardInput = { kind: "basic", front: "f", back: "b", extra: "", choices: [], tags: ["europe"] };
+    const [id] = await core.addCards(deck?.id ?? "", [card]);
+    const read = await core.cardForEdit(id ?? "");
+    expect(read?.tags).toEqual(["europe"]);
+    expect((await core.editCard(id ?? "", read?.seen ?? "", { tags: ["europe", "west"] })).kind).toBe("saved");
+    expect((await core.card(id ?? ""))?.tags).toEqual(["europe", "west"]);
+    const met = await core.editCard(id ?? "", read?.seen ?? "", { tags: ["mine"] });
+    expect(met.kind === "changedElsewhere" && met.card.tags).toEqual(["europe", "west"]);
+    expect((await core.editCard(id ?? "", read?.seen ?? "", { back: "c" })).kind).toBe("saved");
+    // An imported card's tag may be two words, and the card is still added again whole.
+    const [again] = await core.addCards(deck?.id ?? "", [{ ...card, tags: ["west europe"] }]);
+    expect((await core.cardForEdit(again ?? ""))?.tags).toEqual(["west europe"]);
   });
 
   test("a suspended card is never called due", async () => {
@@ -1119,7 +1243,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     const [due] = (await core.study(flip(), null, 1)).prompts;
     if (!due) throw new Error("nothing due");
     expect(due.state).toBe("due");
-    fake.suspendCard(due.view.prompt.card);
+    fake.suspendElsewhere(due.view.prompt.card);
     const shown = await core.card(due.view.prompt.card);
     expect(shown?.state).not.toBe("due");
   });
@@ -1135,7 +1259,7 @@ describe.each(studyCores)("%s study", (_, over) => {
     for (const card of cards) {
       expect(await core.studyCard(card, mode)).toEqual(prompts.filter((p) => p.view.prompt.card === card));
     }
-    fake.suspendCard(cards[0] ?? "");
+    fake.suspendElsewhere(cards[0] ?? "");
     expect(await core.studyCard(cards[0] ?? "", mode)).toEqual([]);
     expect(await core.studyCard("00000000-0000-7000-8000-000000000000", mode)).toEqual([]);
     expect((await failure(core.studyCard("x", mode))).kind).toBe("badId");
@@ -1253,7 +1377,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
     const card = fake.addCard(deck, "basic", "Mitochondria", "Powerhouse");
     await core.keepCards([draft], {});
-    const query = { text: "", state: null, deck };
+    const query = { text: "", deck };
     const first = await core.browse(query, null, 1);
     const second = await core.browse(query, first.next, 1);
     expect([...first.rows, ...second.rows].map((r) => r.id)).toEqual([draft, card]);
@@ -1269,7 +1393,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     await core.keepCards([card], {});
     const stale = await core.editCard(card, read?.seen ?? "", { back: "Energy" });
     expect(stale).toMatchObject({ kind: "changedElsewhere", card: { back: "Power plant" } });
-    const found = await core.browse({ text: "genome", state: null, deck: null }, null, 10);
+    const found = await core.browse({ text: "genome", deck: null }, null, 10);
     expect(found.rows.map((r) => r.id)).toEqual([card]);
   });
 

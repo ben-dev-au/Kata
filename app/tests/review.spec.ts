@@ -1170,13 +1170,12 @@ test("done_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) => {
   await expect(card(page)).toBeVisible();
 });
 
-test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page }) => {
+test("leaving_without_saving_closes_a_review_s_editor_whatever_asked_last", async ({ page }) => {
   await page.goto("/?library=empty");
   await page.waitForFunction(() => "kataFake" in window);
   const id = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
     const deck = await fake.createDeck("Capitals", null);
-    fake.addCard(deck, "basic", "Capital of Peru?", "Lima");
     const id = fake.addCard(deck, "basic", "Capital of Australia?", "Canberra");
     window.dispatchEvent(new Event("focus"));
     return id;
@@ -1186,46 +1185,104 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
   await top(page).locator("[data-mode=review]").click();
   await expect(card(page)).toBeVisible();
   await still(page);
-  const front = await card(page).locator("[data-front]").innerText();
-  const shown = front === "Capital of Australia?" ? id : null;
   await layer(page).getByRole("button", { name: "Session menu" }).click();
   await page.getByRole("menuitem", { name: "Edit this card" }).click();
   const editor = layer(page).locator("[data-review-editor]");
   await expect(editor).toBeVisible();
-  await page.evaluate(
-    ([id, front]) => {
-      const fake = (window as unknown as { kataFake: { deleteCard(id: string): void; browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
-      void (async () => {
-        let target = id;
-        if (!target) {
-          for (const r of (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows) {
-            if ((await fake.cardForEdit(r.id))?.front === front) {
-              target = r.id;
-            }
-          }
-        }
-        fake.deleteCard(target ?? "");
-      })();
-    },
-    [shown, front] as const,
-  );
-  await editor.locator("[data-field=front] .cm-content").click();
+  await page.evaluate((id) => (window as unknown as { kataFake: { editBack(id: string, back: string): void } }).kataFake.editBack(id, "Canberra, said elsewhere"), id);
+  await editor.locator("[data-field=back] .cm-content").click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type(" (mine)");
-  const gone = editor.locator("[data-card-gone]");
-  await gone.getByRole("button", { name: "Add it as a new card" }).click();
-  // Added once: the question goes, so it can't be added twice.
-  await expect(gone).toHaveCount(0);
-  await expect(editor.locator("[data-editor-note]")).toHaveText("Added as a new card.");
-  const fronts = await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
-    return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
-  });
-  expect(fronts.filter((f) => f === `${front} (mine)`)).toHaveLength(1);
+  await expect(editor.locator("[data-changed-elsewhere]")).toBeVisible();
   await editor.getByRole("button", { name: "Done" }).click();
+  const held = editor.locator("[data-leave-held]");
+  await expect(held).toContainText("isn't saved");
+  await expect(editor.locator("[data-field=back] .cm-content")).toHaveText("Canberra (mine)");
+  // Another app asks to show a card meanwhile, which waits on the same question.
+  await page.evaluate((id) => (window as unknown as { kataFake: { browseAsked(text: string, card: string): void } }).kataFake.browseAsked("", id), id);
+  await held.getByRole("button", { name: "Leave without saving" }).click();
   await expect(editor).toHaveCount(0);
+  await expect(card(page)).toBeVisible();
 });
+
+for (const move of ["asked_again", "edited"] as const) {
+  test(`a_card_deleted_while_editing_in_review_is_added_again_once_and_the_next_${move}`, async ({ page }) => {
+    await page.goto("/?library=empty");
+    await page.waitForFunction(() => "kataFake" in window);
+    const id = await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+      const deck = await fake.createDeck("Capitals", null);
+      fake.addCard(deck, "basic", "Capital of Peru?", "Lima");
+      const id = fake.addCard(deck, "basic", "Capital of Australia?", "Canberra");
+      window.dispatchEvent(new Event("focus"));
+      return id;
+    });
+    await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+    await still(page);
+    await top(page).locator("[data-mode=review]").click();
+    await expect(card(page)).toBeVisible();
+    await still(page);
+    const front = await card(page).locator("[data-front]").innerText();
+    const shown = front === "Capital of Australia?" ? id : null;
+    await layer(page).locator("[data-show]").click();
+    await expect(layer(page).locator("[data-show]")).toHaveCount(0);
+    await layer(page).getByRole("button", { name: "Session menu" }).click();
+    await page.getByRole("menuitem", { name: "Edit this card" }).click();
+    const editor = layer(page).locator("[data-review-editor]");
+    await expect(editor).toBeVisible();
+    await page.evaluate(
+      ([id, front]) => {
+        const fake = (window as unknown as { kataFake: { deleteCard(id: string): void; browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
+        void (async () => {
+          let target = id;
+          if (!target) {
+            for (const r of (await fake.browse({ text: "", deck: null }, null, 10)).rows) {
+              if ((await fake.cardForEdit(r.id))?.front === front) {
+                target = r.id;
+              }
+            }
+          }
+          fake.deleteCard(target ?? "");
+        })();
+      },
+      [shown, front] as const,
+    );
+    await editor.locator("[data-field=front] .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(" (mine)");
+    const gone = editor.locator("[data-card-gone]");
+    await gone.getByRole("button", { name: "Add it as a new card" }).click();
+    // Added once, and the editor closes: nothing typed after would be saved.
+    await expect(editor).toHaveCount(0);
+    await expect(layer(page).locator("[data-added-again]")).toHaveText("Added as a new card.");
+    // The next card comes with its answer hidden, though the last one's was showing.
+    await expect(card(page).locator("[data-front]")).not.toHaveText(front);
+    const next = await card(page).locator("[data-front]").innerText();
+    await expect(layer(page).locator("[data-show]")).toBeVisible();
+    const fronts = await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
+      const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
+      return Promise.all(rows.map(async (r) => (await fake.cardForEdit(r.id))?.front));
+    });
+    expect(fronts.filter((f) => f === `${front} (mine)`)).toHaveLength(1);
+    // Said once: it goes with the next move.
+    if (move === "asked_again") {
+      // The only card left, so the same one comes back.
+      await layer(page).locator("[data-show]").click();
+      await layer(page).locator("[data-grade=again]").click();
+      await expect(card(page).locator("[data-front]")).toHaveText(next);
+      await expect(layer(page).locator("[data-show]")).toBeVisible();
+    } else {
+      await layer(page).getByRole("button", { name: "Session menu" }).click();
+      await page.getByRole("menuitem", { name: "Edit this card" }).click();
+      await expect(editor).toBeVisible();
+      await editor.getByRole("button", { name: "Done" }).click();
+      await expect(editor).toHaveCount(0);
+      await expect(card(page).locator("[data-front]")).toHaveText(next);
+    }
+    await expect(layer(page).locator("[data-added-again]")).toHaveCount(0);
+  });
+}
 
 test("done_in_review_waits_for_an_image_still_being_kept", async ({ page }) => {
   await page.goto("/?library=empty");
@@ -1259,7 +1316,7 @@ test("done_in_review_waits_for_an_image_still_being_kept", async ({ page }) => {
   await expect(editor).toHaveCount(0);
   const stored = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { browse(q: object, a: null, n: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ back: string } | null> } }).kataFake;
-    const rows = (await fake.browse({ text: "", state: null, deck: null }, null, 10)).rows;
+    const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
     return (await fake.cardForEdit(rows[0]?.id ?? ""))?.back;
   });
   expect(stored).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
@@ -1298,6 +1355,51 @@ test("done_in_review_with_an_image_still_being_kept_never_closes_on_a_failed_sav
   await page.waitForTimeout(1_000);
   await expect(editor).toBeVisible();
   await expect(layer(page)).toContainText("saved");
+});
+
+test("leaving_a_tag_behind_in_review_still_keeps_an_image_on_its_way", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Capitals", null);
+    fake.addCard(id, "basic", "Capital of Australia?", "Canberra");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page).locator("[data-front]")).toHaveText("Capital of Australia?");
+  await still(page);
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor.getByRole("heading", { name: "Edit card" })).toBeVisible();
+  await editor.locator("details.more").evaluate((el) => ((el as HTMLDetailsElement).open = true));
+  await editor.getByRole("textbox", { name: "Tags" }).fill("x".repeat(121));
+  await editor.getByRole("button", { name: "Done" }).click();
+  const held = editor.locator("[data-leave-held]");
+  await expect(held).toContainText("A tag isn't saved: it's too long.");
+  await page.evaluate(() => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(300));
+  const back = editor.locator("[data-field=back] .cm-content");
+  await back.click();
+  await back.evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  // Left before the image is kept: only the tag is left behind.
+  await held.getByRole("button", { name: /^Leave without/ }).click();
+  await expect(editor).toHaveCount(0);
+  const stored = () =>
+    page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { browse(q: object, a: null, n: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ back: string; tags: string[] } | null> } }).kataFake;
+      const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
+      return fake.cardForEdit(rows[0]?.id ?? "");
+    });
+  await expect.poll(async () => (await stored())?.back).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
+  expect((await stored())?.tags).toEqual([]);
 });
 
 interface TimeFake {

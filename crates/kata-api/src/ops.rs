@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use kata_core::ids::{ApiTable, CardId, CollectionId, DeckId, api_id};
 use kata_core::model::NewCard;
 use kata_core::settings::Arrival;
-use kata_core::store::{CardDetail, ImageKind, Library, MAX_PAGE, MEDIA_BYTES};
+use kata_core::store::{CardDetail, ImageKind, Library, MAX_PAGE, MEDIA_BYTES, lower_text};
 
 use crate::backend::{Caller, Hint};
 use crate::checks::{self, CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS};
@@ -473,17 +473,17 @@ fn set_tags(
 ) -> Result<Response, ApiError> {
     check_tags(add)?;
     let ids = live_cards(lib, caller, ids)?;
-    // Capitals aside, as Anki reads tags: removing "Cells" takes "cells",
-    // and adding it beside "cells" adds nothing.
-    let remove: HashSet<String> = remove.iter().map(|t| t.to_lowercase()).collect();
+    // Capitals aside, as Anki reads tags and the core matches them: removing
+    // "Cells" takes "cells", and adding it beside "cells" adds nothing.
+    let remove: HashSet<String> = remove.iter().map(|t| lower_text(t)).collect();
     let mut edits = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(card) = lib.card(id)? else { return Err(gone(caller, &id.to_string())) };
         let mut tags: Vec<String> =
-            card.tags.into_iter().filter(|t| !remove.contains(&t.to_lowercase())).collect();
-        let mut held: HashSet<String> = tags.iter().map(|t| t.to_lowercase()).collect();
+            card.tags.into_iter().filter(|t| !remove.contains(&lower_text(t))).collect();
+        let mut held: HashSet<String> = tags.iter().map(|t| lower_text(t)).collect();
         for tag in add {
-            if held.insert(tag.to_lowercase()) {
+            if held.insert(lower_text(tag)) {
                 tags.push(tag.clone());
             }
         }

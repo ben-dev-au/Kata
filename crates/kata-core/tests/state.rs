@@ -117,8 +117,7 @@ fn a_prompt_no_longer_asked_does_not_make_a_card_due() {
     assert_eq!(lib.card_state(id).unwrap(), Some(CardState::New));
     assert_eq!(summary(&lib, deck).due, 0);
     let listed = |state| {
-        let query =
-            BrowseQuery { text: String::new(), state: Some(state), deck: None, own: false, drafts: false };
+        let query = BrowseQuery { text: String::new(), states: Some(vec![state]), ..BrowseQuery::default() };
         lib.browse(&query, None, 10).unwrap().rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
     };
     assert_eq!((listed(CardState::Due), listed(CardState::New)), (vec![], vec![id]));
