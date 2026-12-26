@@ -499,6 +499,13 @@ fn a_filter_that_takes_its_own_steps_twice_over_is_refused() {
         let step = |i: usize| blend(i) + if i == 3 { stray } else { "" };
         assert!(refused(&chain(&step, 26)), "{stray}");
     }
+    // A page reads any white space in a name as a space.
+    for space in ["\t", "\n", "&#13;", "&#9;"] {
+        let step = |i: usize| {
+            format!("<feFlood/><feBlend in=\"r {0}\" in2=\"r {0}\" result=\"r{space}{i}\"/>", i - 1)
+        };
+        assert!(refused(&chain(&step, 22)), "{space:?}");
+    }
     // Each step after the last, and as many shadows as a design may have.
     assert!(!refused(&chain(&|_| "<feOffset/>".to_string(), 200)));
     let shadow = |i: usize| {
@@ -567,6 +574,10 @@ fn styles_a_drawing_gives_names_are_put_in_place() {
     let kept =
         cleaned(&format!("{font}<svg {NS}><text style=\"fill:red;&st1;\" class=\"&q;\">x</text></svg>"));
     assert!(kept.contains("fill:red") && kept.contains("Made-Up") && !kept.contains("onload"), "{kept}");
+    let letter = "<!DOCTYPE svg [<!ENTITY nbsp \"&#160;\"><!ENTITY eacute \"&#xE9;\">]>";
+    let kept =
+        cleaned(&format!("{letter}<svg {NS}><text font-family=\"Made&nbsp;Up\">caf&eacute;</text></svg>"));
+    assert!(kept.contains("Made\u{a0}Up") && kept.contains("café"), "{kept}");
     // Marks that name nothing cost no more than any other.
     let marks = format!("{font}<svg {NS}><!--{}--></svg>", "& ".repeat(1_000_000));
     let began = std::time::Instant::now();

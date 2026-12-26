@@ -260,7 +260,7 @@ export class ImportFlow {
 
   /** The plan whose columns and fields a change starts from: once last time's choices are let go of, as the file has them. */
   get #from(): ImportPlan | null {
-    return this.#wanted.recalled === this.recalled ? this.plan : this.#asRead;
+    return this.#wanted.recalled ? this.plan : this.#asRead;
   }
 
   role(column: number, role: ColumnRole): Promise<void> {

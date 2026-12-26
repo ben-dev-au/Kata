@@ -781,6 +781,70 @@ fn a_picture_named_in_two_places_that_were_two_pictures_is_not_guessed() {
 }
 
 #[test]
+fn words_only_written_another_way_keep_their_pictures() {
+    let was = "Which part isn't the \"left\" ventricle...";
+    for now in [
+        "Which <b>part</b> isn't the \"left\" ventricle...",
+        "<b>Which part isn't the \"left\" ventricle...</b>",
+        "Which part isn't <i>the</i> \"left\" ventricle...",
+        "Which <u>part</u> isn't the \"left\" ventricle...",
+        "Which <span style=\"color: red\">part</span> isn't the \"left\" ventricle...",
+        "which PART isn't the \"left\" ventricle...",
+        "Which part isn’t the “left” ventricle…",
+        "Which part isn't the \"left\" {{c1::ventricle}}...",
+    ] {
+        for (before, after) in [
+            (format!("{was} {CELL_IMG}"), format!("{now} {CELL_IMG}")),
+            (format!("{CELL_IMG} {was}"), format!("{CELL_IMG} {now}")),
+            (
+                format!("{was} {CELL_IMG}<br>The aorta {LEAF_IMG}"),
+                format!("{now} {CELL_IMG}<br>The aorta {LEAF_IMG}"),
+            ),
+        ] {
+            let (_, now, left) = kept_through((&before, "b"), BOTH, (&after, "c"));
+            assert_eq!((now[1].as_str(), left, now[0].contains("CELL")), ("c", 0, true), "{after}");
+        }
+    }
+    // What tells one thing from another still does, by one picture too.
+    for (was, now) in
+        [("2.5 mm", "3.5 mm"), ("[0, 1]", "(0, 1)"), ("Aa", "AA"), ("Cl", "Cl-"), ("T", "T*"), ("f", "f'")]
+    {
+        let (before, now, left) = kept_through(
+            (&format!("{was} {CELL_IMG}"), "b"),
+            BOTH,
+            (&format!("{now} <img src=\"new.png\">"), "b"),
+        );
+        assert_eq!((now, left), (before, 1), "{was}");
+    }
+}
+
+#[test]
+fn a_picture_on_both_sides_stays_when_another_goes() {
+    for (before, after) in [
+        (
+            (format!("Name {CELL_IMG}"), format!("Femur {CELL_IMG} and {LEAF_IMG}")),
+            (format!("Name {CELL_IMG}"), format!("Femur {CELL_IMG}")),
+        ),
+        (
+            (format!("Name {CELL_IMG} hint {LEAF_IMG}"), CELL_IMG.to_string()),
+            (format!("Name {CELL_IMG} hint"), CELL_IMG.to_string()),
+        ),
+    ] {
+        let (_, now, left) = kept_through((&before.0, &before.1), BOTH, (&after.0, &after.1));
+        assert_eq!((left, now[0].contains("CELL"), now[1].contains("CELL")), (0, true, true), "{now:?}");
+    }
+}
+
+#[test]
+fn a_description_is_not_taken_for_the_label_before_it() {
+    let (heart, valve) =
+        ("Heart <img alt=\"valve\" src=\"cell.png\">".to_string(), format!("Heart valve {LEAF_IMG}"));
+    let (was, now, left) =
+        kept_through((&format!("{heart}<br>{valve}"), "b"), BOTH, (&format!("{valve}<br>{heart}"), "b"));
+    assert_eq!((now, left), (was, 1));
+}
+
+#[test]
 fn pictures_stay_by_words_that_only_changed_a_little() {
     for (before, after, now_is) in [
         (

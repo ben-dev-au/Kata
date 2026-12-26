@@ -400,6 +400,22 @@ const MOST_NAMES: usize = 1_000;
 const LONGEST_NAMED: usize = 2_000;
 const MOST_ADDED: usize = 4 << 20;
 
+/// Whether an entity's `words` hold nothing to read in turn, but for letters
+/// written as numbers, none of which could be a mark.
+fn says_only_words(words: &str) -> bool {
+    !words.contains(['<', '%'])
+        && words.split('&').skip(1).all(|after| {
+            let Some((number, _)) = after.strip_prefix('#').and_then(|after| after.split_once(';')) else {
+                return false;
+            };
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => number.parse(),
+            };
+            code.is_ok_and(|code| code > 127)
+        })
+}
+
 /// `text` with the words its document type gives a name in place of that
 /// name: older drawing programs write a picture's namespaces and styles so.
 /// None when that has no end.
@@ -416,7 +432,7 @@ fn with_names(text: &str) -> Option<Cow<'_, str>> {
         let rest = rest.trim_start();
         let words = ['"', '\''].iter().find_map(|&q| rest.strip_prefix(q)?.split_once(q));
         let Some((words, _)) = words else { continue };
-        if part_name(name) && words.len() <= LONGEST_NAMED && !words.contains(['<', '&', '%']) {
+        if part_name(name) && words.len() <= LONGEST_NAMED && says_only_words(words) {
             // A quote in it would end the value it is put in.
             names.entry(name).or_insert_with(|| words.replace('"', "&quot;").replace('\'', "&apos;"));
         }
@@ -596,9 +612,9 @@ impl Drawn {
                 self.painted += letters;
                 self.holds(letters);
             }
-            (_, "in") => self.takes[0] = Some(value.to_string()),
-            (_, "in2") => self.takes[1] = Some(value.to_string()),
-            (_, "result") => self.result = Some(value.to_string()),
+            (_, "in") => self.takes[0] = Some(step_name(value)),
+            (_, "in2") => self.takes[1] = Some(step_name(value)),
+            (_, "result") => self.result = Some(step_name(value)),
             // The wider an outline grows, the longer it takes.
             ("feMorphology", "radius") => {
                 let sides = value.split([' ', ',', '\t', '\n', '\r']).filter(|side| !side.is_empty());
@@ -639,6 +655,11 @@ fn numbers(list: &str) -> u64 {
         }
     }
     found
+}
+
+/// A filter step's name as a page reads it: any white space is a space.
+fn step_name(value: &str) -> String {
+    value.replace(['\t', '\n', '\r'], " ")
 }
 
 /// The whole number `value` starts as, at least one; more than any may be

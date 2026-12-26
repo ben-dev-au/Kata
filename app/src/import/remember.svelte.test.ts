@@ -245,4 +245,20 @@ test("Start fresh, then a column at once, starts from the columns as the file ha
   expect(again.recalled).toBe(true);
   await Promise.all([again.startFresh(), again.role(2, "skip")]);
   expect(again.choices.roles).toEqual([...read.slice(0, 2), "skip"]);
+  // Fresh twice about a change, the second still unanswered when a third fails.
+  const real = core.importPlan.bind(core);
+  const waiting: ((well: boolean) => void)[] = [];
+  core.importPlan = async (id, options) => {
+    if (!(await new Promise<boolean>((resolve) => waiting.push(resolve)))) throw new Error("no");
+    return real(id, options);
+  };
+  const asks = [again.startFresh(), again.role(2, "back"), again.startFresh(), again.startFresh()];
+  for (const at of [0, 1]) waiting[at]?.(true);
+  await Promise.all(asks.slice(0, 2));
+  waiting[3]?.(false);
+  await asks[3];
+  asks.push(again.role(1, "skip"));
+  for (const at of [2, 4]) waiting[at]?.(true);
+  await Promise.all(asks);
+  expect(again.choices.roles).toEqual([read[0], "skip", read[2]]);
 });

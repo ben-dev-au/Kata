@@ -78,9 +78,12 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
     if left(&wanted, &found.keys().copied().collect()) && left(&spare, &found.values().copied().collect()) {
         return false;
     }
-    // One name where there were two pictures could be either.
-    let twice = |name: &str| to.iter().flat_map(|f| &f.slots).filter(|s| s.target == name).count() > 1;
-    if spare.iter().any(|t| !found.values().any(|told| told == t)) && found.keys().any(|name| twice(name)) {
+    // One name in more places than its picture was could be either there.
+    let places = |fields: &[Field; 3], target: &str| {
+        fields.iter().flat_map(|f| &f.slots).filter(|s| s.target == target).count()
+    };
+    let spread = found.iter().any(|(name, stored)| places(&to, name) > places(&from, stored).max(1));
+    if spread && spare.iter().any(|t| !found.values().any(|told| told == t)) {
         return false;
     }
     let links = found.into_iter().map(|(name, stored)| (name.to_string(), stored.to_string())).collect();
@@ -199,7 +202,8 @@ fn plain(text: &str, ends: bool, starts: bool) -> String {
     if ends {
         text = text.trim_start_matches([')', '"', '/', '>']);
     }
-    format!("{} {named}", text.trim()).trim().to_string()
+    // A mark no text holds here keeps its own words from the label's.
+    if named.is_empty() { text.trim().to_string() } else { format!("{} ![ {named}", text.trim()) }
 }
 
 fn has_words(text: &str) -> bool {
@@ -222,20 +226,26 @@ fn alone(fields: &[Field; 3]) -> HashMap<Around<'_>, Option<&Slot>> {
 
 /// Whether the words by `name` say it is still the picture `stored`: on
 /// each side the same, or its own with words added or taken out, which no
-/// other's `here` could have become.
+/// other's `here` could have become. Words the same but for how they are
+/// written count too, when no other's could have become those either.
 fn stays(name: &Slot, stored: &Slot, here: &[&Slot], several: bool) -> bool {
-    let words = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| words_of(text));
-    let now = words(name);
-    let changed = |slot: &Slot| {
-        let was = words(slot);
-        [0, 1].map(|side| changed(&now[side], &was[side], several))
+    let sides = |read: fn(&str) -> Vec<String>| {
+        let words = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| read(text));
+        let now = words(name);
+        let changes = |slot: &Slot| {
+            let was = words(slot);
+            [0, 1].map(|side| changed(&now[side], &was[side], several))
+        };
+        let others: Vec<_> =
+            here.iter().filter(|other| !std::ptr::eq(**other, stored)).map(|other| changes(other)).collect();
+        let no_other = [0, 1].map(|side| others.iter().all(|other| other[side] == Change::Other));
+        (changes(stored), no_other)
     };
-    let others: Vec<_> =
-        here.iter().filter(|other| !std::ptr::eq(**other, stored)).map(|other| changed(other)).collect();
-    changed(stored).into_iter().enumerate().all(|(side, own)| match own {
-        Change::Other => false,
+    let ((own, no_other), (loose, no_other_loosely)) = (sides(words_of), sides(loosely));
+    [0, 1].into_iter().all(|side| match own[side] {
         Change::None => true,
-        Change::Some => others.iter().all(|other| other[side] == Change::Other),
+        Change::Some if no_other[side] => true,
+        _ => loose[side] == Change::None && no_other_loosely[side],
     })
 }
 
@@ -272,4 +282,51 @@ fn words_of(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(String::from)
         .collect()
+}
+
+/// The words of `text` whichever way they are written: bold, coloured, as a
+/// cloze, with curly quotes, or with a capital. Short ones keep theirs, as
+/// `Aa` and `AA` are two things.
+fn loosely(text: &str) -> Vec<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = past_mark(rest) {
+            rest = after;
+            continue;
+        }
+        match c {
+            '\u{2018}' | '\u{2019}' => plain.push('\''),
+            '\u{201c}' | '\u{201d}' => plain.push('"'),
+            '\u{2026}' => plain.push_str("..."),
+            c => plain.push(c),
+        }
+        rest = &rest[c.len_utf8()..];
+        // One typed as itself, not as a mark, is a sign like any other.
+        if c == '\\' && rest.starts_with('*') {
+            plain.push('*');
+            rest = &rest[1..];
+        }
+    }
+    let same = |word: String| {
+        let long = word.chars().filter(|c| c.is_alphabetic()).count() > 2;
+        if long { word.to_lowercase() } else { word }
+    };
+    words_of(&plain).into_iter().map(same).collect()
+}
+
+/// What follows the mark `text` starts with, if it only says how words
+/// look, or that they are a cloze.
+fn past_mark(text: &str) -> Option<&str> {
+    for mark in ["*", "~~", "<u>", "</u>", "</span>", "}}"] {
+        if let Some(after) = text.strip_prefix(mark) {
+            return Some(after);
+        }
+    }
+    if let Some(cloze) = text.strip_prefix("{{c") {
+        let after = cloze.trim_start_matches(|c: char| c.is_ascii_digit());
+        return after.strip_prefix("::").filter(|_| after.len() < cloze.len());
+    }
+    let span = text.strip_prefix("<span")?;
+    span.find('>').map(|end| &span[end + 1..])
 }
