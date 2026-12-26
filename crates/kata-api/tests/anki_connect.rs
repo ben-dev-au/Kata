@@ -372,6 +372,44 @@ fn obsidian_stores_media_by_path_images_only() {
 }
 
 #[test]
+fn a_drawing_is_stored_by_path_however_late_it_starts() {
+    let k = kata();
+    let dir = tempfile::tempdir().unwrap();
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let starts = [" ".repeat(5_000), format!("<!-- {} -->", "a".repeat(5_000)), String::new()];
+    for (i, start) in starts.iter().enumerate() {
+        let name = format!("late{i}.svg");
+        let file = dir.path().join(&name);
+        std::fs::write(&file, format!("{start}<svg><rect/></svg>")).unwrap();
+        k.ok("storeMediaFile", json!({ "filename": name, "path": file.to_str().unwrap() }));
+        let back = format!("<img src=\"{name}\">");
+        let id = k.ok("addNote", json!({ "note": basic("Notes", &name, &back) }));
+        assert!(k.card(&id).back.contains("](media/"), "{i}: {}", k.card(&id).back);
+    }
+}
+
+#[test]
+fn a_picture_that_isnt_kept_never_shows_an_earlier_one_of_its_name() {
+    let k = kata();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cell.svg");
+    std::fs::write(&file, "not a picture").unwrap();
+    k.ok("createDeck", json!({ "deck": "Notes" }));
+    let sent = [
+        json!({ "filename": "cell.svg", "data": kata_api::base64::encode(b"<svg><g></svg>") }),
+        json!({ "filename": "cell.svg", "path": file.to_str().unwrap() }),
+    ];
+    for (i, later) in sent.into_iter().enumerate() {
+        let first = kata_api::base64::encode(b"<svg><rect/></svg>");
+        k.ok("storeMediaFile", json!({ "filename": "cell.svg", "data": first }));
+        assert_eq!(k.ok("storeMediaFile", later), json!("cell.svg"));
+        let front = format!("Q{i}");
+        let id = k.ok("addNote", json!({ "note": basic("Notes", &front, r#"a <img src="cell.svg">"#) }));
+        assert!(!k.card(&id).back.contains("](media/"), "{i}: {}", k.card(&id).back);
+    }
+}
+
+#[test]
 fn obsidian_delete_notes_go_to_recently_deleted() {
     let k = kata();
     k.ok("createDeck", json!({ "deck": "Notes" }));

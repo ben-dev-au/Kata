@@ -366,6 +366,37 @@ fn a_doctype_ends_as_xml_says_and_comes_once() {
 }
 
 #[test]
+fn a_doctype_does_not_end_inside_a_value_a_comment_or_an_instruction() {
+    for inside in [
+        "<!ENTITY a \"]>\">",
+        "<!ENTITY a ']>'>",
+        "<!-- it's ]> -->",
+        "<?note it's ]>?>",
+        "<!ENTITY a \"]>\"><!-- \" ]> --><!ENTITY b \"'\">",
+    ] {
+        let given = format!("<!DOCTYPE svg [{inside}]><svg {NS}><text>x</text></svg>");
+        assert!(clean(given.as_bytes()).is_some(), "{inside}");
+    }
+    let named = format!("<!DOCTYPE svg [<!ENTITY a \"]&#62;\">]><svg {NS}/>");
+    assert!(clean(named.as_bytes()).is_some());
+    let address = format!("<!DOCTYPE svg SYSTEM \"a[>b\"><svg {NS}/>");
+    assert!(clean(address.as_bytes()).is_some());
+    for open in ["<!ENTITY a \"]><svg/>", "<!-- ]><svg/>", "<?note ]><svg/>"] {
+        assert!(!kata_core::svg::is_one(format!("<!DOCTYPE svg [{open}").as_bytes()), "{open}");
+    }
+}
+
+/// The pictures the page's stand-in for the core is checked with too.
+#[test]
+fn the_shared_cases_are_kept_or_refused_as_they_say() {
+    let cases: Vec<(String, bool)> =
+        serde_json::from_str(include_str!("../../../app/src/core/svg-cases.json")).unwrap();
+    for (given, kept) in cases {
+        assert_eq!(kata_core::store::media::is_kept(given.as_bytes()), kept, "{given}");
+    }
+}
+
+#[test]
 fn a_hostile_start_or_style_sheet_costs_little() {
     let started = std::time::Instant::now();
     assert!(!kata_core::svg::is_one("<!doctype>".repeat(200_000).as_bytes()));

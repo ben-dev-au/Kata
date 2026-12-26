@@ -86,6 +86,21 @@ function startsWith(bytes: Uint8Array, prefix: readonly number[], at = 0): boole
 
 const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0));
 
+const SVG = "http://www.w3.org/2000/svg";
+/** What may come before a drawing's first element, then that element's prefix and attributes. */
+const DRAWING =
+  /^(?:[ \t\r\n]|<\?(?:(?!\?>)[^])*\?>|<!--(?:(?!-->)[^])*-->|<!doctype(?:[^[\]>"']|"[^"]*"|'[^']*'|\[(?:[^\]"']|"[^"]*"|'[^']*')*\])*>)*<(?:([\w.-]+):)?svg((?:\s[^>]*|\/)?)>/i;
+
+/** Whether `text` is a drawing by its first element, in SVG's own namespace or none. The core reads the rest too. */
+function isDrawing(text: string): boolean {
+  const [whole, prefix, attributes = ""] = DRAWING.exec(text) ?? [];
+  if (whole === undefined) {
+    return false;
+  }
+  const given = new RegExp(`\\sxmlns${prefix === undefined ? "" : `:${prefix}`}\\s*=\\s*["']([^"']*)["']`).exec(attributes)?.[1];
+  return given === undefined ? prefix === undefined : given === SVG;
+}
+
 /** The image type read from the bytes, never a name: png, jpg, gif, webp or svg (which the core cleans too). */
 function extension(bytes: Uint8Array): string | null {
   if (startsWith(bytes, [0x89, ...ascii("PNG\r\n"), 0x1a, 0x0a])) {
@@ -100,7 +115,7 @@ function extension(bytes: Uint8Array): string | null {
   if (startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8)) {
     return "webp";
   }
-  return /^\s*(?:<\?[^>]*\?>\s*)?<svg[\s>/]/.test(new TextDecoder().decode(bytes.subarray(0, 4096))) ? "svg" : null;
+  return isDrawing(new TextDecoder().decode(bytes)) ? "svg" : null;
 }
 
 /** The path a card names `bytes` by, `media/<sha256>.<ext>`; `notAnImage` or `tooLarge` as the core refuses. */
