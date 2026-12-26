@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// When the sidebar fits: the desktop breakpoint, and room beside the sidebar
-// for a page, both at the current root text size.
+// When the sidebar fits, and Settings' list beside its pages: the desktop
+// breakpoint and the room each needs, at the current root text size.
 
 /** Below this window width, always tabs. */
 export const BREAKPOINT_PX = 760;
@@ -12,4 +12,15 @@ export const PAGE_MIN_REM = 20;
 /** Whether a window `width` px wide, with a root of `rootPx`, has room for the sidebar. */
 export function roomForSidebar(width: number, rootPx: number): boolean {
   return width >= BREAKPOINT_PX && width >= (SIDEBAR_REM + PAGE_MIN_REM) * rootPx;
+}
+
+/** Settings' list and the gap after it (`StackPage.svelte`), and a page's own sides (`Shell.svelte`). */
+export const TOPICS_REM = 13.5 + 2.25;
+const PAGE_SIDES_REM = 2 * 2.75;
+/** The narrowest column of settings worth showing beside their list. */
+export const TOPIC_MIN_REM = 24;
+
+/** Whether a window has room for Settings' list and a page beside it, after the sidebar. */
+export function roomForTopics(width: number, rootPx: number): boolean {
+  return roomForSidebar(width, rootPx) && width >= (SIDEBAR_REM + PAGE_SIDES_REM + TOPICS_REM + TOPIC_MIN_REM) * rootPx;
 }

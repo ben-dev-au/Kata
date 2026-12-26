@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test, vi } from "vitest";
-import { driftBeneath, slideOut } from "./page";
+import { driftBeneath, returnFromBeneath, slideIn, slideOut } from "./page";
 import { DURATION } from "./spring";
 
 /** An animation as browsers run one: cancelling it once it has finished
@@ -36,6 +36,32 @@ test("the page beneath is done once when its drift is stopped", () => {
   driftBeneath(element(animation), () => (done += 1));
   animation.cancel();
   expect(done).toBe(1);
+});
+
+test("a page arriving holds its last frame until it is let go", () => {
+  for (const arrive of [slideIn, returnFromBeneath]) {
+    const animation = new Played();
+    const cancel = vi.spyOn(animation, "cancel");
+    const animate = vi.fn(() => animation);
+    arrive({ animate } as unknown as HTMLElement);
+    expect(animate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ fill: "forwards" }));
+    expect(cancel).not.toHaveBeenCalled();
+    animation.finish();
+    expect(cancel).toHaveBeenCalledOnce();
+  }
+});
+
+test("a slide that starts late, or is paused, is never cut short", async () => {
+  vi.useFakeTimers();
+  try {
+    const animation = new Played();
+    const cancel = vi.spyOn(animation, "cancel");
+    slideIn(element(animation));
+    await vi.advanceTimersByTimeAsync(DURATION * 10);
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a_page_whose_slide_never_ends_is_still_gone_once", async () => {

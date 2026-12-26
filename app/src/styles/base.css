@@ -61,6 +61,17 @@ button {
   white-space: nowrap;
 }
 
+/* The heading over each part of a page, the same on every page. */
+.section {
+  margin: 0 0 var(--space-head);
+  padding-bottom: 0.5rem;
+  box-shadow: inset 0 -1px 0 var(--rule);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* A quiet action beside what it acts on: Restore, Remove, Export. */
 .pill {
   min-height: 2.75rem;

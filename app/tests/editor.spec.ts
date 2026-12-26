@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openTopic } from "./open-settings";
 
 interface Fake {
   createDeck(name: string, collection: null): Promise<string>;
@@ -128,7 +129,7 @@ test("add_a_basic_card_from_the_deck", async ({ page }) => {
   await top(page).getByRole("button", { name: /^Add card/ }).click();
   await expect(top(page).locator("[data-editor-note]")).toHaveText("Added to Capitals.");
   await expect(field(page, "front")).toHaveText("");
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "deck");
   await expect(top(page).locator("[data-figure=cards] b")).toHaveText("1");
   await expect(top(page).locator("[data-card]")).toContainText("Capital of Peru?");
@@ -251,7 +252,7 @@ test("leaving_saves", async ({ page }) => {
   await page.keyboard.press("End");
   await page.keyboard.type("!");
   // Straight away, before the pause that saves.
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect.poll(async () => (await stored(page, id))?.front).toBe("France!");
   // The card page beneath shows it.
   await expect(top(page).locator("[data-side=front]")).toContainText("France!");
@@ -364,10 +365,9 @@ test("source_mode_and_the_markdown_style_are_settings", async ({ page }) => {
   await left(page, "front");
   // Live preview: the marks hide once the cursor leaves the line.
   await expect(field(page, "front")).toHaveText("Plain strong");
-  await page.locator("[data-place=you]").first().click();
-  const editor = page.locator("[data-page=you] section[aria-labelledby=editor]");
-  await editor.getByRole("button", { name: "Source mode" }).click();
-  await expect(editor.getByRole("button", { name: "Source mode" })).toHaveAttribute("aria-pressed", "true");
+  const editor = await openTopic(page, "editor-settings");
+  await editor.getByRole("switch", { name: "Source mode" }).click();
+  await expect(editor.getByRole("switch", { name: "Source mode" })).toHaveAttribute("aria-checked", "true");
   await editor.getByRole("group", { name: "Bold" }).getByRole("button", { name: "__" }).click();
   await page.locator("[data-place=home]").first().click();
   await newCardHere(page);
@@ -392,7 +392,7 @@ test("the_decks_code_language_starts_new_code_blocks", async ({ page }) => {
     const fake = (window as unknown as { kataFake: { decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; codeLanguage: string }[] }> } }).kataFake;
     return (await fake.decks({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, now: Date.now() })).decks.find((d) => d.id === deck)?.codeLanguage;
   }, deck)).toBe("rust");
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await still(page);
   await top(page).getByRole("button", { name: "Add card", exact: true }).click();
   await still(page);
@@ -597,8 +597,7 @@ test("python_formatting_never_breaks_a_string_around_a_cloze", async ({ page }) 
 test("format_width_is_a_setting", async ({ page }) => {
   const call = "someFunction(argumentNumberOne, argumentNumberTwo, argumentNumberThree);";
   const { ids } = await library(page, [["```js\n" + call + "\n```", "b"]]);
-  await page.locator("[data-place=you]").first().click();
-  const width = page.locator("[data-page=you] section[aria-labelledby=editor]").getByRole("group", { name: "Format code to fit" });
+  const width = (await openTopic(page, "editor-settings")).getByRole("group", { name: "Format code to fit" });
   await expect(width.getByRole("button", { name: "60" })).toHaveAttribute("aria-pressed", "true");
   await width.getByRole("button", { name: "80" }).click();
   await expect(width.getByRole("button", { name: "80" })).toHaveAttribute("aria-pressed", "true");
@@ -708,7 +707,7 @@ test("leaving_with_a_move_into_a_deleted_deck_unsaved_asks_first", async ({ page
   await page.keyboard.type(" (capital)");
   await top(page).getByLabel("Deck").selectOption({ label: "Rivers" });
   await expect(top(page).getByRole("alert")).toContainText("That deck has been deleted");
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   // The typing isn't saved either: the page stays and says why.
   await expect(top(page).locator("[data-leave-held]")).toContainText("isn't saved: choose another deck first.");
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Edit card");
@@ -723,7 +722,7 @@ test("leaving_with_a_change_elsewhere_unresolved_asks_first", async ({ page }) =
   await page.keyboard.press("End");
   await page.keyboard.type(" (mine)");
   await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   // The page stays, says why, and keeps what was typed.
   const held = top(page).locator("[data-leave-held]");
   await expect(held).toContainText("isn't saved");
@@ -840,7 +839,7 @@ test("leaving_while_a_card_is_added_again_waits_until_it_is_in", async ({ page }
   });
   await gone.getByRole("button", { name: "Add it as a new card" }).click();
   // Left while the add is on its way, and the add then fails: what was typed is still here.
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page).getByText("Kata couldn't add this card. Try again.")).toBeVisible();
   await expect(top(page)).toHaveAttribute("data-page", "editor");
   await expect(field(page, "front")).toContainText("France (mine)");
@@ -987,7 +986,7 @@ test("leaving_waits_for_an_image_still_being_kept", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+End");
   await paste(page, "back", { files: [{ name: "chart.png", type: "image/png", bytes: PNG }] });
   // Straight away, before the image is kept.
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "card");
   await expect.poll(async () => (await stored(page, id))?.back, { timeout: 5000 }).toMatch(/^See:!\[\]\(media\/[0-9a-f]{64}\.png\)$/);
 });

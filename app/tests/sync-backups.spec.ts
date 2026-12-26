@@ -5,6 +5,7 @@
 // card uses.
 import { expect, test, type Page } from "@playwright/test";
 import type { SyncState, SyncStatus } from "../src/core/api";
+import { openTopic } from "./open-settings";
 
 const top = (page: Page) => page.locator("[data-page][data-top]");
 const HOUR_MS = 3_600_000;
@@ -48,10 +49,7 @@ async function start(page: Page, library: string) {
 }
 
 async function openSync(page: Page) {
-  await page.locator("[data-place=you]").first().click();
-  await expect(top(page)).toHaveAttribute("data-page", "you");
-  await page.locator("[data-page-link=sync]").click();
-  await expect(top(page)).toHaveAttribute("data-page", "sync");
+  await openTopic(page, "sync");
 }
 
 async function cardsIn(page: Page): Promise<number> {

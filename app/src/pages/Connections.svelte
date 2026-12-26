@@ -1,25 +1,23 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- You › Connections: the local server other apps and assistants reach
+<!-- Settings › Connections: the local server other apps and assistants reach
      Kata through, on this computer only. Off until turned on; apps send
      the key, and web pages at the addresses listed don't need it. -->
 <script lang="ts">
   import { CoreError, type Arrival, type Connections, type Installed } from "../core/api";
-  import { useApp } from "../nav/context";
-  import type { Params } from "../nav/router.svelte";
-  import { WorkloadSettings } from "../settings/workload.svelte";
+  import { pageIfAny, useApp } from "../nav/context";
+  import Choices from "../settings/Choices.svelte";
+  import Setting from "../settings/Setting.svelte";
+  import Switch from "../settings/Switch.svelte";
   import PageHead from "./PageHead.svelte";
   import { claudeCodeLine, desktopSettings } from "./setup-lines";
 
-  // Every opened page is given its params; this one needs none.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the prop is declared, not used
-  const { params: _params }: { params: Params } = $props();
-  const { library } = useApp();
-  const time = new WorkloadSettings(library.core, () => library.settle());
+  const { library, workload: time } = useApp();
+  const page = pageIfAny();
   /** The New cards choices show once their settings are read. */
   let timeFailed = $state(false);
   function readTime(): void {
     timeFailed = false;
-    void time.load().catch(() => (timeFailed = true));
+    void time.open(page?.top).catch(() => (timeFailed = true));
   }
   readTime();
 
@@ -52,12 +50,13 @@
   );
 
   const STATES = {
-    off: () => "Off",
     listening: (p: number) => `On, at 127.0.0.1:${String(p)}`,
     // 8765 is AnkiConnect's own port, so Anki is the likely one there.
     portInUse: (p: number) =>
       `Port ${String(p)} is in use by another app${p === 8765 ? ", perhaps Anki with AnkiConnect" : ""}. Quit it, or choose another port below.`,
     failed: () => "Kata couldn't start listening. Turn it off and on again.",
+    // On, but only the main library answers, from the copy of Kata that has it.
+    off: () => "Paused while another library, or another copy of Kata, is open.",
   } as const;
 
   function words(error: unknown): string {
@@ -73,7 +72,10 @@
     addressProblem = "";
     try {
       now = await library.core.setConnections(on, nextPort, allowed);
-      port = now.port;
+      // Unless another port is half typed.
+      if (port === nextPort) port = now.port;
+      // Settings' list says how Connections are, and may be on screen by now.
+      void library.settle();
       return true;
     } catch (error) {
       if (forAddress) addressProblem = words(error);
@@ -87,7 +89,7 @@
   async function addAddress(c: Connections): Promise<void> {
     const text = address.trim();
     if (text === "") return;
-    if (await change(c.on, c.port, [...c.allowed, text], true)) address = "";
+    if (await change(c.on, c.port, [...c.allowed, text], true) && address.trim() === text) address = "";
   }
 
   async function newKey(): Promise<void> {
@@ -122,14 +124,10 @@
   }
 </script>
 
-{#snippet arrival(id: string, label: string, from: "assistants" | "tools", value: Arrival | undefined, note: string)}
-  <p class="label" id={id}>{label}</p>
-  <div class="choices" role="group" aria-labelledby={id}>
-    {#each ARRIVALS as [choice, name] (choice)}
-      <button aria-pressed={value === choice} onclick={() => void time.setArrival(from, choice)}>{name}</button>
-    {/each}
-  </div>
-  <p class="note">{note}</p>
+{#snippet arrival(name: string, from: "assistants" | "tools", value: Arrival | undefined, note: string)}
+  <Setting {name} {note}>
+    {#snippet children(named)}<Choices {...named} choices={ARRIVALS} isOn={(choice) => value === choice} onchoose={(choice) => void time.setArrival(from, choice)} />{/snippet}
+  </Setting>
 {/snippet}
 
 {#snippet copyable(what: string, label: string, text: string)}
@@ -148,11 +146,18 @@
   {@const c = now}
   <section aria-labelledby="server">
     <h2 id="server" class="section">Local server</h2>
-    <button class="toggle" aria-pressed={c.on} disabled={pending} onclick={() => void change(!c.on, c.port, c.allowed)}>Let other apps use Kata</button>
-    <p class="state" data-state={c.state}>
-      <span class="mark" aria-hidden="true"></span>
-      <span data-connections-state>{STATES[c.state](c.port)}</span>
-    </p>
+    <div class="panel">
+      <Setting name="Let other apps use Kata" note="Only apps on this computer can connect.">
+        {#snippet children(named)}<Switch {...named} on={c.on} disabled={pending} onswitch={(on) => void change(on, c.port, c.allowed)} />{/snippet}
+      </Setting>
+    </div>
+    <!-- Off is said by the switch. -->
+    {#if c.on}
+      <p class="state" data-state={c.state}>
+        <span class="mark" aria-hidden="true"></span>
+        <span data-connections-state>{STATES[c.state](c.port)}</span>
+      </p>
+    {/if}
     <form
       class="row"
       onsubmit={(e) => {
@@ -163,7 +168,7 @@
       <label class="field">Port <input type="number" inputmode="numeric" min="1024" max="65535" bind:value={port} /></label>
       {#if port !== null && port !== c.port}<button class="plain" type="submit" disabled={pending}>Use port {port}</button>{/if}
     </form>
-    <p class="note">Only apps on this computer can connect. Tools built for AnkiConnect, such as Yomitan, use port 8765.</p>
+    <p class="note">Tools built for AnkiConnect, such as Yomitan, use port 8765.</p>
     {#if problem}<p class="note problem" role="alert">{problem}</p>{/if}
   </section>
 
@@ -211,10 +216,12 @@
         <button class="plain" onclick={readTime}>Try again</button>
       </div>
     {:else if time.workload}
-      {@render arrival("from-assistants", "Cards from assistants", "assistants", time.workload.assistantCards, "Drafts wait in Browse until you keep them; an assistant's edit waits there too, as a suggested change.")}
-      {@render arrival("from-tools", "Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
+      <div class="panel">
+        {@render arrival("Cards from assistants", "assistants", time.workload.assistantCards, "Drafts wait in Browse until you keep them; an assistant's edit waits there too, as a suggested change.")}
+        {@render arrival("Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
+      </div>
     {/if}
-    {#if time.problem}<p class="note problem" role="alert">{time.problem}</p>{/if}
+    {#if time.arrivalProblem && page?.top !== false}<p class="note problem" role="alert" {@attach time.saying("arrivalProblem")}>{time.arrivalProblem}</p>{/if}
   </section>
 
   {#if c.command !== null}
@@ -246,15 +253,12 @@
 {/if}
 
 <style>
-  section + section {
-    margin-top: 1.5rem;
+  section {
+    max-width: 40rem;
   }
 
-  .section {
-    margin: 0 0 0.5rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
+  section + section {
+    margin-top: var(--space-part);
   }
 
   .label {
@@ -272,6 +276,12 @@
 
   .problem {
     color: var(--ink);
+  }
+
+  /* An address or a command can be one long word. */
+  .state,
+  .note {
+    overflow-wrap: anywhere;
   }
 
   code,
@@ -292,14 +302,10 @@
     cursor: pointer;
   }
 
-  .toggle {
-    background: var(--sunk);
-  }
-
-  button[aria-pressed="true"] {
+  .panel {
+    border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow);
-    color: var(--ink);
   }
 
   .plain {
@@ -307,7 +313,7 @@
     color: var(--ink);
   }
 
-  /* Listening: a filled dot; off: an empty ring; a problem: a ring with a bar through it. */
+  /* Listening: a filled dot; a problem: a ring with a bar through it. */
   .state {
     display: flex;
     align-items: center;
@@ -326,10 +332,6 @@
 
   [data-state="listening"] .mark {
     background: var(--ink);
-  }
-
-  [data-state="off"] .mark {
-    border-color: var(--muted);
   }
 
   [data-state="portInUse"] .mark,
@@ -372,12 +374,11 @@
 
   .address {
     flex: 1;
-    min-width: 12rem;
+    min-width: min(12rem, 100%);
     max-width: 24rem;
   }
 
   .key {
-    max-width: 34rem;
     margin: 0;
     padding: 0.625rem 0.75rem;
     border-radius: var(--radius);
@@ -390,7 +391,6 @@
   .allowed {
     display: grid;
     gap: 0.25rem;
-    max-width: 34rem;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -407,17 +407,6 @@
   .allowed span {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-
-  .choices {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem;
-    padding: 0.25rem;
-    border-radius: 999px;
-    background: var(--sunk);
-    width: fit-content;
-    max-width: 100%;
   }
 
   .copyable {

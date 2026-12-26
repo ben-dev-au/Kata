@@ -131,7 +131,8 @@ fn call_within(
                 .map_err(|e| ApiError::Failed(format!("Kata's answer couldn't be read: {e}.")))
         }
         401 => Err(ApiError::Unsupported(
-            "Kata refused the key in connections.json; open You › Connections to see the key in use.".into(),
+            "Kata refused the key in connections.json; open Settings › Connections to see the key in use."
+                .into(),
         )),
         // Kata's own refusals are JSON; anything else is told by its status.
         _ => Err(serde_json::from_slice::<Value>(body)

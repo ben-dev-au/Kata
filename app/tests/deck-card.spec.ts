@@ -4,6 +4,7 @@
 // the day's ring with its key, the main number setting, and the sort.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { setTextSize } from "./text-size";
+import { openTopic } from "./open-settings";
 
 interface Fake {
   deckNamed(name: string): string;
@@ -155,8 +156,7 @@ test("the_minutes_setting_swaps_the_main_number", async ({ page }) => {
   const cards = await busy.locator("[data-left]").innerText();
   expect(minutes).not.toBe(cards);
   const name = await busy.locator("[data-name]").innerText();
-  await page.locator("[data-place=you]").first().click();
-  await page.locator("[data-main-number=minutes]").click();
+  await (await openTopic(page, "appearance")).locator("[data-setting=ringShows] [data-choice=minutes]").click();
   await page.locator("[data-place=home]").first().click();
   const same = deck(page, name);
   await expect(same.locator("[data-left]")).toHaveText(minutes);

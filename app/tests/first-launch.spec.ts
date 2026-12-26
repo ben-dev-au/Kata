@@ -58,7 +58,7 @@ test("first_launch_offers_icloud_another_folder_or_this_device", async ({ page }
   await expect(first(page).locator("[data-choice=icloud]")).toContainText("Recommended on Apple devices");
   await expect(first(page).locator("[data-choice=folder]")).toContainText("Another folder");
   await expect(first(page).locator("[data-choice=device]")).toContainText("Only on this device for now");
-  await expect(first(page).locator("[data-choice=device]")).toContainText("turn on sync later");
+  await expect(first(page).locator("[data-choice=device]")).toContainText("turn on sync later, in Settings under Sync and backups");
   // Nobody needs to make the folder first.
   await expect(first(page).locator("[data-choice=icloud]")).toContainText("Kata makes its own folder there");
   await expect(first(page).locator("[data-choice=folder]")).toContainText("Kata makes its own folder there");

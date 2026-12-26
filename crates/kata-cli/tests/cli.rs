@@ -22,7 +22,7 @@ use serde_json::Value;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const CONNECTIONS_OFF: &str =
-    "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata.";
+    "Kata is open with Connections off. Turn them on in Settings › Connections, or quit Kata.";
 
 fn library(folder: &Path) -> Library {
     Library::open(&folder.join(LIBRARY_FILE), Box::new(SystemClock)).unwrap()

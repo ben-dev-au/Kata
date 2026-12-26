@@ -18,7 +18,7 @@ use kata_core::store::Library;
 use serde_json::{Value, json};
 
 const CONNECTIONS_OFF: &str =
-    "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata.";
+    "Kata is open with Connections off. Turn them on in Settings › Connections, or quit Kata.";
 const MODERN: &str = "2026-07-28";
 
 fn library(folder: &Path) -> Library {

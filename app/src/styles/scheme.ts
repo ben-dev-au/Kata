@@ -4,6 +4,13 @@ import { readSetting, writeSetting } from "../settings/stored";
 
 export type Scheme = "system" | "light" | "dark";
 
+/** The choices, in words. */
+export const SCHEMES: readonly (readonly [Scheme, string])[] = [
+  ["system", "Match system"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+];
+
 const KEY = "kata.scheme";
 
 /** Follow the system, or hold to light or dark. */
@@ -13,6 +20,12 @@ export function applyScheme(scheme: Scheme, root: HTMLElement = document.documen
   } else {
     root.dataset["scheme"] = scheme;
   }
+}
+
+/** The setting in use, saved or not: storage may refuse it. */
+export function appliedScheme(root: HTMLElement = document.documentElement): Scheme {
+  const value = root.dataset["scheme"];
+  return value === "light" || value === "dark" ? value : "system";
 }
 
 /** The setting saved on this device; the system's when none is. */

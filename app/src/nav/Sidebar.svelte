@@ -5,7 +5,7 @@
   import { buildTree } from "../home/tree";
   import { useApp } from "./context";
   import Icon, { type IconName } from "./Icon.svelte";
-  import { offeredPages } from "./library-pages";
+  import { NO_COLLECTION } from "./page-names";
   import type { Place } from "./router.svelte";
 
   const PLACES: readonly [Place, string, IconName][] = [
@@ -30,7 +30,7 @@
   const dueUnder = $derived(new Map(buildTree(library.decks, "").map((node) => [node.deck.id, node.totals.dueCards])));
   const groups = $derived([
     ...library.collections.map((c) => ({ key: c.id, name: c.name, decks: library.decksIn(c.id).filter((d) => d.parent === null) })),
-    { key: "none", name: "No collection", decks: library.decksIn(null).filter((d) => d.parent === null) },
+    { key: "none", name: NO_COLLECTION, decks: library.decksIn(null).filter((d) => d.parent === null) },
   ].filter((g) => g.decks.length > 0));
 
   const openDeck = $derived(router.current.page === "deck" ? router.current.params["id"] : undefined);
@@ -50,6 +50,7 @@
 </script>
 
 <aside class="side" data-sidebar aria-label="Library">
+  <div class="list" data-sidebar-list>
   <label class="search">
     <Icon name="search" />
     <input
@@ -78,7 +79,7 @@
   {/if}
   <h2 class="head">Collections</h2>
   {#each groups as group (group.key)}
-    <p class="collection">{group.name}</p>
+    <p class="collection" class:loose={group.key === "none"} data-sidebar-collection>{#if group.key !== "none"}<Icon name="folder" />{/if}<span class="name">{group.name}</span></p>
     {#each group.decks as d (d.id)}
       <button class="deck" class:on={openDeck === d.id} data-sidebar-deck={d.id} onclick={(e) => deck(d.id, e.currentTarget)}>
         <span class="name" title={d.name}>{d.name}</span>
@@ -86,18 +87,14 @@
       </button>
     {/each}
   {/each}
+  </div>
   <div class="foot">
-    {#each offeredPages(library.core.capabilities) as { page, label, icon, open } (page)}
-      <button class="item" class:on={router.current.page === page} data-page-link={page} aria-current={router.current.page === page ? "page" : undefined} onclick={(e) => open(router, e.currentTarget)}
-        ><Icon name={icon} />{label}</button
-      >
-    {/each}
     <button
       class="item"
-      class:on={router.place === "you"}
-      data-place="you"
-      aria-current={router.place === "you" ? "page" : undefined}
-      onclick={() => router.go("you")}><Icon name="settings" />Settings</button
+      class:on={router.place === "settings"}
+      data-place="settings"
+      aria-current={router.place === "settings" ? "page" : undefined}
+      onclick={() => router.go("settings")}><Icon name="settings" />Settings</button
     >
   </div>
 </aside>
@@ -107,16 +104,25 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    padding: 1rem 0.75rem 0.75rem;
-    overflow-y: auto;
     background: var(--sidebar);
     box-shadow: inset -1px 0 0 var(--rule);
     font-size: 0.90625rem;
+  }
+
+  /* A long library scrolls above Settings; nothing in it is squeezed to fit. */
+  .list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    padding: 1rem 0.75rem 0.5rem;
+    overflow-y: auto;
+    /* Room for the focus ring of a deck reached by keyboard. */
+    scroll-padding-block: 0.5rem;
     scrollbar-width: none;
   }
 
-  /* A long library scrolls; nothing in it is squeezed to fit. */
-  .side > * {
+  .list > * {
     flex-shrink: 0;
   }
 
@@ -188,9 +194,22 @@
   }
 
   .collection {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
     margin: 0.625rem 0.75rem 0.125rem;
+    font-weight: 600;
+  }
+
+  .collection :global(.icon) {
     color: var(--muted);
-    font-size: 0.8125rem;
+  }
+
+  /* In line with the names that follow a folder. */
+  .loose {
+    padding-left: 1.875rem;
+    color: var(--muted);
+    font-weight: 400;
   }
 
   .deck {
@@ -200,14 +219,13 @@
     gap: 0.5rem;
     width: 100%;
     min-height: 2rem;
-    padding: 0.25rem 0.75rem 0.25rem 1.375rem;
+    padding: 0.25rem 0.75rem 0.25rem 2.625rem;
     border-radius: 999px;
   }
 
   /* A name synced from elsewhere can be very long: show the start of it.
      The whole name is still the button's accessible name. */
-  .name,
-  .collection {
+  .name {
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -222,9 +240,11 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* Always in reach, however long the list above it. */
   .foot {
     display: grid;
-    margin-top: auto;
-    padding-top: 1rem;
+    flex: none;
+    padding: 0.5rem 0.75rem 0.75rem;
+    box-shadow: inset 0 1px 0 var(--rule);
   }
 </style>

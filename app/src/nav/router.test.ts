@@ -75,7 +75,7 @@ test("back after a place's pages come back focuses its opener as drawn again", a
   let home = drawHome(3);
   const opener = home.querySelector<HTMLElement>("[data-deck=b]");
   router.push("deck", { id: "b" }, opener);
-  router.go("you");
+  router.go("settings");
   // Its pages left the screen, so they are drawn afresh when it comes back.
   home.remove();
   expect(router.returnToPrevious()).toBe(true);
@@ -91,7 +91,7 @@ test("an opener drawn again in another's place is not focused: the page's title 
   const router = new Router();
   let home = drawHome(3);
   router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("[data-deck=a]"));
-  router.go("you");
+  router.go("settings");
   home.remove();
   router.returnToPrevious();
   // Deck a is gone; b is drawn where it was.
@@ -112,7 +112,7 @@ test("an opener with nothing to know it by is not taken for what is drawn in its
   home.innerHTML = `<button class="more">More</button>`;
   document.body.append(home);
   router.push("deck", { id: "a" }, home.querySelector<HTMLElement>("button"));
-  router.go("you");
+  router.go("settings");
   home.remove();
   router.returnToPrevious();
   // Another button, just as bare, is drawn where it was.
@@ -172,32 +172,47 @@ test("settings goes back to the screen it was chosen from, with its open pages",
   router.open("home", "deck", { id: "a" });
   const left = router.entries;
   expect(router.previous).toBeNull();
-  router.go("you");
-  expect(router.previous).toBe("home");
+  router.go("settings");
+  expect(router.previous).toMatchObject({ page: "deck", params: { id: "a" } });
   expect(router.returnToPrevious()).toBe(true);
   expect(router.place).toBe("home");
   expect(router.entries).toEqual(left);
   expect(router.previous).toBeNull();
   // Chosen with nothing before it to go back to (already there), it offers none.
-  router.go("you");
+  router.go("settings");
   router.go("browse");
-  router.go("you");
-  expect(router.previous).toBe("browse");
-  router.go("you");
-  expect(router.previous).toBe("browse");
+  router.go("settings");
+  expect(router.previous).toMatchObject({ page: "browse" });
+  router.go("settings");
+  expect(router.previous).toMatchObject({ page: "browse" });
 });
 
 test("going back from settings asks the holds first", () => {
   const router = new Router();
-  router.go("you");
+  router.go("settings");
   let letGo = (): void => undefined;
   const stop = router.hold((retry) => {
     letGo = retry;
     return false;
   });
   expect(router.returnToPrevious()).toBe(false);
-  expect(router.place).toBe("you");
+  expect(router.place).toBe("settings");
   stop();
   letGo();
   expect(router.place).toBe("home");
+});
+
+test("a page still sliding away keeps the page it was opened over", () => {
+  const router = new Router();
+  router.push("deck", { id: "a" });
+  router.push("card", { id: "c" });
+  router.push("editor", { id: "c" });
+  const [home, deck, card, editor] = router.entries;
+  // Twice, before either has finished sliding.
+  router.back();
+  router.back();
+  expect(editor?.over).toBe(card);
+  expect(card?.over).toBe(deck);
+  expect(deck?.over).toBe(home);
+  expect(home?.over).toBeNull();
 });

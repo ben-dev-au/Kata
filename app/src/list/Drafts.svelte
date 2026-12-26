@@ -208,11 +208,11 @@
     margin-bottom: 0.75rem;
   }
 
-  .section {
+  /* Level with the buttons beside it. */
+  .top .section {
     margin: 0;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
+    padding: 0;
+    box-shadow: none;
   }
 
   .all {

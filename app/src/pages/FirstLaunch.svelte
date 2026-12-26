@@ -20,7 +20,7 @@
   const CHOICES: readonly { choice: Choice; icon: IconName; label: string; says: string }[] = [
     { choice: "icloud", icon: "cloud", label: "iCloud Drive", says: "Your Mac and iPhone keep the same cards. Kata makes its own folder there, or uses the one it finds." },
     { choice: "folder", icon: "folder", label: "Another folder…", says: "Somewhere your devices share, such as Dropbox. Kata makes its own folder there, or uses the one it finds." },
-    { choice: "device", icon: "device", label: "Only on this device for now", says: "You can turn on sync later, in You under Sync and backups." },
+    { choice: "device", icon: "device", label: "Only on this device for now", says: "You can turn on sync later, in Settings under Sync and backups." },
   ];
 
   const ICLOUD_OFF = "iCloud Drive is off on this device. Turn it on in System Settings, then choose it again, or choose another folder.";

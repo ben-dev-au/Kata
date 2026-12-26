@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Which screen draws each page in the stack: the four places, which take
-// nothing, and the pages they open, which take what to show.
+// Which screen draws each page in the stack: the places and Settings' pages,
+// which take nothing, and the rest, which take what to show.
 import type { Component } from "svelte";
 import Archived from "../pages/Archived.svelte";
 import Browse from "../pages/Browse.svelte";
@@ -15,12 +15,34 @@ import Home from "../pages/Home.svelte";
 import Import from "../import/Import.svelte";
 import Stats from "../pages/Stats.svelte";
 import SyncBackups from "../pages/SyncBackups.svelte";
-import You from "../pages/You.svelte";
+import Settings from "../pages/Settings.svelte";
+import About from "../settings/About.svelte";
+import Appearance from "../settings/Appearance.svelte";
+import DailyTime from "../settings/DailyTime.svelte";
+import EditorSettings from "../settings/EditorSettings.svelte";
+import StudySessions from "../settings/StudySessions.svelte";
 import type { PageName, Params, Place } from "./router.svelte";
+import type { SettingsPageName } from "./settings-pages";
 
-export type Opened = Exclude<PageName, Place>;
+export type Opened = Exclude<PageName, Place | SettingsPageName>;
 
-export const PLACE_PAGES: Record<Place, Component> = { home: Home, browse: Browse, stats: Stats, you: You };
+/** The places and Settings' pages: each shows itself, and is told nothing. */
+export const PLAIN_PAGES: Record<Place | SettingsPageName, Component> = {
+  home: Home,
+  browse: Browse,
+  stats: Stats,
+  settings: Settings,
+  "daily-time": DailyTime,
+  "study-sessions": StudySessions,
+  "editor-settings": EditorSettings,
+  appearance: Appearance,
+  sync: SyncBackups,
+  connections: Connections,
+  about: About,
+  import: Import,
+  archived: Archived,
+  deleted: Deleted,
+};
 
 /** Each opened page gets its params and the key of the router entry it was opened as. */
 export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: number }>> = {
@@ -29,11 +51,6 @@ export const OPENED_PAGES: Record<Opened, Component<{ params: Params; entryKey: 
   "deck-settings": DeckSettings,
   card: Card,
   editor: Editor,
-  archived: Archived,
-  deleted: Deleted,
-  import: Import,
-  connections: Connections,
-  sync: SyncBackups,
 };
 
 export function isOpened(page: PageName): page is Opened {

@@ -7,6 +7,7 @@
   import { buildTree, sortTree } from "../home/tree";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { NO_COLLECTION } from "../nav/page-names";
   import PageHead from "./PageHead.svelte";
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
   import Icon from "../nav/Icon.svelte";
@@ -14,7 +15,7 @@
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
   const { router, library, home, motion } = useApp();
   const id = $derived(params["id"] ?? "none");
-  const name = $derived(id === "none" ? "No collection" : (library.collection(id)?.name ?? "Collection"));
+  const name = $derived(id === "none" ? NO_COLLECTION : (library.collection(id)?.name ?? "Collection"));
   const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
   const tops = $derived(
     sortTree(
@@ -51,7 +52,10 @@
   }
 </script>
 
-<PageHead title={name} sub={count === 1 ? "1 deck" : `${count.toLocaleString("en-AU")} decks`} back />
+<PageHead title={name} back />
+<p class="kind" data-kind>
+  {#if id === "none"}{plural(count, "deck")}{:else}<Icon name="folder" />Collection, {plural(count, "deck")}{/if}
+</p>
 {#if tops.length === 0}
   <p class="empty">Nothing here yet. Add a deck when you're ready.</p>
 {:else}
@@ -82,6 +86,21 @@
 {/if}
 
 <style>
+  /* Where a page's own line goes, under its title. */
+  .kind {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin: -0.375rem 0 var(--space-part);
+    color: var(--muted);
+    font-size: 0.9375rem;
+  }
+
+  .kind :global(.icon) {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+
   .more {
     display: flex;
     margin-top: 1.5rem;

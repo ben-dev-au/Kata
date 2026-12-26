@@ -15,7 +15,7 @@ use kata_core::clock::SystemClock;
 use kata_core::store::Library;
 
 pub const CONNECTIONS_OFF: &str =
-    "Kata is open with Connections off. Turn them on in You › Connections, or quit Kata.";
+    "Kata is open with Connections off. Turn them on in Settings › Connections, or quit Kata.";
 
 /// How long to wait for a Kata that is opening to start listening.
 const OPENING_TIME: Duration = Duration::from_secs(10);
@@ -67,7 +67,7 @@ impl Backend for Proven {
                 return Err(ApiError::Unsupported(CONNECTIONS_OFF.into()));
             }
             return Err(ApiError::Busy(format!(
-                "Kata stopped answering on 127.0.0.1:{}; open it again, or see You › Connections.",
+                "Kata stopped answering on 127.0.0.1:{}; open it again, or see Settings › Connections.",
                 self.port
             )));
         }
@@ -101,7 +101,7 @@ pub fn backend(folder: &Path) -> Result<Box<dyn Backend>, ApiError> {
             // Kata may be opening: it holds the lock before it listens.
             if started.elapsed() > OPENING_TIME {
                 return Err(ApiError::Busy(format!(
-                    "Kata is open but isn't answering on 127.0.0.1:{}; see You › Connections.",
+                    "Kata is open but isn't answering on 127.0.0.1:{}; see Settings › Connections.",
                     config.port
                 )));
             }

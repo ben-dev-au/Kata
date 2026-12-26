@@ -3,12 +3,13 @@
 // opening something pushes a page on top, and back pops it. Choosing a
 // place starts its stack again.
 import { tick } from "svelte";
+import type { SettingsPageName } from "./settings-pages";
 
-export const PLACES = ["home", "browse", "stats", "you"] as const;
+export const PLACES = ["home", "browse", "stats", "settings"] as const;
 export type Place = (typeof PLACES)[number];
 
 /** Every page the stack can hold: the four places, and what they open. */
-export type PageName = Place | "deck" | "collection" | "deck-settings" | "card" | "editor" | "archived" | "deleted" | "import" | "connections" | "sync";
+export type PageName = Place | SettingsPageName | "deck" | "collection" | "deck-settings" | "card" | "editor";
 
 export type Params = Readonly<Record<string, string>>;
 
@@ -21,6 +22,8 @@ export interface Entry {
   readonly opener: HTMLElement | null;
   /** Where the opener was drawn, to find it again if its page is drawn afresh. */
   readonly openerAt: readonly number[] | null;
+  /** The page it was opened over, which back returns to; null for a place's own. */
+  readonly over: Entry | null;
 }
 
 export type Move = "go" | "push" | "back";
@@ -133,9 +136,9 @@ export class Router {
     return this.#lastMove;
   }
 
-  /** The place last left for this one, or null: Settings offers to go back to it. */
-  get previous(): Place | null {
-    return this.#previous?.place ?? null;
+  /** The page last on screen in the place left for this one, or null: Settings offers to go back to it. */
+  get previous(): Entry | null {
+    return this.#previous?.entries.at(-1) ?? null;
   }
 
   /** Show the place last left for this one again, with the pages it had open. */
@@ -149,6 +152,10 @@ export class Router {
     this.#leaving = [];
     this.#lastMove = "go";
     this.#previous = null;
+    // What had focus went with the page left: the title takes it, as for back.
+    void tick().then(() => {
+      if (focused() === null) document.querySelector<HTMLElement>("[data-top] h1")?.focus({ preventScroll: true });
+    });
     return true;
   }
 
@@ -194,14 +201,15 @@ export class Router {
     const root = place === this.#place && this.depth === 0 ? this.#entries[0] : undefined;
     this.#leave(place);
     this.#place = place;
-    this.#entries = [root ?? this.#entry(place, {}, null), this.#entry(page, params, opener)];
+    const under = root ?? this.#entry(place, {}, null);
+    this.#entries = [under, this.#entry(page, params, opener, under)];
     this.#leaving = [];
     this.#lastMove = "push";
   }
 
   /** Open `page` over the current one. */
   push(page: PageName, params: Params = {}, opener: HTMLElement | null = focused()): void {
-    this.#entries = [...this.#entries, this.#entry(page, params, opener)];
+    this.#entries = [...this.#entries, this.#entry(page, params, opener, this.current)];
     this.#lastMove = "push";
   }
 
@@ -228,8 +236,8 @@ export class Router {
     this.#leaving = this.#leaving.filter((e) => e.key !== key);
   }
 
-  #entry(page: PageName, params: Params, opener: HTMLElement | null): Entry {
+  #entry(page: PageName, params: Params, opener: HTMLElement | null, over: Entry | null = null): Entry {
     this.#next += 1;
-    return { key: this.#next, page, params, opener, openerAt: placeOf(opener) };
+    return { key: this.#next, page, params, opener, openerAt: placeOf(opener), over };
   }
 }

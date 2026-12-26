@@ -4,6 +4,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const BREAKPOINT = 760;
+const top = (page: Page) => page.locator("[data-page][data-top]");
 
 function home(page: Page): Locator {
   return page.locator("[data-page=home]");
@@ -97,14 +98,145 @@ test("an_empty_library_says_how_to_start", async ({ page }) => {
 test("collections_are_ruled_and_ordered", async ({ page }) => {
   await page.goto("/?library=resting");
   const sections = home(page).locator("[data-collection-section]");
-  await expect(sections.locator("h2")).toHaveText(["Languages", "Medicine", "Music", "Programming", "No collection"]);
-  await expect(sections.locator("[data-section-status]")).toHaveText(["Nothing due", "Nothing due", "Empty", "Nothing due", "Nothing due"]);
+  await expect(home(page).getByRole("heading", { level: 2, name: "Collections" })).toBeVisible();
+  await expect(sections.locator("h3")).toHaveText(["Languages", "Medicine", "Music", "Programming", "Not in a collection"]);
+  await expect(sections.locator("[data-section-status]")).toHaveText([/^\d decks?, nothing due$/, /^\d decks?, nothing due$/, "Empty", /^\d decks?, nothing due$/, /^\d decks?, nothing due$/]);
   for (const section of await sections.all()) {
     const rule = await section.locator("[data-section-head]").evaluate((el) => getComputedStyle(el).boxShadow);
     expect(rule).not.toBe("none");
   }
   const lefts = new Set(await sections.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left))));
   expect(lefts.size).toBe(wide(page) ? 3 : 1);
+});
+
+test("a_collection_has_a_folder_and_its_name_opens_its_page", async ({ page }) => {
+  await page.goto("/");
+  const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+  await expect(medicine.locator("[data-section-head] [data-folder]")).toBeVisible();
+  await expect(medicine.locator("[data-section-status]")).toHaveText(/^3 decks, \d+ due$/);
+  await medicine.getByRole("button", { name: "Medicine", exact: true }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Medicine");
+  await top(page).getByRole("button", { name: "Back to Home" }).click();
+  await expect(medicine.getByRole("button", { name: "Medicine", exact: true })).toBeFocused();
+  // Decks outside every collection are no collection, so they have no folder.
+  const loose = home(page).locator("[data-collection-section]").last();
+  await expect(loose.locator("h3")).toHaveText("Not in a collection");
+  await expect(loose.locator("[data-folder]")).toHaveCount(0);
+});
+
+for (const layout of ["stacks", "table"] as const) {
+  test(`a_collection_starts_open_folds_away_and_stays_folded_in_${layout}`, async ({ page }) => {
+    await page.goto("/");
+    await home(page).locator(`[data-layout=${layout}]`).click();
+    const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+    const fold = medicine.locator("[data-fold]");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(medicine.locator("[data-deck]")).toHaveCount(3);
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(medicine.locator("[data-deck]")).toHaveCount(0);
+    // Folded, it still says what is in it.
+    await expect(medicine.locator("[data-section-status]")).toHaveText(/^3 decks, \d+ due$/);
+    await page.reload();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await fold.click();
+    await expect(medicine.locator("[data-deck]")).toHaveCount(3);
+  });
+}
+
+test("a_deck_put_in_a_folded_collection_from_its_settings_is_shown_there", async ({ page }) => {
+  await page.goto("/");
+  const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+  await medicine.locator("[data-fold]").click();
+  await deck(page, "German").click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("kata.home.folded"))).toBeNull();
+  await page.locator("[data-place=home]").first().click();
+  await expect(medicine.locator("[data-deck]")).toHaveCount(4);
+});
+
+/** Folds Medicine and Languages, then moves German to Medicine from its settings, that move held until `letGo`. */
+async function movingToMedicine(page: Page, others: "land" | "fail"): Promise<(name: string) => Locator> {
+  await page.goto("/");
+  const section = (name: string) => home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) });
+  for (const name of ["Medicine", "Languages"]) await section(name).locator("[data-fold]").click();
+  await page.evaluate((fail) => {
+    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
+    const move = w.kataFake.moveDeck.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.moves = 0;
+    w.kataFake.moveDeck = async (...args) => {
+      w.moves += 1;
+      if (w.moves > 1 && fail) throw new Error("locked");
+      await held;
+      return move(...args);
+    };
+  }, others === "fail");
+  await deck(page, "German").click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await expect.poll(() => moves(page)).toBe(1);
+  return section;
+}
+
+const moves = (page: Page) => page.evaluate(() => (window as unknown as { moves: number }).moves);
+const letGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+
+test("only_the_collection_a_deck_ends_in_is_opened", async ({ page }) => {
+  const section = await movingToMedicine(page, "land");
+  // Another choice is made while the first is still being saved.
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await letGo(page);
+  await expect.poll(() => moves(page)).toBe(2);
+  await page.locator("[data-place=home]").first().click();
+  await expect(section("Languages").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
+  await expect(section("Medicine").locator("[data-deck]")).toHaveCount(0);
+});
+
+test("a_deck_whose_next_move_fails_is_shown_where_it_is", async ({ page }) => {
+  const section = await movingToMedicine(page, "fail");
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await letGo(page);
+  await expect(top(page).getByText("Kata couldn't move the deck. Try again.")).toBeVisible();
+  await page.locator("[data-place=home]").first().click();
+  await expect(section("Medicine").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
+  await expect(section("Languages").locator("[data-deck]")).toHaveCount(0);
+});
+
+test("a_deck_put_back_to_its_first_choice_is_shown_there", async ({ page }) => {
+  const section = await movingToMedicine(page, "land");
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await letGo(page);
+  await expect.poll(() => moves(page)).toBe(2);
+  await page.locator("[data-place=home]").first().click();
+  await expect(section("Medicine").locator("[data-deck]", { hasText: "German" })).toHaveCount(1);
+});
+
+test("collections_sit_level_with_the_sort_bar", async ({ page }) => {
+  await page.goto("/");
+  const heading = await home(page).getByRole("heading", { level: 2, name: "Collections" }).boundingBox();
+  const sort = await home(page).locator("[data-sort-key]").boundingBox();
+  if (!heading || !sort) throw new Error("not drawn");
+  const apart = Math.abs(heading.y + heading.height / 2 - (sort.y + sort.height / 2));
+  if (wide(page)) expect(apart).toBeLessThanOrEqual(1);
+  else expect(sort.y).toBeGreaterThan(heading.y + heading.height);
+});
+
+test("a_library_with_no_collections_heads_its_decks_plainly", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const { kataFake } = window as unknown as { kataFake: { createDeck(name: string, collection: null): Promise<unknown>; collections(): Promise<{ id: string }[]>; deleteCollection(id: string): void } };
+    for (const { id } of await kataFake.collections()) kataFake.deleteCollection(id);
+    await kataFake.createDeck("Loose", null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(home(page).getByRole("heading", { level: 2 }).filter({ hasText: /^Decks$/ })).toBeVisible();
+  await expect(home(page).locator("[data-section-head]")).toHaveCount(0);
+  await expect(home(page).locator("[data-collection-section] [data-deck]").first()).toBeVisible();
 });
 
 test("a_stack_grows_with_what_is_due", async ({ page }) => {
@@ -163,16 +295,16 @@ test("a_new_deck_appears_in_its_collection", async ({ page }) => {
   await dialog.getByLabel("Name").fill("  Year 12 chemistry ");
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog).toBeHidden();
-  await expect(home(page).locator("[data-collection-section] h2", { hasText: "Year 12 chemistry" })).toBeVisible();
+  await expect(home(page).locator("[data-collection-section] h3", { hasText: "Year 12 chemistry" })).toBeVisible();
 
   dialog = await openNew(page, "New deck");
   await dialog.getByLabel("Name").fill("Organic reactions");
   await dialog.getByRole("radio", { name: "Year 12 chemistry" }).check();
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog).toBeHidden();
-  const section = home(page).locator("[data-collection-section]").filter({ has: page.locator("h2", { hasText: "Year 12 chemistry" }) });
+  const section = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Year 12 chemistry" }) });
   await expect(section.locator("[data-deck] [data-name]")).toHaveText(["Organic reactions"]);
-  await expect(section.locator("[data-section-status]")).toHaveText("Nothing due");
+  await expect(section.locator("[data-section-status]")).toHaveText("1 deck, nothing due");
   await expect(deck(page, "Organic reactions")).toContainText("No cards yet");
 });
 
@@ -544,4 +676,105 @@ test("opening's notices, however many, leave the page and their OK in view", asy
   await expect(words).toBeInViewport();
   await ok.click();
   await expect(notice).toHaveCount(0);
+});
+
+const foldedNow = (page: Page) => page.evaluate(() => localStorage.getItem("kata.home.folded"));
+
+/** Hold each deck move until it is let go. */
+const holdMoves = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
+    const move = w.kataFake.moveDeck.bind(w.kataFake);
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.moves = 0;
+    w.kataFake.moveDeck = async (...args) => {
+      w.moves += 1;
+      await held;
+      return move(...args);
+    };
+  });
+
+test("a_deck_moved_away_and_straight_back_is_shown_where_it_ends", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a folded collection's deck is opened from the sidebar");
+  await page.goto("/");
+  await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) }).locator("[data-fold]").click();
+  await expect.poll(() => foldedNow(page)).not.toBeNull();
+  await holdMoves(page);
+  await page.locator("[data-sidebar]").getByRole("button", { name: /^Anatomy/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await top(page).getByRole("radio", { name: "Languages" }).check();
+  await expect.poll(() => moves(page)).toBe(1);
+  await top(page).getByRole("radio", { name: "Medicine" }).check();
+  await letGo(page);
+  await expect.poll(() => moves(page)).toBe(2);
+  await expect.poll(() => foldedNow(page)).toBeNull();
+});
+
+for (const from of ["its settings", "Move to"] as const) {
+  test(`a_deck_moved_from_${from.replace(" ", "_")}_is_shown_even_when_the_next_read_fails`, async ({ page }) => {
+    await page.goto("/");
+    const medicine = home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) });
+    await medicine.locator("[data-fold]").click();
+    await deck(page, "German").click();
+    if (from === "its settings") await top(page).getByRole("button", { name: "Deck settings" }).click();
+    else await top(page).locator("[data-move-deck]").click();
+    const failLists = (fail: boolean) => page.evaluate((f) => (window as unknown as { kataFake: { failLists(fail: boolean): void } }).kataFake.failLists(f), fail);
+    await failLists(true);
+    if (from === "its settings") {
+      await top(page).getByRole("radio", { name: "Medicine" }).check();
+    } else {
+      const dialog = page.locator("dialog[data-move-dialog]");
+      await dialog.locator("[data-pick]", { hasText: /^Medicine/ }).first().click();
+    }
+    await expect.poll(() => foldedNow(page)).toBeNull();
+    await failLists(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.locator("[data-place=home]").first().click();
+    await expect(medicine.locator("[data-deck]")).toHaveCount(4);
+  });
+}
+
+test("a_deck_moved_back_after_a_read_that_failed_is_shown_there", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a folded collection's deck is opened from the sidebar");
+  await page.goto("/");
+  await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) }).locator("[data-fold]").click();
+  await expect.poll(() => foldedNow(page)).not.toBeNull();
+  await holdMoves(page);
+  await letGo(page);
+  await page.evaluate(() => (window as unknown as { kataFake: { failLists(fail: boolean): void } }).kataFake.failLists(true));
+  await page.locator("[data-sidebar]").getByRole("button", { name: /^Anatomy/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  const choice = (name: string) => top(page).getByRole("radio", { name });
+  await choice("Languages").check();
+  await expect.poll(() => moves(page)).toBe(1);
+  // The read after it failed, so its settings still say Medicine.
+  await expect(choice("Medicine")).toBeChecked();
+  // Opened again, it knows no more than the library does.
+  await top(page).getByRole("button", { name: /^Back to/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await choice("Languages").check();
+  await choice("Medicine").check();
+  await expect.poll(() => moves(page)).toBe(2);
+  await expect.poll(() => foldedNow(page)).toBeNull();
+});
+
+test("a_collection_stays_folded_when_a_choice_is_put_back_before_the_deck_moves", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a folded collection's deck is opened from the sidebar");
+  await page.goto("/");
+  await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) }).locator("[data-fold]").click();
+  await expect.poll(() => foldedNow(page)).not.toBeNull();
+  await holdMoves(page);
+  await letGo(page);
+  await page.locator("[data-sidebar]").getByRole("button", { name: /^Anatomy/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  // Pressed in one go, so the first is never asked for.
+  await top(page).evaluate((shown) => {
+    const radio = (name: string) => [...shown.querySelectorAll("label")].find((l) => l.textContent.includes(name))?.querySelector("input");
+    radio("Languages")?.click();
+    radio("Medicine")?.click();
+  });
+  await expect.poll(() => moves(page)).toBe(1);
+  await page.locator("[data-place=home]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  expect(await foldedNow(page)).not.toBeNull();
 });

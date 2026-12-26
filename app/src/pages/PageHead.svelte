@@ -1,54 +1,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- A page's heading: its title, a line under it, and back when it was opened over another. -->
+<!-- A page's heading: its title, a line under it, and back, named for where it
+     goes, when it was opened over another. Beside Settings' list the list has
+     the way back. -->
 <script lang="ts">
-  import Icon from "../nav/Icon.svelte";
-  import { useApp } from "../nav/context";
+  import BackTo from "../nav/BackTo.svelte";
+  import { pageIfAny, useApp } from "../nav/context";
+  import { nameOf } from "../nav/page-names";
 
   interface Props {
     title: string;
     sub?: string;
     /** Show back: the page was opened over another. */
     back?: boolean;
-    /** What back does, when not closing the page (Settings going back to where it was chosen from). */
-    onback?: () => void;
   }
 
-  const { title, sub, back = false, onback }: Props = $props();
-  const { router } = useApp();
+  const { title, sub, back = false }: Props = $props();
+  const { router, library } = useApp();
+  const page = pageIfAny();
+  const over = $derived(page?.entry.over ?? null);
 </script>
 
-{#if back}
-  <div class="nav">
-    <button class="back" onclick={() => (onback ? onback() : router.back())}><Icon name="back" />Back</button>
-  </div>
+{#if back && !page?.framed}
+  <BackTo name={over ? nameOf(over, library) : null} onback={() => router.back()} />
 {/if}
-<header>
+<header class:framed={page?.framed}>
   <h1 class="title" tabindex="-1">{title}</h1>
   {#if sub}<p class="sub">{sub}</p>{/if}
 </header>
 
 <style>
-  .nav {
-    display: flex;
-    align-items: center;
-    min-height: 2.75rem;
-    margin: 0 -0.25rem 0.375rem;
-  }
-
-  .back {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    min-height: 2.75rem;
-    padding: 0 0.5rem 0 0.125rem;
-    border: 0;
-    border-radius: 1.375rem;
-    background: none;
-    color: var(--muted);
-    font-size: 0.9375rem;
-    cursor: pointer;
-  }
-
   header {
     margin-bottom: 1.25rem;
   }
@@ -64,6 +44,11 @@
 
   :global(.wide) .title {
     font-size: 2.125rem;
+  }
+
+  /* Settings' own name is the larger one, over the list. */
+  :global(.wide) .framed .title {
+    font-size: 1.375rem;
   }
 
   .sub {

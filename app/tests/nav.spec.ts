@@ -26,14 +26,14 @@ test("tabs_on_phone_sidebar_on_desktop", async ({ page }) => {
   } else {
     await expect(page.locator("[data-tabs]")).toBeVisible();
     await expect(page.locator("[data-sidebar]")).toHaveCount(0);
-    await expect(page.locator("[data-tabs] button")).toHaveText(["Home", "Browse", "Stats", "You"]);
+    await expect(page.locator("[data-tabs] button")).toHaveText(["Home", "Browse", "Stats", "Settings"]);
   }
 });
 
 test("each_place_opens_its_shell", async ({ page }) => {
   await page.goto("/");
   await expect(top(page)).toHaveAttribute("data-page", "home");
-  for (const [place, heading] of [["browse", "Browse"], ["stats", "Stats"], ["you", "You"], ["home", "Home"]] as const) {
+  for (const [place, heading] of [["browse", "Browse"], ["stats", "Stats"], ["settings", isWide(page) ? "Daily time" : "Settings"], ["home", "Home"]] as const) {
     await placeControl(page, place).click();
     await expect(top(page)).toHaveAttribute("data-page", place);
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(heading);
@@ -60,7 +60,7 @@ test("back_returns_and_keeps_scroll", async ({ page }) => {
     await expect(top(page)).toHaveAttribute("data-page", "deck");
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(name);
     if (how === "button") {
-      await top(page).getByRole("button", { name: "Back", exact: true }).click();
+      await top(page).getByRole("button", { name: /^Back to / }).click();
     } else {
       await page.keyboard.press(how);
     }
@@ -82,7 +82,7 @@ test("a place resets the stack", async ({ page }) => {
 test("keyboard_opens_each_place", async ({ page }) => {
   await page.goto("/");
   await expect(top(page)).toHaveAttribute("data-page", "home");
-  for (const [key, place] of [["2", "browse"], ["3", "stats"], ["4", "you"], ["1", "home"]] as const) {
+  for (const [key, place] of [["2", "browse"], ["3", "stats"], ["4", "settings"], ["1", "home"]] as const) {
     await page.keyboard.press(`ControlOrMeta+${key}`);
     await expect(top(page)).toHaveAttribute("data-page", place);
   }
@@ -156,7 +156,7 @@ test("resizing_across_the_breakpoint_keeps_the_page", async ({ page }) => {
   await expect(placeControl(page, "browse")).toHaveAttribute("aria-current", "page");
 
   await page.setViewportSize(start);
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "browse");
 });
 
@@ -168,6 +168,8 @@ test("largest_text_size_still_fits", async ({ page }) => {
     const found: string[] = [];
     const doc = document.documentElement;
     if (doc.scrollWidth > doc.clientWidth) found.push(`page scrolls sideways: ${doc.scrollWidth} > ${doc.clientWidth}`);
+    // The sidebar's decks scroll, and Settings stays in view: at the end of the list all of them are clear of it.
+    document.querySelector("[data-sidebar-list]")?.scrollTo(0, 100_000);
     const nav = [...document.querySelectorAll<HTMLElement>("[data-tabs] button, [data-sidebar] button, [data-sidebar] label")];
     for (const el of nav) {
       if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) found.push(`clipped: ${el.textContent}`);
@@ -250,9 +252,9 @@ test("settings_goes_back_to_the_screen_it_was_chosen_from", async ({ page }) => 
     await page.locator("[data-page=home] [data-deck]").first().click();
     await expect(top(page)).toHaveAttribute("data-page", "deck");
     const deck = (await top(page).getByRole("heading", { level: 1 }).textContent()) ?? "";
-    await placeControl(page, "you").click();
-    await expect(top(page)).toHaveAttribute("data-page", "you");
-    if (how === "button") await top(page).getByRole("button", { name: "Back", exact: true }).click();
+    await placeControl(page, "settings").click();
+    await expect(top(page)).toHaveAttribute("data-page", "settings");
+    if (how === "button") await top(page).getByRole("button", { name: /^Back to / }).click();
     else await page.keyboard.press(how);
     await expect(top(page)).toHaveAttribute("data-page", "deck");
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(deck);
@@ -260,7 +262,7 @@ test("settings_goes_back_to_the_screen_it_was_chosen_from", async ({ page }) => 
   }
   // Chosen straight after starting, it still goes back to Home.
   await page.goto("/");
-  await placeControl(page, "you").click();
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await placeControl(page, "settings").click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page)).toHaveAttribute("data-page", "home");
 });

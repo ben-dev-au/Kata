@@ -3,18 +3,15 @@
      and its summary. Files are read on this device. -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { useApp } from "../nav/context";
-  import type { Params } from "../nav/router.svelte";
+  import { pageIfAny, useApp } from "../nav/context";
   import PageHead from "../pages/PageHead.svelte";
   import { DROP_POLL_MS, ImportFlow } from "./flow.svelte";
   import Plan from "./Plan.svelte";
   import Summary from "./Summary.svelte";
   import { ACCEPT, FORMATS, size } from "./words";
 
-  // Every opened page is given its params; this one needs none.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the prop is declared, not used
-  const { params: _params }: { params: Params } = $props();
   const { library, router } = useApp();
+  const page = pageIfAny();
   const flow = new ImportFlow(library.core, () => library.settle());
   // An import left writing when this screen last closed shows again.
   flow.resume();
@@ -91,7 +88,7 @@
       <div class="acts"><button type="button" class="btn" onclick={() => void flow.restart()}>Choose a file</button></div>
     </section>
   {:else if flow.stage === "done" && flow.summary}
-    <Summary summary={flow.summary} plan={flow.plan} onagain={() => void flow.restart()} ondone={() => router.back()} />
+    <Summary summary={flow.summary} plan={flow.plan} onagain={() => void flow.restart()} ondone={() => void (page ? page.leave() : router.back())} />
   {:else if flow.plan}
     <Plan {flow} plan={flow.plan} />
   {/if}

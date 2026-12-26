@@ -20,8 +20,8 @@ async function offered(page: Page, address: string): Promise<{ sync: number; con
   await expect(page.getByRole("button", { name: "Bold" }).first()).toBeVisible();
   const image = await page.getByRole("button", { name: "Image" }).count();
   await page.goto(address);
-  await page.locator("[data-place=you]").first().click();
-  await expect(page.locator("[data-page=you]")).toBeVisible();
+  await page.locator("[data-place=settings]").first().click();
+  await expect(page.locator("[data-page=settings]")).toBeVisible();
   return {
     sync: await page.locator("[data-page-link=sync]").count(),
     connections: await page.locator("[data-page-link=connections]").count(),

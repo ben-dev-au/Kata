@@ -54,8 +54,8 @@ async function open(core: HeldLists, label: string): Promise<Mounted> {
     app.close();
     core.releaseNewestFirst();
   });
-  app.target.querySelector<HTMLElement>("[data-place=you]")?.click();
-  await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("you"));
+  app.target.querySelector<HTMLElement>("[data-place=settings]")?.click();
+  await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("settings"));
   app.button(app.top(), label).click();
   await vi.waitFor(() => expect(app.top().querySelectorAll("[data-kept-row]")).toHaveLength(1));
   return app;

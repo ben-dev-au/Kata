@@ -2,8 +2,7 @@
 // Home's spacing steps on the other pages (decision 172): 24 px above a
 // part's heading, 16 px inside a panel or a "nothing here" box.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-
-const BREAKPOINT = 760;
+import { openTopic } from "./open-settings";
 
 type Fake = {
   createDeck(name: string, collection: string | null): Promise<string>;
@@ -12,10 +11,6 @@ type Fake = {
 
 function top(page: Page): Locator {
   return page.locator("[data-page][data-top]");
-}
-
-function wide(page: Page): boolean {
-  return (page.viewportSize()?.width ?? 0) >= BREAKPOINT;
 }
 
 /** A length in px from the page's root size, so 17 px iPhone text scales with it. */
@@ -61,16 +56,6 @@ test("the_deck_page_s_headings_and_panel_use_home_s_steps", async ({ page }) => 
   expect(await style(panel, "paddingBottom")).toBe(await rem(page, 1));
 });
 
-test("deck_settings_headings_use_home_s_step", async ({ page }) => {
-  await page.goto("/");
-  await openDeck(page, "Anatomy");
-  await top(page).getByRole("button", { name: "Deck settings" }).click();
-  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
-  const heads = top(page).locator(".head");
-  await expect(heads.first()).toBeVisible();
-  for (const head of await heads.all()) expect(await style(head, "marginTop")).toBe(await rem(page, 1.5));
-});
-
 test("an_empty_deck_s_box_uses_home_s_step", async ({ page }) => {
   await made(page, "deck", "Blank slate");
   await openDeck(page, "Blank slate");
@@ -94,11 +79,27 @@ for (const [kind, words] of [["archived", "Nothing archived."], ["deleted", "Not
   test(`the_${kind}_page_s_empty_box_uses_home_s_step`, async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
-    if (!wide(page)) await page.locator("[data-place=you]").first().click();
-    await page.locator(`[data-page-link=${kind}]`).first().click();
+    await openTopic(page, kind);
     const empty = top(page).getByText(words);
     await expect(empty).toBeVisible();
     expect(await style(empty, "paddingTop")).toBe(await rem(page, 1));
     expect(await style(empty, "paddingBottom")).toBe(await rem(page, 1));
   });
 }
+
+test("deck_settings_headings_use_home_s_step", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("[data-page=home] [data-deck]").first().click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck-settings");
+  // From the bottom of the box before each heading to the heading.
+  const gaps = await top(page).evaluate((el) => {
+    const boxes = [...el.querySelectorAll(".panel")].map((p) => p.getBoundingClientRect().bottom);
+    return [...el.querySelectorAll(".head")].slice(1).map((head) => {
+      const at = head.getBoundingClientRect().top;
+      return Math.round(at - Math.max(...boxes.filter((bottom) => bottom <= at + 1)));
+    });
+  });
+  expect(gaps.length).toBeGreaterThanOrEqual(3);
+  for (const gap of gaps) expect(`${String(gap)}px`, gaps.join(", ")).toBe(await rem(page, 1.5));
+});

@@ -9,6 +9,7 @@ import { forgetCourseSaves } from "./pages/DeckSettings.svelte";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { FIRST_PAGE, SETTINGS_PAGES } from "./nav/settings-pages";
 import { namesOf, type Params, Router } from "./nav/router.svelte";
 
 describe("a deck's course choices", () => {
@@ -83,7 +84,7 @@ describe("a deck's course choices", () => {
   }
 
   async function back(app: Mounted, to: string): Promise<void> {
-    app.button(app.top(), "Back").click();
+    app.back();
     await vi.waitFor(() => expect(app.top().dataset["page"]).toBe(to));
   }
 
@@ -111,11 +112,15 @@ describe("a deck's course choices", () => {
   test("nice to learn shows the last choice until that choice's own save lands", async () => {
     const { core, app } = await mountHeld();
     const page = await openSettings(app);
-    const toggle = app.button(page, "Nice to learn");
+    const toggle = await vi.waitFor(() => {
+      const found = page.querySelector<HTMLElement>("[role=switch]");
+      if (!found) throw new Error("no Nice to learn switch");
+      return found;
+    });
     for (const pressed of ["true", "false", "true"]) {
       toggle.click();
       flushSync();
-      expect(toggle.getAttribute("aria-pressed")).toBe(pressed);
+      expect(toggle.getAttribute("aria-checked")).toBe(pressed);
     }
     // Each save lands, and the next is asked for: the last choice, not yet
     // saved, stays shown, even while the second says no.
@@ -124,15 +129,15 @@ describe("a deck's course choices", () => {
       core.release();
       await vi.waitFor(() => expect(core.saves).toHaveLength(asked));
       flushSync();
-      expect(toggle.getAttribute("aria-pressed"), `while save ${String(asked)} waits`).toBe("true");
+      expect(toggle.getAttribute("aria-checked"), `while save ${String(asked)} waits`).toBe("true");
     }
     core.release();
     await vi.waitFor(async () => expect((await core.decks(today())).decks[0]?.nice).toBe(true));
   });
 });
 
-describe("study settings changed on You", () => {
-  // A study setting changed on You reaches what Home says is ready, without
+describe("study settings changed in Settings", () => {
+  // A study setting changed in Settings reaches what Home says is ready, without
   // waiting for the window to be focused again.
   reduceMotion();
 
@@ -148,8 +153,8 @@ describe("study settings changed on You", () => {
     onTestFinished(() => app.close());
     const ready = () => app.target.querySelector("[data-page=home] [data-ready]")?.textContent ?? "";
     await vi.waitFor(() => expect(ready()).toContain("Nothing due"));
-    app.target.querySelector<HTMLElement>("[data-place=you]")?.click();
-    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("you"));
+    app.target.querySelector<HTMLElement>("[data-place=settings]")?.click();
+    await vi.waitFor(() => expect(app.top().dataset["page"]).toBe("settings"));
     const choices = await vi.waitFor(() => {
       const group = app.top().querySelector<HTMLElement>("[data-setting=newPerDay]");
       if (!group) throw new Error("not read yet");
@@ -426,9 +431,9 @@ describe("Back and the controls that open pages", () => {
     return app.top();
   }
 
-  async function openYou(app: Mounted): Promise<HTMLElement> {
-    click(app.target.querySelector("[data-place=you]"));
-    return onTop(app, "you");
+  async function openSettingsList(app: Mounted): Promise<HTMLElement> {
+    click(app.target.querySelector("[data-place=settings]"));
+    return onTop(app, "settings");
   }
 
   async function onTop(app: Mounted, page: string): Promise<HTMLElement> {
@@ -455,9 +460,9 @@ describe("Back and the controls that open pages", () => {
 
   /** Choose Settings, then come back from it: the pages left are drawn afresh. */
   async function visitSettings(app: Mounted, page: string): Promise<void> {
-    click(app.target.querySelector("[data-place=you]"));
-    const you = await onTop(app, "you");
-    app.button(you, "Back").click();
+    click(app.target.querySelector("[data-place=settings]"));
+    await onTop(app, "settings");
+    app.back();
     await onTop(app, page);
   }
 
@@ -472,12 +477,13 @@ describe("Back and the controls that open pages", () => {
     app.button(await reach(app), opener).click();
     await onTop(app, opens);
     await visitSettings(app, opens);
-    app.button(app.top(), "Back").click();
+    app.back();
     const below = await onTop(app, on);
     await vi.waitFor(() => expect(document.activeElement).toBe(app.button(below, opener)));
   });
 
   const SRC = __dirname;
+  const ANY_TOPIC = 'router.open("settings", page, {}';
 
   /** A page opened: from which file of the app's own code, which page, and the names of the params it is given. */
   interface Opening {
@@ -497,8 +503,12 @@ describe("Back and the controls that open pages", () => {
         found.push(...openingCalls(path));
       } else if (/\.(ts|svelte)$/.test(name) && !/\.test\.ts$/.test(name)) {
         const text = readFileSync(path, "utf8");
+        // Settings' list opens whichever of its pages is pressed, all from one line.
+        const listed = text.includes(ANY_TOPIC) ? SETTINGS_PAGES : [];
+        for (const page of listed) found.push({ file: relative(SRC, path), page, params: [] });
         for (const call of text.matchAll(/\brouter\.(push|open)\(/g)) {
           const read = /router\.(?:push\(|open\("[\w-]+",\s*)"([\w-]+)"(?:,\s*\{([^}]*)\})?/y;
+          if (text.startsWith(ANY_TOPIC, call.index)) continue;
           read.lastIndex = call.index;
           const [, page = "?", params = ""] = read.exec(text) ?? [];
           found.push({ file: relative(SRC, path), page, params: params.split(",").flatMap((param) => /^\s*(\w+)/.exec(param)?.[1] ?? []) });
@@ -606,10 +616,6 @@ describe("Back and the controls that open pages", () => {
         click(app.target.querySelector("[data-new-import]"));
       },
     },
-    { file: "nav/library-pages.ts", page: "import", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=import]")) },
-    { file: "nav/library-pages.ts", page: "archived", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=archived]")) },
-    { file: "nav/library-pages.ts", page: "deleted", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=deleted]")) },
-    { file: "nav/library-pages.ts", page: "connections", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=connections]")) },
     {
       file: "nav/Shell.svelte",
       page: "card",
@@ -623,7 +629,29 @@ describe("Back and the controls that open pages", () => {
         await onTop(app, "card");
       },
     },
-    { file: "pages/You.svelte", page: "sync", params: [], press: async (app) => click((await openYou(app)).querySelector("[data-page-link=sync]")) },
+    {
+      file: "pages/Home.svelte",
+      page: "collection",
+      params: ["id"],
+      press: async (app) => {
+        await vi.waitFor(() => expect(app.target.querySelector("[data-section-head] h3 button")).not.toBeNull());
+        click(app.target.querySelector("[data-section-head] h3 button"));
+      },
+    },
+    ...SETTINGS_PAGES.map((page) => ({
+      file: "settings/SettingsList.svelte",
+      page,
+      params: [],
+      press: async (app: Mounted) => {
+        const list = await openSettingsList(app);
+        // The first topic is open already, beside the list.
+        if (page === FIRST_PAGE) {
+          click(list.querySelector("[data-page-link=about]"));
+          await onTop(app, "about");
+        }
+        click(app.top().querySelector(`[data-page-link=${page}]`));
+      },
+    })),
   ];
 
   async function openBrowse(app: Mounted): Promise<HTMLElement> {

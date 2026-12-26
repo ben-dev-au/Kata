@@ -42,6 +42,13 @@ test("a_holiday_ending_before_it_starts_is_refused_without_a_save", async () => 
   expect(set).not.toHaveBeenCalled();
 });
 
+test("a_holiday_that_couldnt_be_saved_says_it_wasnt", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  expect(await settings.addHoliday("2027-01-04", "2027-01-08")).toBe(false);
+  expect(await settings.addHoliday("2027-01-04", "2027-01-08")).toBe(true);
+});
+
 test("a_failed_save_says_so_and_shows_what_is_saved", async () => {
   const { core, settings } = await loaded();
   vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("disk full"));
@@ -109,4 +116,60 @@ test("a_choice_made_while_a_failed_save_reads_again_is_kept", async () => {
   await settings.toggleEasyDay(2);
   expect((await core.workload()).easyDays).toEqual([1, 2]);
   expect(settings.workload).toEqual(await core.workload());
+});
+
+test("each_pages_failed_save_is_its_own", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  // The second is saved, while the first, from Daily time, isn't.
+  await Promise.all([settings.setDailyMinutes(15), settings.setArrival("tools", "straight")]);
+  expect([settings.problem, settings.arrivalProblem]).toEqual(["Kata couldn't save that. Try again.", ""]);
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  await settings.setArrival("tools", "drafts");
+  await settings.setDailyMinutes(15);
+  expect([settings.problem, settings.arrivalProblem]).toEqual(["", "Kata couldn't save that. Try again."]);
+});
+
+test("a_page_drawn_out_of_sight_leaves_what_is_shown", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  await settings.setDailyMinutes(15);
+  const opened = settings.open(false);
+  expect(settings.workload).not.toBeNull();
+  await opened;
+  expect(settings.problem).not.toBe("");
+});
+
+test("a_read_that_a_save_overtakes_is_made_again", async () => {
+  const { core, settings } = await loaded();
+  let answer: () => void = () => undefined;
+  const read = core.workload.bind(core);
+  vi.spyOn(core, "workload").mockImplementationOnce(async () => {
+    const before = await read();
+    await new Promise<void>((done) => (answer = done));
+    return before;
+  });
+  const opened = settings.load();
+  await settings.addHoliday("2027-01-04", "2027-01-08");
+  answer();
+  await opened;
+  expect(settings.workload?.holidays).toEqual([{ from: "2027-01-04", to: "2027-01-08" }]);
+});
+
+test("opening_a_page_forgets_an_old_problem_but_not_a_save_still_waiting", async () => {
+  const { core, settings } = await loaded();
+  vi.spyOn(core, "setSetting").mockRejectedValueOnce(new Error("locked"));
+  await settings.setDailyMinutes(15);
+  // Not shown yet, as when it failed after its page closed: kept for the page that opens.
+  await settings.open();
+  expect(settings.problem).not.toBe("");
+  const gone = settings.saying("problem")();
+  expect(settings.problem).not.toBe("");
+  gone();
+  expect(settings.problem).toBe("");
+  const saving = settings.setDailyMinutes(30);
+  const opened = settings.open();
+  expect(settings.workload?.dailyMinutes).toBe(30);
+  await Promise.all([saving, opened]);
+  expect(settings.workload?.dailyMinutes).toBe(30);
 });

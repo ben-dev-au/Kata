@@ -168,13 +168,6 @@
     margin-top: 0.25rem;
   }
 
-  .section {
-    margin: 0 0 0.5rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
-  }
-
   .note {
     margin-top: 0.375rem;
     color: var(--muted);

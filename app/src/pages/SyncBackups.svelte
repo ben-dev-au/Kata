@@ -1,19 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Sync and backups, opened from You: how sync stands, Rewind, the daily
+<!-- Settings › Sync and backups: how sync stands, Rewind, the daily
      backups and the libraries restored from them, export, and images no
      card uses. -->
 <script lang="ts">
   import { useApp } from "../nav/context";
-  import type { Params } from "../nav/router.svelte";
   import Backups from "../sync/Backups.svelte";
   import RewindList from "../sync/RewindList.svelte";
   import Status from "../sync/Status.svelte";
   import Unused from "../sync/Unused.svelte";
   import PageHead from "./PageHead.svelte";
 
-  // Every opened page is given its params; this one needs none.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the prop is declared, not used
-  const { params: _params }: { params: Params } = $props();
   const { library } = useApp();
   /** Counts the times the backups may be another folder's. */
   let folders = $state(0);
@@ -56,15 +52,8 @@
 <style>
   .sections {
     display: grid;
-    gap: 1.75rem;
+    gap: var(--space-part);
     max-width: 40rem;
-  }
-
-  .section {
-    margin: 0 0 0.5rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
   }
 
   p {

@@ -49,6 +49,20 @@ test("stacks_or_table_and_what_is_expanded_stay_after_a_restart", () => {
   expect(["b", "c", "d"].filter((id) => new HomeView(storage).isExpanded(id))).toEqual(["c"]);
 });
 
+test("collections_start_open_and_stay_folded_after_a_restart", () => {
+  const storage = memory();
+  const before = new HomeView(storage);
+  expect(before.isFolded("c")).toBe(false);
+  before.fold("c");
+  before.fold("d");
+  before.fold("d");
+  const after = new HomeView(storage);
+  expect(["c", "d"].filter((id) => after.isFolded(id))).toEqual(["c"]);
+  // A deck moved into a folded collection is shown there.
+  after.reveal([], "e", "c");
+  expect(new HomeView(storage).isFolded("c")).toBe(false);
+});
+
 test("an_unreadable_expanded_list_starts_folded", () => {
   const storage = memory();
   storage.setItem("kata.home.expanded", "{not json");

@@ -4,6 +4,7 @@
   import { tick } from "svelte";
   import { answersWaiting, isGone, type DeckSummary, type Today, type Waiting } from "../core/api";
   import CatchingUp from "../home/CatchingUp.svelte";
+  import CollectionHead from "../home/CollectionHead.svelte";
   import Joining from "../home/Joining.svelte";
   import { dayText } from "../home/card";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
@@ -15,6 +16,7 @@
   import ViewToggle from "../home/ViewToggle.svelte";
   import NameDialog from "../names/NameDialog.svelte";
   import { useApp } from "../nav/context";
+  import { NO_COLLECTION } from "../nav/page-names";
   import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
   interface Group {
@@ -41,7 +43,7 @@
     };
     const list = library.collections.map((c) => group(c.id, c.name, library.decksIn(c.id)));
     const loose = library.decksIn(null);
-    return loose.length > 0 ? [...list, group("none", "No collection", loose)] : list;
+    return loose.length > 0 ? [...list, group("none", NO_COLLECTION, loose)] : list;
   });
 
   /** Whether the table has a learn-by date to show; a top deck's is the soonest of any inside it. */
@@ -118,7 +120,9 @@
 
   function status(decks: readonly DeckSummary[]): string {
     const due = decks.reduce((sum, d) => sum + d.dueCards, 0);
-    return due > 0 ? `${due.toLocaleString("en-AU")} due` : decks.length > 0 ? "Nothing due" : "Empty";
+    if (decks.length === 0) return "Empty";
+    const held = decks.length === 1 ? "1 deck" : `${decks.length.toLocaleString("en-AU")} decks`;
+    return `${held}, ${due > 0 ? `${due.toLocaleString("en-AU")} due` : "nothing due"}`;
   }
 
   function choose(kind: NewKind, from: HTMLElement) {
@@ -134,6 +138,7 @@
     if (making === "deck") {
       try {
         await library.core.createDeck(name, collection);
+        if (home.isFolded(collection ?? "none")) home.fold(collection ?? "none");
       } catch (error) {
         // The collection was deleted elsewhere: read again so it leaves the
         // dialog's list, and let the dialog say so.
@@ -170,26 +175,40 @@
 <ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} main={home.main} {joining}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} days={catchingUp} />
 
-{#if library.decks.length > 1}
+{#if groups.length > 0}
   <div class="viewbar">
-    <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
-    <ViewToggle layout={home.layout} onchange={(layout) => (home.layout = layout)} />
+    <h2 id="decks">{library.collections.length > 0 ? "Collections" : "Decks"}</h2>
+    {#if library.decks.length > 1}
+      <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
+      <ViewToggle layout={home.layout} onchange={(layout) => (home.layout = layout)} />
+    {/if}
   </div>
 {/if}
 
 <div class="sections" class:table={home.layout === "table"}>
   {#each groups as group (group.key)}
-    <section data-collection-section aria-labelledby="group-{group.key}">
-      <div class="section-head" data-section-head>
-        <h2 id="group-{group.key}" dir="auto">{group.name}</h2>
-        <span data-section-status>{status(group.decks)}</span>
-      </div>
-      {#if group.tops.length === 0}
+    {@const headed = library.collections.length > 0}
+    {@const folded = headed && home.isFolded(group.key)}
+    <section data-collection-section class:plain={!headed} aria-labelledby={headed ? `group-${group.key}` : "decks"}>
+      {#if headed}
+        <CollectionHead
+          id="group-{group.key}"
+          name={group.name}
+          status={status(group.decks)}
+          folder={group.key !== "none"}
+          {folded}
+          onfold={() => home.fold(group.key)}
+          onopen={(from) => router.push("collection", { id: group.key }, from)}
+        />
+      {/if}
+      {#if folded}
+        <!-- Folded away: its heading still says what it holds. -->
+      {:else if group.tops.length === 0}
         <p class="empty">Nothing here yet. Add a deck when you're ready.</p>
       {:else if home.layout === "table"}
         <DeckTable
           nodes={group.tops}
-          label={group.name}
+          label={headed ? group.name : "Decks"}
           sort={home.sort}
           onsort={(choice) => (home.sort = choice)}
           isExpanded={(id) => home.isExpanded(id)}
@@ -255,6 +274,25 @@
     margin-top: var(--space-part);
   }
 
+  /* Over its collections' names, so larger than they are. On a phone it has
+     its own line; the bar under it fills the next. */
+  h2 {
+    flex: 1 0 100%;
+    margin: 0;
+    font-size: 1.375rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+  }
+
+  :global(.wide) h2 {
+    flex: 1 0 auto;
+  }
+
+  .plain {
+    margin-top: var(--space-head);
+  }
+
   .sections {
     display: grid;
     align-items: start;
@@ -269,32 +307,6 @@
 
   section {
     min-width: 0;
-  }
-
-  .section-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 0.625rem;
-    min-height: 2.25rem;
-    margin: var(--space-part) 0 var(--space-head);
-    padding-bottom: 0.5rem;
-    box-shadow: inset 0 -1px 0 var(--rule);
-  }
-
-  h2 {
-    margin: 0;
-    min-width: 0;
-    font-size: 1.0625rem;
-    font-weight: 700;
-    overflow-wrap: anywhere;
-  }
-
-  .section-head span {
-    flex: none;
-    color: var(--muted);
-    font-size: 0.84375rem;
-    white-space: nowrap;
   }
 
   .empty {

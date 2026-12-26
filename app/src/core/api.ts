@@ -141,7 +141,7 @@ export const MOST_DRAFTS_SHOWN = 100;
 /** Whether the local server is answering: off, listening, its port taken by another app, or failed to start. */
 export type ConnectionsState = "off" | "listening" | "portInUse" | "failed";
 
-/** You › Connections: the local server other apps reach Kata through, on this computer only. */
+/** Settings › Connections: the local server other apps reach Kata through, on this computer only. */
 export interface Connections {
   on: boolean;
   port: number;

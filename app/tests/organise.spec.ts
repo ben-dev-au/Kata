@@ -4,6 +4,7 @@
 // deleting and Recently deleted.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { setTextSize } from "./text-size";
+import { openTopic } from "./open-settings";
 
 interface Fake {
   createDeck(name: string, collection: string | null): Promise<string>;
@@ -418,12 +419,12 @@ test("archiving_a_deck_put_back_with_its_place_goes_back_from_it", async ({ page
   await deck(home(page), "None due").click();
   await deck(top(page), "Five due").click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
-  // To You and back: Home's pages are put back all at once.
-  await page.locator("[data-place=you]").first().click();
-  await expect(top(page)).toHaveAttribute("data-page", "you");
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  // To Settings and back: Home's pages are put back all at once.
+  await page.locator("[data-place=settings]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "settings");
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Five due");
-  await top(page).getByRole("button", { name: "Back", exact: true }).click();
+  await top(page).getByRole("button", { name: /^Back to / }).click();
   await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("None due");
   await top(page).locator("[data-archive-deck]").click();
   await page.getByRole("dialog", { name: "Archive None due?" }).getByRole("button", { name: "Archive" }).click();
@@ -616,18 +617,12 @@ test("recently_deleted_lists_a_delete_and_restore_brings_it_all_back", async ({ 
   await expect(deck(home(page), "Five due")).toBeVisible();
 });
 
-test("archived_and_recently_deleted_sit_at_the_sidebar_s_foot_and_under_you_on_a_phone", async ({ page }) => {
+test("archived_and_recently_deleted_are_pages_in_settings", async ({ page }) => {
   await page.goto("/");
   for (const [kind, title] of [["archived", "Archived"], ["deleted", "Recently deleted"]] as const) {
     await openKept(page, kind);
     await expect(top(page).getByRole("heading", { level: 1 })).toHaveText(title);
     await page.locator("[data-place=home]").first().click();
-  }
-  if (wide(page)) {
-    await expect(page.locator("[data-sidebar] .foot [data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
-  } else {
-    await page.locator("[data-place=you]").first().click();
-    await expect(top(page).getByRole("region", { name: "Library" }).locator("[data-page-link]")).toHaveText(["Import", "Archived", "Recently deleted", "Connections"]);
   }
 });
 
@@ -658,10 +653,8 @@ test("restoring_a_row_moves_focus_to_the_next_rows_restore", async ({ page }) =>
   await expect(top(page).getByRole("button", { name: second ?? "" })).toBeFocused();
 });
 
-/** Archived or Recently deleted: from the sidebar's foot on the Mac, from You on a phone. */
 async function openKept(page: Page, kind: "archived" | "deleted"): Promise<void> {
-  if (!wide(page)) await page.locator("[data-place=you]").first().click();
-  await page.locator(`[data-page-link=${kind}]`).first().click();
+  await openTopic(page, kind);
 }
 
 test("a_deck_archived_elsewhere_says_so_on_its_page_and_restores", async ({ page }) => {

@@ -10,6 +10,7 @@
   import { searchedText } from "../list/searched.svelte";
   import SearchField from "../list/SearchField.svelte";
   import { useApp } from "../nav/context";
+  import { NO_COLLECTION } from "../nav/page-names";
   import PageHead from "./PageHead.svelte";
   import Rows, { type Row } from "./Rows.svelte";
 
@@ -75,7 +76,7 @@
   /** `none` stands for the decks in no collection. */
   const rows: Row[] = $derived([
     ...library.collections.map((c) => ({ key: c.id, label: c.name, decks: library.decksIn(c.id).length })),
-    ...(library.decksIn(null).length > 0 ? [{ key: "none", label: "No collection", decks: library.decksIn(null).length }] : []),
+    ...(library.decksIn(null).length > 0 ? [{ key: "none", label: NO_COLLECTION, decks: library.decksIn(null).length }] : []),
   ].map(({ key, label, decks }) => ({
     key,
     label,
@@ -209,13 +210,6 @@
   .chip:has(input:focus-visible) {
     outline: 2px solid var(--ink);
     outline-offset: 2px;
-  }
-
-  .section {
-    margin: 0 0 0.5rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 600;
   }
 
   .count {
