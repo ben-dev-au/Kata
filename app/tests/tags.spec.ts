@@ -311,7 +311,17 @@ test("a_tag_too_long_holds_adding_a_deleted_card_again", async ({ page }) => {
   expect(await tagsOf(page, "Q0")).toEqual(["x".repeat(120)]);
 });
 
-test("an_image_on_its_way_goes_in_a_deleted_card_added_again", async ({ page }) => {
+/** Paste an image into `field`, one Kata keeps or, as `bytes`, one it refuses. */
+async function pasteImage(field: Locator, bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]): Promise<void> {
+  await field.evaluate((content, bytes) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([new Uint8Array(bytes)], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  }, bytes);
+}
+
+/** An open card deleted elsewhere, "Lima" typed in its back, and the library slow to write: its back, and the button that adds it again. */
+async function deletedWhileOpen(page: Page): Promise<{ back: Locator; again: Locator }> {
   const [id = ""] = await library(page, [[]]);
   await edit(page, id);
   await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.deleteCard(id), id);
@@ -320,13 +330,16 @@ test("an_image_on_its_way_goes_in_a_deleted_card_added_again", async ({ page }) 
   await page.keyboard.type("Lima ");
   const again = top(page).getByRole("button", { name: "Add it as a new card" });
   await expect(again).toBeVisible();
-  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(300));
-  await back.evaluate((content) => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
-    content.dispatchEvent(event);
-  });
+  return { back, again };
+}
+
+const slow = (page: Page, ms: number) => page.evaluate((ms) => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(ms), ms);
+const total = (page: Page) => page.evaluate(async () => (await (window as unknown as { kataFake: Fake }).kataFake.browse({ text: "", deck: null }, null, 5)).rows.length);
+
+test("an_image_on_its_way_goes_in_a_deleted_card_added_again", async ({ page }) => {
+  const { back, again } = await deletedWhileOpen(page);
+  await slow(page, 300);
+  await pasteImage(back);
   // Pressed before the image is kept.
   await again.click();
   await expect(top(page)).not.toHaveAttribute("data-page", "editor");
@@ -335,4 +348,62 @@ test("an_image_on_its_way_goes_in_a_deleted_card_added_again", async ({ page }) 
     return (await fake.cardForEdit((await fake.browse({ text: "Q0", deck: null }, null, 1)).rows[0]?.id ?? ""))?.back;
   });
   expect(added).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
+});
+
+test("leaving_while_a_deleted_card_waits_to_be_added_again_adds_nothing", async ({ page }) => {
+  const { back, again } = await deletedWhileOpen(page);
+  await top(page).getByRole("button", { name: /^Back to / }).click();
+  const leave = top(page).locator("[data-leave-held]").getByRole("button", { name: "Leave without saving" });
+  await expect(leave).toBeVisible();
+  await slow(page, 1_000);
+  await pasteImage(back);
+  await again.click();
+  await leave.click();
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  const at = await top(page).getAttribute("data-page");
+  // Long past the image and the add that would have followed it: one page left, and no card.
+  await page.waitForTimeout(2_500);
+  expect(await total(page)).toBe(0);
+  await expect(top(page)).toHaveAttribute("data-page", at ?? "");
+});
+
+test("an_image_refused_is_said_before_a_deleted_card_is_added_again", async ({ page }) => {
+  const { back, again } = await deletedWhileOpen(page);
+  await slow(page, 300);
+  await pasteImage(back, [1, 2, 3]);
+  await again.click();
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Only PNG, JPEG, GIF and WebP images can go in cards.");
+  await page.waitForTimeout(700);
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  // Known now, it is added without it.
+  await again.click();
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  expect(await total(page)).toBe(1);
+});
+
+test("a_tag_filtered_by_is_unticked_from_the_keyboard_however_the_cards_now_write_it", async ({ page }) => {
+  const [first = ""] = await library(page, [["Cells"], ["cells"], []]);
+  const rows = top(page).locator("[data-card]");
+  await expect(rows).toHaveCount(3);
+  await top(page).locator("[data-popover=filter]").click();
+  const menu = top(page).locator("[data-popover-panel=filter]");
+  await menu.getByRole("button", { name: "Tags" }).click();
+  await menu.getByRole("checkbox", { name: "Cells", exact: true }).check();
+  await expect(rows).toHaveCount(2);
+  await expect(top(page).locator("[data-filtered]")).toContainText("Cells");
+  // Only the card that writes it small is left.
+  await page.evaluate(async (id) => {
+    await (window as unknown as { kataFake: Fake }).kataFake.deleteCard(id);
+    window.dispatchEvent(new Event("focus"));
+  }, first);
+  const box = menu.getByRole("checkbox", { name: "cells", exact: true });
+  await expect(box).toBeChecked();
+  await expect(menu.getByRole("checkbox")).toHaveCount(1);
+  await box.focus();
+  await page.keyboard.press("Space");
+  await expect(box).not.toBeChecked();
+  await expect(box).toBeFocused();
+  await expect(rows).toHaveCount(2);
+  await page.keyboard.press("Space");
+  await expect(rows).toHaveCount(1);
 });

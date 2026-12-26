@@ -147,19 +147,37 @@ test("a leave asked for while another waits for its save takes its place", async
 test("a later question about leaving isn't replaced by an earlier leave's save", async () => {
   let stray = $state<string | null>("A tag isn't saved.");
   const { router, guard, write, stop } = waiting({ why: () => stray, leave: "Leave without that tag", drop: () => (stray = null) });
-  const left: string[] = [];
-  const first = guard.finish(() => left.push("first"));
+  expect(router.back()).toBe(false);
+  guard.leaveAnyway();
   await settled();
   stray = "Another tag isn't saved.";
-  expect(router.back()).toBe(false);
+  router.go("stats");
   write();
-  expect(await first).toBe(false);
+  await settled();
+  expect(guard.held).toBe("Another tag isn't saved.");
   guard.leaveAnyway();
   await settled();
   write();
   await settled();
-  expect(left).toEqual([]);
-  expect(router.current.page).toBe("deck");
+  // Where it was last asked to go.
+  expect(router.place).toBe("stats");
+  stop();
+});
+
+test("pages moved beneath a review don't call off its Done, and leaving without saving does", async () => {
+  const { router, guard, write, stop } = waiting(null);
+  // Another app asks for a card while Done waits: the two don't compete.
+  const done = guard.finish(() => undefined);
+  await settled();
+  router.back();
+  write();
+  expect(await done).toBe(true);
+  // Left without saving meanwhile: that Done closes nothing opened since.
+  const late = guard.finish(() => undefined);
+  await settled();
+  guard.leaveAnyway();
+  write();
+  expect(await late).toBe(false);
   stop();
 });
 

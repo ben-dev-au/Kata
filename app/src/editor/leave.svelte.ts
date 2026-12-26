@@ -24,15 +24,21 @@ export interface Stray {
   drop: () => void;
 }
 
+/** Counts the leaves asked for one way: one still waiting gives way to the next, so two presses never leave two pages. */
+interface Leaves {
+  latest: number;
+}
+
 export class LeaveGuard {
   readonly #saver: CardSaver | null;
   readonly #images: ImagesInFlight | null;
   readonly #stray: Stray | null;
   #attached = false;
-  /** Counts leaves asked for: one still waiting gives way to the next, so two presses never leave two pages. */
-  #latest = 0;
+  /** Moves of the page stack, and Done in a review, which stands over the stack: neither calls off the other. */
+  readonly #moves: Leaves = { latest: 0 };
+  readonly #dones: Leaves = { latest: 0 };
   /** Leaving was refused; `retry` leaves anyway. */
-  #asked = $state.raw<{ retry: () => void } | null>(null);
+  #asked = $state.raw<{ retry: () => void; among: Leaves } | null>(null);
   /** Left without saving, or added again as a new card: the card is written no more. */
   released = $state(false);
 
@@ -79,7 +85,7 @@ export class LeaveGuard {
     };
     document.addEventListener("visibilitychange", hidden);
     this.#attached = true;
-    const release = router.hold((retry) => this.#allow(retry, ++this.#latest));
+    const release = router.hold((retry) => this.#allow(retry, this.#moves, ++this.#moves.latest));
     // Once the save is no longer stuck (saved, or being tried again as you type or retry), the
     // refused leave is dropped for good: a later failure asks afresh, never replaying an old move.
     const settle = $effect.root(() => {
@@ -101,12 +107,16 @@ export class LeaveGuard {
    * Save what's waiting; `true` once written, `false` (and the editor says
    * why) if it can't be yet, or when another leave was asked for meanwhile.
    */
-  async finish(retry: () => void): Promise<boolean> {
-    const asked = ++this.#latest;
+  finish(retry: () => void): Promise<boolean> {
+    return this.#finish(retry, this.#dones);
+  }
+
+  async #finish(retry: () => void, among: Leaves): Promise<boolean> {
+    const asked = ++among.latest;
     // An image still being kept goes in first, so it's saved with the rest.
     await this.#images?.settled();
     await this.#saver?.flush();
-    return asked === this.#latest && this.#allow(retry, asked);
+    return asked === among.latest && this.#allow(retry, among, asked);
   }
 
   /**
@@ -115,17 +125,20 @@ export class LeaveGuard {
    * alone is dropped, and the rest is saved first, an image on its way too.
    */
   leaveAnyway(): void {
-    const retry = this.#asked?.retry;
+    const { retry, among } = this.#asked ?? { retry: undefined, among: this.#moves };
     this.#asked = null;
     if (this.#onlyStray) {
       this.#stray?.drop();
       if (retry) {
-        void this.finish(retry).then((saved) => {
+        void this.#finish(retry, among).then((saved) => {
           if (saved && this.#attached) retry();
         });
       }
       return;
     }
+    // Any leave still waiting has nothing left to wait for, and closes nothing opened since.
+    this.#moves.latest += 1;
+    this.#dones.latest += 1;
     void this.#saver?.discard();
     this.release();
     retry?.();
@@ -137,12 +150,12 @@ export class LeaveGuard {
     this.#saver?.dispose();
   }
 
-  /** Whether the leave numbered `asked` can go now; if not, it is kept to go later or to be asked about. */
-  #allow(retry: () => void, asked: number): boolean {
+  /** Whether the leave numbered `asked` among its kind can go now; if not, it is kept to go later or to be asked about. */
+  #allow(retry: () => void, among: Leaves, asked: number): boolean {
     if (this.#images?.busy && !this.released) {
       // An image is still being kept: leave once it has gone in (a moment), not before.
       void this.#images.settled().then(() => {
-        if (this.#attached && asked === this.#latest) {
+        if (this.#attached && asked === among.latest) {
           retry();
         }
       });
@@ -151,7 +164,7 @@ export class LeaveGuard {
     if (!this.unsaved) {
       return true;
     }
-    this.#asked = { retry };
+    this.#asked = { retry, among };
     return false;
   }
 }

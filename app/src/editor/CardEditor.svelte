@@ -261,16 +261,24 @@
     addingAgain = true;
     try {
       // An image pasted just before goes in the new card, as with Add.
+      const before = refused;
       await inFlight.settled();
+      // Left without saving meanwhile: it isn't wanted. An image refused is said first.
+      if (guard.released || refused !== before) {
+        return;
+      }
       const left = longTag.why();
       if (left !== null) {
         note = left;
         return;
       }
       await core.addCards(deck, [inputOf(whole())]);
+      void library.reload().catch(() => undefined);
+      if (guard.released) {
+        return;
+      }
       guard.release();
       note = "Added as a new card.";
-      void library.reload().catch(() => undefined);
       onreadded?.();
     } catch (error) {
       note = couldntAdd(error);
@@ -289,9 +297,14 @@
   }
 
   const inFlight = new ImagesInFlight();
+  /** Images that couldn't go in, each said in the note. */
+  let refused = 0;
 
   function addImages(view: FieldHandle["view"], files: File[]): Promise<void> {
-    return inFlight.track(insertImages(core, view, files, (why) => (note = why)));
+    return inFlight.track(insertImages(core, view, files, (why) => {
+      refused += 1;
+      note = why;
+    }));
   }
 
   async function picked() {
