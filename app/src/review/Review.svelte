@@ -399,6 +399,7 @@
       return;
     }
     editProblem = "";
+    added = false;
     try {
       const card = await library.core.cardForEdit(shown.view.prompt.card);
       if (card) {
