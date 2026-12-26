@@ -48,6 +48,32 @@ fn the_scheme_serves_only_named_media() {
     }
 }
 
+/// A drawing another device sent may hold anything: it is kept under the
+/// name its bytes give, and shown cleaned.
+#[test]
+fn a_drawing_is_cleaned_each_time_it_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open_library(&dir.path().join("library.kata")).unwrap();
+    let sent =
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"><script>x</script><rect/></svg>";
+    let broken = b"<svg><g></svg>";
+    let names = [&sent[..], broken].map(|bytes| {
+        let name = kata_core::store::media::name_for(bytes).unwrap();
+        lib.add_stored(&name, bytes).unwrap();
+        name
+    });
+    let shared = Arc::new(Shared::default());
+    shared.opener().finish(Ok(lib));
+    let shown = respond(&shared, &format!("/{}", names[0]));
+    assert_eq!(shown.status(), 200);
+    assert_eq!(shown.headers()["content-type"], "image/svg+xml");
+    assert_eq!(shown.headers()["cache-control"], "no-store");
+    let policy = shown.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'") && policy.ends_with("sandbox"), "{policy}");
+    assert_eq!(shown.body(), b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>");
+    assert_eq!(respond(&shared, &format!("/{}", names[1])).status(), 404);
+}
+
 /// A field kept as a text file is read only as plain text, through its own
 /// command; the scheme never serves it, as an image or otherwise.
 #[test]

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use kata_core::store::media::is_image_name;
+use kata_core::svg;
 use tauri::http::{Response, StatusCode, header};
 
 use crate::state::Shared;
@@ -32,6 +33,7 @@ pub fn respond(shared: &Shared, path: &str) -> Response<Vec<u8>> {
         Some("png") => "image/png",
         Some("jpg") => "image/jpeg",
         Some("gif") => "image/gif",
+        Some("svg") => return drawing(&bytes),
         _ => "image/webp",
     };
     Response::builder()
@@ -40,6 +42,25 @@ pub fn respond(shared: &Shared, path: &str) -> Response<Vec<u8>> {
         // Named by its content, so a name never shows other bytes.
         .header(header::CACHE_CONTROL, "max-age=31536000, immutable")
         .body(bytes)
+        .unwrap_or_else(|_| not_found())
+}
+
+/// An SVG, cleaned again: another device may have sent one that wasn't. The
+/// page's own rules for images run nothing in it either, and should it ever
+/// be opened as a page, its policy allows nothing but its own styles and
+/// photos.
+fn drawing(bytes: &[u8]) -> Response<Vec<u8>> {
+    let Some(cleaned) = svg::clean(bytes) else { return not_found() };
+    Response::builder()
+        .header(header::CONTENT_TYPE, "image/svg+xml")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+        )
+        // Asked for afresh, so a stricter cleaner covers it at once.
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(cleaned)
         .unwrap_or_else(|_| not_found())
 }
 

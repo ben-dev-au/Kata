@@ -94,7 +94,8 @@ fn the_type_comes_from_the_bytes() {
     webp.extend_from_slice(&[0; 12]);
     assert_eq!(extension(&lib.add_media(&webp).unwrap()), "webp");
     let refused = [
-        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".to_vec(),
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><g></svg>".to_vec(),
+        b"<html><svg></svg></html>".to_vec(),
         b"just some text, renamed .png".to_vec(),
         b"RIFF\x1a\x00\x00\x00WAVEfmt ".to_vec(),
         Vec::new(),
@@ -103,6 +104,24 @@ fn the_type_comes_from_the_bytes() {
         assert!(matches!(lib.add_media(&bytes), Err(CoreError::InvalidInput(_))), "{bytes:?}");
     }
     assert_eq!(lib.media_names().unwrap().len(), 3);
+}
+
+#[test]
+fn a_drawing_is_kept_without_its_scripts_and_named_by_what_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = open(dir.path());
+    let svg =
+        |inside: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{inside}<rect x=\"1\"/></svg>");
+    let stored = lib.add_media(svg("<script>alert(1)</script>").as_bytes()).unwrap();
+    assert_eq!(extension(&stored), "svg");
+    let name = stored.strip_prefix("media/").unwrap();
+    let kept = std::fs::read(lib.media_path(name).unwrap()).unwrap();
+    assert_eq!(kept, svg("").as_bytes());
+    assert_eq!(lib.add_media(svg("").as_bytes()).unwrap(), stored, "the same drawing is the same file");
+    assert!(kata_core::store::media::holds(name, &kept), "another device takes it");
+    // Under the limit as given and past it once written anew.
+    let long = svg(&format!("<text>{}</text>", ">".repeat(MEDIA_BYTES / 2)));
+    assert!(matches!(lib.add_media(long.as_bytes()), Err(CoreError::FieldTooLarge { .. })));
 }
 
 #[test]
@@ -130,7 +149,7 @@ fn a_name_outside_the_pattern_is_never_a_path() {
         hex.to_uppercase() + ".png",
         format!("{hex}.PNG"),
         format!("{file}/.."),
-        format!("{hex}.svg"),
+        format!("{hex}.bmp"),
         format!("{}.png", &hex[1..]),
         format!("media/{file}"),
         String::new(),

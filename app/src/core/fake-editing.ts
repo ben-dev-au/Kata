@@ -86,7 +86,7 @@ function startsWith(bytes: Uint8Array, prefix: readonly number[], at = 0): boole
 
 const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0));
 
-/** The image type read from the bytes, never a name: png, jpg, gif or webp. */
+/** The image type read from the bytes, never a name: png, jpg, gif, webp or svg (which the core cleans too). */
 function extension(bytes: Uint8Array): string | null {
   if (startsWith(bytes, [0x89, ...ascii("PNG\r\n"), 0x1a, 0x0a])) {
     return "png";
@@ -97,7 +97,10 @@ function extension(bytes: Uint8Array): string | null {
   if (startsWith(bytes, ascii("GIF87a")) || startsWith(bytes, ascii("GIF89a"))) {
     return "gif";
   }
-  return startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8) ? "webp" : null;
+  if (startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8)) {
+    return "webp";
+  }
+  return /^\s*(?:<\?[^>]*\?>\s*)?<svg[\s>/]/.test(new TextDecoder().decode(bytes.subarray(0, 4096))) ? "svg" : null;
 }
 
 /** The path a card names `bytes` by, `media/<sha256>.<ext>`; `notAnImage` or `tooLarge` as the core refuses. */

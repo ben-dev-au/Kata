@@ -14,6 +14,7 @@ pub mod prompts;
 pub mod scheduler;
 pub mod settings;
 pub mod store;
+pub mod svg;
 pub mod untrusted;
 pub mod version_vector;
 

@@ -87,7 +87,7 @@ pub enum CommandError {
     Gone,
     /// A field past 256 KB, or an image past 20 MB, by name.
     TooLarge { field: FieldName },
-    /// Bytes that aren't a PNG, JPEG, GIF or WebP image.
+    /// Bytes that aren't a PNG, JPEG, GIF, WebP or SVG image.
     NotAnImage,
     /// A file to import that can't be read, in words for the person
     /// importing it: what's wrong, and what to do.
