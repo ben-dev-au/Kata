@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
+use super::codec::card_field_value;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
@@ -413,9 +414,35 @@ impl Library {
     }
 
     /// Whether matched card `id` takes the file's fields: asked to, and,
-    /// with `keep_edits`, not edited here since it last took them.
+    /// with `keep_edits`, not edited here since it last took them. One that
+    /// holds just what the file gives takes nothing, so reading a whole file
+    /// again writes, and syncs, only the cards that differ.
     fn takes_fields(&self, c: &ImportCard, id: CardId) -> Result<bool> {
-        Ok(c.take_fields && !(c.keep_edits && self.edited_since_import(id)?))
+        if !c.take_fields {
+            return Ok(false);
+        }
+        if self.edited_since_import(id)? {
+            return Ok(!c.keep_edits);
+        }
+        Ok(!self.holds(c, id)?)
+    }
+
+    /// Whether card `id` has the file's content, from the same version of
+    /// its source.
+    fn holds(&self, c: &ImportCard, id: CardId) -> Result<bool> {
+        let values = content(&c.new).iter().map(card_field_value).collect::<Result<Vec<_>>>()?;
+        let version = c.source.as_ref().map(|s| s.version);
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM cards
+                     WHERE kind IS ?1 AND front IS ?2 AND back IS ?3 AND extra IS ?4 AND tags IS ?5
+                       AND source_version IS ?6 AND id = ?7)",
+            )?
+            .query_row(
+                params![values[0], values[1], values[2], values[3], values[4], version, id.as_uuid()],
+                |r| r.get(0),
+            )?)
     }
 
     /// `name`, or `name 2`, `name 3`... if a live collection has it.
@@ -599,7 +626,7 @@ impl Library {
     }
 }
 
-/// A card's content fields as the file has them.
+/// A card's content fields as the file has them, in the order `holds` reads them.
 fn content(card: &NewCard) -> Vec<CardField> {
     vec![
         CardField::Kind(card.kind),

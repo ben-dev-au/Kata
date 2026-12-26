@@ -26,7 +26,7 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
   };
 }
 
-const AGAIN = { same: 10, changed: 3, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
+const AGAIN = { same: 10, changed: 3, toRead: 13, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
 
 test("the_import_button_says_what_it_writes", () => {
   expect(importLabel(plan(1))).toBe("Import 1 card");
@@ -35,6 +35,8 @@ test("the_import_button_says_what_it_writes", () => {
   expect(importLabel(plan(5, AGAIN))).toBe("Add 2, update 3");
   expect(importLabel(plan(5, AGAIN, "replace"))).toBe("Add 2, update 3");
   expect(importLabel(plan(2, AGAIN, "addNewOnly"))).toBe("Add 2 cards");
+  expect(importLabel(plan(15, AGAIN, "readAgain"))).toBe("Add 2, read 13 again");
+  expect(importLabel(plan(1, { ...AGAIN, added: 0, toRead: 1 }, "readAgain"))).toBe("Read 1 card again");
   expect(importLabel(plan(3, { ...AGAIN, added: 0 }))).toBe("Update 3 cards");
   expect(importLabel(plan(0, { ...AGAIN, added: 0 }, "addNewOnly"))).toBeNull();
 });

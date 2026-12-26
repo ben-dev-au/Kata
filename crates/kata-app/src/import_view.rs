@@ -20,6 +20,7 @@ pub enum AgainChoice {
     #[default]
     Update,
     Replace,
+    ReadAgain,
     AddNewOnly,
 }
 
@@ -28,6 +29,7 @@ impl From<AgainChoice> for Again {
         match choice {
             AgainChoice::Update => Again::Update,
             AgainChoice::Replace => Again::Replace,
+            AgainChoice::ReadAgain => Again::ReadAgain,
             AgainChoice::AddNewOnly => Again::AddNewOnly,
         }
     }
@@ -228,6 +230,8 @@ pub struct NotKept {
 pub struct AgainView {
     pub same: u32,
     pub changed: u32,
+    /// Cards made again from the file under Read again.
+    pub to_read: u32,
     pub added: u32,
     pub new_answers: u32,
     pub edited_in_kata: u32,
@@ -486,6 +490,7 @@ pub fn plan_view(
         again: plan.again.as_ref().map(|a| AgainView {
             same: a.same,
             changed: a.changed,
+            to_read: a.to_read,
             added: a.added,
             new_answers: a.new_answers,
             edited_in_kata: u32::try_from(a.edited_in_kata.len()).unwrap_or(u32::MAX),

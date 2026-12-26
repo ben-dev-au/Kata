@@ -77,10 +77,11 @@ Planning writes nothing. It is built again whenever a choice changes. It shows:
 Anki and Mochi cards are matched by the file's own ids, kept on each imported card. A first import never asks anything. When a file matches cards already here, the plan asks how to bring it in:
 
 - **Update** (chosen at first): new cards are added; cards the file changed take its changes, unless you've edited them here since, which keep your edit and are listed.
-- **Replace:** new cards are added; every matched card takes the file's version, including ones you edited.
+- **Replace:** new cards are added; cards the file changed take its version, and so does every card you edited here.
+- **Read every card again:** new cards are added; every matched card is made again from the file, changed or not, unless you've edited it here since. Use it to mend cards an older Kata read badly. Only cards that come out different are written, and an older file never takes back what a newer one gave.
 - **Add new only:** matched cards are left as they are.
 
-In all three, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
+In all four, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
 
 **Import a file on one device.** Sync then carries it to the others. Two devices that import the same file before either has synced each add its new cards and answers, so after syncing they show twice. (See the data model's note on answer marks.)
 

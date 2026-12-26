@@ -694,7 +694,7 @@ export function isGone(error: unknown): boolean {
 export type ImportId = number;
 
 /** How a file's cards already here come in again (decision 85). */
-export type AgainChoice = "update" | "replace" | "addNewOnly";
+export type AgainChoice = "update" | "replace" | "readAgain" | "addNewOnly";
 
 /** What a text file's column holds. */
 export type ColumnRole = "front" | "back" | "extra" | "tags" | "skip";
@@ -759,7 +759,7 @@ export interface ImportPlan {
   progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; overdue: number; answers: number };
   media: { images: number; sounds: number; keptBytes: number; notKept: NotKept[] };
   /** Only when the file matches cards already here: what each way in would change. */
-  again: { same: number; changed: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
+  again: { same: number; changed: number; toRead: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
   /** The way in this plan was built for. */
   chosen: AgainChoice;
   /** The archived collection and decks the import adds to or updates, top first; importing restores them. */

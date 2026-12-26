@@ -31,14 +31,14 @@ fn shape(command: &str) -> Option<Shape> {
         "card" | "create-deck" => (1, &[], &[]),
         "add" => (1, &["front", "back", "extra", "tags", "kind", "file", "format"], &[]),
         "edit" => (1, &["front", "back", "extra", "tags", "kind", "deck"], &[]),
-        "import" => (1, &[], &["add-new-only", "replace"]),
+        "import" => (1, &[], &SWITCHES),
         _ => return None,
     };
     Some(Shape { words, flags, switches })
 }
 
 /// Flags that take no value, whichever command they follow.
-const SWITCHES: [&str; 2] = ["add-new-only", "replace"];
+const SWITCHES: [&str; 3] = ["add-new-only", "read-again", "replace"];
 
 pub const USAGE: &str = "Usage: kata <command> [--json]
 
@@ -50,7 +50,7 @@ pub const USAGE: &str = "Usage: kata <command> [--json]
   kata add <deck> --front T --back T [--extra T] [--tags a,b] [--kind basic|reversed|cloze|typed]
   kata add <deck> --file F [--format md|csv|tsv|json]
   kata edit <id> [--front T] [--back T] [--extra T] [--tags a,b] [--kind K] [--deck D]
-  kata import <file> [--add-new-only | --replace]
+  kata import <file> [--add-new-only | --read-again | --replace]
   kata mcp                         Kata's MCP server, for an assistant to start
 
 A value of `-` is read from standard input (all but `--kind` and `--format`).

@@ -60,6 +60,7 @@ pub fn import_with<L: LibraryAccess>(access: &L, path: &Path, how: ImportHow) ->
     let again = match how {
         ImportHow::Update => Again::Update,
         ImportHow::Replace => Again::Replace,
+        ImportHow::ReadAgain => Again::ReadAgain,
         ImportHow::AddNewOnly => Again::AddNewOnly,
     };
     let plan = match &source {

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- A file with cards already here: the three ways in (decision 85), each
+<!-- A file with cards already here: the ways in (decision 85), each
      with what it would change. Update is chosen first. -->
 <script lang="ts">
   import type { AgainChoice, ImportPlan } from "../core/api";
@@ -23,7 +23,7 @@
         <button type="button" class="way" aria-pressed={plan.chosen === way.choice} {disabled} onclick={() => onchoose(way.choice)} data-way={way.choice}>
           <b>{way.label}</b>
           <span>{way.says(plan)}</span>
-          <small>{counts.update > 0 ? `Adds ${n(counts.add)}, updates ${n(counts.update)}` : `Adds ${n(counts.add)}`}</small>
+          <small>Adds {n(counts.add)}{#if counts.update > 0}, updates {n(counts.update)}{/if}{#if counts.read > 0}, reads {n(counts.read)} again{/if}</small>
         </button>
       {/each}
     </div>

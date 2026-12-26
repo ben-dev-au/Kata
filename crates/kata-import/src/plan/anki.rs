@@ -264,9 +264,13 @@ impl<'a> Planner<'a> {
         } else {
             self.counts.same += 1;
         }
+        // An older file never takes back what a newer one gave.
+        let readable = from.note.modified_s >= state.version && !state.edited_since;
+        self.counts.to_read += u32::from(readable);
         let take_fields = match self.again {
             Again::AddNewOnly => return,
             Again::Update => changed && !state.edited_since,
+            Again::ReadAgain => readable,
             // The file's version, older or newer, whenever the card holds another.
             Again::Replace => from.note.modified_s != state.version || state.edited_since,
         };
@@ -303,8 +307,8 @@ impl<'a> Planner<'a> {
         let card = ImportCard {
             matched: Some(state.card),
             take_fields,
-            // An edit made after this plan is kept under Update too.
-            keep_edits: self.again == Again::Update,
+            // An edit made after this plan is kept too.
+            keep_edits: self.again != Again::Replace,
             deck: Vec::new(),
             new,
             source: Some(source),

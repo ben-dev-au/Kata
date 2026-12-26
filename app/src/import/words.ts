@@ -16,11 +16,12 @@ export const FORMATS = "Anki, Mochi, Quizlet, CSV, Excel or Markdown notes";
 /** What the file picker offers. */
 export const ACCEPT = ".apkg,.colpkg,.mochi,.csv,.tsv,.txt,.xlsx,.md";
 
-/** The cards each way in adds and updates, as the plan counts them. */
-export function againCounts(plan: ImportPlan, choice: AgainChoice): { add: number; update: number } {
+/** The cards each way in adds, updates and reads again, as the plan counts them. */
+export function againCounts(plan: ImportPlan, choice: AgainChoice): { add: number; update: number; read: number } {
   const again = plan.again;
-  if (again === null) return { add: plan.cards, update: 0 };
-  return { add: again.added, update: choice === "addNewOnly" ? 0 : again.changed };
+  if (again === null) return { add: plan.cards, update: 0, read: 0 };
+  const updates = choice === "update" || choice === "replace";
+  return { add: again.added, update: updates ? again.changed : 0, read: choice === "readAgain" ? again.toRead : 0 };
 }
 
 /** The Import button's words; `null` when there is nothing to import. */
@@ -28,7 +29,9 @@ export function importLabel(plan: ImportPlan): string | null {
   if (plan.again === null) {
     return plan.cards > 0 ? `Import ${plural(plan.cards, "card")}` : null;
   }
-  const { add, update } = againCounts(plan, plan.chosen);
+  const { add, update, read } = againCounts(plan, plan.chosen);
+  if (add > 0 && read > 0) return `Add ${n(add)}, read ${n(read)} again`;
+  if (read > 0) return `Read ${plural(read, "card")} again`;
   if (add > 0 && update > 0) return `Add ${n(add)}, update ${n(update)}`;
   if (add > 0) return `Add ${plural(add, "card")}`;
   if (update > 0) return `Update ${plural(update, "card")}`;
@@ -48,6 +51,11 @@ export const AGAIN_WAYS: readonly { choice: AgainChoice; label: string; says: (p
     choice: "replace",
     label: "Replace them",
     says: (plan) => `Changed cards take ${plan.source}'s version, edits made here included.`,
+  },
+  {
+    choice: "readAgain",
+    label: "Read every card again",
+    says: () => "Mends cards an older Kata read badly. A card you've edited here keeps your edit, and your progress stays.",
   },
   {
     choice: "addNewOnly",

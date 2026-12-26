@@ -93,7 +93,7 @@ test("importing_again_into_an_archived_collection_says_it_restores_it_then_does"
 
 test("a_matching_file_asks_how_to_bring_it_in", async ({ page }) => {
   const again = await chooseAgain(page);
-  await expect(again.locator("[data-way]")).toHaveCount(3);
+  await expect(again.locator("[data-way]")).toHaveCount(4);
   await expect(again.locator("[data-way=update]")).toHaveAttribute("aria-pressed", "true");
   const plan = top(page).locator("[data-plan-summary]");
   await expect(plan.locator("[data-count=added]")).toHaveText("2");
@@ -105,6 +105,8 @@ test("changing_the_way_in_updates_the_counts", async ({ page }) => {
   const again = await chooseAgain(page);
   const go = top(page).locator("[data-import-go]");
   await expect(go).toHaveText("Add 2, update 3");
+  await again.locator("[data-way=readAgain]").click();
+  await expect(go).toHaveText("Add 2, read 21 again");
   await again.locator("[data-way=addNewOnly]").click();
   await expect(again.locator("[data-way=addNewOnly]")).toHaveAttribute("aria-pressed", "true");
   await expect(again.locator("[data-way=update]")).toHaveAttribute("aria-pressed", "false");

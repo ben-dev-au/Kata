@@ -31,6 +31,10 @@ pub enum Again {
     /// New cards are added; every matched card takes the file's version,
     /// edits here included, which are listed.
     Replace,
+    /// New cards are added; every matched card is made again from the file,
+    /// changed or not, unless edited here since: it mends cards an older
+    /// Kata read badly.
+    ReadAgain,
     /// Only new cards are added; matched cards are left as they are.
     AddNewOnly,
 }
@@ -171,12 +175,14 @@ pub struct AgainCounts {
     pub same: u32,
     /// Matched cards the file has a newer version of.
     pub changed: u32,
+    /// Matched cards [`Again::ReadAgain`] makes again from the file.
+    pub to_read: u32,
     /// Cards new to the library.
     pub added: u32,
     /// Answers the file gained since the matched cards last took its answers.
     pub new_answers: u32,
     /// Cards edited here since they last took the file's version: kept under
-    /// Update, replaced under Replace, listed either way.
+    /// Update and Read again, replaced under Replace, listed every way.
     pub edited_in_kata: Vec<CardId>,
     /// Matched cards deleted here: never written.
     pub deleted_in_kata: u32,

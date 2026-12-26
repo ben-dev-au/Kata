@@ -267,6 +267,25 @@ fn edited_since_import_is_seen() {
 }
 
 #[test]
+fn a_card_that_would_come_out_the_same_is_not_written() {
+    let (mut lib, _) = device_at(T0);
+    let (one, mut two) = (from_file("hola", "g1", 1), from_file("adiós", "g2", 1));
+    first(&mut lib, vec![one.clone(), two.clone()]);
+    let events = lib.snapshot().unwrap().tables.into_iter().find(|t| t.name == "field_clocks").unwrap();
+    two.new.back = "read better".into();
+    let report = again(&mut lib, vec![one.clone(), two], T0 + HOUR_MS);
+    assert_eq!((report.added, report.updated), (0, 1));
+    let after = lib.snapshot().unwrap().tables.into_iter().find(|t| t.name == "field_clocks").unwrap();
+    let changed = after.rows.iter().filter(|r| !events.rows.contains(r)).count();
+    assert_eq!(changed, 6, "five content fields and the mark, of the one card that differs");
+    // The same words from a newer version of the note still move the mark.
+    let mut newer = one;
+    newer.source.as_mut().unwrap().version = 2;
+    assert_eq!(again(&mut lib, vec![newer], T0 + 2 * HOUR_MS).updated, 1);
+    assert_eq!(source(&lib, "g1").version, 2);
+}
+
+#[test]
 fn a_card_that_keeps_your_edit_stays_marked() {
     let (mut lib, clock) = device_at(T0);
     let mut c = from_file("hola", "g1", 1);

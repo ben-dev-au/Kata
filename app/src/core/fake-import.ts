@@ -111,7 +111,7 @@ const PACKAGE_NOT_KEPT: NotKept[] = [
 ];
 
 /** The cards each way in brings, of a file imported before: same, changed and added. */
-const AGAIN = { same: 19, changed: 3, added: 2, newAnswers: 5, editedInKata: 1, deletedInKata: 0 };
+const AGAIN = { same: 19, changed: 3, toRead: 21, added: 2, newAnswers: 5, editedInKata: 1, deletedInKata: 0 };
 
 /** How many imports may be open at once, as the core allows. */
 const MAX_OPEN = 8;
@@ -193,7 +193,7 @@ export class FakeImports {
     const matched = this.#imported.has(found.name);
     const count = large ? 1_200 : 24;
     const all = madeUpRows(count);
-    const written = matched ? (again === "addNewOnly" ? AGAIN.added : AGAIN.added + AGAIN.changed + (again === "replace" ? AGAIN.editedInKata : 0)) : count;
+    const written = matched ? AGAIN.added + { update: AGAIN.changed, replace: AGAIN.changed + AGAIN.editedInKata, readAgain: AGAIN.toRead, addNewOnly: 0 }[again] : count;
     found.rows = matched ? all.slice(0, written) : all;
     const example = all[1];
     return {

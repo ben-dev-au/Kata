@@ -162,6 +162,8 @@ pub enum ImportHow {
     Update,
     /// Every matched card takes the file's version, edits here included.
     Replace,
+    /// Every matched card is made again from the file, unless edited here since.
+    ReadAgain,
     /// Only new cards come in.
     AddNewOnly,
 }

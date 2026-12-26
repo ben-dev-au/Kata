@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use common::{
     Entry, LEGACY_SCHEMA, basic_package, fixture, legacy_with, proto_media_list, read, read_bytes,
@@ -224,6 +224,55 @@ fn under_replace_an_edited_card_takes_the_files_version_and_is_listed_first() {
     assert_ne!(lib.card(edited).unwrap().unwrap().back, "my own answer");
     assert_eq!(lib.card(edited_same).unwrap().unwrap().back, file_back);
     assert!(!known(&lib).values().any(|s| s.edited_since), "every card now holds the file's version");
+}
+
+/// Every card's content, by source id.
+fn contents(lib: &Library) -> BTreeMap<String, (CardKind, [String; 3], Vec<String>)> {
+    let cards = known(lib).into_iter().filter(|(_, s)| !s.deleted);
+    cards
+        .map(|(id, s)| {
+            let c = lib.card(s.card).unwrap().unwrap();
+            (id, (c.kind, [c.front, c.back, c.extra], c.tags))
+        })
+        .collect()
+}
+
+#[test]
+fn reading_every_card_again_mends_them_and_keeps_edits() {
+    let (mut lib, modern, _) = imported_modern();
+    let right = contents(&lib);
+    // One card an older reader brought in wrongly, from the same version of
+    // its note, and one edited here.
+    let (wrong, edited) = (&modern.notes[0].guid, &modern.notes[1].guid);
+    let (wrong, edited) = (card_from(&lib, wrong), card_from(&lib, edited));
+    let mut badly = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    let card = badly.cards.iter_mut().find(|c| c.card.matched == Some(wrong)).unwrap();
+    card.card.new.back = "run together".into();
+    import(&mut lib, &badly);
+    lib.edit_card(edited, vec![CardField::Back("my own answer".into())]).unwrap();
+    assert!(plan::build(&modern, &known(&lib), Again::Update, NOW).cards.is_empty(), "nothing changed in it");
+
+    let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    let again = plan.again.as_ref().unwrap();
+    assert_eq!((again.to_read, again.edited_in_kata.as_slice()), (279, [edited].as_slice()));
+    assert!(plan.cards.iter().all(|c| c.card.matched != Some(edited) && c.card.reviews.is_empty()));
+    import(&mut lib, &plan);
+    let now = contents(&lib);
+    let differ: Vec<_> = right.iter().filter(|(id, content)| now[*id] != **content).collect();
+    assert_eq!(differ.len(), 1);
+    assert_eq!(lib.card(edited).unwrap().unwrap().back, "my own answer");
+}
+
+#[test]
+fn an_older_file_read_again_takes_nothing_back() {
+    let mut lib = library();
+    let (modern, updated) = (read("sample-modern.apkg"), read("sample-updated.apkg"));
+    import(&mut lib, &plan::build(&updated, &HashMap::new(), Again::Update, NOW));
+    let before = contents(&lib);
+    let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
+    assert_eq!(plan.again.as_ref().unwrap().to_read, 280 - 8);
+    import(&mut lib, &plan);
+    assert_eq!(contents(&lib), before);
 }
 
 #[test]
