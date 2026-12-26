@@ -422,6 +422,12 @@
     stage.querySelector<HTMLElement>("button:not([disabled])")?.focus();
   }
 
+  /** The card edited was gone and is added as a new one: its editor saves nothing more, so it closes. */
+  function readded() {
+    void say("Added as a new card.");
+    void doneEditing(true);
+  }
+
   function onkeydown(event: KeyboardEvent) {
     const command = event.metaKey || event.ctrlKey;
     // The editor takes every key; Escape it didn't use (to drop a selection or leave a field) is Done.
@@ -556,7 +562,7 @@
           <h2 id="edit-card">Edit card</h2>
           <button class="btn primary" onclick={() => void doneEditing()}>Done</button>
         </div>
-        <CardEditor bind:this={editor} deck={editing.deck} card={editing} />
+        <CardEditor bind:this={editor} deck={editing.deck} card={editing} onreadded={readded} onleft={() => void doneEditing(true)} />
       </section>
     {/if}
     <div class="stage" class:away={editing} class:matching inert={waiting} bind:this={stage}>

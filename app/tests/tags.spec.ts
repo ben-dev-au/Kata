@@ -407,3 +407,18 @@ test("a_tag_filtered_by_is_unticked_from_the_keyboard_however_the_cards_now_writ
   await page.keyboard.press("Space");
   await expect(rows).toHaveCount(1);
 });
+
+test("an_image_refused_is_said_before_a_new_card_is_added_without_it", async ({ page }) => {
+  await writeNew(page, "Peru");
+  await slow(page, 300);
+  await pasteImage(top(page).locator("[data-field=front] .cm-content"), [1, 2, 3]);
+  const add = top(page).locator(".add");
+  await add.click();
+  const note = top(page).locator("[data-editor-note]");
+  await expect(note).toHaveText("Only PNG, JPEG, GIF and WebP images can go in cards.");
+  await page.waitForTimeout(700);
+  expect(await total(page)).toBe(1);
+  await add.click();
+  await expect(note).toHaveText("Added to Capitals.");
+  expect(await total(page)).toBe(2);
+});

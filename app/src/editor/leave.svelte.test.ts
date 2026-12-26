@@ -119,11 +119,13 @@ function waiting(stray: Stray | null) {
 const settled = () => new Promise((resolve) => setTimeout(resolve));
 
 test("back pressed twice while an image is kept goes back once", async () => {
-  const { router, image, keep, stop } = waiting(null);
+  const { router, image, keep, write, stop } = waiting(null);
   image();
   expect(router.back()).toBe(false);
   expect(router.back()).toBe(false);
   keep();
+  await settled();
+  write();
   await settled();
   expect(router.current.page).toBe("deck");
   stop();
@@ -178,6 +180,31 @@ test("pages moved beneath a review don't call off its Done, and leaving without 
   guard.leaveAnyway();
   write();
   expect(await late).toBe(false);
+  stop();
+});
+
+test("an image pasted while Done saves doesn't take its place in asking", async () => {
+  let state = $state<SaveState>("waiting");
+  const images = new ImagesInFlight();
+  let written: () => void = () => undefined;
+  let kept: () => void = () => undefined;
+  const saver = { ...saverIn("waiting"), flush: () => new Promise<void>((resolve) => (written = resolve)) } as unknown as CardSaver;
+  Object.defineProperty(saver, "state", { get: () => state });
+  const guard = new LeaveGuard(saver, images);
+  const stop = guard.attach(new Router());
+  let left = false;
+  const done = guard.finish(() => (left = true));
+  await settled();
+  void images.track(new Promise<void>((resolve) => (kept = resolve)));
+  state = "changedElsewhere";
+  written();
+  expect(await done).toBe(false);
+  kept();
+  await settled();
+  written();
+  await settled();
+  expect(left).toBe(false);
+  expect(guard.held).toBe("This edit isn't saved: choose which version to keep first.");
   stop();
 });
 

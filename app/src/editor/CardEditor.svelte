@@ -38,11 +38,13 @@
     deck: string;
     /** The card to change, or `null` to write new ones. */
     card: EditableCard | null;
-    /** The open card was added again after it was deleted elsewhere. */
+    /** The open card was added again after it was deleted elsewhere: nothing more typed here is saved. */
     onreadded?: () => void;
+    /** Left without saving: nothing more typed here is saved. */
+    onleft?: () => void;
   }
 
-  const { deck: startDeck, card, onreadded }: Props = $props();
+  const { deck: startDeck, card, onreadded, onleft }: Props = $props();
   const { library, editor, router } = useApp();
   const core = library.core;
   const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
@@ -212,8 +214,13 @@
     typedTag = taken.left;
     // An image pasted just before Add goes in this card, not the next.
     adding = true;
+    const before = refused;
     await inFlight.settled();
     adding = false;
+    // One refused is said first.
+    if (refused !== before) {
+      return;
+    }
     if (!readyToAdd(draft)) {
       note = draft.front.trim() === "" ? `Write the ${labels.front.toLowerCase()} first.` : "Add a cloze first: select words, then press Cloze.";
       return;
@@ -297,14 +304,17 @@
   }
 
   const inFlight = new ImagesInFlight();
-  /** Images that couldn't go in, each said in the note. */
+  /** Images and pastes that couldn't go in, each said in the note. */
   let refused = 0;
 
   function addImages(view: FieldHandle["view"], files: File[]): Promise<void> {
-    return inFlight.track(insertImages(core, view, files, (why) => {
-      refused += 1;
-      note = why;
-    }));
+    return inFlight.track(insertImages(core, view, files, refuse));
+  }
+
+  /** Say why something couldn't go in. */
+  function refuse(why: string) {
+    refused += 1;
+    note = why;
   }
 
   async function picked() {
@@ -356,6 +366,14 @@
     },
   };
   const guard = new LeaveGuard(saver, inFlight, longTag);
+
+  function leaveAnyway() {
+    guard.leaveAnyway();
+    if (guard.released) {
+      onleft?.();
+    }
+  }
+
   $effect(() => guard.attach(router));
 
   /**
@@ -391,7 +409,7 @@
   {#if guard.held}
     <p class="held" role="alert" data-leave-held>
       {guard.held}
-      <button class="link" onclick={() => guard.leaveAnyway()}>{guard.leaveWords}</button>
+      <button class="link" onclick={leaveAnyway}>{guard.leaveWords}</button>
     </p>
   {/if}
 
@@ -415,7 +433,7 @@
           startFocused={focusOn === "front"}
           onchange={(t) => set("front", t)}
           onfocus={(f) => (active = f)}
-          onrefused={() => (note = PAST_LIMIT)}
+          onrefused={() => refuse(PAST_LIMIT)}
         />
         <div class="rule" class:red={draft.kind !== "cloze"}></div>
         <FieldEditor
@@ -428,7 +446,7 @@
           {hooks}
           onchange={(t) => set("back", t)}
           onfocus={(f) => (active = f)}
-          onrefused={() => (note = PAST_LIMIT)}
+          onrefused={() => refuse(PAST_LIMIT)}
         />
         {#if draft.kind === "multiple_choice"}
           <div class="rule"></div>
@@ -442,7 +460,7 @@
             {hooks}
             onchange={(t) => set("choices", t)}
             onfocus={(f) => (active = f)}
-            onrefused={() => (note = PAST_LIMIT)}
+            onrefused={() => refuse(PAST_LIMIT)}
           />
         {/if}
       {/key}
@@ -459,7 +477,7 @@
             {hooks}
             onchange={(t) => set("extra", t)}
             onfocus={(f) => (active = f)}
-            onrefused={() => (note = PAST_LIMIT)}
+            onrefused={() => refuse(PAST_LIMIT)}
           />
         {/key}
         <!-- Not redrawn: a tag typed as a card is added carries on, for the next. -->

@@ -129,11 +129,7 @@ export class LeaveGuard {
     this.#asked = null;
     if (this.#onlyStray) {
       this.#stray?.drop();
-      if (retry) {
-        void this.#finish(retry, among).then((saved) => {
-          if (saved && this.#attached) retry();
-        });
-      }
+      if (retry) this.#leaveOnceSaved(retry, among);
       return;
     }
     // Any leave still waiting has nothing left to wait for, and closes nothing opened since.
@@ -142,6 +138,13 @@ export class LeaveGuard {
     void this.#saver?.discard();
     this.release();
     retry?.();
+  }
+
+  /** Save what's waiting, then leave, unless the save asks something first or another leave took its place. */
+  #leaveOnceSaved(retry: () => void, among: Leaves): void {
+    void this.#finish(retry, among).then((saved) => {
+      if (saved && this.#attached) retry();
+    });
   }
 
   /** Stop writing this card (left, or added again as a new one). */
@@ -153,10 +156,10 @@ export class LeaveGuard {
   /** Whether the leave numbered `asked` among its kind can go now; if not, it is kept to go later or to be asked about. */
   #allow(retry: () => void, among: Leaves, asked: number): boolean {
     if (this.#images?.busy && !this.released) {
-      // An image is still being kept: leave once it has gone in (a moment), not before.
+      // An image is still being kept: leave once it has gone in (a moment) and is saved, not before.
       void this.#images.settled().then(() => {
         if (this.#attached && asked === among.latest) {
-          retry();
+          this.#leaveOnceSaved(retry, among);
         }
       });
       return false;
