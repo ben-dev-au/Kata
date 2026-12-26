@@ -129,6 +129,15 @@ impl<'a> Picture<'a> {
         Cow::Owned(out)
     }
 
+    /// What the card says, for a search: its question, its picture's words,
+    /// and its boxes' names, a line each.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let image = self.image.iter().map(|i| i.line);
+        let names = self.boxes.iter().map(|b| b.name.as_str());
+        std::iter::once(self.question.as_str()).chain(image).chain(names).collect::<Vec<_>>().join("\n")
+    }
+
     /// The names of the boxes question `number` asks, each once, in order.
     #[must_use]
     pub fn names(&self, number: NonZeroU16) -> Vec<&str> {

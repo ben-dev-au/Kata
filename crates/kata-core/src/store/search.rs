@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use kata_render::blank_clozes;
+use kata_render::{blank_clozes, without_boxes};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension as _, Row, Statement, Transaction, params_from_iter};
 use serde::Serialize;
@@ -48,6 +48,10 @@ const ROW_READ_CHARS: u32 = 2_000;
 pub(super) fn front_of_k() -> String {
     format!("substr(k.front, 1, {})", ROW_READ_CHARS + 1)
 }
+
+/// Card `k`'s front as a search reads it: a picture card's question and the
+/// names of its boxes, never how a box is written.
+const FRONT_TO_SEARCH: &str = "CASE k.kind WHEN 'picture' THEN kata_picture_words(k.front) ELSE k.front END";
 
 /// A card is often forgotten once a prompt of it has been learnt and then
 /// got wrong this many times.
@@ -288,7 +292,19 @@ impl Filter {
         }
         for (_, folded) in &words[indexed..] {
             let word = self.value(Value::Text(folded.clone()));
-            let _ = write!(self.sql, " AND kata_has({word}, k.front, k.back, k.extra)");
+            let _ = write!(self.sql, " AND kata_has({word}, {FRONT_TO_SEARCH}, k.back, k.extra)");
+        }
+        // The index holds a picture card's boxes as written, so each word it
+        // found there is looked for again in what the card says.
+        if indexed > 0 {
+            self.sql.push_str(" AND (k.kind IS NOT 'picture'");
+            for (i, (_, folded)) in words[..indexed].iter().enumerate() {
+                let word = self.value(Value::Text(folded.clone()));
+                let join = if i == 0 { " OR (" } else { " AND " };
+                let _ =
+                    write!(self.sql, "{join}kata_has({word}, kata_picture_words(k.front), k.back, k.extra)");
+            }
+            self.sql.push_str("))");
         }
     }
 
@@ -598,11 +614,11 @@ impl StoredRow {
         })
     }
 
-    /// The row with a cloze card's answers blanked, before its first line
+    /// The row without its answers, before its first line
     /// is taken: a cloze may run over lines, or past what was read.
     pub(super) fn without_answers(mut self) -> Result<Self> {
-        if kind_from_text(&self.kind)? == CardKind::Cloze {
-            self.front = without_clozes(&self.front).into_owned();
+        if let Cow::Owned(front) = without_answers(kind_from_text(&self.kind)?, &self.front) {
+            self.front = front;
         }
         Ok(self)
     }
@@ -628,10 +644,16 @@ impl StoredRow {
     }
 }
 
-/// The start of a cloze's front, as [`front_of_k`] reads it, with its
-/// answers blanked, one whose end is past what was read among them.
-pub(super) fn without_clozes(front: &str) -> Cow<'_, str> {
-    blank_clozes(front, front.chars().nth(ROW_READ_CHARS as usize).is_some())
+/// The start of a front, as [`front_of_k`] reads it, without its answers:
+/// a cloze's blanked, a picture's boxes left out, one whose end is past what
+/// was read among them.
+pub(super) fn without_answers(kind: CardKind, front: &str) -> Cow<'_, str> {
+    let cut = || front.chars().nth(ROW_READ_CHARS as usize).is_some();
+    match kind {
+        CardKind::Cloze => blank_clozes(front, cut()),
+        CardKind::Picture => without_boxes(front, cut()),
+        _ => Cow::Borrowed(front),
+    }
 }
 
 /// `days` rounded down, so a card short of mastered never reads as there.

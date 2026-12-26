@@ -242,6 +242,14 @@ pub(super) fn register(conn: &Connection) -> rusqlite::Result<()> {
             _ => None,
         })
     })?;
+    conn.create_scalar_function("kata_picture_words", 1, flags, |ctx| {
+        Ok(match ctx.get_raw(0) {
+            ValueRef::Text(bytes) => {
+                Some(kata_render::Picture::read(&String::from_utf8_lossy(bytes)).words())
+            }
+            _ => None,
+        })
+    })?;
     conn.create_scalar_function("kata_has", 4, flags, |ctx| {
         let text = |i| match ctx.get_raw(i) {
             ValueRef::Text(bytes) => bytes,

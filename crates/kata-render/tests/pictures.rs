@@ -60,8 +60,9 @@ fn the_shared_cases_read_as_they_say() {
 
 #[test]
 fn numbers_are_those_of_readable_boxes() {
-    let numbers =
-        |front: &str| kata_render::picture_numbers(front).into_iter().map(|n| n.get()).collect::<Vec<_>>();
+    let numbers = |front: &str| {
+        kata_render::picture_numbers(front).into_iter().map(std::num::NonZero::get).collect::<Vec<_>>()
+    };
     let at = "left=0:top=0:width=.1:height=.1";
     assert_eq!(
         numbers(&format!("{{{{c2,5::image-occlusion:rect:{at}}}}} {{{{c1::image-occlusion:rect:{at}}}}}")),

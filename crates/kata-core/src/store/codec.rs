@@ -44,6 +44,7 @@ pub(crate) fn kind_text(kind: CardKind) -> &'static str {
         CardKind::Cloze => "cloze",
         CardKind::Typed => "typed",
         CardKind::MultipleChoice => "multiple_choice",
+        CardKind::Picture => "picture",
     }
 }
 
@@ -54,6 +55,7 @@ pub(crate) fn kind_from_text(text: &str) -> Result<CardKind> {
         "cloze" => CardKind::Cloze,
         "typed" => CardKind::Typed,
         "multiple_choice" => CardKind::MultipleChoice,
+        "picture" => CardKind::Picture,
         other => {
             return Err(CoreError::InvalidInput(format!("unknown card kind {other:?}")));
         }
@@ -206,9 +208,14 @@ mod tests {
 
     #[test]
     fn kinds_round_trip_and_match_serde() {
-        for kind in
-            [CardKind::Basic, CardKind::Reversed, CardKind::Cloze, CardKind::Typed, CardKind::MultipleChoice]
-        {
+        for kind in [
+            CardKind::Basic,
+            CardKind::Reversed,
+            CardKind::Cloze,
+            CardKind::Typed,
+            CardKind::MultipleChoice,
+            CardKind::Picture,
+        ] {
             assert_eq!(kind_from_text(kind_text(kind)).unwrap(), kind);
             assert_eq!(serde_json::to_value(kind).unwrap(), kind_text(kind));
         }
