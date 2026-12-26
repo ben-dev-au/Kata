@@ -423,3 +423,11 @@ test("a collection not made yet isn't taken for another deck's of the same name"
   const again = recall(plan, [{ id: "x", name: "Study" }, { id: "a", name: "Study 2" }]) ?? NONE;
   expect([setOn(again, A), setOn(again, B)]).toEqual([{ collection: { id: "a" } }, { collection: { name: "Study 2" } }]);
 });
+
+test.each([null, "Study", {}, { name: null }, []])("a damaged collection kept for a file (%j) stops nothing", (collection) => {
+  localStorage.setItem("kata.import.choices", JSON.stringify([{ file: "made-up.apkg", begun: true, rows: [{ path: ["A"], card: null, row: { collection }, made: "Study" }], fields: {} }]));
+  const plan = planned([{ id: null, name: "Study" }], [0, 0]);
+  expect(recall(plan, [])).toBeNull();
+  remember(plan, set(NONE, A, "collection", { name: "Study" }));
+  expect(setOn(recall(plan, []) ?? NONE, A)).toEqual({ collection: { name: "Study" } });
+});

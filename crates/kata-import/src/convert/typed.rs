@@ -160,7 +160,10 @@ fn blocks(text: &str) -> Vec<(Range<usize>, Block)> {
         table = line[lead.len..].starts_with('|')
             && (table || lines.peek().is_some_and(|next| is_rule(&next[Lead::of(next).len..])));
         let raw = line[lead.len..].starts_with("<table");
-        let ends = !lead.item && !lead.heading && ends_a_paragraph(&line[lead.len..], open.is_some());
+        // So far in, just after words, a line is more of them.
+        let more = open.is_some() && !fences.in_list() && lead.indent >= 4;
+        let ends =
+            !lead.item && !lead.heading && !more && ends_a_paragraph(&line[lead.len..], open.is_some());
         let starts = opens
             || blank
             || raw

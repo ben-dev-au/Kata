@@ -28,8 +28,12 @@ function lasting(file: string): string {
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isWords = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string");
 
+function isInto(value: unknown): boolean {
+  return value === undefined || (isObject(value) && (typeof value["id"] === "string" || typeof value["name"] === "string"));
+}
+
 function isRow(value: unknown): boolean {
-  return isObject(value) && isWords(value["path"]) && (value["card"] === null || typeof value["card"] === "string") && isObject(value["row"]) && (value["made"] === undefined || typeof value["made"] === "string");
+  return isObject(value) && isWords(value["path"]) && (value["card"] === null || typeof value["card"] === "string") && isObject(value["row"]) && isInto(value["row"]["collection"]) && (value["made"] === undefined || typeof value["made"] === "string");
 }
 
 /** Whether `value`, read from the device, is what was kept for a file: it may be damaged. */

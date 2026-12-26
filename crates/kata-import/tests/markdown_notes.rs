@@ -855,6 +855,12 @@ fn a_rule_of_spaced_marks_ends_a_paragraph() {
         assert_eq!(after(rule).replace(rule, "___"), after("___"));
     }
     assert_eq!(written("- - a &lt;b&gt;"), "- - a \\<b>");
+    // Four spaces in, just after words, it is more of them.
+    for rule in ["* * *", "- - -", "---"] {
+        let far = "&nbsp;&nbsp;&nbsp;&nbsp;";
+        let typed = written(&format!("words<br>{far}{rule}<br>{far}List&lt;String&gt; x"));
+        assert!(typed.ends_with("List\\<String> x"), "{typed}");
+    }
 }
 
 #[test]

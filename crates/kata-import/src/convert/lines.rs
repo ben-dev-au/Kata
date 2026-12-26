@@ -53,6 +53,14 @@ pub(super) fn is_break(line: &str) -> bool {
     }) && more >= 2
 }
 
+/// The bytes at the end of `line` that hold one kind of mark and space, the
+/// only part of it that can be a rule.
+fn alike_at_end(line: &str) -> usize {
+    let mut mark = None;
+    let other = |c: char| !matches!(c, ' ' | '\t') && c != *mark.get_or_insert(c);
+    line.len() - line.rfind(other).map_or(0, |at| at + line[at..].chars().next().map_or(0, char::len_utf8))
+}
+
 /// Whether a marker just before `text` is a word of its own.
 fn ends(text: &str) -> bool {
     text.is_empty() || text.starts_with([' ', '\t'])
@@ -65,6 +73,10 @@ impl Lead {
         let mut first = true;
         // Whether a list marker came after the last quote.
         let mut listed = false;
+        // Asked once: a line may be all markers.
+        let mut alike = None;
+        let mut is_rule =
+            |rest: &str| rest.len() <= *alike.get_or_insert_with(|| alike_at_end(line)) && is_break(rest);
         loop {
             let (space, words) = indent(rest);
             rest = words;
@@ -80,7 +92,7 @@ impl Lead {
                 rest = after;
                 lead.quotes += 1;
                 (lead.column, listed) = (0, false);
-            } else if let Some(marker) = list_marker(rest).filter(|_| !is_break(rest)) {
+            } else if let Some(marker) = list_marker(rest).filter(|_| !is_rule(rest)) {
                 rest = &rest[marker..];
                 lead.column += marker;
                 (lead.item, listed) = (true, true);
@@ -225,6 +237,17 @@ mod tests {
     fn places(text: &str) -> Vec<Place> {
         let mut fences = Fences::default();
         text.split('\n').map(|line| fences.read(line)).collect()
+    }
+
+    #[test]
+    fn a_long_line_of_list_markers_is_read_once() {
+        let line = format!("{}x", "- ".repeat(60_000));
+        let began = std::time::Instant::now();
+        let lead = Lead::of(&line);
+        assert!(lead.item && lead.len == line.len() - 1);
+        assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
+        // A rule in an item is still the item's.
+        assert_eq!((Lead::of("* - - -").len, Lead::of("- - -").len, Lead::of("- -").len), (2, 0, 3));
     }
 
     #[test]
