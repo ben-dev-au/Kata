@@ -163,8 +163,9 @@ test("opening_a_page_forgets_an_old_problem_but_not_a_save_still_waiting", async
   // Not shown yet, as when it failed after its page closed: kept for the page that opens.
   await settings.open();
   expect(settings.problem).not.toBe("");
-  settings.showing("problem");
-  await settings.open();
+  const gone = settings.saying("problem")();
+  expect(settings.problem).not.toBe("");
+  gone();
   expect(settings.problem).toBe("");
   const saving = settings.setDailyMinutes(30);
   const opened = settings.open();

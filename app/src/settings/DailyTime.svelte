@@ -16,9 +16,6 @@
   let readFailed = $state(false);
   const page = pageIfAny();
   void time.open(page?.top).catch(() => (readFailed = true));
-  $effect(() => {
-    if (time.workload && time.problem && page?.top !== false) time.showing("problem");
-  });
 </script>
 
 {#snippet numbers(name: string, key: NumberSetting, choices: readonly NumberChoice[], note: string)}
@@ -32,7 +29,7 @@
   <p role="alert">Your daily time couldn't be read.</p>
 {:else if time.workload}
   {@const w = time.workload}
-  {#if time.problem}<p class="problem" role="alert" data-setting-problem>{time.problem}</p>{/if}
+  {#if time.problem && page?.top !== false}<p class="problem" role="alert" data-setting-problem {@attach time.saying("problem")}>{time.problem}</p>{/if}
   <Panel title="Each day">
     <Setting name="Time limit" note={w.dailyMinutes === null ? "Everything due is ready each day." : "Minutes a day. Cards beyond that wait and come back over the next few days."} long>
       {#snippet children(named)}<Choices {...named} choices={LIMITS} isOn={(m) => w.dailyMinutes === m} onchoose={(m) => void time.setDailyMinutes(m)} data-setting="dailyMinutes" />{/snippet}

@@ -152,7 +152,7 @@
    * meanwhile doesn't flick the radios back.
    */
   let shown = $state<{ collection: string | null } | null>(null);
-  /** Where the last of those moves to be saved put it. Not asked of the library: the read after a move can fail. */
+  /** Where the last of those moves put it, once one has. Not asked of the library after: the read then can fail. */
   let landed: { collection: string | null } | null = null;
   const showing = $derived(shown ? shown.collection : (deck?.collection ?? null));
 
@@ -203,7 +203,7 @@
       // unless another choice came meanwhile.
       if (shown === asked) {
         shown = null;
-        // Home shows it where it ended, as Move to does.
+        // Home shows it where it ended, as Move to does; one that never moved leaves Home as it was.
         if (landed) home.reveal([], id, landed.collection ?? "none");
       }
     });
@@ -211,6 +211,7 @@
 
   async function moveNow(collection: string | null) {
     problem = "";
+    const elsewhere = landed !== null || library.unread || library.deck(id)?.collection !== collection;
     try {
       await library.core.moveDeck(id, null, collection);
     } catch (error) {
@@ -226,7 +227,7 @@
       attempt += 1;
       return;
     }
-    landed = { collection };
+    if (elsewhere) landed = { collection };
     await library.settle();
   }
 </script>

@@ -757,3 +757,24 @@ test("a_deck_moved_back_after_a_read_that_failed_is_shown_there", async ({ page 
   await expect.poll(() => moves(page)).toBe(2);
   await expect.poll(() => foldedNow(page)).toBeNull();
 });
+
+test("a_collection_stays_folded_when_a_choice_is_put_back_before_the_deck_moves", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a folded collection's deck is opened from the sidebar");
+  await page.goto("/");
+  await home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: "Medicine" }) }).locator("[data-fold]").click();
+  await expect.poll(() => foldedNow(page)).not.toBeNull();
+  await holdMoves(page);
+  await letGo(page);
+  await page.locator("[data-sidebar]").getByRole("button", { name: /^Anatomy/ }).click();
+  await top(page).getByRole("button", { name: "Deck settings" }).click();
+  // Pressed in one go, so the first is never asked for.
+  await top(page).evaluate((shown) => {
+    const radio = (name: string) => [...shown.querySelectorAll("label")].find((l) => l.textContent.includes(name))?.querySelector("input");
+    radio("Languages")?.click();
+    radio("Medicine")?.click();
+  });
+  await expect.poll(() => moves(page)).toBe(1);
+  await page.locator("[data-place=home]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  expect(await foldedNow(page)).not.toBeNull();
+});

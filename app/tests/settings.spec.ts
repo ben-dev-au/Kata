@@ -432,3 +432,63 @@ test("a_daily_time_save_that_fails_is_not_said_on_connections", async ({ page })
   await expect(top(page).getByRole("button", { name: "Tuesday" })).toBeVisible();
   await expect(said).toHaveCount(0);
 });
+
+test("a_save_that_fails_twice_is_not_said_again_on_the_next_visit", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=connections]").click();
+  await page.evaluate(() => {
+    const w = window as unknown as { tries: number; kataFake: { setSetting: () => Promise<never> } };
+    w.tries = 0;
+    w.kataFake.setSetting = () => {
+      w.tries += 1;
+      return Promise.reject(new Error("locked"));
+    };
+  });
+  const straight = top(page).getByRole("button", { name: "Straight in" }).first();
+  const said = top(page).getByText("Kata couldn't save that. Try again.");
+  for (const tries of [1, 2]) {
+    await straight.click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { tries: number }).tries)).toBe(tries);
+    await expect(said).toBeVisible();
+    await expect(straight).toHaveAttribute("aria-pressed", "false");
+  }
+  if (!wide(page)) await top(page).getByRole("button", { name: "Back to Settings" }).click();
+  await top(page).locator("[data-page-link=about]").click();
+  if (!wide(page)) await top(page).getByRole("button", { name: "Back to Settings" }).click();
+  await top(page).locator("[data-page-link=connections]").click();
+  await expect(straight).toBeVisible();
+  await expect(said).toHaveCount(0);
+});
+
+test("a_failed_save_waits_until_connections_can_show_it", async ({ page }) => {
+  await openSettings(page);
+  await top(page).locator("[data-page-link=connections]").click();
+  await page.evaluate(() => {
+    const w = window as unknown as { letGo: () => void; failed: boolean; unread: boolean; kataFake: { setSetting: () => Promise<never>; connections(): Promise<unknown> } };
+    const held = new Promise<void>((done) => (w.letGo = done));
+    w.kataFake.setSetting = async () => {
+      await held;
+      w.failed = true;
+      throw new Error("locked");
+    };
+    const read = w.kataFake.connections.bind(w.kataFake);
+    w.unread = true;
+    w.kataFake.connections = () => (w.unread ? Promise.reject(new Error("locked")) : read());
+  });
+  const go = async (topic: string) => {
+    if (!wide(page)) await top(page).getByRole("button", { name: "Back to Settings" }).click();
+    await top(page).locator(`[data-page-link=${topic}]`).click();
+  };
+  await top(page).getByRole("button", { name: "Straight in" }).first().click();
+  await go("about");
+  await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  await page.waitForFunction(() => (window as unknown as { failed: boolean }).failed);
+  await go("connections");
+  await expect(top(page).getByText("Kata couldn't read Connections")).toBeVisible();
+  await go("about");
+  await page.evaluate(() => {
+    (window as unknown as { unread: boolean }).unread = false;
+  });
+  await go("connections");
+  await expect(top(page).getByText("Kata couldn't save that. Try again.")).toBeVisible();
+});

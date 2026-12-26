@@ -20,9 +20,6 @@
     void time.open(page?.top).catch(() => (timeFailed = true));
   }
   readTime();
-  $effect(() => {
-    if (time.arrivalProblem) time.showing("arrivalProblem");
-  });
 
   const ARRIVALS: readonly [Arrival, string][] = [
     ["drafts", "As drafts"],
@@ -224,7 +221,7 @@
         {@render arrival("Cards from other apps", "tools", time.workload.toolCards, "Apps built for AnkiConnect, such as Yomitan and Obsidian_to_Anki.")}
       </div>
     {/if}
-    {#if time.arrivalProblem}<p class="note problem" role="alert">{time.arrivalProblem}</p>{/if}
+    {#if time.arrivalProblem && page?.top !== false}<p class="note problem" role="alert" {@attach time.saying("arrivalProblem")}>{time.arrivalProblem}</p>{/if}
   </section>
 
   {#if c.command !== null}
