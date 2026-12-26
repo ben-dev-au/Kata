@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use kata_core::model::CardKind;
 
 use super::{Side, TypeKind};
+use crate::convert::looks_like_markdown;
 use crate::package::{Note, NoteType};
 
 /// A note type, read.
@@ -21,6 +22,8 @@ pub(crate) struct Classified {
     pub sides: Vec<Side>,
     /// Fields the templates show as code.
     pub code: Vec<bool>,
+    /// Its fields hold Markdown, not only HTML.
+    pub markdown: bool,
 }
 
 /// The source's own types, by name, and the kind each one is.
@@ -34,7 +37,8 @@ const STOCK: [(&str, TypeKind); 6] = [
 ];
 
 /// `notes` are the type's notes, for telling image occlusion apart.
-pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Note>) -> Classified {
+pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Note> + Clone) -> Classified {
+    let markdown = reads_markdown(t) || mostly_markdown(notes.clone());
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
     let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
     let (q, a) = (questions.join("\n"), answers.join("\n"));
@@ -127,8 +131,36 @@ pub(crate) fn classify<'n>(t: &NoteType, mut notes: impl Iterator<Item = &'n Not
     }
     let both = format!("{q}\n{a}");
     let code = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
-    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code }
+    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
 }
+
+/// Whether the type's name or templates say its fields are Markdown, as one
+/// that runs a Markdown reader over them does.
+fn reads_markdown(t: &NoteType) -> bool {
+    let said = |text: &str| {
+        let text = text.to_lowercase();
+        ["markdown", "marked.parse", "marked.min.js", "showdown.", "new remarkable"]
+            .iter()
+            .any(|word| text.contains(word))
+    };
+    said(&t.name) || t.templates.iter().any(|x| said(&x.front) || said(&x.back))
+}
+
+/// Whether at least half of a type's notes read as Markdown, judged from
+/// up to [`JUDGED`] of them, spread over the file.
+fn mostly_markdown<'n>(notes: impl Iterator<Item = &'n Note> + Clone) -> bool {
+    let total = notes.clone().count();
+    let step = total.div_ceil(JUDGED).max(1);
+    let (mut judged, mut markdown) = (0, 0);
+    for note in notes.step_by(step) {
+        judged += 1;
+        markdown += usize::from(note.fields.iter().any(|f| looks_like_markdown(f)));
+    }
+    markdown > 0 && markdown * 2 >= judged
+}
+
+/// How many of a type's notes are read to tell whether it holds Markdown.
+const JUDGED: usize = 400;
 
 /// A type's name without the number or `+` the source adds to a copy.
 fn stock_name(name: &str) -> &str {

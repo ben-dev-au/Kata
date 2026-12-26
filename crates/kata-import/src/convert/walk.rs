@@ -44,7 +44,7 @@ const DROP: [&str; 14] = [
 
 /// How deep the walk goes before reading what is below as plain text, so a
 /// field of thousands of nested tags can't run the stack out.
-const MAX_DEPTH: usize = 200;
+pub(super) const MAX_DEPTH: usize = 200;
 
 /// A part of a block: a paragraph, or a line (from a `<div>`) that joins
 /// the line before it with a single line break.
@@ -79,8 +79,13 @@ pub(crate) struct Walker<'a> {
     image_shown: RefCell<HashMap<Id, bool>>,
 }
 
-fn is_block(tag: &str) -> bool {
+pub(super) fn is_block(tag: &str) -> bool {
     BLOCK.contains(&tag)
+}
+
+/// Whether an element, HTML's or not, is never shown.
+pub(super) fn is_dropped(tag: &str) -> bool {
+    DROP.contains(&tag.to_ascii_lowercase().as_str())
 }
 
 impl<'a> Walker<'a> {
@@ -164,7 +169,7 @@ impl<'a> Walker<'a> {
                 continue;
             }
             let Some(any) = self.dom.any_tag(n) else { continue };
-            if DROP.contains(&any.to_ascii_lowercase().as_str()) {
+            if is_dropped(any) {
                 self.changes.removed += 1;
                 continue;
             }
@@ -392,7 +397,7 @@ impl<'a> Walker<'a> {
                 }
                 continue;
             }
-            if self.dom.any_tag(n).is_some_and(|t| DROP.contains(&t.to_ascii_lowercase().as_str())) {
+            if self.dom.any_tag(n).is_some_and(is_dropped) {
                 continue;
             }
             match self.dom.tag(n) {
@@ -423,14 +428,14 @@ impl<'a> Walker<'a> {
     }
 
     /// A link's address, if it goes to the web or to an email address.
-    fn web_link(&self, n: Id) -> Option<&'a str> {
+    pub(super) fn web_link(&self, n: Id) -> Option<&'a str> {
         let href = self.dom.attr(n, "href")?;
         let lower = href.to_ascii_lowercase();
         ["http:", "https:", "mailto:"].iter().any(|p| lower.starts_with(p)).then_some(href)
     }
 
     /// An element's text as inline code.
-    fn code_span(&self, n: Id) -> String {
+    pub(super) fn code_span(&self, n: Id) -> String {
         let text = self.kept.written(&self.dom.text_content(n, false));
         if trim(&text).is_empty() {
             return String::new();
@@ -471,7 +476,7 @@ impl<'a> Walker<'a> {
 
     /// An image's Markdown: a file in the package, a web address, or
     /// image bytes written into the field itself.
-    fn image(&mut self, n: Id) -> Option<String> {
+    pub(super) fn image(&mut self, n: Id) -> Option<String> {
         let target = self.image_target(n)?;
         let alt = escape_label(self.dom.attr(n, "alt").unwrap_or(""));
         Some(format!("![{alt}]({target})"))
@@ -531,7 +536,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Markdown for a run of sibling nodes read as blocks.
-    fn blocks(&mut self, kids: &[Id]) -> String {
+    pub(super) fn blocks(&mut self, kids: &[Id]) -> String {
         let mut parts: Vec<Part> = Vec::new();
         let mut line = String::new();
         let flush = |line: &mut String, parts: &mut Vec<Part>| {

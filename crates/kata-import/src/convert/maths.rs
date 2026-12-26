@@ -10,13 +10,15 @@ use super::dom::Dom;
 
 /// A placeholder's ends: noncharacters, which Unicode keeps for a
 /// program's own use. Any a field holds become U+FFFD first ([`unmark`]).
-const OPEN: char = '\u{fdd0}';
+pub(super) const OPEN: char = '\u{fdd0}';
 const CLOSE: char = '\u{fdd1}';
 /// Opens a placeholder that goes back as written: one in code.
-const AS_WRITTEN: char = '\u{fdd2}';
+pub(super) const AS_WRITTEN: char = '\u{fdd2}';
 
+/// Whether `c` is a noncharacter from the block the importer's marks come
+/// from, here and in `written`.
 fn is_marker(c: char) -> bool {
-    matches!(c, OPEN | CLOSE | AS_WRITTEN)
+    matches!(c, '\u{fdd0}'..='\u{fdef}')
 }
 
 /// What was kept aside, by placeholder number: the maths as Markdown, and

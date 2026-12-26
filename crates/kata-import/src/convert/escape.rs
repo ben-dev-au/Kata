@@ -239,7 +239,7 @@ fn address_at(c: &[char], i: usize, cloze: bool) -> Option<usize> {
 
 /// Whether text after an `&` reads as a character reference (`lt;`,
 /// `#60;`, `#x3c;`), which Markdown would turn into its character.
-fn entity_like(after: &str) -> bool {
+pub(crate) fn entity_like(after: &str) -> bool {
     let b = after.as_bytes();
     let (digits, start): (fn(&u8) -> bool, usize) = match b {
         [b'#', b'x' | b'X', ..] => (u8::is_ascii_hexdigit, 2),

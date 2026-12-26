@@ -128,6 +128,8 @@ pub struct PlannedType {
     pub stock: bool,
     /// Custom styling whose layout can't be kept.
     pub styled: bool,
+    /// Its fields are read as the Markdown they hold.
+    pub markdown: bool,
     pub notes: u32,
     pub fields: Vec<(String, Side)>,
 }

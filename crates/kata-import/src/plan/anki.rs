@@ -20,7 +20,7 @@ use super::{
     Side, SkipWhy, Skips, TypeKind, Why, deck_name, dedupe, example, examples_of, source_prefix,
 };
 use crate::convert::escape::escape;
-use crate::convert::{Changes, ConvertOptions, language_from_deck, to_markdown_after};
+use crate::convert::{Changes, ConvertOptions, language_from_deck, markdown_as_written, to_markdown_after};
 use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as CardState};
 
 /// Images Kata keeps, by extension, up to [`IMAGE_BYTES`].
@@ -339,6 +339,7 @@ impl<'a> Planner<'a> {
                 ConvertOptions { media: &self.index.media, code_field: t.code[i], language_hint: hint };
             let (markdown, field_changes) = match self.package.source {
                 SourceKind::Mochi => crate::convert::mochi::to_markdown(html, &options),
+                SourceKind::Anki if t.markdown => markdown_as_written(html, &options, &mut inline),
                 SourceKind::Anki => to_markdown_after(html, &options, &mut inline),
             };
             changes.add(field_changes);
@@ -374,7 +375,7 @@ impl<'a> Planner<'a> {
         self.progress.answers += count(card.reviews.len());
         dedupe(&mut changes.linked);
         let images = changes.linked.clone();
-        self.content.add(changes);
+        self.content.add(changes.once_a_card());
         self.cards.push(PlannedCard { card, images, inline });
     }
 
@@ -581,6 +582,7 @@ fn types(package: &Package, index: &Index) -> Vec<PlannedType> {
                 kind: c.kind,
                 stock: c.stock,
                 styled: c.styled,
+                markdown: c.markdown,
                 notes: n,
                 fields: t.fields.iter().cloned().zip(c.sides.iter().copied()).collect(),
             })

@@ -22,7 +22,7 @@ pub fn to_markdown(markdown: &str, options: &ConvertOptions) -> (String, Changes
 
 /// `text` without blank lines at either end; the first line keeps its
 /// indent, which may make it code.
-fn trim_blank_lines(text: &str) -> &str {
+pub(super) fn trim_blank_lines(text: &str) -> &str {
     let first = text.len() - text.trim_start().len();
     let start = text[..first].rfind('\n').map_or(0, |i| i + 1);
     text[start..].trim_end()
@@ -245,7 +245,7 @@ fn card_links(text: &str, changes: &mut Changes) -> String {
 
 /// Code blocks (and whether each says its language) and maths, for the
 /// plan's counts; Markdown already holds them as Kata writes them.
-fn count_code_and_maths(text: &str, changes: &mut Changes) {
+pub(super) fn count_code_and_maths(text: &str, changes: &mut Changes) {
     let mut open = false;
     for line in text.lines() {
         if let Some(rest) = line.trim_start().strip_prefix("```") {

@@ -255,7 +255,7 @@ impl<'a> TextPlan<'a> {
         for kind in examples_of(&changes) {
             example(&mut self.examples, kind, at);
         }
-        self.content.add(changes);
+        self.content.add(changes.once_a_card());
         let card = ImportCard {
             matched: None,
             take_fields: true,

@@ -53,6 +53,7 @@ Planning writes nothing. It is built again whenever a choice changes. It shows:
 **Kept:**
 
 - Every Anki field, converted from HTML to Kata's Markdown. HTML is parsed as a browser parses it, but nothing in it runs: scripts, styles and event attributes never reach a card. A table too complex for Markdown is kept as plain HTML, and its images are stored and listed as any other.
+- Markdown typed into Anki, kept as the Markdown it is. A note type is read this way when its name or templates say so (one that loads a Markdown reader, say), or when at least half its notes hold a fence, code between backticks, bold between stars, a heading or a list typed by hand. The lines, indents and `<` that Anki's editor saves as HTML become plain text again; bold, lists and images added with its buttons become Markdown, except in code. A `<` outside code that would open a tag is escaped, so it shows.
 - Every Mochi field, already Markdown, kept as it is, except: hidden text `{{1::x}}` becomes Kata's `{{c1::x}}` and `{{x}}` takes the next number, attachments are linked to the stored files, sounds are left out and counted, and a link to another card (`[[text|id]]`) becomes its text.
 - Code blocks, with their language taken from the field, the deck's name, or a guess, in that order.
 - Maths: `\( \)` and `\[ \]` become `$ $` and `$$ $$`.

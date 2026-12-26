@@ -10,6 +10,7 @@ pub(crate) mod escape;
 mod maths;
 pub mod mochi;
 mod walk;
+mod written;
 
 use std::collections::BTreeSet;
 
@@ -44,7 +45,7 @@ pub struct Changes {
     pub code_stated: u32,
     pub code_from_deck: u32,
     pub code_guessed: u32,
-    /// Maths turned into `$..$` or `$$..$$`.
+    /// Maths turned into `$..$` or `$$..$$`, or there already.
     pub maths: u32,
     /// Coloured text, shown as bold.
     pub colour: u32,
@@ -87,6 +88,16 @@ impl Changes {
         self.read_as_text += other.read_as_text;
         self.missing.extend(other.missing);
         self.linked.extend(other.linked);
+    }
+
+    /// One card's changes, for a count of the cards that have each: the
+    /// kinds the plan counts in cards, once each.
+    #[must_use]
+    pub fn once_a_card(mut self) -> Self {
+        for n in [&mut self.maths, &mut self.colour, &mut self.kept_html, &mut self.removed] {
+            *n = (*n).min(1);
+        }
+        self
     }
 
     /// Code blocks with no language.
@@ -141,6 +152,35 @@ pub fn to_markdown_after(
     };
     let markdown = Walker::new(&dom, options, &mut changes, images, &kept).block(dom.body());
     (kept.restore(trim(&tidy_lines(&markdown)), &mut changes.maths), changes)
+}
+
+/// A field that holds Markdown already, typed where HTML is saved: the
+/// Markdown as it was typed. Its inline images are added to `images`, as
+/// [`to_markdown_after`] adds them.
+pub fn markdown_as_written(
+    html: &str,
+    options: &ConvertOptions,
+    images: &mut Vec<Vec<u8>>,
+) -> (String, Changes) {
+    let mut changes = Changes::default();
+    let mut kept = Kept::default();
+    let protected = protect(html, &mut kept, &mut changes);
+    let text = if let Some(dom) = Dom::parse(&protected) {
+        written::written(&mut Walker::new(&dom, options, &mut changes, images, &kept), dom.body())
+    } else {
+        // HTML too costly to read as a browser would: its text, still Markdown.
+        changes.read_as_text += 1;
+        strip_tags(&protected).replace('\u{a0}', " ")
+    };
+    // Its maths is counted below, with what was `$..$` already.
+    let text = kept.restore(&tidy_lines(&text), &mut 0);
+    mochi::count_code_and_maths(&text, &mut changes);
+    (mochi::trim_blank_lines(&text).to_string(), changes)
+}
+
+/// Whether a field's text reads as Markdown.
+pub(crate) fn looks_like_markdown(html: &str) -> bool {
+    written::looks_written(&strip_tags(&divs_as_lines(html)).replace('\u{a0}', " "))
 }
 
 /// A field the note type shows as code: its lines and indents kept exactly.
