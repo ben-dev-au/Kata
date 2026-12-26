@@ -338,7 +338,7 @@ test("a deck none of whose cards came in is still sent where it was", async () =
 
 /** A plan of the decks "A" and "B", each of two cards, going to `into` by its place in `collections`. */
 function planned(collections: { id: string | null; name: string }[], into: [a: number, b: number], fresh: [a: number, b: number] = [2, 2]): ImportPlan {
-  const row = (path: string[], value: number | null, isNew: number, total: number) => ({ path, fresh: isNew, total, collection: { value, set: false, differ: 0 } });
+  const row = (path: string[], value: number | null, isNew: number, total: number) => ({ path, fresh: isNew, cards: isNew, total, collection: { value, set: false, differ: 0 } });
   const rows = [row([], into[0] === into[1] ? into[0] : null, fresh[0] + fresh[1], 4), row(["A"], into[0], fresh[0], 2), row(["B"], into[1], fresh[1], 2)];
   return { file: "made-up.apkg", rows, collections, columns: null, again: {}, types: [], cardsAt: [] } as unknown as ImportPlan;
 }
@@ -394,4 +394,32 @@ test("a collection a stopped import made and since deleted is made again", () =>
   cameIn(plan, [{ id: "s", name: "Study", at: 0 }], false);
   expect(setOn(recall(plan, [{ id: "s", name: "Study" }]) ?? NONE, EVERYTHING)).toEqual({ collection: { id: "s" } });
   expect(setOn(recall(plan, []) ?? NONE, EVERYTHING)).toEqual({ collection: { name: "Study" } });
+});
+
+test("a collection made before a second stop is still made again by its name", () => {
+  const first = planned([{ id: null, name: "Study" }, { id: null, name: "Other" }], [0, 1]);
+  remember(first, set(set(NONE, A, "collection", { name: "Study" }), B, "collection", { name: "Other" }));
+  const study = { id: "s", name: "Study" };
+  cameIn(first, [{ ...study, at: 0 }], false);
+  const rest = planned([study, { id: null, name: "Other" }], [0, 1], [1, 2]);
+  remember(rest, recall(rest, [study]) ?? NONE);
+  cameIn(rest, [{ ...study, at: 0 }], false);
+  expect(setOn(recall(rest, []) ?? NONE, A)).toEqual({ collection: { name: "Study" } });
+});
+
+test("a deck not brought in is still sent where it was, whatever else went there", () => {
+  const plan = planned([{ id: null, name: "Study" }], [0, 0]);
+  const out = { ...plan, rows: plan.rows.map((row) => (row.path[0] === "A" ? { ...row, cards: 0 } : row)) };
+  remember(out, set(set(NONE, A, "collection", { name: "Study" }), B, "collection", { name: "Study" }));
+  cameIn(out, [{ id: "s", name: "Study", at: 0 }], true);
+  const again = recall(out, [{ id: "s", name: "Study" }]) ?? NONE;
+  expect([setOn(again, A), setOn(again, B)]).toEqual([{ collection: { id: "s" } }, {}]);
+});
+
+test("a collection not made yet isn't taken for another deck's of the same name", () => {
+  const plan = planned([{ id: null, name: "Study" }, { id: null, name: "Study 2" }], [0, 1]);
+  remember(plan, set(set(NONE, A, "collection", { name: "Study" }), B, "collection", { name: "Study 2" }));
+  cameIn(plan, [{ id: "a", name: "Study 2", at: 0 }], false);
+  const again = recall(plan, [{ id: "x", name: "Study" }, { id: "a", name: "Study 2" }]) ?? NONE;
+  expect([setOn(again, A), setOn(again, B)]).toEqual([{ collection: { id: "a" } }, { collection: { name: "Study 2" } }]);
 });

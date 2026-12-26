@@ -849,6 +849,12 @@ fn a_rule_of_spaced_marks_ends_a_paragraph() {
         }
         assert_ne!(with("_ _"), with("___"), "two marks are no rule: {typed}");
     }
+    // Nor is it a list item, whose words the next line's would be.
+    for rule in ["- - -", "* * *", "> - - -"] {
+        let after = |rule: &str| written(&format!("{rule}<br><br>&nbsp;&nbsp;&nbsp;&nbsp;a &lt;b&gt; *c*"));
+        assert_eq!(after(rule).replace(rule, "___"), after("___"));
+    }
+    assert_eq!(written("- - a &lt;b&gt;"), "- - a \\<b>");
 }
 
 #[test]
@@ -903,4 +909,25 @@ fn a_line_in_a_code_font_in_a_heading_or_a_link_is_code() {
         written("<h2>Run<pre><code class=\"language-python\">a = 1\nb = 2</code></pre></h2>"),
         "## Run `a = 1` `b = 2`"
     );
+    let shown =
+        "<div class=\"highlight\"><pre><code class=\"language-python\">a = 1\nb = 2</code></pre></div>";
+    assert_eq!(written(&format!("<h2>Run{shown}now</h2>")), "## Run `a = 1` `b = 2` now");
+    // What comes next isn't part of it.
+    for after in ["words", "<b>words</b>", "{{c1::words}}"] {
+        let next = written(after);
+        assert_eq!(written(&format!("<h2><div {mono}>a</div>{after}</h2>")), format!("## `a` {next}"));
+    }
+}
+
+#[test]
+fn a_line_in_a_code_font_in_a_table_keeps_its_maths_and_clozes() {
+    let cell = |held: &str| {
+        written(&format!(
+            "<table><tr><td><div style=\"font-family: Courier New\">{held}</div>after</td></tr></table>"
+        ))
+    };
+    assert!(cell("a").starts_with("| a<br>after |"), "{}", cell("a"));
+    assert!(cell("\\(x^2\\)").contains("$x^2$"), "{}", cell("\\(x^2\\)"));
+    let hidden = cell("{{c1::<img src=\"cell.png\"> tail}}");
+    assert!(hidden.contains("cell.png) tail}}"), "the picture stays hidden: {hidden}");
 }

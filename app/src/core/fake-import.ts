@@ -471,9 +471,11 @@ export class FakeImports {
     if (found.name !== "" && found.written > 0) {
       const written = cards.filter((c) => c.written).slice(0, found.written).map((c): [string, CardHere] => [c.source.key, found.made.get(c.source.key) ?? c.input]);
       this.#cameIn.set(found.name, new Map([...(this.#cameIn.get(found.name) ?? []), ...written]));
-      const went = [...found.planned.places.decks].flatMap(([deck, { into, there }]): [string, Spot][] => {
+      const paths = cards.filter((c) => found.made.has(c.source.key)).map((c) => c.source.path);
+      const went = [...found.planned.places.decks.entries()].flatMap(([deck, { path, into, there }]): [string, Spot][] => {
         const made = found.collections.get(into)?.id;
-        return made == null ? [] : [[deck, { id: made, there }]];
+        const holds = paths.some((of) => path.every((name, i) => of[i] === name));
+        return made === undefined || !holds ? [] : [[deck, { id: made, there }]];
       });
       this.#imported.set(found.name, new Map([...went, ...(this.#imported.get(found.name) ?? [])]));
     }

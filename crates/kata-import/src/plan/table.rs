@@ -59,11 +59,11 @@ impl TableCard {
         self.takes && self.here.is_none()
     }
 
-    /// The card here that this import leaves as it is, if it leaves one: it
-    /// takes nothing of the file's, or the file's can't be made.
+    /// The card here that takes nothing of the file's, if it is one. One
+    /// that would, but can't be made, is shown as the file has it, with why.
     #[must_use]
     pub fn kept(&self) -> Option<CardId> {
-        self.here.filter(|_| !self.takes || matches!(self.state, CardState::Skipped(_)))
+        self.here.filter(|_| !self.takes)
     }
 }
 

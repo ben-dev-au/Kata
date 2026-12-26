@@ -80,6 +80,16 @@ struct Nest {
     rest: String,
 }
 
+/// What lines are in: only the page holds a block of code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    Page,
+    /// A table's cell, whose lines in a code font are read as words.
+    Cell,
+    /// A heading or a link's words.
+    Phrase,
+}
+
 #[allow(clippy::struct_excessive_bools, reason = "separate facts about the last line and what is around it")]
 struct Lines {
     out: String,
@@ -106,8 +116,7 @@ struct Lines {
     /// The fence the finished lines leave open, and how deep it was opened.
     fences: Fences,
     fence_depth: usize,
-    /// In a table's cell, a heading or a link, which hold no block of code.
-    cell: bool,
+    within: Within,
     /// In text found to be Markdown typed in a code font, so the font says
     /// nothing of what is in it.
     typed: bool,
@@ -130,7 +139,7 @@ impl Default for Lines {
             broke: false,
             fences: Fences::default(),
             fence_depth: 0,
-            cell: false,
+            within: Within::Page,
             typed: false,
             active: Vec::new(),
         }
@@ -142,11 +151,17 @@ impl Lines {
     fn apart_from(&self) -> Lines {
         Lines {
             deep: self.deep,
-            cell: self.cell,
+            within: self.within,
             typed: self.typed,
             active: self.active.clone(),
             ..Lines::default()
         }
+    }
+
+    /// Lines of a heading or a link here.
+    fn phrase(&self) -> Lines {
+        let within = if self.within == Within::Cell { Within::Cell } else { Within::Phrase };
+        Lines { within, ..self.apart_from() }
     }
 
     /// Lines that carry on from these, for [`Lines::join`].
@@ -340,7 +355,7 @@ fn walk(w: &mut Walker<'_>, el: Id, lines: &mut Lines, depth: usize) {
     let mut tried = 0;
     let typed = lines.typed;
     while let Some(&n) = kids.get(k) {
-        if k >= tried && !typed && w.mono_line(n) && !lines.in_code() {
+        if k >= tried && !typed && lines.within != Within::Cell && w.mono_line(n) && !lines.in_code() {
             let (run, past) = w.mono_run(&kids[k..]);
             tried = k + past;
             if code_lines(w, &run, lines) {
@@ -363,8 +378,9 @@ fn code_lines(w: &mut Walker<'_>, run: &[Id], lines: &mut Lines) -> bool {
     if holds_fence(&text) || typed_markdown(&text) || trim(&text).is_empty() {
         return false;
     }
-    if lines.cell {
+    if lines.within == Within::Phrase {
         spans(&text, lines);
+        lines.line();
     } else {
         let language = w.language_from_deck_or_guess(&text);
         lines.block(&fence(text.trim_matches('\n'), language.unwrap_or("")));
@@ -385,6 +401,7 @@ fn spans(text: &str, lines: &mut Lines) {
 /// An element the page shows as a block of code: the words beside it, the
 /// code, then any pictures it holds.
 fn code_block(w: &mut Walker<'_>, n: Id, lines: &mut Lines) {
+    let guessed = w.changes.code_guessed;
     let code = w.code(n);
     if !code.words.is_empty() {
         lines.edge();
@@ -392,7 +409,15 @@ fn code_block(w: &mut Walker<'_>, n: Id, lines: &mut Lines) {
         lines.edge();
     }
     for block in &code.fences {
-        lines.block(block);
+        if lines.within == Within::Page {
+            lines.block(block);
+            continue;
+        }
+        // Without its fence there is no language to say.
+        w.changes.code_guessed = guessed;
+        let inside = block.split_once('\n').and_then(|(_, rest)| rest.rsplit_once('\n'));
+        spans(inside.map_or("", |(code, _)| code), lines);
+        lines.line();
     }
     lines.pictures(&code.pictures);
 }
@@ -475,16 +500,11 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     match dom.tag(n) {
         // A `<pre>` round Markdown's own fence only keeps its lines.
         Some("pre") if holds_fence(&dom.text_lines(n, is_block)) => walk(w, n, lines, depth + 1),
-        Some("pre") if lines.cell => {
-            lines.line();
-            code(w, n, lines, depth);
-            lines.line();
-        }
         Some("pre") => code_block(w, n, lines),
         _ if w.highlighted(n) => code_block(w, n, lines),
         Some("table") => {
             let table = w.table_of(n, &mut |w, cell| {
-                let mut inner = Lines { cell: true, ..lines.apart_from() };
+                let mut inner = Lines { within: Within::Cell, ..lines.apart_from() };
                 walk(w, cell, &mut inner, depth + 1);
                 inner.out
             });
@@ -505,7 +525,7 @@ fn element(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
             lines.apart();
         }
         Some(h @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6")) => {
-            let mut inner = Lines { cell: true, ..lines.apart_from() };
+            let mut inner = lines.phrase();
             walk(w, n, &mut inner, depth + 1);
             let text = one_line(&inner.out);
             if !text.is_empty() {
@@ -607,7 +627,7 @@ fn link(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
     if shown == href || shown == href.trim_end_matches('/') {
         return lines.text(shown);
     }
-    let mut inner = Lines { cell: true, ..lines.apart_from() };
+    let mut inner = lines.phrase();
     walk(w, n, &mut inner, depth + 1);
     let words = one_line(&inner.out);
     let words = if words.is_empty() { href.to_string() } else { words };
@@ -627,7 +647,7 @@ fn code(w: &mut Walker<'_>, n: Id, lines: &mut Lines, depth: usize) {
         return;
     }
     let pictures = w.pictures_in(n);
-    if text.contains('\n') && lines.cell {
+    if text.contains('\n') && lines.within != Within::Page {
         spans(text, lines);
     } else if text.contains('\n') {
         lines.edge();

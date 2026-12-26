@@ -24,7 +24,7 @@ use super::{
 };
 use crate::convert::escape::escape;
 use crate::convert::{
-    Changes, ConvertOptions, language_from_deck, markdown_as_written, strip_tags, to_markdown_after,
+    Changes, ConvertOptions, language_from_deck, markdown_as_written, shows_something, to_markdown_after,
 };
 use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned};
 
@@ -635,12 +635,6 @@ fn standing(note: &Note, state: Option<&SourceState>) -> CardState {
         Some(state) if note.modified_s > state.version => CardState::Changed,
         Some(_) => CardState::Same,
     }
-}
-
-/// Whether a field has words or a picture: an editor leaves a break or a
-/// space in one emptied.
-fn shows_something(field: &str) -> bool {
-    field.contains("<img") || !strip_tags(field).trim().is_empty()
 }
 
 /// The kind a card that isn't written would be, without reading it all.

@@ -1575,6 +1575,7 @@ fn a_card_left_out_shows_the_kind_it_would_be() {
             ("lone", 1, 1, "", &["uno", ""]),
             ("pair", 1, 1, "", &["dos", "two"]),
             ("emptied", 1, 1, "", &["tres", "<div>&nbsp;<br></div>"]),
+            ("heard", 1, 1, "", &["cuatro", "[sound:cuatro.mp3]"]),
         ],
     );
     let kinds = |include: bool| -> Vec<CardKind> {
@@ -1583,7 +1584,7 @@ fn a_card_left_out_shows_the_kind_it_would_be() {
         let plan = plan::build(&package, &HashMap::new(), choose(&[("A", row)]), NOW);
         plan.table.cards(&path("A")).iter().map(|c| c.kind).collect()
     };
-    assert_eq!(kinds(true), [CardKind::Basic, CardKind::Reversed, CardKind::Basic]);
+    assert_eq!(kinds(true), [CardKind::Basic, CardKind::Reversed, CardKind::Basic, CardKind::Basic]);
     assert_eq!(kinds(false), kinds(true));
 }
 
@@ -1794,22 +1795,4 @@ fn rows_that_differ_only_in_their_tags_are_one_card_wherever_they_are() {
     let prefix = plan::row_prefix("made-up").unwrap();
     let again = plan_of(&["pets", "animals"], &lib.sources(&prefix).unwrap());
     assert_eq!(again.cards.len(), 0);
-}
-
-#[test]
-fn a_card_here_that_the_file_cannot_make_is_kept() {
-    let note = |front: &str, modified: i64| {
-        package_of(&format!(
-            "INSERT INTO notes VALUES (1, 'g1', 7, {modified}, '', '{front}' || char(31) || 'cat');
-             INSERT INTO cards VALUES (10, 1, 1, 0, 0, 0);"
-        ))
-    };
-    let mut lib = library();
-    import(&mut lib, &plan::build(&note("chat", 5), &HashMap::new(), Again::Update, NOW));
-    let kept = |front: &str| {
-        let plan = plan::build(&note(front, 6), &known(&lib), Again::Update, NOW);
-        plan.table.cards(&["Words".to_string()])[0].kept()
-    };
-    assert_eq!(kept("chaton"), None, "it takes the file's");
-    assert_eq!(kept(""), Some(card_from(&lib, "g1")));
 }

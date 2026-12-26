@@ -220,6 +220,14 @@ pub(crate) fn markdown_signs(html: &str) -> Signs {
     ))
 }
 
+/// Whether a field has words or a picture, without reading it all: an
+/// editor leaves a break or a space in one emptied, and sounds are dropped.
+pub(crate) fn shows_something(html: &str) -> bool {
+    let html = without_sounds(html, &mut Changes::default());
+    let picture = html.as_bytes().windows(4).any(|tag| tag.eq_ignore_ascii_case(b"<img"));
+    picture || !strip_tags(&html).trim().is_empty()
+}
+
 /// Whether a field a note type shows as code reads as Markdown all the same,
 /// as one does that a template keeps in a `<pre>` for its lines: it holds a
 /// fence, or signs of Markdown and nothing of a program. Short words round

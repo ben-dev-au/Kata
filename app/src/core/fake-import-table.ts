@@ -136,8 +136,8 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const isText = source.type === null;
   const lacksBack = isText && input.back === "" && input.kind !== "cloze";
   const unmade = input.front === "" ? "emptyFront" : lacksBack ? "emptyBack" : null;
-  const why = source.why ?? (!isText && !takes && source.here !== undefined ? null : unmade);
-  const stays = source.here !== undefined && (!takes || why !== null);
+  const stays = !takes && source.here !== undefined;
+  const why = source.why ?? (stays && !isText ? null : unmade);
   if (stays) {
     Object.assign(input, source.here);
     tags.splice(0, tags.length, ...(source.here?.tags ?? []).map((name) => ({ name, kept: true })));
@@ -311,7 +311,7 @@ export function cardRow(card: MadeCard, chosen: Chosen): CardRow {
 
 export function cardAs(card: MadeCard): CardAs | null {
   const { kind, front, back, extra, choices, tags = [] } = card.input;
-  const stays = card.source.here !== undefined && (!card.takes || card.why !== null);
+  const stays = card.source.here !== undefined && !card.takes;
   if (card.why !== null && !stays) return null;
   return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length };
 }

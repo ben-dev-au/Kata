@@ -80,7 +80,7 @@ impl Lead {
                 rest = after;
                 lead.quotes += 1;
                 (lead.column, listed) = (0, false);
-            } else if let Some(marker) = list_marker(rest) {
+            } else if let Some(marker) = list_marker(rest).filter(|_| !is_break(rest)) {
                 rest = &rest[marker..];
                 lead.column += marker;
                 (lead.item, listed) = (true, true);

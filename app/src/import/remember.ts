@@ -52,13 +52,24 @@ function keep(kept: readonly Kept[], storage?: Storage): void {
   writeSetting(KEY, kept.length === 0 ? null : JSON.stringify(kept.slice(0, MOST)), storage);
 }
 
+/** The id of the collection `row` sends to, where it is by id. */
+function idOf({ collection }: RowChoice): string | null {
+  return collection !== undefined && "id" in collection ? collection.id : null;
+}
+
 /** Keeps `choices` for the file `plan` read, whose import has started, in place of any kept before. Pasted text has no name to keep them by. */
 export function remember(plan: ImportPlan, choices: Choices, storage?: Storage): void {
   if (plan.file === "") return;
   const name = lasting(plan.file);
   const others = all(storage).filter((k) => k.file !== name);
   const { rows, fields, roles } = choices;
-  const mine: Kept = { file: name, begun: true, rows: [...rows.values()], fields, ...(roles === undefined || plan.columns === null ? {} : { columns: { names: plan.columns.names, roles } }) };
+  const before = new Map(all(storage).find((k) => k.file === name)?.rows.map((r) => [rowId(r), r]));
+  const asked = [...rows.values()].map((r) => {
+    const was = before.get(rowId(r));
+    // Still the collection a stopped import made: what it was asked by is kept.
+    return was?.made !== undefined && idOf(was.row) === idOf(r.row) ? { ...r, made: was.made } : r;
+  });
+  const mine: Kept = { file: name, begun: true, rows: asked, fields, ...(roles === undefined || plan.columns === null ? {} : { columns: { names: plan.columns.names, roles } }) };
   keep(isAny(choices) ? [mine, ...others] : others, storage);
 }
 
@@ -76,11 +87,12 @@ function placeOf(into: IntoChoice, { collections }: ImportPlan, named: ReadonlyS
   return own >= 0 ? own : made((name) => isNumbered(name, into.name) && !named.has(name));
 }
 
-/** Whether the deck at `path` has no card here though its file is in: none was here before, and none went to a collection in `ids`. */
+/** Whether the deck at `path` has no card here though its file is in: none was here before, and none was brought in or none of those could be, `ids` being where the others went. */
 function isStillOut(path: readonly string[], { rows }: ImportPlan, ids: ReadonlyMap<number, string>): boolean {
   const deck = rowAt(rows, path);
+  if (deck === undefined || deck.fresh !== deck.total) return false;
   const inside = rows.filter((row) => path.every((name, i) => row.path[i] === name));
-  return deck !== undefined && deck.fresh === deck.total && !inside.some(({ collection: { value } }) => value !== null && ids.has(value));
+  return deck.cards === 0 || !inside.some(({ collection: { value } }) => value !== null && ids.has(value));
 }
 
 /** The import of `plan` ended, its new cards in `went`. In `whole`, its decks are from now on where their cards are, wherever they are moved, so where they were sent is let go, but for a deck none of whose cards could come in; stopped, they go on to the collections made for them. */
@@ -95,7 +107,7 @@ export function cameIn(plan: ImportPlan, went: readonly WentInto[], whole: boole
       if (collection === undefined) return [r];
       const id = ids.get(placeOf(collection, plan, named));
       if (!whole) return [id === undefined || "id" in collection ? r : { ...r, row: { ...rest, collection: { id } }, made: collection.name }];
-      if (id === undefined && isStillOut(r.path, plan, ids)) return [r];
+      if (isStillOut(r.path, plan, ids)) return [r];
       return Object.keys(rest).length > 0 ? [{ path: r.path, card: r.card, row: rest }] : [];
     });
     const { begun, ...others } = k;
@@ -104,12 +116,12 @@ export function cameIn(plan: ImportPlan, went: readonly WentInto[], whole: boole
   keep(kept.filter((k) => k.rows.length > 0 || Object.keys(k.fields).length > 0 || k.columns !== undefined), storage);
 }
 
-/** The collection a kept row sends its deck to, of those `here`. */
-function sentTo({ row: { collection }, made }: Kept["rows"][number], here: readonly IntoCollection[]): IntoChoice | undefined {
+/** The collection a kept row sends its deck to, of those `here`; by name, of those `free`. */
+function sentTo({ row: { collection }, made }: Kept["rows"][number], here: readonly IntoCollection[], free: readonly IntoCollection[]): IntoChoice | undefined {
   if (collection === undefined) return undefined;
-  if ("name" in collection) return intoNamed(collection.name, here);
+  if ("name" in collection) return intoNamed(collection.name, free);
   // Made by an import that was stopped, and deleted since: it's made again.
-  return made === undefined || here.some((c) => c.id === collection.id) ? collection : intoNamed(made, here);
+  return made === undefined || here.some((c) => c.id === collection.id) ? collection : intoNamed(made, free);
 }
 
 /** What was chosen last time for the file `plan` read, where it still fits; `null` for nothing. Where its cards are now is for the next plan to say (`asPlanned`). A package counts only when its cards are here, or its import was begun and not finished. `here`: the library's collections, archived ones too. */
@@ -118,11 +130,14 @@ export function recall(plan: ImportPlan, here: readonly IntoCollection[], storag
   const kept = all(storage).find((k) => k.file === lasting(plan.file));
   if (kept === undefined || (plan.columns === null && plan.again === null && kept.begun !== true)) return null;
   const decks = new Set(plan.rows.map((row) => rowId({ path: row.path, card: null })));
+  // Made for another deck, one may have the name asked for this.
+  const others = new Set(kept.rows.map(({ row, made }) => (made === undefined ? null : idOf(row))));
+  const free = here.filter(({ id }) => !others.has(id));
   const rows = kept.rows
     .filter((r) => r.card !== null || decks.has(rowId({ path: r.path, card: null })))
     .map((kept) => {
       const { path, card, row } = kept;
-      const into = sentTo(kept, here);
+      const into = sentTo(kept, here, free);
       return { path, card, row: into === undefined ? row : { ...row, collection: into } };
     });
   const fields = Object.fromEntries(Object.entries(kept.fields).filter(([id, sides]) => plan.types.find((t) => t.id === id)?.fields.length === sides.length));
