@@ -12,6 +12,7 @@ mod highlight;
 mod html;
 mod markdown;
 mod math;
+mod picture;
 mod plain;
 mod probe;
 mod sanitise;
@@ -23,6 +24,7 @@ mod timing;
 
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
 pub use cloze::{all_cloze_answers, blank_clozes, cloze_answers, cloze_numbers, fill_clozes};
+pub use picture::{Form, Image, Picture, PictureBox, box_value, picture_numbers, without_boxes};
 pub use plain::{Plain, plain_text};
 
 use std::cell::Cell;
@@ -179,6 +181,23 @@ impl CardRenderer<'_> {
             self.highlighter.restore(allowance);
             sanitise::plain(text)
         })
+    }
+
+    /// Render the front of a picture card: its question, then its picture
+    /// with its boxes over it (`docs/rendering.md`).
+    #[must_use]
+    pub fn render_picture(&mut self, front: &str) -> Rendered {
+        let picture = Picture::read(front);
+        let mut rendered = self.render_field(&picture.question, false);
+        if let Some(image) = &picture.image {
+            // Through the same allowlist as any image, then taken out of its paragraph.
+            let shown = self.render_field(image.line, false);
+            let img = shown.html.trim_end();
+            let img = img.strip_prefix("<p>").and_then(|h| h.strip_suffix("</p>")).unwrap_or_default();
+            rendered.html.push_str(&picture::picture_html(img, &picture.boxes));
+            rendered.took = rendered.took.zip(shown.took).map(|(a, b)| a + b);
+        }
+        rendered
     }
 
     /// Render one field to HTML. With `clozes` off, cloze syntax is plain
