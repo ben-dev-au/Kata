@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Leaving a card being edited never drops what was typed. While a change
-// made elsewhere waits for a choice, a save failed, or the deck chosen was
-// deleted elsewhere, leaving is held and the editor says why; a phone that
-// hides the app saves at once.
+// made elsewhere waits for a choice, a save failed, the deck chosen was
+// deleted elsewhere, or something typed can't be saved as it is, leaving is
+// held and the editor says why; a phone that hides the app saves at once.
 import type { Router } from "../nav/router.svelte";
 import type { ImagesInFlight } from "./images";
 import type { CardSaver, SaveState } from "./saver.svelte";
@@ -17,27 +17,38 @@ const NEXT_STEP: Partial<Record<SaveState, string>> = {
 export class LeaveGuard {
   readonly #saver: CardSaver | null;
   readonly #images: ImagesInFlight | null;
+  /** Says something typed can't be saved as it is, and what to do about it; `null` with none. */
+  readonly #stray: () => string | null;
+  /** Leaving without what can't be saved: it holds nothing more. */
+  #strayDropped = $state(false);
   #attached = false;
   /** Leaving was refused; `retry` leaves anyway. */
   #asked = $state.raw<{ retry: () => void } | null>(null);
   /** Left without saving, or added again as a new card: the card is written no more. */
   released = $state(false);
 
-  constructor(saver: CardSaver | null, images: ImagesInFlight | null = null) {
+  constructor(saver: CardSaver | null, images: ImagesInFlight | null = null, stray: () => string | null = () => null) {
     this.#saver = saver;
     this.#images = images;
+    this.#stray = stray;
   }
 
   /** Whether leaving now would lose what was typed. */
   get unsaved(): boolean {
-    const state = this.#saver?.state;
-    return !this.released && state !== undefined && state in NEXT_STEP;
+    return this.#why !== null;
+  }
+
+  /** What isn't saved and what to do first, while leaving now would lose what was typed. */
+  get #why(): string | null {
+    if (!this.#saver || this.released) return null;
+    const step = NEXT_STEP[this.#saver.state];
+    if (step !== undefined) return `This edit isn't saved: ${step}.`;
+    return this.#strayDropped ? null : this.#stray();
   }
 
   /** What to do before leaving, while a leave is refused; null once it's resolved. */
   get held(): string | null {
-    const step = this.#saver ? NEXT_STEP[this.#saver.state] : undefined;
-    return this.#asked && step && !this.released ? `This edit isn't saved: ${step}.` : null;
+    return this.#asked && this.#why;
   }
 
   /** Hold the page stack while work isn't saved, and save at once when the app is hidden; call what it returns to stop. */
@@ -75,12 +86,20 @@ export class LeaveGuard {
     return this.#allow(retry);
   }
 
-  /** Leave without saving: nothing more is written, and what the core still holds is dropped. */
+  /**
+   * Leave without saving: nothing more is written, and what the core still
+   * holds is dropped. Where only something that can't be saved holds the
+   * leave, that alone is dropped, and the rest is saved as on any leave.
+   */
   leaveAnyway(): void {
     const retry = this.#asked?.retry;
     this.#asked = null;
-    void this.#saver?.discard();
-    this.release();
+    if (this.#saver && !(this.#saver.state in NEXT_STEP)) {
+      this.#strayDropped = true;
+    } else {
+      void this.#saver?.discard();
+      this.release();
+    }
     retry?.();
   }
 

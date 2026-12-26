@@ -104,9 +104,13 @@ test("a_sort_goes_across_the_decks_inside_and_is_kept_for_the_next_visit", async
   await expect(top(page).locator("[data-sort-way]")).toHaveText("Z to A");
 });
 
-test("a_deck_with_none_inside_is_in_the_order_its_cards_were_added", async ({ page }) => {
+test("a_deck_with_none_inside_says_deck_order_until_dates_are_asked_for", async ({ page }) => {
   await page.goto("/");
   await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Rust$/ }) }).click();
+  // An imported card can hold an older date than its place in the deck.
+  await expect(top(page).locator("[data-sort-key]")).toHaveText("Deck order");
+  await expect(top(page).locator("[data-sort-way]")).toHaveCount(0);
+  await sortBy(page, "added");
   await expect(top(page).locator("[data-sort-key]")).toHaveText("Date added");
   await expect(top(page).locator("[data-sort-way]")).toHaveText("Oldest first");
   const before = (await fronts(page).allTextContents())[0];

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { askedSort, CARD_ORDERS, readCardSort, risingNow, shownSort, writeCardSort, type CardOrder } from "./card-sort";
+import { askedSort, CARD_ORDERS, readCardSort, risingNow, writeCardSort, type CardOrder } from "./card-sort";
 
 test("deck_order_is_the_usual_one_and_asks_for_no_sort", () => {
   expect(readCardSort(null)).toEqual({ key: "order", way: "usual" });
@@ -21,13 +21,6 @@ test("the_arrow_points_up_when_the_least_comes_first", () => {
   expect(risingNow({ key: "due", way: "usual" })).toBe(true);
   expect(risingNow({ key: "studied", way: "usual" })).toBe(false);
   expect(risingNow({ key: "studied", way: "reversed" })).toBe(true);
-});
-
-test("a_deck_with_none_inside_shows_deck_order_as_when_each_was_added", () => {
-  const order: CardOrder = { key: "order", way: "usual" };
-  expect(shownSort(order, true)).toEqual(order);
-  expect(shownSort(order, false)).toEqual({ key: "added", way: "usual" });
-  expect(shownSort({ key: "due", way: "reversed" }, false)).toEqual({ key: "due", way: "reversed" });
 });
 
 test("a_choice_is_kept_as_text_and_read_back", () => {

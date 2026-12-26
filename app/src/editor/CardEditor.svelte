@@ -326,7 +326,9 @@
     await tick();
   }
 
-  const guard = new LeaveGuard(saver, inFlight);
+  /** A tag too long to be one is in no save. */
+  const unsavable = () => (taking([], typedTag).left === "" ? null : "A tag isn't saved: it's too long. Shorten it under More first.");
+  const guard = new LeaveGuard(saver, inFlight, unsavable);
   $effect(() => guard.attach(router));
 
   /**

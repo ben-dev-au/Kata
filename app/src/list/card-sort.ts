@@ -4,7 +4,7 @@
 import type { CardSort, CardSortKey } from "../core/api";
 import type { IconName } from "../nav/Icon.svelte";
 
-/** `order` is the library's own: deck by deck, each deck's oldest card first. */
+/** `order` is the library's own: deck by deck, each deck's in the order this library first held them (an import can give a card an older date). */
 export type OrderKey = "order" | CardSortKey;
 
 export interface CardOrder {
@@ -40,11 +40,6 @@ export function risingNow({ key, way }: CardOrder): boolean {
 /** What `order` asks the core for; `null` for the library's own order. */
 export function askedSort(order: CardOrder): CardSort | null {
   return order.key === "order" ? null : { key: order.key, reversed: !risingNow(order) };
-}
-
-/** What the sort bar says: in one deck alone, deck order is when each card was added. */
-export function shownSort(order: CardOrder, spansDecks: boolean): CardOrder {
-  return order.key === "order" && !spansDecks ? { key: "added", way: "usual" } : order;
 }
 
 /** `order` the other way round. */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Searching every card's text, and paging through cards in deck order.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use kata_render::blank_clozes;
@@ -601,8 +602,7 @@ impl StoredRow {
     /// is taken: a cloze may run over lines, or past what was read.
     pub(super) fn without_answers(mut self) -> Result<Self> {
         if kind_from_text(&self.kind)? == CardKind::Cloze {
-            let cut = self.front.chars().nth(ROW_READ_CHARS as usize).is_some();
-            self.front = blank_clozes(&self.front, cut).into_owned();
+            self.front = without_clozes(&self.front).into_owned();
         }
         Ok(self)
     }
@@ -626,6 +626,12 @@ impl StoredRow {
         };
         Ok((row, self.deck_path))
     }
+}
+
+/// The start of a cloze's front, as [`front_of_k`] reads it, with its
+/// answers blanked, one whose end is past what was read among them.
+pub(super) fn without_clozes(front: &str) -> Cow<'_, str> {
+    blank_clozes(front, front.chars().nth(ROW_READ_CHARS as usize).is_some())
 }
 
 /// `days` rounded down, so a card short of mastered never reads as there.

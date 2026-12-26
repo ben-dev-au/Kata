@@ -2,7 +2,7 @@
 // Which of the made-up library's cards a list shows and in what order, as the
 // core's `store/search.rs` and `store/order.rs` have it.
 import type { BrowseQuery, BrowseRow, CardSort } from "./api";
-import { sortKey } from "./sort-key";
+import { lowerText, sortKey } from "./sort-key";
 
 /** A card is often forgotten once a prompt of it has been learnt and then got wrong this many times. */
 export const OFTEN_FORGOTTEN = 4;
@@ -22,8 +22,8 @@ export function passes(query: BrowseQuery, { row, tags, lapses }: Listed): boole
   if (decks && !decks.includes(row.deck)) return false;
   if (kinds && !kinds.includes(row.kind)) return false;
   if (wanted) {
-    const has = tags.map((t) => t.toLowerCase());
-    const any = wanted.map((t) => t.toLowerCase()).some((tag) => has.some((t) => t === tag || t.startsWith(`${tag}::`)));
+    const has = tags.map((t) => lowerText(t));
+    const any = wanted.map((t) => lowerText(t)).some((tag) => has.some((t) => t === tag || t.startsWith(`${tag}::`)));
     if (!any) return false;
   }
   if (forgotten && lapses < OFTEN_FORGOTTEN) return false;
@@ -71,7 +71,8 @@ export function readRowPosition(text: string): number | null {
 export function eachTagOnce(tags: Iterable<string>): string[] {
   const seen = new Map<string, string>();
   for (const tag of [...tags].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-    if (!seen.has(tag.toLowerCase())) seen.set(tag.toLowerCase(), tag);
+    const key = lowerText(tag);
+    if (!seen.has(key)) seen.set(key, tag);
   }
   return [...seen].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, tag]) => tag);
 }

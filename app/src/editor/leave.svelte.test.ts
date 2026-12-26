@@ -44,6 +44,30 @@ test("leave anyway goes, and the router no longer holds", () => {
   stop();
 });
 
+test("something typed that can't be saved holds a leave, and leaving anyway still saves the rest", () => {
+  const router = new Router();
+  router.push("editor", { id: "c" });
+  let discarded = false;
+  let stray = $state<string | null>("A tag isn't saved.");
+  const saver = { ...saverIn("saved"), discard: () => ((discarded = true), Promise.resolve()) } as unknown as CardSaver;
+  const guard = new LeaveGuard(saver, null, () => stray);
+  const stop = guard.attach(router);
+  expect(router.back()).toBe(false);
+  expect(guard.held).toBe("A tag isn't saved.");
+  // Shortened: the question goes.
+  stray = null;
+  flushSync();
+  expect(guard.held).toBeNull();
+  stray = "A tag isn't saved.";
+  expect(router.back()).toBe(false);
+  guard.leaveAnyway();
+  expect(router.current.page).toBe("home");
+  // The card's own changes are saved as on any leave: only what can't be is dropped.
+  expect(discarded).toBe(false);
+  expect(guard.released).toBe(false);
+  stop();
+});
+
 class Saving {
   state = $state<SaveState>("failed");
   flush(): Promise<void> {

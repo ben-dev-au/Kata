@@ -536,7 +536,7 @@
           </div>
         {/if}
         {#if listed > 0}
-          <ListTools {filter} onfilter={(next) => (filter = next)} decks={own || listedTree === null ? [] : filterDecksIn(listedTree)} {spansDecks} deck={id} />
+          <ListTools {filter} onfilter={(next) => (filter = next)} decks={own || listedTree === null ? [] : filterDecksIn(listedTree)} deck={id} />
         {/if}
         {#if failed && listed > 0}
           <div class="failed">

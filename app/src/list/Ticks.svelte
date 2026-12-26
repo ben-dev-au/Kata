@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Boxes to tick, one to a line. A long list gets a field to find one by
-     name, and draws only its first few until something is typed. -->
+     name, and is drawn a hundred lines at a time. -->
 <script lang="ts" module>
   export interface TickLine {
     readonly id: string;
@@ -11,12 +11,12 @@
 
   /** More lines than this get a field to find one. */
   const FIND_FROM = 12;
-  /** The most lines drawn at once. */
-  const MOST = 100;
+  /** Lines drawn at first, and added each time more are asked for. */
+  const BATCH = 100;
 </script>
 
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { flushSync, type Snippet } from "svelte";
   import SearchField from "./SearchField.svelte";
   import { sortKey } from "../core/sort-key";
 
@@ -36,13 +36,29 @@
     const typed = sortKey(text.trim());
     return typed === "" ? lines : lines.filter((line) => sortKey(line.name).includes(typed));
   });
-  const shown = $derived(found.slice(0, MOST));
+  let most = $state(BATCH);
+  const shown = $derived(found.slice(0, most));
+  const next = $derived(Math.min(BATCH, found.length - shown.length));
+  let list: HTMLElement;
+
+  function search(typed: string) {
+    text = typed;
+    most = BATCH;
+  }
+
+  /** Draw the next lines, and go on from the first of them: the button may be gone. */
+  function showMore() {
+    const from = shown.length;
+    most += BATCH;
+    flushSync();
+    list.querySelectorAll<HTMLInputElement>("[data-tick] input")[from]?.focus();
+  }
 </script>
 
 {#if lines.length > FIND_FROM || text !== ""}
-  <div class="find"><SearchField label={find} bind:text /></div>
+  <div class="find"><SearchField label={find} bind:text={() => text, search} /></div>
 {/if}
-<div class="lines">
+<div class="lines" bind:this={list}>
   {#each shown as { id, name, depth = 0 } (id)}
     <label class="tick" data-tick={id} style:--in="{(text === '' ? depth : 0) * 1.125}rem">
       <input type="checkbox" checked={isOn(id)} onchange={(e) => ontick(id, e.currentTarget.checked)} />
@@ -53,7 +69,7 @@
   {#if shown.length === 0}
     <p class="note">None match.</p>
   {:else if shown.length < found.length}
-    <p class="note">{(found.length - shown.length).toLocaleString("en-AU")} more. Type to find one.</p>
+    <button class="more" data-show-more onclick={showMore}>Show {next} more</button>
   {/if}
 </div>
 
@@ -124,6 +140,28 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .more {
+    min-height: 2.375rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: calc(var(--radius) - 2px);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .more:hover {
+    background: var(--select);
+  }
+
+  :global(.app:not(.wide)) .more {
+    min-height: 2.75rem;
   }
 
   .note {

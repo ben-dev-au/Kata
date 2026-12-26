@@ -27,3 +27,10 @@ test("tags_in_use_are_offered_less_those_on_the_card", () => {
   expect(offeredTags(used, ["EXAM"], "", 2)).toEqual(["chapter::1", "chapter::2"]);
   expect(offeredTags(used, ["exam"], "Ha", 6)).toEqual(["chapter::1", "chapter::2", "hard"]);
 });
+
+test("greek_tags_are_one_whichever_sigma_ends_them", () => {
+  // As the core has it: `ΟΣ` lowers to a final sigma in JavaScript.
+  expect(withTags(["ΟΣ"], ["οσ", "ος"])).toEqual(["ΟΣ"]);
+  expect(offeredTags(["ΟΣ", "ΟΣΟ"], ["οσ"], "", 6)).toEqual(["ΟΣΟ"]);
+  expect(offeredTags(["ΝΟΣΟΣ"], [], "οσ", 6)).toEqual(["ΝΟΣΟΣ"]);
+});

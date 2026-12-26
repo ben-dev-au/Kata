@@ -266,3 +266,28 @@ test("the_note_on_a_long_tag_goes_by_what_is_in_the_field", async ({ page }) => 
   await input(page).press("Backspace");
   await expect(note).toHaveCount(0);
 });
+
+test("a_tag_too_long_holds_leaving_an_open_card", async ({ page }) => {
+  const [id = ""] = await library(page, [[]]);
+  await edit(page, id);
+  await top(page).locator("[data-field=back] .cm-content").click();
+  await page.keyboard.type("Lima ");
+  await input(page).fill("x".repeat(121));
+  const back = top(page).getByRole("button", { name: /^Back to / });
+  await back.click();
+  const held = top(page).locator("[data-leave-held]");
+  await expect(held).toContainText("A tag isn't saved: it's too long.");
+  await expect(top(page)).toHaveAttribute("data-page", "editor");
+  // Shortened, it is saved, and nothing holds the page.
+  await input(page).focus();
+  await page.keyboard.press("Backspace");
+  await expect(held).toHaveCount(0);
+  await input(page).fill("y".repeat(121));
+  await back.click();
+  await held.getByRole("button", { name: "Leave without saving" }).click();
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  // Only the tag that can't be one goes: the rest is saved.
+  const saved = () => page.evaluate(async (id) => (window as unknown as { kataFake: Fake }).kataFake.cardForEdit(id), id);
+  await expect.poll(async () => (await saved())?.back).toContain("Lima");
+  expect((await saved())?.tags).toEqual([]);
+});

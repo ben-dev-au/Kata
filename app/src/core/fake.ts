@@ -670,6 +670,8 @@ export class FakeCore implements CoreApi {
   readonly #history = new Map<string, string[]>();
   #made = 0;
   #seq = 0;
+  /** The latest sorted list, and the instant its order goes by. */
+  #sortedAt: { asked: string; at: number } | null = null;
   /** Counts changes to cards' decks, kinds, text and nice marks, for seen stamps. */
   #changes = 0;
   /** Answers and edits, written behind the page as the core writes them. */
@@ -948,7 +950,7 @@ export class FakeCore implements CoreApi {
   }
 
   /** The card as a list shows and filters it, `studied` holding when each was last answered. */
-  #listed(card: FakeCard, studied: ReadonlyMap<string, number>, hidden: ReadonlySet<string>): Listed {
+  #listed(card: FakeCard, studied: ReadonlyMap<string, number>, hidden: ReadonlySet<string>, now = Date.now()): Listed {
     const prompts = [...card.prompts.values()];
     const dues = card.suspended || hidden.has(card.deck) ? [] : prompts.flatMap((s) => s.due ?? []);
     const lasts = [...prompts.map((s) => s.last), studied.get(card.id) ?? null].filter((at) => at !== null);
@@ -960,7 +962,7 @@ export class FakeCore implements CoreApi {
         deck: card.deck,
         kind: card.kind,
         front: firstLine(listedFront(card)),
-        state: this.#state(card, hidden.has(card.deck)),
+        state: this.#state(card, hidden.has(card.deck), now),
         draft: null,
         due: dues.length > 0 ? Math.min(...dues) : null,
         studied: lasts.length > 0 ? Math.max(...lasts) : null,
@@ -984,13 +986,25 @@ export class FakeCore implements CoreApi {
   ): BrowsePage {
     const from = after === null ? skip : readRowPosition(after);
     if (from === null) throw badInput("that list position is not one a page gave");
+    const now = Date.now();
+    // Scrolling on keeps to the instant the list was last read from its top or by row number,
+    // so a card that comes due meanwhile moves no row, as in the core.
+    const asked = JSON.stringify(query);
+    const at = after !== null && this.#sortedAt?.asked === asked ? this.#sortedAt.at : now;
+    this.#sortedAt = { asked, at };
     const matched: BrowseRow[] = [];
     for (const card of this.#cardsById.values()) {
       if ((within !== null && !within.has(card.deck)) || !words.every((w) => card.folded.includes(w))) continue;
-      const listed = this.#listed(card, studied, hidden);
+      const listed = this.#listed(card, studied, hidden, at);
       if (passes(query, listed)) matched.push(listed.row);
     }
-    const rows = sorted(matched, sort).slice(from, from + limit);
+    // Each row says how its card stands now.
+    const rows = sorted(matched, sort)
+      .slice(from, from + limit)
+      .map((row) => {
+        const card = this.#cardsById.get(row.id);
+        return card ? this.#listed(card, studied, hidden, now).row : row;
+      });
     const end = from + rows.length;
     return { total: after === null ? matched.length : null, rows, next: rows.length > 0 && end < matched.length ? rowPosition(end) : null };
   }
@@ -2745,8 +2759,7 @@ export class FakeCore implements CoreApi {
   }
 
   /** Due wins; then new until a prompt is reviewed; then how far along. */
-  #state(card: FakeCard, archived = false): CardState {
-    const now = Date.now();
+  #state(card: FakeCard, archived = false, now = Date.now()): CardState {
     // A card suspended or in an archived deck is never due: it is where its progress says, as in the core.
     if (!card.suspended && !archived && [...card.prompts.values()].some((s) => s.due !== null && s.due <= now)) {
       return "due";

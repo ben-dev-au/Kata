@@ -1087,6 +1087,27 @@ fn edits_kept_by_an_older_kata_without_editors_never_overwrite_one_field() {
 }
 
 #[test]
+fn edits_stamped_with_their_tags_are_kept_where_an_older_kata_sets_them_aside() {
+    // An edit's stamp now holds eight clocks. A Kata that knows the file's
+    // fifth version reads seven, and would drop such an edit unwritten: in a
+    // later version, it sets the file aside whole instead.
+    let dir = tempfile::tempdir().unwrap();
+    let cards = edit_kept(dir.path());
+    let mut kept = kept_json(dir.path());
+    assert!(kept["version"].as_u64().unwrap() > 5, "{kept}");
+    // And what that Kata kept, seven clocks to a stamp, is still written.
+    kept["version"] = 5.into();
+    let seen = kept["batches"][0]["items"][0]["seen"].as_str().unwrap().to_owned();
+    kept["batches"][0]["items"][0]["seen"] = seen[..seen.len() / 8 * 7].into();
+    fs::write(file(dir.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+    let mut lib = reopened(dir.path());
+    let mut notices = Vec::new();
+    assert_eq!(unsaved::replay(&held(dir.path()), &mut lib, &mut notices), Replayed::Written);
+    assert_eq!(notices, []);
+    assert_eq!(commands::card_for_edit(&lib, &cards[0]).unwrap().unwrap().front, "La France");
+}
+
+#[test]
 fn a_run_of_refused_answers_starts_no_write_past_the_opening_budget() {
     let dir = tempfile::tempdir().unwrap();
     let cards = on_disk(dir.path()).1;

@@ -326,6 +326,34 @@ fn questions_sort_as_they_read() {
 }
 
 #[test]
+fn a_cloze_too_long_for_its_row_sorts_by_what_the_row_shows() {
+    let mut s = shelf();
+    let deck = s.deck;
+    // Its closing marks are past what a row reads, so the row blanks it.
+    let long = format!("{{{{c1::{}}}}}", "a".repeat(2_100));
+    let ids = s
+        .lib
+        .add_cards(
+            deck,
+            vec![
+                card(CardKind::Cloze, &long, &[]),
+                card(CardKind::Basic, "[apple]", &[]),
+                card(CardKind::Basic, "bee", &[]),
+            ],
+        )
+        .unwrap();
+    let query = BrowseQuery {
+        sort: Some(CardSort { key: SortKey::Question, reversed: false }),
+        ..BrowseQuery::default()
+    };
+    let rows = s.lib.browse(&query, None, 10).unwrap().rows;
+    let shown = &rows.iter().find(|r| r.id == ids[0]).unwrap().front;
+    assert!(!shown.contains('a'), "its answer isn't shown: {shown}");
+    // Nothing but marks to read, as its row has it: before any letter.
+    assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [ids[0], ids[1], ids[2]]);
+}
+
+#[test]
 fn sorted_pages_join_without_gaps_or_repeats() {
     let mut s = shelf();
     let deck = s.deck;

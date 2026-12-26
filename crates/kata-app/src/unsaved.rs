@@ -73,8 +73,12 @@ pub const NOT_APPLIED_VERSION: u32 = 1;
 /// (one list of writes, from builds before batches) is read as a single
 /// batch, begun before any other; the second and third, from before the
 /// log and the files taken in, as naming none; the fourth, from before
-/// edits named their editor, as edits of no editor known.
-pub const UNSAVED_VERSION: u32 = 5;
+/// edits named their editor, as edits of no editor known; the fifth, from
+/// before an edit's stamp held its tags' clock, as edits that never read
+/// the tags. A stamp that gains a field needs a new version: an older Kata
+/// can't read it, and would drop the edit unwritten, where a version it
+/// doesn't know is set aside whole.
+pub const UNSAVED_VERSION: u32 = 6;
 
 /// How long opening goes on writing what was kept from quitting anyway: it
 /// starts no write after the budget, though one under way then finishes.

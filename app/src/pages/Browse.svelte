@@ -100,7 +100,7 @@
 {/if}
 {#if !showingDrafts}
   <div class="tools">
-    <ListTools filter={browse.filter} onfilter={(filter) => (browse.filter = filter)} {decks} spansDecks deck={null} />
+    <ListTools filter={browse.filter} onfilter={(filter) => (browse.filter = filter)} {decks} deck={null} />
   </div>
 {/if}
 

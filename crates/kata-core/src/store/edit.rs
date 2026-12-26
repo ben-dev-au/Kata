@@ -25,7 +25,9 @@ use crate::{CoreError, Result};
 /// count.
 const EDITED: &str = "('deck', 'kind', 'front', 'back', 'extra', 'choices', 'nice', 'tags')";
 /// The same fields, in the order a stamp holds their clocks. A new one goes
-/// last, as stamps kept by older versions end where they did.
+/// last, as stamps kept by older versions end where they did, and with it
+/// goes a new version of the app's file of kept writes (`UNSAVED_VERSION`),
+/// as an older version can't read the longer stamp.
 const EDITED_ORDER: [&str; 8] = ["deck", "kind", "front", "back", "extra", "choices", "nice", "tags"];
 /// How many of them the shortest stamp still taken holds: an unsaved edit
 /// kept on disk before tags were edited.

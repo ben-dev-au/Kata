@@ -10,7 +10,6 @@
 
 use std::ops::Range;
 
-use kata_render::blank_clozes;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Transaction, params_from_iter};
@@ -20,7 +19,9 @@ use uuid::Uuid;
 use super::Library;
 use super::codec::kind_from_text;
 use super::fold::sort_key;
-use super::search::{BrowsePage, BrowseQuery, Filter, Start, StoredRow, first_line, front_of_k, row_columns};
+use super::search::{
+    BrowsePage, BrowseQuery, Filter, Start, StoredRow, first_line, front_of_k, row_columns, without_clozes,
+};
 use crate::error::{CoreError, Result};
 use crate::model::CardKind;
 
@@ -196,8 +197,7 @@ fn order(snapshot: &Transaction<'_>, filter: &Filter, sort: CardSort) -> Result<
 /// answers blanked), from its first letter or digit on, case and accents
 /// aside. `None` for one with nothing to read.
 fn question_key(kind: CardKind, front: &str) -> Option<String> {
-    let line =
-        if kind == CardKind::Cloze { first_line(&blank_clozes(front, false)) } else { first_line(front) };
+    let line = if kind == CardKind::Cloze { first_line(&without_clozes(front)) } else { first_line(front) };
     let words = line.trim_start_matches(|c: char| !c.is_alphanumeric());
     let key = sort_key(if words.is_empty() { &line } else { words });
     (!key.is_empty()).then_some(key)

@@ -8,7 +8,7 @@
   import Popover from "../nav/Popover.svelte";
   import SortBar from "../nav/SortBar.svelte";
   import { CARD_COLUMNS, COLUMN_NAMES } from "./card-columns";
-  import { CARD_ORDERS, risingNow, shownSort, turned, type OrderKey } from "./card-sort";
+  import { CARD_ORDERS, risingNow, turned, type OrderKey } from "./card-sort";
   import { chosen, cleared, NO_FILTER, summary, type CardFilter } from "./filter";
   import type { FilterDeck } from "./filter-decks";
   import FilterMenu from "./FilterMenu.svelte";
@@ -19,13 +19,11 @@
     onfilter: (filter: CardFilter) => void;
     /** The decks the filter offers; none where the list holds one deck's cards. */
     decks: readonly FilterDeck[];
-    /** Whether the list holds more than one deck's cards. */
-    spansDecks: boolean;
     /** The deck listed, or `null` for every card. */
     deck: string | null;
   }
 
-  const { filter, onfilter, decks, spansDecks, deck }: Props = $props();
+  const { filter, onfilter, decks, deck }: Props = $props();
   const { library, cardLists } = useApp();
 
   const HEADS: readonly (readonly [string, readonly OrderKey[]])[] = [
@@ -34,10 +32,8 @@
     ["Progress", ["known"]],
     ["Text", ["question"]],
   ];
-  const groups = $derived(
-    HEADS.filter(([head]) => spansDecks || head !== "Decks").map(([head, keys]) => ({ head, keys: keys.map((key) => ({ key, label: CARD_ORDERS[key].label, icon: CARD_ORDERS[key].icon })) })),
-  );
-  const sort = $derived(shownSort(cardLists.sort, spansDecks));
+  const groups = HEADS.map(([head, keys]) => ({ head, keys: keys.map((key) => ({ key, label: CARD_ORDERS[key].label, icon: CARD_ORDERS[key].icon })) }));
+  const sort = $derived(cardLists.sort);
   const way = $derived.by(() => {
     const ways = CARD_ORDERS[sort.key].ways;
     if (ways === null) return null;

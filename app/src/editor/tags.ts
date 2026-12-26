@@ -2,6 +2,7 @@
 // Tags as they are typed: one word each, so a space, comma or new line ends
 // one. `a::b` is `b` under `a`.
 import { MAX_TAG } from "../core/api";
+import { lowerText } from "../core/sort-key";
 
 /** Control characters, and those that reorder the text around them: a tag holds none. */
 const HIDDEN = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu;
@@ -30,11 +31,11 @@ export function endsTag(text: string): boolean {
 
 /** `tags` with `more` after them, each once whatever its case. */
 export function withTags(tags: readonly string[], more: readonly string[]): string[] {
-  const held = new Set(tags.map((t) => t.toLowerCase()));
+  const held = new Set(tags.map((t) => lowerText(t)));
   const all = [...tags];
   for (const tag of more) {
-    if (held.has(tag.toLowerCase())) continue;
-    held.add(tag.toLowerCase());
+    if (held.has(lowerText(tag))) continue;
+    held.add(lowerText(tag));
     all.push(tag);
   }
   return all;
@@ -42,7 +43,7 @@ export function withTags(tags: readonly string[], more: readonly string[]): stri
 
 /** Tags to offer: those holding what is typed, not on the card already, at most `most`. */
 export function offeredTags(used: readonly string[], tags: readonly string[], typed: string, most: number): string[] {
-  const held = new Set(tags.map((t) => t.toLowerCase()));
-  const part = typed.trim().toLowerCase();
-  return used.filter((t) => !held.has(t.toLowerCase()) && t.toLowerCase().includes(part)).slice(0, most);
+  const held = new Set(tags.map((t) => lowerText(t)));
+  const part = lowerText(typed.trim());
+  return used.filter((t) => !held.has(lowerText(t)) && lowerText(t).includes(part)).slice(0, most);
 }

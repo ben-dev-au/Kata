@@ -8,7 +8,7 @@
   import Icon from "../nav/Icon.svelte";
   import { agoWords } from "../home/ago";
   import { cardColumns, COLUMN_NAMES, COLUMN_REM, type CardColumn } from "./card-columns";
-  import { CARD_ORDERS, DECK_ORDER, risingNow, shownSort, turned, type CardOrder, type OrderKey } from "./card-sort";
+  import { CARD_ORDERS, DECK_ORDER, risingNow, turned, type CardOrder, type OrderKey } from "./card-sort";
   import { dueWords, knownWords } from "./card-words";
   import { kindOf } from "../editor/draft";
   import { PageCache, type PageSource } from "./pages";
@@ -54,7 +54,6 @@
   const cells = $derived(width > 0 && tenRem > 0 ? cardColumns({ chosen: columns, key: order.key, width: (10 * width) / tenRem }) : []);
   /** Each part of a row and its head: the mark, the question, then the columns. */
   const parts = $derived(["1.5rem", "minmax(0, 1fr)", ...cells.map((c) => `${String(COLUMN_REM[c])}rem`)].join(" "));
-  const sorted = $derived(shownSort(order, deckName !== null));
   let version = $state(0);
   let rowPx = $state(52);
   let firstSeen = $state(0);
@@ -181,14 +180,14 @@
 </script>
 
 {#snippet head(key: OrderKey, text: string)}
-  {@const on = sorted.key === key}
+  {@const on = order.key === key}
   {@const ways = CARD_ORDERS[key].ways}
   <button
     class="colsort"
     class:on
     data-card-column={key}
-    aria-label={on && ways ? `${text}: ${ways[sorted.way === "usual" ? 0 : 1].toLowerCase()}. Switch to ${ways[sorted.way === "usual" ? 1 : 0].toLowerCase()}` : `${text}. Sort by ${CARD_ORDERS[key].label.toLowerCase()}`}
-    onclick={() => onorder?.(on ? turned(sorted) : { key, way: "usual" })}>{text}{#if on}<Icon name={risingNow(sorted) ? "up" : "down"} />{/if}</button
+    aria-label={on && ways ? `${text}: ${ways[order.way === "usual" ? 0 : 1].toLowerCase()}. Switch to ${ways[order.way === "usual" ? 1 : 0].toLowerCase()}` : `${text}. Sort by ${CARD_ORDERS[key].label.toLowerCase()}`}
+    onclick={() => onorder?.(on ? turned(order) : { key, way: "usual" })}>{text}{#if on}<Icon name={risingNow(order) ? "up" : "down"} />{/if}</button
   >
 {/snippet}
 
@@ -214,7 +213,7 @@
             {#if under !== ""}<span class="detail" data-row-detail><span data-row-deck dir="auto">{under}</span></span>{/if}
           </span>
           {#each cells as column (column)}
-            <span class="cell" class:sorted={column === sorted.key} data-cell={column}>
+            <span class="cell" class:sorted={column === order.key} data-cell={column}>
               <span class="sr">{COLUMN_NAMES[column]}: </span>
               {#if column === "known" && row.known !== null}<span class="known" class:full={row.known >= MASTERED_DAYS} aria-hidden="true"><i style:width="{Math.min(100, (100 * row.known) / MASTERED_DAYS)}%"></i></span>{/if}
               {words(row, column)}
