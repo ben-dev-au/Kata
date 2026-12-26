@@ -262,31 +262,45 @@ fn may_be(now: &[String], was: &[String], several: bool) -> bool {
 /// which is as long. Stars that find no pair were typed as themselves.
 fn mark_pairs(text: &str) -> String {
     let mut marked = text.as_bytes().to_vec();
-    // The stars not yet closed, each as where its run ends and how many.
-    let mut open: Vec<(usize, usize)> = Vec::new();
+    // The stars not yet closed: where each run ends, how many, and whether
+    // it's inside a word, as in `x**2`. Two such are no pair.
+    let mut open: Vec<(usize, usize, bool)> = Vec::new();
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
         if c != '*' {
-            at += whole(&text[at..]).max(c.len_utf8());
+            let rest = &text[at..];
+            // Bold ends with its paragraph, and a table kept as HTML has none.
+            if rest.starts_with("\n\n") {
+                open.clear();
+            }
+            let table = rest.starts_with("<table").then(|| rest.find("</table>").unwrap_or(rest.len()));
+            at += table.unwrap_or_else(|| whole(rest)).max(c.len_utf8());
             continue;
         }
         let mut run = text[at..].len() - text[at..].trim_start_matches('*').len();
-        let touches = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
         let end = at + run;
-        if touches(text[..at].chars().next_back()) {
+        // As Markdown has it: by a word, or by a sign with no word beyond.
+        let (before, after) = (text[..at].chars().next_back(), text[end..].chars().next());
+        let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        let sign = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !c.is_alphanumeric());
+        let by = |one, beyond| !blank(one) && (!sign(one) || blank(beyond) || sign(beyond));
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        if by(before, after) {
             while run > 0 {
-                let Some((to, stars)) = open.pop() else { break };
+                let Some((to, stars, inside)) = open.pop_if(|(.., inside)| !(*inside && word(after))) else {
+                    break;
+                };
                 let pairs = stars.min(run);
                 marked[to - pairs..to].fill(PAIRED as u8);
                 marked[end - run..end - run + pairs].fill(PAIRED as u8);
                 run -= pairs;
                 if stars > pairs {
-                    open.push((to - pairs, stars - pairs));
+                    open.push((to - pairs, stars - pairs, inside));
                 }
             }
         }
-        if run > 0 && touches(text[end..].chars().next()) {
-            open.push((end, run));
+        if run > 0 && by(after, before) {
+            open.push((end, run, word(before)));
         }
         at = end;
     }

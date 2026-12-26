@@ -902,6 +902,31 @@ fn a_star_without_its_pair_is_a_sign() {
 }
 
 #[test]
+fn stars_by_two_labels_are_no_pair() {
+    let table = |rows: &str| format!("<table><tr><td colspan=\"2\">x</td></tr>{rows}</table>");
+    let new = "<img src=\"new.png\">";
+    for (was, now) in [
+        (format!("`k` C*-algebra {CELL_IMG}<br>W*-algebra"), format!("`k` C-algebra {new}<br>W*-algebra")),
+        (format!("`k` p = 0.04* {CELL_IMG}<br>p = 0.01*"), format!("`k` p = 0.04 {new}<br>p = 0.01*")),
+        (format!("`k` x**2 {CELL_IMG}<br>y**2"), format!("`k` x*2 {new}<br>y**2")),
+        (format!("`k` HLA-B*27 {CELL_IMG}<br>HLA-B*57"), format!("`k` HLA-B27 {new}<br>HLA-B*57")),
+        (format!("`k` f(*args) {CELL_IMG}<br>g(*args)"), format!("`k` f(args) {new}<br>g(*args)")),
+        (format!("`k` *V {CELL_IMG}<br><br>W*"), format!("`k` V {new}<br><br>W*")),
+        (
+            table(&format!("<tr><td>V* {CELL_IMG}</td><td>W*</td></tr>")),
+            table(&format!("<tr><td>V {new}</td><td>W*</td></tr>")),
+        ),
+        (
+            table(&format!("<tr><td>*V {CELL_IMG}</td><td>W*</td></tr>")),
+            table(&format!("<tr><td>V {new}</td><td>W*</td></tr>")),
+        ),
+    ] {
+        let (before, after, left) = kept_through((&was, "b"), BOTH, (&now, "b"));
+        assert_eq!((after, left), (before, 1), "{was}");
+    }
+}
+
+#[test]
 fn marks_after_code_or_maths_and_lines_added_to_it_keep_a_picture() {
     for (was, now) in [
         ("The curve \\(x\\)", "The curve \\(x\\)."),
