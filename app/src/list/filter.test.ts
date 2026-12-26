@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { asked, chosen, cleared, leaveOut, narrow, NO_FILTER, setting, STATES, summary, type CardFilter } from "./filter";
+import { asked, type CardFilter, chosen, cleared, leaveOut, narrow, NO_FILTER, setting, STATES, summary, tagLines } from "./filter";
 
 const deckName = (id: string) => ({ a: "Anatomy", h: "Histology" })[id];
 const filter = (some: Partial<CardFilter>): CardFilter => ({ ...NO_FILTER, ...some });
@@ -57,6 +57,17 @@ test("what_is_filtered_says_so_on_its_own", () => {
   expect(chosen(all).map((kind) => summary(kind, all, deckName))).toEqual(["No progress ticked", "Anatomy", "No type ticked", "exam", "Often forgotten", "None suspended"]);
   expect(summary("suspended", filter({ suspended: "only" }), deckName)).toBe("Suspended only");
   expect(summary("states", filter({ states: ["due"] }), deckName)).toBe("Due only");
+});
+
+test("a_tag_chosen_is_one_line_however_the_cards_now_write_it", () => {
+  // The line keeps the tag as chosen, so unticking it takes it away, and says it as the cards do.
+  expect(tagLines(["cells", "exam", "οσ"], ["Cells", "ΟΣ"])).toEqual([
+    { id: "Cells", name: "cells" },
+    { id: "exam", name: "exam" },
+    { id: "ΟΣ", name: "οσ" },
+  ]);
+  // One no card has now stays, to be unticked.
+  expect(tagLines(["exam"], ["old"])).toEqual([{ id: "exam", name: "exam" }, { id: "old", name: "old" }]);
 });
 
 test("a_cross_takes_away_one_filter", () => {

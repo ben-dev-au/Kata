@@ -18,7 +18,7 @@
 <script lang="ts">
   import { flushSync, type Snippet } from "svelte";
   import SearchField from "./SearchField.svelte";
-  import { sortKey } from "../core/sort-key";
+  import { lowerText, sortKey } from "../core/sort-key";
 
   interface Props {
     lines: readonly TickLine[];
@@ -33,8 +33,10 @@
   const { lines, isOn, ontick, find, mark }: Props = $props();
   let text = $state("");
   const found = $derived.by(() => {
-    const typed = sortKey(text.trim());
-    return typed === "" ? lines : lines.filter((line) => sortKey(line.name).includes(typed));
+    // Accents and case aside, and Greek's final sigma as any other.
+    const key = (name: string) => lowerText(sortKey(name));
+    const typed = key(text.trim());
+    return typed === "" ? lines : lines.filter((line) => key(line.name).includes(typed));
   });
   let most = $state(BATCH);
   const shown = $derived(found.slice(0, most));

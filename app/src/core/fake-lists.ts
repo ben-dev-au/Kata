@@ -41,7 +41,7 @@ function valueOf(row: BrowseRow, { key }: CardSort): number | string | null {
   return key === "question" ? questionKey(row.front) : row[key];
 }
 
-/** `rows` as `sort` has them: one with nothing to sort by last either way, and ties by when each was added. */
+/** `rows` as `sort` has them: one with nothing to sort by last either way, and ties by id. */
 export function sorted(rows: readonly BrowseRow[], sort: CardSort): BrowseRow[] {
   const way = sort.reversed ? -1 : 1;
   const compare = <T extends number | string>(a: T, b: T) => (a < b ? -1 : a > b ? 1 : 0);

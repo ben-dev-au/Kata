@@ -65,3 +65,20 @@ test("every_line_can_be_reached_a_hundred_at_a_time", async () => {
   await unmount(app);
   target.remove();
 });
+
+test("a_greek_name_is_found_whichever_sigma_is_typed", async () => {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const lines = [...some(20), { id: "greek", name: "ΝΟΣΟΣ" }];
+  const app = mount(Ticks, { target, props: { lines, isOn: () => false, ontick: () => undefined, find: "Find a tag" } });
+  const field = target.querySelector<HTMLInputElement>(".find input");
+  if (!field) throw new Error("no find field");
+  for (const typed of ["ΝΟΣ", "νοσος", "νοσοσ"]) {
+    field.value = typed;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect([...target.querySelectorAll("[data-tick]")].map((line) => line.getAttribute("data-tick")), typed).toEqual(["greek"]);
+  }
+  await unmount(app);
+  target.remove();
+});

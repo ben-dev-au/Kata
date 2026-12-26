@@ -2,7 +2,7 @@
 // Leaving a card being edited: held while work isn't saved, with the step
 // that resolves it; never held once the card is let go.
 import { flushSync } from "svelte";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Router } from "../nav/router.svelte";
 import { LeaveGuard } from "./leave.svelte";
 import type { CardSaver, SaveState } from "./saver.svelte";
@@ -44,13 +44,13 @@ test("leave anyway goes, and the router no longer holds", () => {
   stop();
 });
 
-test("something typed that can't be saved holds a leave, and leaving anyway still saves the rest", () => {
+test("something typed that can't be saved holds a leave, and leaving anyway still saves the rest", async () => {
   const router = new Router();
   router.push("editor", { id: "c" });
   let discarded = false;
   let stray = $state<string | null>("A tag isn't saved.");
   const saver = { ...saverIn("saved"), discard: () => ((discarded = true), Promise.resolve()) } as unknown as CardSaver;
-  const guard = new LeaveGuard(saver, null, () => stray);
+  const guard = new LeaveGuard(saver, null, { why: () => stray, leave: "Leave without that tag", drop: () => (stray = null) });
   const stop = guard.attach(router);
   expect(router.back()).toBe(false);
   expect(guard.held).toBe("A tag isn't saved.");
@@ -60,11 +60,43 @@ test("something typed that can't be saved holds a leave, and leaving anyway stil
   expect(guard.held).toBeNull();
   stray = "A tag isn't saved.";
   expect(router.back()).toBe(false);
+  expect(guard.leaveWords).toBe("Leave without that tag");
   guard.leaveAnyway();
-  expect(router.current.page).toBe("home");
+  await vi.waitFor(() => expect(router.current.page).toBe("home"));
   // The card's own changes are saved as on any leave: only what can't be is dropped.
   expect(discarded).toBe(false);
   expect(guard.released).toBe(false);
+  stop();
+});
+
+test("a save that fails while leaving without a tag keeps the page, and a later tag holds afresh", async () => {
+  const router = new Router();
+  router.push("editor", { id: "c" });
+  let stray = $state<string | null>("A tag isn't saved.");
+  let state = $state<SaveState>("waiting");
+  let fails = true;
+  const saver = {
+    get state() {
+      return state;
+    },
+    flush: () => ((state = fails ? "failed" : "saved"), Promise.resolve()),
+    dispose: () => undefined,
+    discard: () => Promise.resolve(),
+  } as unknown as CardSaver;
+  const guard = new LeaveGuard(saver, null, { why: () => stray, leave: "Leave without that tag", drop: () => (stray = null) });
+  const stop = guard.attach(router);
+  expect(router.back()).toBe(false);
+  guard.leaveAnyway();
+  await vi.waitFor(() => expect(guard.held).toBe("This edit isn't saved: try saving again first."));
+  expect(guard.leaveWords).toBe("Leave without saving");
+  expect(router.current.page).toBe("editor");
+  // Saved after all, and another tag too long is typed: it is asked about too.
+  fails = false;
+  await saver.flush();
+  flushSync();
+  stray = "Another tag isn't saved.";
+  expect(router.back()).toBe(false);
+  expect(guard.held).toBe("Another tag isn't saved.");
   stop();
 });
 

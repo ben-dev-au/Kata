@@ -24,7 +24,7 @@
   import LanguageMenu from "./LanguageMenu.svelte";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
-  import { LeaveGuard } from "./leave.svelte";
+  import { LeaveGuard, type Stray } from "./leave.svelte";
   import { CardSaver, DECK_GONE } from "./saver.svelte";
   import Toolbar from "./Toolbar.svelte";
   import TagField from "./TagField.svelte";
@@ -257,6 +257,11 @@
     if (guard.released || addingAgain) {
       return;
     }
+    const left = longTag.why();
+    if (left !== null) {
+      note = left;
+      return;
+    }
     // Leaving stays held until the card is in: an add that fails keeps what was typed.
     addingAgain = true;
     try {
@@ -327,8 +332,15 @@
   }
 
   /** A tag too long to be one is in no save. */
-  const unsavable = () => (taking([], typedTag).left === "" ? null : "A tag isn't saved: it's too long. Shorten it under More first.");
-  const guard = new LeaveGuard(saver, inFlight, unsavable);
+  const longTag: Stray = {
+    why: () => (taking([], typedTag).left === "" ? null : "A tag isn't saved: it's too long. Shorten it under More first."),
+    leave: "Leave without that tag",
+    drop: () => {
+      setTags(whole().tags);
+      typedTag = "";
+    },
+  };
+  const guard = new LeaveGuard(saver, inFlight, longTag);
   $effect(() => guard.attach(router));
 
   /**
@@ -364,7 +376,7 @@
   {#if guard.held}
     <p class="held" role="alert" data-leave-held>
       {guard.held}
-      <button class="link" onclick={() => guard.leaveAnyway()}>Leave without saving</button>
+      <button class="link" onclick={() => guard.leaveAnyway()}>{guard.leaveWords}</button>
     </p>
   {/if}
 

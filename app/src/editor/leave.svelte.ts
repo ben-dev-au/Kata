@@ -14,20 +14,27 @@ const NEXT_STEP: Partial<Record<SaveState, string>> = {
   deckGone: "choose another deck first",
 };
 
+/** Something typed that no save can take as it is. */
+export interface Stray {
+  /** What isn't saved and what to do about it; `null` with nothing stray. */
+  why: () => string | null;
+  /** The button that leaves without it. */
+  leave: string;
+  /** Take it out of what is typed. */
+  drop: () => void;
+}
+
 export class LeaveGuard {
   readonly #saver: CardSaver | null;
   readonly #images: ImagesInFlight | null;
-  /** Says something typed can't be saved as it is, and what to do about it; `null` with none. */
-  readonly #stray: () => string | null;
-  /** Leaving without what can't be saved: it holds nothing more. */
-  #strayDropped = $state(false);
+  readonly #stray: Stray | null;
   #attached = false;
   /** Leaving was refused; `retry` leaves anyway. */
   #asked = $state.raw<{ retry: () => void } | null>(null);
   /** Left without saving, or added again as a new card: the card is written no more. */
   released = $state(false);
 
-  constructor(saver: CardSaver | null, images: ImagesInFlight | null = null, stray: () => string | null = () => null) {
+  constructor(saver: CardSaver | null, images: ImagesInFlight | null = null, stray: Stray | null = null) {
     this.#saver = saver;
     this.#images = images;
     this.#stray = stray;
@@ -43,7 +50,17 @@ export class LeaveGuard {
     if (!this.#saver || this.released) return null;
     const step = NEXT_STEP[this.#saver.state];
     if (step !== undefined) return `This edit isn't saved: ${step}.`;
-    return this.#strayDropped ? null : this.#stray();
+    return this.#stray?.why() ?? null;
+  }
+
+  /** Whether only something stray holds a leave: the rest can be saved. */
+  get #onlyStray(): boolean {
+    return this.#saver !== null && !(this.#saver.state in NEXT_STEP) && this.#stray !== null;
+  }
+
+  /** What the button that leaves anyway says. */
+  get leaveWords(): string {
+    return this.#onlyStray && this.#stray ? this.#stray.leave : "Leave without saving";
   }
 
   /** What to do before leaving, while a leave is refused; null once it's resolved. */
@@ -88,18 +105,23 @@ export class LeaveGuard {
 
   /**
    * Leave without saving: nothing more is written, and what the core still
-   * holds is dropped. Where only something that can't be saved holds the
-   * leave, that alone is dropped, and the rest is saved as on any leave.
+   * holds is dropped. Where only something stray holds the leave, that
+   * alone is dropped, and the rest is saved first, an image on its way too.
    */
   leaveAnyway(): void {
     const retry = this.#asked?.retry;
     this.#asked = null;
-    if (this.#saver && !(this.#saver.state in NEXT_STEP)) {
-      this.#strayDropped = true;
-    } else {
-      void this.#saver?.discard();
-      this.release();
+    if (this.#onlyStray) {
+      this.#stray?.drop();
+      if (retry) {
+        void this.finish(retry).then((saved) => {
+          if (saved && this.#attached) retry();
+        });
+      }
+      return;
     }
+    void this.#saver?.discard();
+    this.release();
     retry?.();
   }
 

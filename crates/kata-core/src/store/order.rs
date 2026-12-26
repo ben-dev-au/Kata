@@ -174,7 +174,7 @@ fn next_due(snapshot: &Transaction<'_>, now: i64) -> Result<i64> {
 }
 
 /// Every card `filter` lets through, in order. Cards with the same value
-/// go by when they were added, that way round too.
+/// go by id, that way round too.
 fn order(snapshot: &Transaction<'_>, filter: &Filter, sort: CardSort) -> Result<Vec<Uuid>> {
     let way = if sort.reversed { "DESC" } else { "ASC" };
     // Materialised, or SQLite works each value out again for every place

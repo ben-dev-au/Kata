@@ -6,7 +6,7 @@
   import { KINDS } from "../editor/draft";
   import Icon from "../nav/Icon.svelte";
   import Popover from "../nav/Popover.svelte";
-  import { CARD_KINDS, chosen, FILTER_NAMES, leaveOut, narrow, setting, STATES, type CardFilter, type FilterKind } from "./filter";
+  import { CARD_KINDS, chosen, FILTER_NAMES, leaveOut, narrow, setting, STATES, tagLines, type CardFilter, type FilterKind } from "./filter";
   import type { FilterDeck } from "./filter-decks";
   import StateMark from "./StateMark.svelte";
   import { STATE_NAMES } from "./states";
@@ -44,9 +44,8 @@
     );
   });
 
-  /** A tag chosen that no card has now stays listed, to be unticked. */
-  const tagLines = $derived([...tags, ...(filter.tags ?? []).filter((t) => !tags.includes(t))].map((t) => ({ id: t, name: t })));
-  const lines = $derived(FILTER_NAMES.filter(([kind]) => (kind !== "decks" || decks.length > 0) && (kind !== "tags" || tagLines.length > 0)));
+  const ofTags = $derived(tagLines(tags, filter.tags ?? []));
+  const lines = $derived(FILTER_NAMES.filter(([kind]) => (kind !== "decks" || decks.length > 0) && (kind !== "tags" || ofTags.length > 0)));
   const set = $derived(chosen(filter));
   const stateLines = STATES.map((s) => ({ id: s, name: STATE_NAMES[s] }));
   const kindLines = KINDS.map(({ kind, name }) => ({ id: kind, name }));
@@ -75,7 +74,7 @@
             {:else if kind === "decks"}
               <Ticks lines={decks} find="Find a deck" isOn={(d) => filter.decks?.includes(d) ?? false} ontick={(d, on) => onfilter({ ...filter, decks: narrow(filter.decks, byDeck.get(d)?.takes ?? [d], on) })} />
             {:else if kind === "tags"}
-              <Ticks lines={tagLines} find="Find a tag" isOn={(t) => filter.tags?.includes(t) ?? false} ontick={(t, on) => onfilter({ ...filter, tags: narrow(filter.tags, [t], on) })} />
+              <Ticks lines={ofTags} find="Find a tag" isOn={(t) => filter.tags?.includes(t) ?? false} ontick={(t, on) => onfilter({ ...filter, tags: narrow(filter.tags, [t], on) })} />
             {:else if kind === "forgotten"}
               <Ticks lines={[{ id: "forgotten", name: "Only cards forgotten 4 times or more" }]} find="Find" isOn={() => filter.forgotten} ontick={(_, on) => onfilter({ ...filter, forgotten: on })} />
             {:else}

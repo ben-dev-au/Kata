@@ -218,7 +218,7 @@ pub(crate) fn sort_key(text: &str) -> String {
 /// stands: Greek's final sigma is σ, as `Σ` lowers alone. Field and tag
 /// matching put both the text and the pattern through it, so a wildcard
 /// beside a letter can't change how it lowers.
-pub(super) fn lower_text(text: &str) -> String {
+pub fn lower_text(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
 }
 

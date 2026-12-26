@@ -58,6 +58,7 @@ use crate::version_vector::VersionVector;
 pub use self::drafts::{DraftCounts, KeepCounts, waiting_mark};
 pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
+pub use self::fold::lower_text;
 pub use self::import::{
     BatchReport, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES, PutBack,
     SourceState,

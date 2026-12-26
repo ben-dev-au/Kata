@@ -2,6 +2,7 @@
 // What a list of cards is filtered by (decisions 178 and 179), what that asks
 // the core for, and how each filter says what it is set to.
 import type { BrowseQuery, CardKind, CardState } from "../core/api";
+import { lowerText } from "../core/sort-key";
 import { KINDS } from "../editor/draft";
 import { STATE_NAMES } from "./states";
 
@@ -116,4 +117,18 @@ export function summary(kind: FilterKind, filter: CardFilter, deckName: (id: str
   if (kind === "forgotten") return "Often forgotten";
   if (kind === "suspended") return filter.suspended === "only" ? "Suspended only" : "None suspended";
   return setting(kind, filter, deckName);
+}
+
+/**
+ * The tags to tick: those on the cards here, then any chosen that no card has
+ * now, to be unticked. One chosen keeps its id as it was chosen, however the
+ * cards write it now, as the core takes both for one tag.
+ */
+export function tagLines(used: readonly string[], chosen: readonly string[]): { id: string; name: string }[] {
+  const picked = new Map(chosen.map((tag) => [lowerText(tag), tag]));
+  const here = new Set(used.map(lowerText));
+  return [
+    ...used.map((tag) => ({ id: picked.get(lowerText(tag)) ?? tag, name: tag })),
+    ...[...picked].filter(([key]) => !here.has(key)).map(([, tag]) => ({ id: tag, name: tag })),
+  ];
 }

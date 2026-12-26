@@ -988,7 +988,8 @@ export class FakeCore implements CoreApi {
     if (from === null) throw badInput("that list position is not one a page gave");
     const now = Date.now();
     // Scrolling on keeps to the instant the list was last read from its top or by row number,
-    // so a card that comes due meanwhile moves no row, as in the core.
+    // so a card that comes due meanwhile moves no row, as in the core (which also works the
+    // order out again after a write; lists read by row number then).
     const asked = JSON.stringify(query);
     const at = after !== null && this.#sortedAt?.asked === asked ? this.#sortedAt.at : now;
     this.#sortedAt = { asked, at };

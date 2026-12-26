@@ -1300,6 +1300,51 @@ test("done_in_review_with_an_image_still_being_kept_never_closes_on_a_failed_sav
   await expect(layer(page)).toContainText("saved");
 });
 
+test("leaving_a_tag_behind_in_review_still_keeps_an_image_on_its_way", async ({ page }) => {
+  await page.goto("/?library=empty");
+  await page.waitForFunction(() => "kataFake" in window);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: { createDeck(n: string, c: null): Promise<string>; addCard(d: string, k: string, f: string, b: string): string } }).kataFake;
+    const id = await fake.createDeck("Capitals", null);
+    fake.addCard(id, "basic", "Capital of Australia?", "Canberra");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: exactly("Capitals") }) }).click();
+  await still(page);
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page).locator("[data-front]")).toHaveText("Capital of Australia?");
+  await still(page);
+  await layer(page).getByRole("button", { name: "Session menu" }).click();
+  await page.getByRole("menuitem", { name: "Edit this card" }).click();
+  const editor = layer(page).locator("[data-review-editor]");
+  await expect(editor.getByRole("heading", { name: "Edit card" })).toBeVisible();
+  await editor.locator("details.more").evaluate((el) => ((el as HTMLDetailsElement).open = true));
+  await editor.getByRole("textbox", { name: "Tags" }).fill("x".repeat(121));
+  await editor.getByRole("button", { name: "Done" }).click();
+  const held = editor.locator("[data-leave-held]");
+  await expect(held).toContainText("A tag isn't saved: it's too long.");
+  await page.evaluate(() => (window as unknown as { kataFake: { slowWrites(ms: number): void } }).kataFake.slowWrites(300));
+  const back = editor.locator("[data-field=back] .cm-content");
+  await back.click();
+  await back.evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  // Left before the image is kept: only the tag is left behind.
+  await held.getByRole("button", { name: /^Leave without/ }).click();
+  await expect(editor).toHaveCount(0);
+  const stored = () =>
+    page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: { browse(q: object, a: null, n: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ back: string; tags: string[] } | null> } }).kataFake;
+      const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;
+      return fake.cardForEdit(rows[0]?.id ?? "");
+    });
+  await expect.poll(async () => (await stored())?.back).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
+  expect((await stored())?.tags).toEqual([]);
+});
+
 interface TimeFake {
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
