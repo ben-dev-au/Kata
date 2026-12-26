@@ -3,7 +3,7 @@
 //! each card, each with what it comes in as and which of that was chosen
 //! on the row itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
@@ -33,6 +33,8 @@ pub struct TableCard {
     pub key: String,
     /// Its note's place in the file, to read it again by.
     pub note: usize,
+    /// Its note's type, by the source's own number; none for text.
+    source_type: Option<i64>,
     pub kind: CardKind,
     /// None for a source that has only one way to read it.
     pub text: Option<TextAs>,
@@ -95,6 +97,8 @@ pub struct DeckRow {
     pub collection: Cell<usize>,
     pub kind: Cell<CardKind>,
     pub text: Option<Cell<TextAs>>,
+    /// The source types of its cards (`PlannedType::id`), in no order that means anything.
+    pub types: Vec<String>,
     /// The first [`ROW_TAGS`] of its tags that come in, those added on the
     /// row first, then those added above, then the most used.
     pub tags: Vec<RowTag>,
@@ -125,6 +129,7 @@ pub(super) struct Filling {
 pub(super) struct Row<'a> {
     pub key: String,
     pub note: usize,
+    pub source_type: Option<i64>,
     pub kind: CardKind,
     pub text: Option<TextAs>,
     pub state: CardState,
@@ -149,8 +154,9 @@ impl Filling {
                 (id, kept)
             })
             .collect();
-        let Row { key, note, kind, text, state, written, .. } = row;
-        let card = TableCard { key, note, kind, text, included: said.include, state, written, tags };
+        let Row { key, note, source_type, kind, text, state, written, .. } = row;
+        let card =
+            TableCard { key, note, source_type, kind, text, included: said.include, state, written, tags };
         if let Some(cards) = self.table.decks.get_mut(path) {
             cards.push(card);
         } else {
@@ -179,6 +185,7 @@ struct Sum {
     collections: Vec<usize>,
     kinds: Vec<CardKind>,
     texts: Vec<TextAs>,
+    types: BTreeSet<i64>,
     /// By the tag's place: the cards it's on, and those of them keeping it.
     tags: HashMap<u32, (u32, u32)>,
 }
@@ -193,6 +200,7 @@ impl Sum {
         if let Some(text) = card.text {
             put(&mut self.texts, text);
         }
+        self.types.extend(card.source_type);
         for &(id, kept) in &card.tags {
             let counts = self.tags.entry(id).or_default();
             counts.0 += 1;
@@ -208,6 +216,7 @@ impl Sum {
         other.collections.iter().for_each(|&c| put(&mut self.collections, c));
         other.kinds.iter().for_each(|&k| put(&mut self.kinds, k));
         other.texts.iter().for_each(|&t| put(&mut self.texts, t));
+        self.types.extend(&other.types);
         for (id, counts) in &other.tags {
             let mine = self.tags.entry(*id).or_default();
             mine.0 += counts.0;
@@ -301,6 +310,7 @@ impl Table {
                 set: own.is_some_and(|r| r.text.is_some()),
                 differ: differ.count(path, |row| Some(row.text? != said.text?)),
             }),
+            types: sum.types.iter().map(i64::to_string).collect(),
             tags,
             tag_count,
         }

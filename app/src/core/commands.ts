@@ -59,6 +59,9 @@ import {
   type Today,
   type TypedVerdict,
   type ImportId,
+  type CardAs,
+  type CardRow,
+  type RowTag,
   type ImportPlan,
   type ImportRun,
   type PlanOptions,
@@ -324,6 +327,18 @@ export class CommandCore implements CoreApi {
 
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
     return this.send("import_plan", { id, options });
+  }
+
+  importRows(id: ImportId, path: string[], from: number, count: number): Promise<CardRow[]> {
+    return this.send("import_cards", { id, path, from, count });
+  }
+
+  importCard(id: ImportId, path: string[], key: string): Promise<CardAs | null> {
+    return this.send("import_card", { id, path, key });
+  }
+
+  importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]> {
+    return this.send("import_tags", { id, path, card });
   }
 
   importStart(id: ImportId, version: number): Promise<void> {

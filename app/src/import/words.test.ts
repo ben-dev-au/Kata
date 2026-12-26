@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { ImportPlan } from "../core/api";
-import { importLabel, plural, restoresWords, size, skipWords } from "./words";
+import { editedWords, finishWords, importLabel, plural, restoresWords, size, skipWords, stateWords } from "./words";
 
 /** A made-up plan of `cards`, with `again` counts when the file matched. */
 function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
@@ -9,14 +9,12 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
     version: 1,
     file: "made-up.apkg",
     source: "Anki",
-    collection: "made-up",
-    joins: again !== null,
+    collections: [{ id: null, name: "made-up" }],
     cards,
-    decks: [],
+    rows: [],
     types: [],
-    content: { codeBlocks: 0, codeStated: 0, codeFromDeck: 0, codeGuessed: 0, maths: 0, colour: 0, keptHtml: 0, sounds: 0, removed: 0, images: 0, links: 0, readAsText: 0, missing: [] },
-    examples: [],
-    progress: { new: 0, review: 0, learning: 0, suspended: 0, partlySuspended: 0, overdue: 0, answers: 0 },
+    content: { removed: 0, readAsText: 0 },
+    progress: { new: 0, review: 0, learning: 0, suspended: 0, partlySuspended: 0, answers: 0 },
     media: { images: 0, sounds: 0, keptBytes: 0, notKept: [] },
     again,
     chosen,
@@ -64,4 +62,25 @@ test("the_plan_names_what_importing_restores_from_archived", () => {
   expect(restoresWords(["Biology"])).toBe("Importing restores Biology from Archived.");
   expect(restoresWords(["Biology", "Cells"])).toBe("Importing restores Biology and Cells from Archived.");
   expect(restoresWords(["Biology", "Cells", "Organelles"])).toBe("Importing restores Biology, Cells and Organelles from Archived.");
+});
+
+test("what becomes of cards edited here is true for each way in", () => {
+  const edited = { ...AGAIN, changed: 0, editedInKata: 1 };
+  expect(editedWords(plan(5, edited, "readAgain"))).toBe("1 card you've edited here keeps your edit.");
+  expect(editedWords(plan(5, { ...edited, editedInKata: 2 }))).toBe("2 cards you've edited here keep your edit.");
+  expect(editedWords(plan(5, edited, "replace"))).toBe("1 card you've edited here takes Anki's version.");
+  expect(editedWords(plan(5, edited, "addNewOnly"))).toBe("");
+  expect(editedWords(plan(5, AGAIN))).toBe("");
+});
+
+test("a stopped import is finished by the same way in", () => {
+  expect(finishWords("update")).toBe("To bring in the rest, import the same file again.");
+  expect(finishWords("readAgain")).toBe("To bring in the rest, import the same file again and choose Read every card again.");
+});
+
+test("a card's row says how it stands, but not that all are new", () => {
+  expect(stateWords({ state: "new", why: null }, plan(1))).toBe("");
+  expect(stateWords({ state: "new", why: null }, plan(1, AGAIN))).toBe("New");
+  expect(stateWords({ state: "changed", why: null }, plan(1, AGAIN))).toBe("Changed in Anki");
+  expect(stateWords({ state: "skipped", why: "noCloze" }, plan(1))).toBe("No cloze in it");
 });

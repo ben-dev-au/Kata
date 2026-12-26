@@ -3,9 +3,18 @@
      A stopped import says how far it got, in whole batches. -->
 <script lang="ts">
   import type { ImportPlan, ImportSummary } from "../core/api";
-  import { n, notKeptWords, plural, skipWords } from "./words";
+  import { finishWords, n, notKeptWords, plural, skipWords } from "./words";
 
-  const { summary, plan, onagain, ondone }: { summary: ImportSummary; plan: ImportPlan | null; onagain: () => void; ondone: () => void } = $props();
+  interface Props {
+    summary: ImportSummary;
+    plan: ImportPlan | null;
+    /** Opens a collection cards went to. */
+    onopen: (collection: string, opener: HTMLElement) => void;
+    onagain: () => void;
+    ondone: () => void;
+  }
+
+  const { summary, plan, onopen, onagain, ondone }: Props = $props();
   const id = $props.id();
   const stopped = $derived(summary.stoppedAt !== null);
 </script>
@@ -14,7 +23,7 @@
   <h2 id="{id}-done">{stopped ? "Stopped" : "Imported"}</h2>
   {#if stopped}
     <p class="lead" data-stopped>
-      {n(summary.stoppedAt ?? 0)} of {plural(summary.total, "card")} came in, each one whole. To bring in the rest, import the same file again and choose Add new only.
+      {n(summary.stoppedAt ?? 0)} of {plural(summary.total, "card")} came in, each one whole. {finishWords(plan?.chosen ?? "update")}
     </p>
   {/if}
   <p class="row"><span>Cards added</span><b data-count="added">{n(summary.added)}</b></p>
@@ -25,7 +34,17 @@
       {plural(summary.movedFromFuture, "answer")} {summary.movedFromFuture === 1 ? "was" : "were"} dated in the future and now count as today's.
     </p>
   {/if}
-  {#if plan && plan.decks.length > 0}<p class="note">In {plan.collection}.</p>{/if}
+  {#if summary.collections.length > 0}
+    <h3>Where they went</h3>
+    <ul class="went">
+      {#each summary.collections as { id: into, name } (into ?? name)}
+        <li>
+          <span dir="auto">{name}</span>
+          {#if into !== null}<button type="button" class="pill" aria-label="Open {name}" onclick={(e) => onopen(into, e.currentTarget)} data-open-collection>Open</button>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 
   {#if summary.notKept.length > 0 || summary.skipped.length > 0}
     <h3>Not kept</h3>
@@ -87,6 +106,26 @@
     padding: 0;
     list-style: none;
     line-height: 1.45;
+  }
+
+  .went {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .went li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.375rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .went span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .acts {

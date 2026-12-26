@@ -15,7 +15,7 @@ The code is in `crates/kata-import` (reading and planning) and `crates/kata-app/
 | `.md` | Obsidian's flashcard plugins | `Question::Answer`, `Term:::Meaning` (both ways), a paragraph then `?` (or `??`) then the answer, and `==highlighted==` text as a cloze |
 | Pasted text | Anywhere | As a `.txt` file |
 
-For rows of text, Kata works out the separator from the text itself and guesses which column is the front, the back, extra text and tags from a header row when there is one. The plan screen shows the first rows and lets you change each column's role and the kind of card.
+For rows of text, Kata works out the separator from the text itself and guesses which column is the front, the back, extra text and tags from a header row when there is one. The plan shows the first rows and lets you change what each column holds.
 
 ### How text is read
 
@@ -38,15 +38,31 @@ For rows of text, Kata works out the separator from the text itself and guesses 
 
 ## The plan
 
-Planning writes nothing. It is built again whenever a choice changes. It shows:
+Planning writes nothing. It is built again whenever a choice changes. The plan is one table: a row for everything, then each deck, the decks inside it, and its cards. Each row has:
 
-- where the cards go: a new collection named after the file (with " 2" when that name is taken), or the collection the file's cards are already in;
-- each source deck and how many cards it holds;
-- what each card type becomes (Basic, Reversed, Typed, Cloze);
-- what the content needed (code blocks and their languages, maths, colour, kept HTML), with before-and-after examples;
-- progress: new, learning, review and suspended cards, and how many answers come with them;
-- images and sounds, and what won't be kept;
-- what's left out, and why.
+| Column | What it says, and what you can choose |
+|---|---|
+| The box | Whether its cards come in. A line in it means some do |
+| Cards | How many come in |
+| Collection | Where its decks go: a new collection, or one already here. At first, a new one named after the file (with " 2" when that name is taken), or the one the file's cards are already in. "One for each top deck" on the first row gives each its own |
+| Card type | Basic, Reversed, Typed or Cloze; and, for a deck, which part of the card each field of its types goes to (Front, Back, Extra, Tags or Leave out) |
+| Text | Whether typed signs such as `**bold**` are read as Markdown or shown as they are. Only for files that can hold either |
+| Tags | The tags its cards come in with. Add one to them all, or untick those you don't want |
+
+**The nearest choice wins.** A choice on a row holds for everything inside it. A choice on a deck inside it, or on one card, holds over that. A row with a choice of its own can go back to following the row above it.
+
+- A tag added on a row and left out further in is left out there.
+- Fields are chosen once for each card type, for the whole file.
+- Only a card with a cloze in it can be Cloze. Others keep their own type.
+- A deck sent to a different collection from the deck it is in comes out of it, as a top deck.
+
+Press a card to see how it will look with things as they are chosen. Its pictures show once it is imported: until then they are only in the file.
+
+Above the table are the counts: cards, reviews, images and suspended cards, or, for a file imported before, what is new, changed and already here. Below it is what can't come in, and why.
+
+**Your choices are remembered** on the device, by the file's name without its date, for the last 20 files. Importing that file again starts from them, and "Start fresh" lets them go. Where decks were sent is only remembered until the file has come in whole. From then on, cards go wherever the ones already here are.
+
+When the import is done, each collection the cards went to has a button to open it.
 
 ## What's kept and what isn't
 
@@ -70,7 +86,7 @@ Planning writes nothing. It is built again whenever a choice changes. It shows:
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
 - Anki's manual reschedules and resets (answers with no grade).
 
-**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, rows already here, and rows whose card you deleted here (they stay deleted). So are Mochi cards with no id: a card that can't be matched again would come in twice on the next import, or match the wrong card.
+**Left out, and counted on the plan:** notes over the field limit, notes with no cards, cloze notes with no cloze, empty fronts or backs, repeated rows, rows already here, and rows whose card you deleted here (they stay deleted unless you bring them back). So are Mochi cards with no id: a card that can't be matched again would come in twice on the next import, or match the wrong card.
 
 ## Importing again
 
@@ -81,7 +97,7 @@ Anki and Mochi cards are matched by the file's own ids, kept on each imported ca
 - **Read every card again:** new cards are added; every matched card is made again from the file, changed or not, unless you've edited it here since. Use it to mend cards an older Kata read badly. Only cards that come out different are written, and an older file never takes back what a newer one gave.
 - **Add new only:** matched cards are left as they are.
 
-In all four, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted, and a card the file no longer has is never deleted.
+In all four, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted unless you tick "Bring back", and a card the file no longer has is never deleted.
 
 **Import a file on one device.** Sync then carries it to the others. Two devices that import the same file before either has synced each add its new cards and answers, so after syncing they show twice. (See the data model's note on answer marks.)
 
@@ -91,7 +107,7 @@ Text has no ids, so each card from a file's row or note is marked with a key mad
 
 ## Stop, quitting and crashes
 
-Cards are written 500 at a time, each batch with its images, text files and answers in one transaction. Stop finishes the batch in hand and leaves the rest; the summary says how many came in. Quitting mid-import or a crash leaves the same whole batches. Importing the file again with Add new only finishes the job.
+Cards are written 500 at a time, each batch with its images, text files and answers in one transaction. Stop finishes the batch in hand and leaves the rest; the summary says how many came in. Quitting mid-import or a crash leaves the same whole batches. Importing the file again the same way finishes the job.
 
 The library is held one batch at a time, never across a whole import, so the app stays usable while it runs. Leaving the Import screen mid-import lets it carry on to its end; the library shows its cards when it's done, and opening Import meanwhile shows its progress again. One import writes at a time: a second can't start until the first ends, and a plan made before another import wrote is made again before it can start, so the same cards are never added twice. A bug that stops the import part way ends it as failed, keeping the whole batches before it.
 
@@ -118,7 +134,7 @@ The SQLite database inside an Anki package is unpacked to a scratch folder and o
 
 ## Files never reach the page
 
-A chosen file reaches the app in 8 MB chunks; a dropped file's path stays in Rust. A dropped Anki or Mochi file is read where it lies, and opened again to import: if it has moved, or its size or modified time changed, since the plan read it, Import writes nothing and says "The file has moved or changed since it was read. Drop it again." The page only knows an import by its number, and sees the plan and its examples, never a path or the file's bytes.
+A chosen file reaches the app in 8 MB chunks; a dropped file's path stays in Rust. A dropped Anki or Mochi file is read where it lies, and opened again to import: if it has moved, or its size or modified time changed, since the plan read it, Import writes nothing and says "The file has moved or changed since it was read. Drop it again." The page only knows an import by its number, and sees the plan and its cards' text, never a path or the file's bytes.
 
 ## Speed
 

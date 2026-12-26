@@ -172,6 +172,8 @@ pub struct DeckRowView {
     pub collection: CellView<usize>,
     pub kind: CellView<CardKind>,
     pub text: Option<CellView<TextView>>,
+    /// The source types of its cards, by `TypeView::id`.
+    pub types: Vec<String>,
     pub tags: Vec<TagView>,
     pub tag_count: u32,
 }
@@ -187,6 +189,7 @@ impl From<&DeckRow> for DeckRowView {
             collection: CellView::of(&row.collection, |c| c),
             kind: CellView::of(&row.kind, |k| k),
             text: row.text.as_ref().map(|text| CellView::of(text, TextView::from)),
+            types: row.types.clone(),
             tags: row.tags.iter().map(TagView::from).collect(),
             tag_count: row.tag_count,
         }

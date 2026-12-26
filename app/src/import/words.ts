@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The Import screens' words: counts, the Import button, and why something
 // is left out, each said once here.
-import type { AgainChoice, CardKind, ColumnRole, ImportPlan, NotKept, SkipWhy } from "../core/api";
+import type { AgainChoice, CardKind, CardRow, ColumnRole, FieldSide, ImportPlan, NotKept, SkipWhy, TextAs } from "../core/api";
 
 export const n = (count: number): string => count.toLocaleString("en-AU");
 
@@ -38,6 +38,15 @@ export function importLabel(plan: ImportPlan): string | null {
   // Cards already here that bring only the reviews done in the file since.
   if (plan.again.newAnswers > 0) return `Bring in ${plural(plan.again.newAnswers, "review")}`;
   return null;
+}
+
+/** What becomes of the cards edited here, by the way in; empty when there are none, or none are touched. */
+export function editedWords(plan: ImportPlan): string {
+  const edited = plan.again?.editedInKata ?? 0;
+  if (edited === 0 || plan.chosen === "addNewOnly") return "";
+  const cards = `${plural(edited, "card")} you've edited here`;
+  if (plan.chosen === "replace") return `${cards} ${edited === 1 ? "takes" : "take"} ${plan.source}'s version.`;
+  return `${cards} ${edited === 1 ? "keeps" : "keep"} your edit.`;
 }
 
 /** Each way in again (decision 85): its name, and what it does. */
@@ -105,26 +114,48 @@ export function notKeptWords(item: NotKept): string {
   }
 }
 
-/** A card kind in words. */
-export function kindWords(kind: CardKind | "imageOcclusion"): string {
-  switch (kind) {
-    case "basic":
-      return "Basic";
-    case "reversed":
-      return "Basic and reversed";
-    case "cloze":
-      return "Cloze";
-    case "typed":
-      return "Typed answer";
-    case "multiple_choice":
-      return "Multiple choice";
-    case "imageOcclusion":
-      return "Image occlusion";
+/** The kinds a card can come in as: a file has no wrong options to choose among. */
+export const IMPORT_KINDS: readonly CardKind[] = ["basic", "reversed", "typed", "cloze"];
+
+export const TEXT_WORDS: Readonly<Record<TextAs, string>> = { markdown: "Markdown", plain: "Plain text" };
+
+export const SIDE_WORDS: Readonly<Record<FieldSide, string>> = {
+  front: "Front",
+  back: "Back",
+  extra: "Extra",
+  tags: "Tags",
+  out: "Leave out",
+};
+
+/** Why a card can't come in, short enough for its row. */
+const SHORT_SKIP: Readonly<Record<SkipWhy, string>> = {
+  imageOcclusion: "Can't come in yet",
+  tooLarge: "Too large",
+  noCards: "Makes no card",
+  badId: "No id to know it by",
+  emptyFront: "Nothing on the front",
+  emptyBack: "Nothing on the back",
+  noCloze: "No cloze in it",
+  repeat: "Same as one above",
+  alreadyHere: "Already here",
+  deletedHere: "Deleted here",
+};
+
+/** How a card stands to the library, for its row: empty for a new card in a first import. */
+export function stateWords(card: Pick<CardRow, "state" | "why">, plan: Pick<ImportPlan, "again" | "source">): string {
+  switch (card.state) {
+    case "new":
+      return plan.again === null ? "" : "New";
+    case "changed":
+      return `Changed in ${plan.source}`;
+    case "same":
+      return "Already here";
+    case "deleted":
+      return "Deleted here";
+    case "skipped":
+      return card.why === null ? "Can't come in" : SHORT_SKIP[card.why];
   }
 }
-
-/** The kinds a row of text can make. */
-export const ROW_KINDS: readonly CardKind[] = ["basic", "reversed", "typed"];
 
 export const ROLE_WORDS: Readonly<Record<ColumnRole, string>> = {
   front: "Front",
@@ -132,21 +163,6 @@ export const ROLE_WORDS: Readonly<Record<ColumnRole, string>> = {
   extra: "Extra",
   tags: "Tags",
   skip: "Leave out",
-};
-
-/** A kind of change the examples show, in words. */
-export const EXAMPLE_WORDS: Readonly<Record<string, string>> = {
-  code: "Code",
-  maths: "Maths",
-  colour: "Coloured text",
-  keptHtml: "Kept as HTML",
-  sound: "Sounds",
-  removed: "Left out",
-  missingImage: "Missing images",
-  readAsText: "Read as text",
-  custom: "Your own card types",
-  styled: "Your own styling",
-  partlySuspended: "Partly paused",
 };
 
 /** A size in words: "48 KB", "1.2 GB". */
@@ -161,4 +177,11 @@ const AND = new Intl.ListFormat("en-AU", { type: "conjunction" });
 /** What importing puts back from Archived, top first; empty when nothing is archived. */
 export function restoresWords(names: readonly string[]): string {
   return names.length === 0 ? "" : `Importing restores ${AND.format(names)} from Archived.`;
+}
+
+/** What to do after stopping part way: the same way in finishes it. */
+export function finishWords(chosen: AgainChoice): string {
+  const way = AGAIN_WAYS.find((w) => w.choice === chosen);
+  const how = way === undefined || chosen === "update" ? "" : ` and choose ${way.label}`;
+  return `To bring in the rest, import the same file again${how}.`;
 }

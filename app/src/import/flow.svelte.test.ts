@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import { CoreError } from "../core/api";
 import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
+import { EVERYTHING, set, setOn } from "./choices";
 import { ImportFlow, POLL_MS } from "./flow.svelte";
 
 /** A reply held until the test lets it go. */
@@ -47,7 +48,7 @@ test("a slower, older plan never replaces a newer one, and each change builds on
   await first;
   expect(flow.planning).toBe(false);
   expect(flow.plan?.columns?.roles).toEqual(["back", "front"]);
-  expect(flow.options.roles).toEqual(["back", "front"]);
+  expect(flow.choices.roles).toEqual(["back", "front"]);
   await flow.start();
   expect(flow.stage).toBe("importing");
 });
@@ -276,4 +277,28 @@ test("an import left running is still followed after a progress request fails", 
   await new Promise((settle) => setTimeout(settle, POLL_MS * 2));
   core.resumeImport();
   await vi.waitFor(() => expect(written).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+});
+
+test("a choice that can't be planned is forgotten, and the next builds on what is shown", async () => {
+  const core = new FakeCore();
+  const flow = await planned(core);
+  const real = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new CoreError({ kind: "failed", message: "busy" }));
+  await flow.choose((choices) => set(choices, EVERYTHING, "kind", "typed"));
+  expect(flow.problem).not.toBe("");
+  core.importPlan = real;
+  await flow.choose((choices) => set(choices, { path: ["Text"], card: null }, "text", "plain"));
+  expect(flow.problem).toBe("");
+  expect(setOn(flow.choices, EVERYTHING)).toEqual({});
+  expect(setOn(flow.choices, { path: ["Text"], card: null })).toEqual({ text: "plain" });
+});
+
+test("a type's fields start from where the plan has them", async () => {
+  const core = new FakeCore();
+  const flow = new ImportFlow(core, () => Promise.resolve());
+  await flow.chooseFile(new File(["made-up"], "made-up.apkg"));
+  const type = flow.plan?.types.find((t) => t.name === "Anatomy diagram");
+  expect(type?.fields.map((f) => f.side)).toEqual(["front", "back", "out"]);
+  await flow.field(type?.id ?? "", 2, "extra");
+  expect(flow.plan?.types.find((t) => t.id === type?.id)?.fields.map((f) => f.side)).toEqual(["front", "back", "extra"]);
 });

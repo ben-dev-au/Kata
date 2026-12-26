@@ -617,6 +617,26 @@ describe("Back and the controls that open pages", () => {
       },
     },
     {
+      file: "import/Import.svelte",
+      page: "collection",
+      params: ["id"],
+      // A finished import names each collection its cards went to.
+      press: async (app) => {
+        click(app.target.querySelector("[data-page=home] [data-menu=new]"));
+        await vi.waitFor(() => expect(app.target.querySelector("[data-new-import]")).not.toBeNull());
+        click(app.target.querySelector("[data-new-import]"));
+        const page = await onTop(app, "import");
+        const input = page.querySelector<HTMLInputElement>("[data-choose-file]");
+        if (input === null) throw new Error("no file to choose");
+        Object.defineProperty(input, "files", { value: [new File(["made-up"], "made-up.apkg")] });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await vi.waitFor(() => expect(page.querySelector<HTMLButtonElement>("[data-import-go]")?.disabled).toBe(false));
+        click(page.querySelector("[data-import-go]"));
+        await vi.waitFor(() => expect(page.querySelector("[data-open-collection]")).not.toBeNull(), { timeout: 5_000 });
+        click(page.querySelector("[data-open-collection]"));
+      },
+    },
+    {
       file: "nav/Shell.svelte",
       page: "card",
       params: ["id"],

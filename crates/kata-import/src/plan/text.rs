@@ -359,7 +359,8 @@ impl<'a> TextPlan<'a> {
             (None, _) => CardState::New,
         };
         let written = said.include && why.is_none();
-        let row = Row { key: key.clone(), note: at, kind, text, state, written, tags: &tags };
+        let row =
+            Row { key: key.clone(), note: at, source_type: None, kind, text, state, written, tags: &tags };
         self.table.add(&self.deck, said, row);
         if let Some(why) = why {
             return self.skips.add(why, 1);

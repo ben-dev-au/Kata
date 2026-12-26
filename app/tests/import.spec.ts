@@ -25,6 +25,18 @@ async function choose(page: Page, name: string, text = "made-up bytes"): Promise
   await top(page).locator("[data-choose-file]").setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(text) });
 }
 
+/** A deck's row in the import's table; "" is the row for everything. */
+function row(page: Page, path: string): Locator {
+  return top(page).locator(`[data-import-table] [data-row="${path}"]`);
+}
+
+/** Opens a row's menu for `column` and picks a line of it. */
+async function setBy(page: Page, at: Locator, column: string, option: string): Promise<void> {
+  await at.locator(`[data-cell=${column}]`).click();
+  await page.locator(`[data-row-menu=${column}] [data-option="${option}"]`).click();
+  await expect(page.locator("[data-row-menu]")).toHaveCount(0);
+}
+
 async function importAll(page: Page, label: string): Promise<void> {
   await top(page).getByRole("button", { name: label }).click();
   await expect(top(page).locator("[data-import-summary]")).toBeVisible();
@@ -35,9 +47,10 @@ test("importing_a_package_shows_its_plan_then_imports", async ({ page }) => {
   await choose(page, "made-up anatomy.apkg");
   const plan = top(page).locator("[data-plan-summary]");
   await expect(plan.locator("[data-count=cards]")).toHaveText("24");
-  await expect(plan.locator("[data-count=decks]")).toHaveText("3");
+  await expect(row(page, "Made-up anatomy")).toBeVisible();
+  await expect(row(page, "Made-up anatomy/Bones").locator("[data-row-cards]")).toHaveText("8");
+  await top(page).locator("[data-left-out] summary").click();
   await expect(top(page).locator("[data-left-out] [data-skipped=imageOcclusion]")).toContainText("image occlusion");
-  await expect(top(page).locator("[data-where]")).toContainText("Made-up anatomy › Bones");
   await importAll(page, "Import 24 cards");
   const summary = top(page).locator("[data-import-summary=done]");
   await expect(summary.locator("[data-count=added]")).toHaveText("24");
@@ -48,12 +61,124 @@ test("importing_a_package_shows_its_plan_then_imports", async ({ page }) => {
   await expect(page.locator("[data-page=home] [data-deck] [data-name]", { hasText: /^Made-up anatomy$/ })).toBeVisible();
 });
 
-test("the_plan_shows_before_and_after", async ({ page }) => {
+test("a_choice_holds_for_all_inside_and_one_further_in_holds_over_it", async ({ page }) => {
   await openImport(page);
   await choose(page, "made-up anatomy.apkg");
-  const examples = top(page).locator("[data-examples]");
-  await expect(examples.locator("[data-before]")).toContainText("\\(a^2 + b^2\\)");
-  await expect(examples.locator("[data-after]")).toContainText("What is $a^2 + b^2$?");
+  await setBy(page, row(page, "Made-up anatomy"), "kind", "typed");
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  const cards = top(page).locator("[data-card-row]");
+  await expect(cards.first().locator("[data-cell=kind]")).toHaveText("Typed");
+  await setBy(page, cards.first(), "kind", "reversed");
+  await expect(cards.first().locator("[data-cell=kind]")).toHaveText("Reversed");
+  await expect(row(page, "Made-up anatomy/Muscles").locator("[data-cell=kind]")).toContainText("Typed");
+  // The way back says what it goes back to.
+  await cards.first().locator("[data-cell=kind]").click();
+  await page.locator("[data-row-menu] [data-option=follow]").click();
+  await expect(cards.first().locator("[data-cell=kind]")).toHaveText("Typed");
+});
+
+test("a_deck_left_out_stays_out_and_a_card_ticked_in_it_comes_in", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  const bones = row(page, "Made-up anatomy/Bones");
+  await bones.locator("[data-tick-row]").click();
+  await expect(top(page).locator("[data-import-go]")).toHaveText("Import 16 cards");
+  await expect(bones.locator("[data-cell=kind]")).toBeDisabled();
+  await bones.locator("[data-open-deck]").click();
+  await top(page).locator("[data-card-row] [data-tick-row]").first().click();
+  await expect(top(page).locator("[data-import-go]")).toHaveText("Import 17 cards");
+  await expect(bones.locator("[data-tick-row]")).toHaveJSProperty("indeterminate", true);
+  await importAll(page, "Import 17 cards");
+  await expect(top(page).locator("[data-import-summary] [data-count=added]")).toHaveText("17");
+});
+
+test("decks_go_to_collections_of_their_own_and_each_opens_when_done", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await setBy(page, row(page, "Made-up anatomy/Bones"), "collection", "Bones");
+  await setBy(page, row(page, "Made-up anatomy/Muscles"), "collection", "Medicine");
+  await expect(row(page, "Made-up anatomy/Bones").locator("[data-cell=collection]")).toContainText("Bones");
+  await importAll(page, "Import 24 cards");
+  await top(page).getByRole("button", { name: "Open Bones" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await expect(top(page).getByRole("heading", { level: 1 })).toContainText("Bones");
+});
+
+test("a_tag_added_to_a_deck_shows_on_its_cards_and_one_unticked_goes", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  const all = row(page, "");
+  await all.locator("[data-cell=tags]").click();
+  const menu = page.locator("[data-row-menu=tags]");
+  await menu.locator("[data-add-tag]").fill("term-1");
+  await menu.locator("[data-add-tag]").press("Enter");
+  await expect(menu.getByText("Added here")).toBeVisible();
+  await menu.getByRole("checkbox", { name: "hard" }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(all.locator("[data-cell=tags]")).toBeFocused();
+  await expect(all.locator("[data-cell=tags]")).toContainText("term-1");
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  const card = top(page).locator("[data-card-row]").first();
+  await expect(card.locator("[data-cell=tags]")).toContainText("term-1");
+  await expect(card.locator("[data-cell=tags]")).not.toContainText("hard");
+});
+
+test("a_card_shows_how_it_will_look", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  await top(page).locator("[data-look]").filter({ hasText: "longest" }).click();
+  await expect(top(page).locator("[data-card-look]")).toContainText("The femur is the longest bone.");
+  await top(page).locator("[data-card-look]").getByRole("button", { name: "Close" }).click();
+  await expect(top(page).locator("[data-card-look]")).toHaveCount(0);
+});
+
+test("a_phone_shows_there_are_more_columns_and_steps_through_them", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  const table = top(page).locator("[data-import-table]");
+  const more = table.getByRole("button", { name: "Show more columns" });
+  const back = table.getByRole("button", { name: "Show the columns before" });
+  await expect(table).toBeVisible();
+  if ((page.viewportSize()?.width ?? 0) >= 760) {
+    await expect(more).toHaveCount(0);
+    return;
+  }
+  await expect(back).toHaveCount(0);
+  for (let steps = 0; (await more.count()) > 0 && steps < 8; steps += 1) {
+    const from = await table.getByRole("table").evaluate((el) => el.scrollLeft);
+    await more.click();
+    await expect.poll(() => table.getByRole("table").evaluate((el) => el.scrollLeft)).toBeGreaterThan(from + 20);
+    // Wait out the glide.
+    await expect.poll(async () => {
+      const at = await table.getByRole("table").evaluate((el) => el.scrollLeft);
+      await page.waitForTimeout(80);
+      return (await table.getByRole("table").evaluate((el) => el.scrollLeft)) - at;
+    }).toBe(0);
+  }
+  // At the end: the last column in full, and only the way back.
+  await expect(more).toHaveCount(0);
+  await expect(back).toBeVisible();
+  const [head, frame] = [await table.getByRole("columnheader", { name: "Tags" }).boundingBox(), await table.boundingBox()];
+  const pinned = await table.getByRole("columnheader", { name: "Deck" }).boundingBox();
+  if (!head || !frame || !pinned) throw new Error("the table has no box");
+  expect(head.x).toBeGreaterThanOrEqual(pinned.x + pinned.width - 1);
+  expect(head.x + head.width).toBeLessThanOrEqual(frame.x + frame.width + 1);
+});
+
+test("a_file_imported_again_starts_as_it_was_left", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await setBy(page, row(page, "Made-up anatomy/Bones"), "kind", "typed");
+  await importAll(page, "Import 24 cards");
+  await top(page).getByRole("button", { name: "Import another file" }).click();
+  await choose(page, "made-up anatomy.apkg");
+  await expect(top(page).locator("[data-recalled]")).toContainText("Set as you had it last time.");
+  await expect(row(page, "Made-up anatomy/Bones").locator("[data-cell=kind]")).toHaveClass(/set/);
+  await top(page).getByRole("button", { name: "Start fresh" }).click();
+  await expect(top(page).locator("[data-recalled]")).toHaveCount(0);
+  await expect(row(page, "Made-up anatomy/Bones").locator("[data-cell=kind]")).not.toHaveClass(/set/);
 });
 
 /** The made-up package imported once, then chosen again. */
@@ -82,7 +207,7 @@ test("importing_again_into_an_archived_collection_says_it_restores_it_then_does"
   await page.locator("[data-page=home]").getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("menuitem", { name: "Import…" }).click();
   await choose(page, "made-up anatomy.apkg");
-  await expect(top(page).locator("[data-where]")).toContainText("Into made-up anatomy, a collection already here.");
+  await expect(row(page, "").locator("[data-cell=collection]")).toContainText("made-up anatomy");
   await expect(top(page).locator("[data-comes-back]")).toHaveText("Importing restores made-up anatomy from Archived.");
   await importAll(page, "Add 2, update 3");
   await top(page).getByRole("button", { name: "Done" }).click();
@@ -124,7 +249,7 @@ test("stop_leaves_whole_batches_and_says_so", async ({ page }) => {
   await top(page).locator("[data-import-stop]").click();
   const summary = top(page).locator("[data-import-summary=stopped]");
   await expect(summary.locator("[data-stopped]")).toContainText("500 of 1,200 cards came in, each one whole");
-  await expect(summary.locator("[data-stopped]")).toContainText("Add new only");
+  await expect(summary.locator("[data-stopped]")).toContainText("import the same file again");
   await expect(summary.locator("[data-count=added]")).toHaveText("500");
 });
 
@@ -135,6 +260,7 @@ test("pasted_text_becomes_cards", async ({ page }) => {
   await top(page).locator("[data-read-paste]").click();
   await expect(top(page).locator("[data-plan-summary] [data-count=cards]")).toHaveText("2");
   await expect(top(page).locator("[data-columns] [data-role]")).toHaveCount(2);
+  await top(page).locator("[data-left-out] summary").click();
   await expect(top(page).locator("[data-left-out] [data-skipped=repeat]")).toContainText("1 row the same as one above");
   await importAll(page, "Import 2 cards");
   await top(page).getByRole("button", { name: "Done" }).click();

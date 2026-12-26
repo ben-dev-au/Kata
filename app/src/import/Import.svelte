@@ -88,7 +88,7 @@
       <div class="acts"><button type="button" class="btn" onclick={() => void flow.restart()}>Choose a file</button></div>
     </section>
   {:else if flow.stage === "done" && flow.summary}
-    <Summary summary={flow.summary} plan={flow.plan} onagain={() => void flow.restart()} ondone={() => void (page ? page.leave() : router.back())} />
+    <Summary summary={flow.summary} plan={flow.plan} onopen={(id, opener) => router.open("home", "collection", { id }, opener)} onagain={() => void flow.restart()} ondone={() => void (page ? page.leave() : router.back())} />
   {:else if flow.plan}
     <Plan {flow} plan={flow.plan} />
   {/if}
@@ -99,6 +99,11 @@
     display: grid;
     gap: 1rem;
     max-width: 52rem;
+  }
+
+  /* The table has columns to fit. */
+  .import:has(> :global([data-import-foot])) {
+    max-width: 64rem;
   }
 
   .panel {

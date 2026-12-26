@@ -3,35 +3,44 @@
      with what it would change. Update is chosen first. -->
 <script lang="ts">
   import type { AgainChoice, ImportPlan } from "../core/api";
-  import { AGAIN_WAYS, againCounts, n, plural } from "./words";
+  import { AGAIN_WAYS, againCounts, editedWords, n, plural } from "./words";
 
-  const { plan, disabled, onchoose }: { plan: ImportPlan; disabled: boolean; onchoose: (choice: AgainChoice) => void } = $props();
+  interface Props {
+    plan: ImportPlan;
+    /** Whether cards deleted here come back. */
+    restore: boolean;
+    onchoose: (choice: AgainChoice) => void;
+    onrestore: (on: boolean) => void;
+  }
+
+  const { plan, restore, onchoose, onrestore }: Props = $props();
   const id = $props.id();
 </script>
 
 {#if plan.again}
   {@const again = plan.again}
+  {@const edited = editedWords(plan)}
   <section class="panel" aria-labelledby="{id}-again" data-again>
-    <h2 id="{id}-again">Already here</h2>
-    <p class="note">
-      {plural(again.same, "card")} {again.same === 1 ? "is" : "are"} already here and {again.same === 1 ? "hasn't" : "haven't"} changed in {plan.source}.
-      {#if again.newAnswers > 0}{plural(again.newAnswers, "review")} done in {plan.source} since come in too, unless you add new only.{/if}
-    </p>
+    <h2 id="{id}-again">Cards already here</h2>
+    {#if again.newAnswers > 0}
+      <p class="note">{plural(again.newAnswers, "review")} done in {plan.source} since {again.newAnswers === 1 ? "comes" : "come"} in too, unless you add new only.</p>
+    {/if}
     <div class="ways" role="group" aria-labelledby="{id}-again">
       {#each AGAIN_WAYS as way (way.choice)}
         {@const counts = againCounts(plan, way.choice)}
-        <button type="button" class="way" aria-pressed={plan.chosen === way.choice} {disabled} onclick={() => onchoose(way.choice)} data-way={way.choice}>
+        <button type="button" class="way" aria-pressed={plan.chosen === way.choice} onclick={() => onchoose(way.choice)} data-way={way.choice}>
           <b>{way.label}</b>
           <span>{way.says(plan)}</span>
           <small>Adds {n(counts.add)}{#if counts.update > 0}, updates {n(counts.update)}{/if}{#if counts.read > 0}, reads {n(counts.read)} again{/if}</small>
         </button>
       {/each}
     </div>
-    {#if again.editedInKata > 0}
-      <p class="note">{plural(again.editedInKata, "card")} you've edited here also changed in {plan.source}.</p>
-    {/if}
+    {#if edited !== ""}<p class="note" data-edited>{edited}</p>{/if}
     {#if again.deletedInKata > 0}
-      <p class="note">{plural(again.deletedInKata, "card")} you deleted here {again.deletedInKata === 1 ? "stays" : "stay"} deleted.</p>
+      <label class="restore" data-restore>
+        <input class="tick-box" type="checkbox" checked={restore} onchange={(e) => onrestore(e.currentTarget.checked)} />
+        <span>Bring back {plural(again.deletedInKata, "card")} you deleted here</span>
+      </label>
     {/if}
   </section>
 {/if}
@@ -87,8 +96,17 @@
     line-height: 1.4;
   }
 
-  .way:disabled {
-    opacity: 0.6;
-    cursor: default;
+  .restore {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.75rem;
+    margin-top: 0.375rem;
+    cursor: pointer;
+  }
+
+  /* Side by side where there's room, so the table isn't pushed far down. */
+  :global(.app.wide) .ways {
+    grid-template-columns: 1fr 1fr;
   }
 </style>

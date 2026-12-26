@@ -384,6 +384,7 @@ impl<'a> Planner<'a> {
         let row = Row {
             key: read.id.clone(),
             note: at,
+            source_type: Some(read.note.mid),
             kind: became.kind.unwrap_or_else(|| likely_kind(&from)),
             text: from.text(self.package.source),
             state: became.state,
