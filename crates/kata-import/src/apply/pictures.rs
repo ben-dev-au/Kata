@@ -260,24 +260,27 @@ fn may_be(now: &[String], was: &[String], several: bool) -> bool {
 /// like any other.
 fn loosely(text: &str) -> Vec<String> {
     let mut plain = String::with_capacity(text.len());
-    let mut stars: Vec<&str> = Vec::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let whole = whole(rest);
         if whole > 0 {
-            plain.push_str(&rest[..whole]);
-            rest = &rest[whole..];
-        } else if c == '*' {
-            let run = &rest[..rest.len() - rest.trim_start_matches('*').len()];
-            rest = &rest[run.len()..];
-            let after_space = plain.chars().next_back().is_none_or(char::is_whitespace);
-            if stars.last() == Some(&run) && !after_space {
-                stars.pop();
-            } else if closes(rest, run) {
-                stars.push(run);
+            let (taken, after) = rest.split_at(whole);
+            if c == '\\' {
+                plain.push_str(taken);
             } else {
-                plain.push_str(run);
+                // Code or maths is one word, and read as it stands.
+                plain.push(AS_IT_STANDS);
+                plain.extend(taken.chars().map(|c| if c.is_whitespace() { AS_IT_STANDS } else { c }));
             }
+            rest = after;
+        } else if c == '*' {
+            // One typed as itself has a backslash, or a space on each side.
+            let after = rest.trim_start_matches('*');
+            let spaced = |c: Option<char>| c.is_some_and(char::is_whitespace);
+            if spaced(plain.chars().next_back()) && spaced(after.chars().next()) {
+                plain.push_str(&rest[..rest.len() - after.len()]);
+            }
+            rest = after;
         } else if let Some(after) = past_mark(rest) {
             rest = after;
         } else {
@@ -292,7 +295,10 @@ fn loosely(text: &str) -> Vec<String> {
     }
     plain
         .split_whitespace()
-        .map(|word| word.trim_end_matches(['.', ',', ':', ';', '?']))
+        .map(|word| {
+            let whole = word.contains(AS_IT_STANDS);
+            if whole { word } else { word.trim_end_matches(['.', ',', ':', ';', '?']) }
+        })
         .filter(|word| !word.is_empty())
         .map(|word| {
             // `Aa` and `AA`, or `KRAS` and `Kras`, are two things.
@@ -300,10 +306,13 @@ fn loosely(text: &str) -> Vec<String> {
             let sentence = letters.next().is_some_and(char::is_uppercase)
                 && letters.clone().count() > 1
                 && letters.all(char::is_lowercase);
-            if sentence { word.to_lowercase() } else { word.to_string() }
+            if sentence && !word.contains(AS_IT_STANDS) { word.to_lowercase() } else { word.to_string() }
         })
         .collect()
 }
+
+/// Marks a word that is code or maths; no card's text holds one.
+const AS_IT_STANDS: char = '\u{1}';
 
 /// How much of the start of `text` is taken as it stands: code or maths, or
 /// a sign after a backslash.
@@ -314,12 +323,6 @@ fn whole(text: &str) -> usize {
     let Some(mark) = ['`', '$'].into_iter().find(|&mark| text.starts_with(mark)) else { return 0 };
     let run = text.len() - text.trim_start_matches(mark).len();
     text[run..].find(&text[..run]).map_or(run, |end| run + end + run)
-}
-
-/// Whether the stars `run` before `text` open bold or italic words in it.
-fn closes(text: &str, run: &str) -> bool {
-    !text.starts_with(char::is_whitespace)
-        && text.find(run).is_some_and(|end| end > 0 && !text[..end].ends_with(char::is_whitespace))
 }
 
 /// What follows the mark `text` starts with, if it only says how words

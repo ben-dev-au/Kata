@@ -812,6 +812,10 @@ fn words_only_written_another_way_keep_their_pictures() {
         ("Genotype AaBb", "Genotype AABB"),
         ("5 mPa", "5 MPa"),
         ("KRAS locus", "Kras locus"),
+        ("\\(\\Omega\\)", "\\(\\omega\\)"),
+        ("The curve \\(\\Phi x\\)", "The curve \\(\\phi x\\)"),
+        ("<code>List</code>", "<code>list</code>"),
+        ("<code>if x:</code>", "<code>if x;</code>"),
         ("<code>2 * 3</code>", "<code>2 ** 3</code>"),
         ("<code>int *p</code>", "<code>int p</code>"),
         ("<code>f(*a, *b)</code>", "<code>f(a, b)</code>"),
@@ -847,6 +851,27 @@ fn a_picture_on_both_sides_stays_when_another_goes() {
     ] {
         let (_, now, left) = kept_through((&before.0, &before.1), BOTH, (&after.0, &after.1));
         assert_eq!((left, now[0].contains("CELL"), now[1].contains("CELL")), (0, true, true), "{now:?}");
+    }
+}
+
+#[test]
+fn bold_around_a_picture_and_its_words_keeps_it() {
+    let plain = format!("Femur bone<br>{CELL_IMG}");
+    for marked in [
+        format!("<b>Femur bone<br>{CELL_IMG}</b>"),
+        format!("<i>Femur bone<br>{CELL_IMG}</i>"),
+        format!("<b>Femur bone</b><br>{CELL_IMG}"),
+        format!("<b><i>Femur</i> bone</b><br>{CELL_IMG}"),
+        format!("<i>Femur <b>bone</b></i><br>{CELL_IMG}"),
+    ] {
+        for (before, after) in [(&plain, &marked), (&marked, &plain)] {
+            let (_, now, left) = kept_through((before, "b"), BOTH, (after, "c"));
+            assert_eq!(
+                (now[1].as_str(), left, now[0].contains("CELL")),
+                ("c", 0, true),
+                "{before} to {after}"
+            );
+        }
     }
 }
 
