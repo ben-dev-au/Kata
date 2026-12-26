@@ -62,7 +62,9 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
         }
     }
     let here: Vec<&Slot> = from.iter().flat_map(|f| &f.slots).collect();
-    let several = here.len() > 1 || to.iter().map(|f| f.slots.len()).sum::<usize>() > 1;
+    let several = [&to, &from].iter().any(|fields| {
+        fields.iter().flat_map(|f| &f.slots).map(|s| s.target.as_str()).collect::<HashSet<_>>().len() > 1
+    });
     for (to, from) in to.iter().zip(&from) {
         let names: Vec<&Slot> = to.slots.iter().filter(|s| pairs.is_wanted(s)).collect();
         let stored: Vec<&Slot> = from.slots.iter().filter(|s| pairs.is_spare(s)).collect();
@@ -225,100 +227,105 @@ fn alone(fields: &[Field; 3]) -> HashMap<Around<'_>, Option<&Slot>> {
 }
 
 /// Whether the words by `name` say it is still the picture `stored`: on
-/// each side the same, or its own with words added or taken out, which no
-/// other's `here` could have become. Words the same but for how they are
-/// written count too, when no other's could have become those either.
+/// each side the same as they were written, or, read loosely, its own with
+/// none in place of another, which no other's `here` could have become.
 fn stays(name: &Slot, stored: &Slot, here: &[&Slot], several: bool) -> bool {
-    let sides = |read: fn(&str) -> Vec<String>| {
-        let words = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| read(text));
-        let now = words(name);
-        let changes = |slot: &Slot| {
-            let was = words(slot);
-            [0, 1].map(|side| changed(&now[side], &was[side], several))
-        };
-        let others: Vec<_> =
-            here.iter().filter(|other| !std::ptr::eq(**other, stored)).map(|other| changes(other)).collect();
-        let no_other = [0, 1].map(|side| others.iter().all(|other| other[side] == Change::Other));
-        (changes(stored), no_other)
+    let sides = |slot: &Slot| [&slot.before.1, &slot.after.1].map(|text| loosely(text));
+    let now = sides(name);
+    let changes = |slot: &Slot| {
+        let was = sides(slot);
+        [0, 1].map(|side| may_be(&now[side], &was[side], several))
     };
-    let ((own, no_other), (loose, no_other_loosely)) = (sides(words_of), sides(loosely));
-    [0, 1].into_iter().all(|side| match own[side] {
-        Change::None => true,
-        Change::Some if no_other[side] => true,
-        _ => loose[side] == Change::None && no_other_loosely[side],
-    })
+    let as_written = [(&name.before.1, &stored.before.1), (&name.after.1, &stored.after.1)]
+        .map(|(now, was)| now.split_whitespace().eq(was.split_whitespace()));
+    let own = changes(stored);
+    let others: Vec<_> =
+        here.iter().filter(|other| other.target != stored.target).map(|other| changes(other)).collect();
+    [0, 1].into_iter().all(|side| as_written[side] || (own[side] && !others.iter().any(|other| other[side])))
 }
 
-/// How the words on a side of a picture differ from those that were there.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Change {
-    None,
-    /// Words were only added, or only taken out.
-    Some,
-    /// Each has some the other lacks, so they may be another picture's.
-    Other,
-}
-
+/// Whether the words `now` on a side of a picture may be those there `was`,
+/// with some added or some taken out: not when each has one the other lacks.
 /// Among `several` pictures, words where there were none don't say which
 /// picture they are by.
-fn changed(now: &[String], was: &[String], several: bool) -> Change {
-    if now == was {
-        return Change::None;
-    }
+fn may_be(now: &[String], was: &[String], several: bool) -> bool {
     let (more, fewer) = if now.len() > was.len() { (now, was) } else { (was, now) };
     let mut rest = more.iter();
-    if (several && fewer.is_empty()) || !fewer.iter().all(|word| rest.any(|one| one == word)) {
-        return Change::Other;
-    }
-    Change::Some
-}
-
-/// The words of `text` as they are written, but for the marks that end a
-/// part of a sentence: a capital, a sign or a number may be all that tells
-/// one label from another.
-fn words_of(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|word| word.trim_end_matches(['.', ',', ':', ';', '?']))
-        .filter(|word| !word.is_empty())
-        .map(String::from)
-        .collect()
+    !(several && fewer.is_empty() && !more.is_empty()) && fewer.iter().all(|word| rest.any(|one| one == word))
 }
 
 /// The words of `text` whichever way they are written: bold, coloured, as a
-/// cloze, with curly quotes, or with a capital. Short ones keep theirs, as
-/// `Aa` and `AA` are two things.
+/// cloze, with curly quotes, a capital first or the marks that end a part of
+/// a sentence. In code and maths, and after a backslash, a mark is a sign
+/// like any other.
 fn loosely(text: &str) -> Vec<String> {
     let mut plain = String::with_capacity(text.len());
+    let mut stars: Vec<&str> = Vec::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
-        if let Some(after) = past_mark(rest) {
+        let whole = whole(rest);
+        if whole > 0 {
+            plain.push_str(&rest[..whole]);
+            rest = &rest[whole..];
+        } else if c == '*' {
+            let run = &rest[..rest.len() - rest.trim_start_matches('*').len()];
+            rest = &rest[run.len()..];
+            let after_space = plain.chars().next_back().is_none_or(char::is_whitespace);
+            if stars.last() == Some(&run) && !after_space {
+                stars.pop();
+            } else if closes(rest, run) {
+                stars.push(run);
+            } else {
+                plain.push_str(run);
+            }
+        } else if let Some(after) = past_mark(rest) {
             rest = after;
-            continue;
-        }
-        match c {
-            '\u{2018}' | '\u{2019}' => plain.push('\''),
-            '\u{201c}' | '\u{201d}' => plain.push('"'),
-            '\u{2026}' => plain.push_str("..."),
-            c => plain.push(c),
-        }
-        rest = &rest[c.len_utf8()..];
-        // One typed as itself, not as a mark, is a sign like any other.
-        if c == '\\' && rest.starts_with('*') {
-            plain.push('*');
-            rest = &rest[1..];
+        } else {
+            match c {
+                '\u{2018}' | '\u{2019}' => plain.push('\''),
+                '\u{201c}' | '\u{201d}' => plain.push('"'),
+                '\u{2026}' => plain.push_str("..."),
+                c => plain.push(c),
+            }
+            rest = &rest[c.len_utf8()..];
         }
     }
-    let same = |word: String| {
-        let long = word.chars().filter(|c| c.is_alphabetic()).count() > 2;
-        if long { word.to_lowercase() } else { word }
-    };
-    words_of(&plain).into_iter().map(same).collect()
+    plain
+        .split_whitespace()
+        .map(|word| word.trim_end_matches(['.', ',', ':', ';', '?']))
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            // `Aa` and `AA`, or `KRAS` and `Kras`, are two things.
+            let mut letters = word.chars().filter(|c| c.is_alphabetic());
+            let sentence = letters.next().is_some_and(char::is_uppercase)
+                && letters.clone().count() > 1
+                && letters.all(char::is_lowercase);
+            if sentence { word.to_lowercase() } else { word.to_string() }
+        })
+        .collect()
+}
+
+/// How much of the start of `text` is taken as it stands: code or maths, or
+/// a sign after a backslash.
+fn whole(text: &str) -> usize {
+    if let Some(after) = text.strip_prefix('\\') {
+        return 1 + after.chars().next().map_or(0, char::len_utf8);
+    }
+    let Some(mark) = ['`', '$'].into_iter().find(|&mark| text.starts_with(mark)) else { return 0 };
+    let run = text.len() - text.trim_start_matches(mark).len();
+    text[run..].find(&text[..run]).map_or(run, |end| run + end + run)
+}
+
+/// Whether the stars `run` before `text` open bold or italic words in it.
+fn closes(text: &str, run: &str) -> bool {
+    !text.starts_with(char::is_whitespace)
+        && text.find(run).is_some_and(|end| end > 0 && !text[..end].ends_with(char::is_whitespace))
 }
 
 /// What follows the mark `text` starts with, if it only says how words
 /// look, or that they are a cloze.
 fn past_mark(text: &str) -> Option<&str> {
-    for mark in ["*", "~~", "<u>", "</u>", "</span>", "}}"] {
+    for mark in ["~~", "<u>", "</u>", "</span>", "}}"] {
         if let Some(after) = text.strip_prefix(mark) {
             return Some(after);
         }

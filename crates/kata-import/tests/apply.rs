@@ -737,6 +737,8 @@ fn labels_alike_but_for_a_sign_or_a_word_are_two() {
         ("F", "F#"),
         ("f", "f'"),
         ("n", "n!"),
+        ("Is it?", "Is it."),
+        ("f;", "f"),
         ("[0, 1]", "(0, 1)"),
         ("Cl", "Cl-"),
         ("Blood type A", "Blood type A-"),
@@ -789,7 +791,7 @@ fn words_only_written_another_way_keep_their_pictures() {
         "Which part isn't <i>the</i> \"left\" ventricle...",
         "Which <u>part</u> isn't the \"left\" ventricle...",
         "Which <span style=\"color: red\">part</span> isn't the \"left\" ventricle...",
-        "which PART isn't the \"left\" ventricle...",
+        "which part isn't the \"left\" ventricle...",
         "Which part isn’t the “left” ventricle…",
         "Which part isn't the \"left\" {{c1::ventricle}}...",
     ] {
@@ -806,9 +808,22 @@ fn words_only_written_another_way_keep_their_pictures() {
         }
     }
     // What tells one thing from another still does, by one picture too.
-    for (was, now) in
-        [("2.5 mm", "3.5 mm"), ("[0, 1]", "(0, 1)"), ("Aa", "AA"), ("Cl", "Cl-"), ("T", "T*"), ("f", "f'")]
-    {
+    for (was, now) in [
+        ("Genotype AaBb", "Genotype AABB"),
+        ("5 mPa", "5 MPa"),
+        ("KRAS locus", "Kras locus"),
+        ("<code>2 * 3</code>", "<code>2 ** 3</code>"),
+        ("<code>int *p</code>", "<code>int p</code>"),
+        ("<code>f(*a, *b)</code>", "<code>f(a, b)</code>"),
+        ("\\(a*b*c\\)", "\\(abc\\)"),
+        ("&lt;u&gt; is a tag", "&lt;/u&gt; is a tag"),
+        ("2.5 mm", "3.5 mm"),
+        ("[0, 1]", "(0, 1)"),
+        ("Aa", "AA"),
+        ("Cl", "Cl-"),
+        ("T", "T*"),
+        ("f", "f'"),
+    ] {
         let (before, now, left) = kept_through(
             (&format!("{was} {CELL_IMG}"), "b"),
             BOTH,
@@ -833,6 +848,16 @@ fn a_picture_on_both_sides_stays_when_another_goes() {
         let (_, now, left) = kept_through((&before.0, &before.1), BOTH, (&after.0, &after.1));
         assert_eq!((left, now[0].contains("CELL"), now[1].contains("CELL")), (0, true, true), "{now:?}");
     }
+}
+
+#[test]
+fn a_picture_shown_twice_is_one_picture() {
+    let (_, now, left) = kept_through(
+        (&format!("Femur {CELL_IMG}"), &format!("Femur {CELL_IMG}")),
+        BOTH,
+        (&format!("The Femur {CELL_IMG}"), &format!("The Femur {CELL_IMG}")),
+    );
+    assert_eq!((now[0].as_str(), now[1].as_str(), left), ("The Femur ![](CELL)", "The Femur ![](CELL)", 0));
 }
 
 #[test]

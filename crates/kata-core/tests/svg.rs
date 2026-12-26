@@ -500,7 +500,7 @@ fn a_filter_that_takes_its_own_steps_twice_over_is_refused() {
         assert!(refused(&chain(&step, 26)), "{stray}");
     }
     // A page reads any white space in a name as a space.
-    for space in ["\t", "\n", "&#13;", "&#9;"] {
+    for space in ["\t", "\n", "&#13;", "&#9;", "\u{2028}", "&#x2029;"] {
         let step = |i: usize| {
             format!("<feFlood/><feBlend in=\"r {0}\" in2=\"r {0}\" result=\"r{space}{i}\"/>", i - 1)
         };

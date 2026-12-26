@@ -657,9 +657,10 @@ fn numbers(list: &str) -> u64 {
     found
 }
 
-/// A filter step's name as a page reads it: any white space is a space.
+/// A filter step's name as a page reads it, once [`escape`]d: any white
+/// space is a space.
 fn step_name(value: &str) -> String {
-    value.replace(['\t', '\n', '\r'], " ")
+    value.replace(['\t', '\n', '\r', '\u{2028}', '\u{2029}'], " ")
 }
 
 /// The whole number `value` starts as, at least one; more than any may be
