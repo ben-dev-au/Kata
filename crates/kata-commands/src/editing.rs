@@ -189,10 +189,10 @@ pub fn suspend_card(lib: &mut Library, id: &str, on: bool) -> Result<(), Command
 /// Keep an image; its path for a card, `media/<name>`.
 ///
 /// # Errors
-/// `NotAnImage` for any type but PNG, JPEG, GIF and WebP; `TooLarge` past
+/// `NotAnImage` for any type but PNG, JPEG, GIF, WebP and SVG; `TooLarge` past
 /// 20 MB; `Failed` if it can't be written (or the library keeps none).
 pub fn add_media(lib: &mut Library, bytes: &[u8]) -> Result<String, CommandError> {
-    if kata_core::store::ImageKind::of(bytes).is_none() {
+    if !kata_core::store::media::is_kept(bytes) {
         return Err(CommandError::NotAnImage);
     }
     lib.add_media(bytes).map_err(|e| match e {

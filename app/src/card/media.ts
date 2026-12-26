@@ -4,7 +4,7 @@
 // (crates/kata-app/src/media_scheme.rs).
 
 /** A stored image's file name exactly, as the core's `is_media_name`. */
-export const MEDIA_NAME = /^[0-9a-f]{64}\.(png|jpg|gif|webp)$/;
+export const MEDIA_NAME = /^[0-9a-f]{64}\.(png|jpg|gif|webp|svg)$/;
 
 const SCHEME = "kata-media";
 

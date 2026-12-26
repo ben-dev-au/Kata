@@ -30,6 +30,7 @@ import { todayHere } from "../nav/day";
 import { FakeCore, LARGE, SCREENSHOT, type DeckSpec } from "./fake";
 import { TauriCore } from "./tauri";
 import errorKinds from "./error-kinds.json";
+import svgCases from "./svg-cases.json";
 import typedCases from "./typed-cases.json";
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -577,10 +578,22 @@ describe.each(implementations)("%s", (_, make) => {
     const stored = await core.addMedia(png);
     expect(stored).toMatch(/^media\/[0-9a-f]{64}\.png$/);
     expect(await core.addMedia(png)).toBe(stored);
-    expect(await failure(core.addMedia(new TextEncoder().encode("<svg/>")))).toEqual({ kind: "notAnImage" });
+    expect(await failure(core.addMedia(new TextEncoder().encode("<p>words</p>")))).toEqual({ kind: "notAnImage" });
     const big = new Uint8Array(MAX_MEDIA_BYTES + 1);
     big.set(png);
     expect(await failure(core.addMedia(big))).toEqual({ kind: "tooLarge", field: "image" });
+  });
+
+  test("a drawing is told by its first element", async () => {
+    const core = make();
+    for (const [given, kept] of svgCases as [string, boolean][]) {
+      const stored = core.addMedia(new TextEncoder().encode(given));
+      if (kept) {
+        expect(await stored, given).toMatch(/^media\/[0-9a-f]{64}\.svg$/);
+      } else {
+        expect(await failure(stored), given).toEqual({ kind: "notAnImage" });
+      }
+    }
   });
 
   test("the deck's code language is set and listed", async () => {

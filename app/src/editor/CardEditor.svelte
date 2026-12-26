@@ -47,7 +47,7 @@
   const { deck: startDeck, card, onreadded, onleft }: Props = $props();
   const { library, editor, router } = useApp();
   const core = library.core;
-  const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
+  const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
   const PAST_LIMIT = "That would take this field past 256 KB, so it wasn't added.";
 
   // The props are where it starts: the editor owns the draft from then on.

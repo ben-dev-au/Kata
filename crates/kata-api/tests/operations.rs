@@ -338,7 +338,17 @@ fn add_media_keeps_an_image_and_refuses_other_bytes() {
     assert!(link.starts_with("media/"), "{link}");
     let refused =
         call(&mut lib, &Caller::Cli, "addMedia", json!({ "name": "x.mp3", "bytes": base64::encode(b"ID3") }));
-    assert!(message(&refused.unwrap_err()).contains("PNG, JPEG, GIF and WebP"));
+    assert!(message(&refused.unwrap_err()).contains("PNG, JPEG, GIF, WebP and SVG"));
+}
+
+#[test]
+fn a_drawing_too_large_once_written_anew_is_refused_for_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
+    let svg = format!("<svg><text>{}</text></svg>", ">".repeat(kata_core::store::MEDIA_BYTES / 2));
+    let bytes = base64::encode(svg.as_bytes());
+    let refused = call(&mut lib, &Caller::Cli, "addMedia", json!({ "name": "x.svg", "bytes": bytes }));
+    assert_eq!(refused.unwrap_err(), ApiError::TooLarge { field: FieldName::Image });
 }
 
 #[test]

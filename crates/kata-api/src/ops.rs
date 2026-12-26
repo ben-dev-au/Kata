@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Each operation, written once: every door's requests end here.
 
+use kata_core::CoreError;
 use kata_core::event::{CardField, DraftNote, EntityRef, Suggestion};
 use std::collections::HashSet;
 
 use kata_core::ids::{ApiTable, CardId, CollectionId, DeckId, api_id};
 use kata_core::model::NewCard;
 use kata_core::settings::Arrival;
-use kata_core::store::{CardDetail, ImageKind, Library, MAX_PAGE, MEDIA_BYTES, lower_text};
+use kata_core::store::media::is_kept;
+use kata_core::store::{CardDetail, Library, MAX_PAGE, MEDIA_BYTES, lower_text};
 
 use crate::backend::{Caller, Hint};
 use crate::checks::{self, CardEdit, CardInput, FieldName, MAX_CARDS, MAX_IDS};
@@ -452,16 +454,21 @@ fn edit_card(
 }
 
 fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, ApiError> {
-    if ImageKind::of(bytes).is_none() {
+    if !is_kept(bytes) {
         return Err(ApiError::BadInput(format!(
-            "Kata keeps PNG, JPEG, GIF and WebP images; `{}` is none of these.",
+            "Kata keeps PNG, JPEG, GIF, WebP and SVG images; `{}` is none of these.",
             shown(name)
         )));
     }
     if bytes.len() > MEDIA_BYTES {
         return Err(ApiError::TooLarge { field: FieldName::Image });
     }
-    Ok(Response::Media { link: lib.add_media(bytes)? })
+    // A drawing can grow past the limit once it is written anew.
+    let link = lib.add_media(bytes).map_err(|e| match e {
+        CoreError::FieldTooLarge { .. } => ApiError::TooLarge { field: FieldName::Image },
+        e => e.into(),
+    })?;
+    Ok(Response::Media { link })
 }
 
 fn set_tags(

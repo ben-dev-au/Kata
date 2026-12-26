@@ -37,6 +37,13 @@ impl MediaNames {
             }
         }
     }
+
+    /// `name` now stands for something not kept, so for no image.
+    fn forget(&mut self, name: &str) {
+        if self.links.remove(name).is_some() {
+            self.order.retain(|kept| kept != name);
+        }
+    }
 }
 
 /// The AnkiConnect door, kept for as long as the server runs.

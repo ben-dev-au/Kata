@@ -372,7 +372,7 @@ test("an_image_refused_is_said_before_a_deleted_card_is_added_again", async ({ p
   await slow(page, 300);
   await pasteImage(back, [1, 2, 3]);
   await again.click();
-  await expect(top(page).locator("[data-editor-note]")).toHaveText("Only PNG, JPEG, GIF and WebP images can go in cards.");
+  await expect(top(page).locator("[data-editor-note]")).toHaveText("Only PNG, JPEG, GIF, WebP and SVG images can go in cards.");
   await page.waitForTimeout(700);
   await expect(top(page)).toHaveAttribute("data-page", "editor");
   // Known now, it is added without it.
@@ -415,7 +415,7 @@ test("an_image_refused_is_said_before_a_new_card_is_added_without_it", async ({ 
   const add = top(page).locator(".add");
   await add.click();
   const note = top(page).locator("[data-editor-note]");
-  await expect(note).toHaveText("Only PNG, JPEG, GIF and WebP images can go in cards.");
+  await expect(note).toHaveText("Only PNG, JPEG, GIF, WebP and SVG images can go in cards.");
   await page.waitForTimeout(700);
   expect(await total(page)).toBe(1);
   await add.click();

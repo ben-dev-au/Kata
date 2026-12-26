@@ -86,7 +86,21 @@ function startsWith(bytes: Uint8Array, prefix: readonly number[], at = 0): boole
 
 const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0));
 
-/** The image type read from the bytes, never a name: png, jpg, gif or webp. */
+const SVG = "http://www.w3.org/2000/svg";
+
+/** Whether `text` is a drawing: sound XML whose first element is SVG's, in its namespace or none, as the core tells one. */
+function isDrawing(text: string): boolean {
+  const start = text.trimStart();
+  if (!start.startsWith("<")) {
+    return false;
+  }
+  const read = new DOMParser().parseFromString(start, "image/svg+xml");
+  const { localName, namespaceURI } = read.documentElement;
+  // Some browsers leave what they read before a mistake, with a note of it inside.
+  return read.querySelector("parsererror") === null && localName === "svg" && (namespaceURI === null || namespaceURI === SVG);
+}
+
+/** The image type read from the bytes, never a name: png, jpg, gif, webp or svg (which the core cleans too). */
 function extension(bytes: Uint8Array): string | null {
   if (startsWith(bytes, [0x89, ...ascii("PNG\r\n"), 0x1a, 0x0a])) {
     return "png";
@@ -97,7 +111,10 @@ function extension(bytes: Uint8Array): string | null {
   if (startsWith(bytes, ascii("GIF87a")) || startsWith(bytes, ascii("GIF89a"))) {
     return "gif";
   }
-  return startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8) ? "webp" : null;
+  if (startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8)) {
+    return "webp";
+  }
+  return isDrawing(new TextDecoder().decode(bytes)) ? "svg" : null;
 }
 
 /** The path a card names `bytes` by, `media/<sha256>.<ext>`; `notAnImage` or `tooLarge` as the core refuses. */

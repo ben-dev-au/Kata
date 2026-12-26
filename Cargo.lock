@@ -2037,6 +2037,7 @@ dependencies = [
  "memchr",
  "peak_alloc",
  "proptest",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",
