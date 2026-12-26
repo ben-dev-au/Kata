@@ -4,7 +4,8 @@
 import { flushSync } from "svelte";
 import { expect, test, vi } from "vitest";
 import { Router } from "../nav/router.svelte";
-import { LeaveGuard } from "./leave.svelte";
+import { ImagesInFlight } from "./images";
+import { LeaveGuard, type Stray } from "./leave.svelte";
 import type { CardSaver, SaveState } from "./saver.svelte";
 
 function saverIn(state: SaveState): CardSaver {
@@ -97,6 +98,68 @@ test("a save that fails while leaving without a tag keeps the page, and a later 
   stray = "Another tag isn't saved.";
   expect(router.back()).toBe(false);
   expect(guard.held).toBe("Another tag isn't saved.");
+  stop();
+});
+
+/** The editor's page over a deck's, and a guard whose card and image are done when told. */
+function waiting(stray: Stray | null) {
+  const router = new Router();
+  router.push("deck", { id: "d" });
+  router.push("editor", { id: "c" });
+  const images = new ImagesInFlight();
+  let kept: () => void = () => undefined;
+  const image = () => void images.track(new Promise<void>((resolve) => (kept = resolve)));
+  let written: () => void = () => undefined;
+  const saver = { ...saverIn("saved"), flush: () => new Promise<void>((resolve) => (written = resolve)) } as unknown as CardSaver;
+  const guard = new LeaveGuard(saver, images, stray);
+  return { router, guard, image, stop: guard.attach(router), keep: () => kept(), write: () => written() };
+}
+
+/** Long enough for everything already resolved to have run on. */
+const settled = () => new Promise((resolve) => setTimeout(resolve));
+
+test("back pressed twice while an image is kept goes back once", async () => {
+  const { router, image, keep, stop } = waiting(null);
+  image();
+  expect(router.back()).toBe(false);
+  expect(router.back()).toBe(false);
+  keep();
+  await settled();
+  expect(router.current.page).toBe("deck");
+  stop();
+});
+
+test("a leave asked for while another waits for its save takes its place", async () => {
+  let stray = $state<string | null>("A tag isn't saved.");
+  const { router, guard, write, stop } = waiting({ why: () => stray, leave: "Leave without that tag", drop: () => (stray = null) });
+  expect(router.back()).toBe(false);
+  guard.leaveAnyway();
+  await settled();
+  // Pressed again meanwhile: with nothing more to save it goes at once, and the first adds no second step.
+  router.back();
+  expect(router.current.page).toBe("deck");
+  write();
+  await settled();
+  expect(router.current.page).toBe("deck");
+  stop();
+});
+
+test("a later question about leaving isn't replaced by an earlier leave's save", async () => {
+  let stray = $state<string | null>("A tag isn't saved.");
+  const { router, guard, write, stop } = waiting({ why: () => stray, leave: "Leave without that tag", drop: () => (stray = null) });
+  const left: string[] = [];
+  const first = guard.finish(() => left.push("first"));
+  await settled();
+  stray = "Another tag isn't saved.";
+  expect(router.back()).toBe(false);
+  write();
+  expect(await first).toBe(false);
+  guard.leaveAnyway();
+  await settled();
+  write();
+  await settled();
+  expect(left).toEqual([]);
+  expect(router.current.page).toBe("deck");
   stop();
 });
 

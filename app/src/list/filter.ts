@@ -119,16 +119,21 @@ export function summary(kind: FilterKind, filter: CardFilter, deckName: (id: str
   return setting(kind, filter, deckName);
 }
 
-/**
- * The tags to tick: those on the cards here, then any chosen that no card has
- * now, to be unticked. One chosen keeps its id as it was chosen, however the
- * cards write it now, as the core takes both for one tag.
- */
-export function tagLines(used: readonly string[], chosen: readonly string[]): { id: string; name: string }[] {
+export interface TagLine {
+  /** The same however the tag is written, so ticking never swaps the line for another. */
+  readonly id: string;
+  /** As the cards write it now. */
+  readonly name: string;
+  /** What ticking it adds or takes away: as it was chosen, if it was. */
+  readonly tag: string;
+}
+
+/** The tags to tick: those on the cards here, then any chosen that no card has now, to be unticked. */
+export function tagLines(used: readonly string[], chosen: readonly string[]): TagLine[] {
   const picked = new Map(chosen.map((tag) => [lowerText(tag), tag]));
   const here = new Set(used.map(lowerText));
   return [
-    ...used.map((tag) => ({ id: picked.get(lowerText(tag)) ?? tag, name: tag })),
-    ...[...picked].filter(([key]) => !here.has(key)).map(([, tag]) => ({ id: tag, name: tag })),
+    ...used.map((name) => ({ id: lowerText(name), name, tag: picked.get(lowerText(name)) ?? name })),
+    ...[...picked].filter(([id]) => !here.has(id)).map(([id, tag]) => ({ id, name: tag, tag })),
   ];
 }

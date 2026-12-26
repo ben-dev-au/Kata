@@ -29,6 +29,8 @@ export class LeaveGuard {
   readonly #images: ImagesInFlight | null;
   readonly #stray: Stray | null;
   #attached = false;
+  /** Counts leaves asked for: one still waiting gives way to the next, so two presses never leave two pages. */
+  #latest = 0;
   /** Leaving was refused; `retry` leaves anyway. */
   #asked = $state.raw<{ retry: () => void } | null>(null);
   /** Left without saving, or added again as a new card: the card is written no more. */
@@ -77,7 +79,7 @@ export class LeaveGuard {
     };
     document.addEventListener("visibilitychange", hidden);
     this.#attached = true;
-    const release = router.hold((retry) => this.#allow(retry));
+    const release = router.hold((retry) => this.#allow(retry, ++this.#latest));
     // Once the save is no longer stuck (saved, or being tried again as you type or retry), the
     // refused leave is dropped for good: a later failure asks afresh, never replaying an old move.
     const settle = $effect.root(() => {
@@ -95,12 +97,16 @@ export class LeaveGuard {
     };
   }
 
-  /** Save what's waiting; `true` once written, `false` (and the editor says why) if it can't be yet. */
+  /**
+   * Save what's waiting; `true` once written, `false` (and the editor says
+   * why) if it can't be yet, or when another leave was asked for meanwhile.
+   */
   async finish(retry: () => void): Promise<boolean> {
+    const asked = ++this.#latest;
     // An image still being kept goes in first, so it's saved with the rest.
     await this.#images?.settled();
     await this.#saver?.flush();
-    return this.#allow(retry);
+    return asked === this.#latest && this.#allow(retry, asked);
   }
 
   /**
@@ -131,11 +137,12 @@ export class LeaveGuard {
     this.#saver?.dispose();
   }
 
-  #allow(retry: () => void): boolean {
+  /** Whether the leave numbered `asked` can go now; if not, it is kept to go later or to be asked about. */
+  #allow(retry: () => void, asked: number): boolean {
     if (this.#images?.busy && !this.released) {
       // An image is still being kept: leave once it has gone in (a moment), not before.
       void this.#images.settled().then(() => {
-        if (this.#attached) {
+        if (this.#attached && asked === this.#latest) {
           retry();
         }
       });

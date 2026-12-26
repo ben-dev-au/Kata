@@ -61,13 +61,12 @@ test("what_is_filtered_says_so_on_its_own", () => {
 
 test("a_tag_chosen_is_one_line_however_the_cards_now_write_it", () => {
   // The line keeps the tag as chosen, so unticking it takes it away, and says it as the cards do.
-  expect(tagLines(["cells", "exam", "οσ"], ["Cells", "ΟΣ"])).toEqual([
-    { id: "Cells", name: "cells" },
-    { id: "exam", name: "exam" },
-    { id: "ΟΣ", name: "οσ" },
-  ]);
+  const lines = tagLines(["cells", "exam", "οσ"], ["Cells", "ΟΣ"]);
+  expect(lines.map(({ tag, name }) => [tag, name])).toEqual([["Cells", "cells"], ["exam", "exam"], ["ΟΣ", "οσ"]]);
+  // Unticked, each is the same line still: the keyboard stays on it.
+  expect(tagLines(["cells", "exam", "οσ"], []).map((l) => l.id)).toEqual(lines.map((l) => l.id));
   // One no card has now stays, to be unticked.
-  expect(tagLines(["exam"], ["old"])).toEqual([{ id: "exam", name: "exam" }, { id: "old", name: "old" }]);
+  expect(tagLines(["exam"], ["old"])).toEqual([{ id: "exam", name: "exam", tag: "exam" }, { id: "old", name: "old", tag: "old" }]);
 });
 
 test("a_cross_takes_away_one_filter", () => {

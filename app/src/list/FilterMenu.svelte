@@ -45,6 +45,7 @@
   });
 
   const ofTags = $derived(tagLines(tags, filter.tags ?? []));
+  const tagOf = $derived(new Map(ofTags.map((line) => [line.id, line.tag])));
   const lines = $derived(FILTER_NAMES.filter(([kind]) => (kind !== "decks" || decks.length > 0) && (kind !== "tags" || ofTags.length > 0)));
   const set = $derived(chosen(filter));
   const stateLines = STATES.map((s) => ({ id: s, name: STATE_NAMES[s] }));
@@ -74,7 +75,7 @@
             {:else if kind === "decks"}
               <Ticks lines={decks} find="Find a deck" isOn={(d) => filter.decks?.includes(d) ?? false} ontick={(d, on) => onfilter({ ...filter, decks: narrow(filter.decks, byDeck.get(d)?.takes ?? [d], on) })} />
             {:else if kind === "tags"}
-              <Ticks lines={ofTags} find="Find a tag" isOn={(t) => filter.tags?.includes(t) ?? false} ontick={(t, on) => onfilter({ ...filter, tags: narrow(filter.tags, [t], on) })} />
+              <Ticks lines={ofTags} find="Find a tag" isOn={(t) => filter.tags?.includes(tagOf.get(t) ?? t) ?? false} ontick={(t, on) => onfilter({ ...filter, tags: narrow(filter.tags, [tagOf.get(t) ?? t], on) })} />
             {:else if kind === "forgotten"}
               <Ticks lines={[{ id: "forgotten", name: "Only cards forgotten 4 times or more" }]} find="Find" isOn={() => filter.forgotten} ontick={(_, on) => onfilter({ ...filter, forgotten: on })} />
             {:else}

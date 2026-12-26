@@ -310,3 +310,29 @@ test("a_tag_too_long_holds_adding_a_deleted_card_again", async ({ page }) => {
   await expect(top(page)).not.toHaveAttribute("data-page", "editor");
   expect(await tagsOf(page, "Q0")).toEqual(["x".repeat(120)]);
 });
+
+test("an_image_on_its_way_goes_in_a_deleted_card_added_again", async ({ page }) => {
+  const [id = ""] = await library(page, [[]]);
+  await edit(page, id);
+  await page.evaluate((id) => (window as unknown as { kataFake: Fake }).kataFake.deleteCard(id), id);
+  const back = top(page).locator("[data-field=back] .cm-content");
+  await back.click();
+  await page.keyboard.type("Lima ");
+  const again = top(page).getByRole("button", { name: "Add it as a new card" });
+  await expect(again).toBeVisible();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(300));
+  await back.evaluate((content) => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [new File([png], "chart.png", { type: "image/png" })], types: ["Files"], getData: () => "" } });
+    content.dispatchEvent(event);
+  });
+  // Pressed before the image is kept.
+  await again.click();
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  const added = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    return (await fake.cardForEdit((await fake.browse({ text: "Q0", deck: null }, null, 1)).rows[0]?.id ?? ""))?.back;
+  });
+  expect(added).toMatch(/!\[\]\(media\/[0-9a-f]{64}\.png\)/);
+});

@@ -257,14 +257,16 @@
     if (guard.released || addingAgain) {
       return;
     }
-    const left = longTag.why();
-    if (left !== null) {
-      note = left;
-      return;
-    }
     // Leaving stays held until the card is in: an add that fails keeps what was typed.
     addingAgain = true;
     try {
+      // An image pasted just before goes in the new card, as with Add.
+      await inFlight.settled();
+      const left = longTag.why();
+      if (left !== null) {
+        note = left;
+        return;
+      }
       await core.addCards(deck, [inputOf(whole())]);
       guard.release();
       note = "Added as a new card.";

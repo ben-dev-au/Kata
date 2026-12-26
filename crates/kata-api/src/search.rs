@@ -6,7 +6,7 @@
 //! a `-` before it. An empty search finds every card. Anything else is
 //! refused by name, never guessed at.
 
-use kata_core::store::{CardMatch, MAX_SEARCH_CHARS, MatchField};
+use kata_core::store::{CardMatch, MAX_SEARCH_CHARS, MatchField, lower_text};
 
 use crate::request::ApiError;
 use crate::tree::Tree;
@@ -194,8 +194,8 @@ impl Query {
 
 /// Whether `text` is `pattern`, case ignored, `*` standing for any run.
 fn glob(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.trim().to_lowercase().chars().collect();
-    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let pattern: Vec<char> = lower_text(pattern.trim()).chars().collect();
+    let text: Vec<char> = lower_text(text).chars().collect();
     // The usual two-pointer match, going back to the last `*` on a miss.
     let (mut p, mut t) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -229,6 +229,9 @@ mod tests {
         assert!(glob("*verbs", "Lang::Verbs"));
         assert!(glob("*", ""));
         assert!(!glob("a*c", "abd"));
+        // Greek's final sigma is a sigma, wherever the `*` leaves it.
+        assert!(glob("ΝΟΣ*", "ΝΟΣΟΣ"));
+        assert!(glob("ος::*", "ΟΣ::Α"));
     }
 
     #[test]
