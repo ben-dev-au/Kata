@@ -437,7 +437,7 @@ fn says_only_words(words: &str) -> bool {
         })
 }
 
-/// What follows each `<!ENTITY` a document type gives.
+/// What follows each `<!ENTITY` a document type gives, as far as the next.
 fn entities(doctype: &str) -> impl Iterator<Item = &str> {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -446,7 +446,7 @@ fn entities(doctype: &str) -> impl Iterator<Item = &str> {
             let given = rest.starts_with(b"<!ENTITY");
             at += if given { "<!ENTITY".len() } else { unread(rest)?.max(1) };
             if given {
-                return doctype.get(at..);
+                return doctype.get(at..)?.split("<!ENTITY").next();
             }
         }
     })

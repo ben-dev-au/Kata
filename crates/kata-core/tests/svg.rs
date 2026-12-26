@@ -410,6 +410,9 @@ fn a_hostile_start_or_style_sheet_costs_little() {
     let started = std::time::Instant::now();
     assert!(!kata_core::svg::is_one("<!doctype>".repeat(200_000).as_bytes()));
     let _ = kata_core::svg::is_one(format!("<!doctype [{}", "] ".repeat(200_000)).as_bytes());
+    let unspaced = format!("{}{}{}", "<!ENTITY".repeat(1_000), "a".repeat(2_000_000), ">".repeat(1_000));
+    assert!(clean(format!("<!DOCTYPE svg [{unspaced}]><svg/>").as_bytes()).is_some());
+    let _ = clean(format!("<!DOCTYPE svg [{}]><svg/>", "<!ENTITY".repeat(200_000)).as_bytes());
     let each = |of: &str, by: &str| (0..20_000).map(|i| format!("{of}{i}{by}")).collect::<Vec<_>>().concat();
     let sheet = format!(
         "<svg><style>{}.z{{{}}}</style><g class=\"a1\"/></svg>",
