@@ -87,18 +87,17 @@ function startsWith(bytes: Uint8Array, prefix: readonly number[], at = 0): boole
 const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0));
 
 const SVG = "http://www.w3.org/2000/svg";
-/** What may come before a drawing's first element, then that element's prefix and attributes. */
-const DRAWING =
-  /^(?:[ \t\r\n]|<\?(?:(?!\?>)[^])*\?>|<!--(?:(?!-->)[^])*-->|<!doctype(?:[^[\]>"']|"[^"]*"|'[^']*'|\[(?:[^\]"']|"[^"]*"|'[^']*')*\])*>)*<(?:([\w.-]+):)?svg((?:\s[^>]*|\/)?)>/i;
 
-/** Whether `text` is a drawing by its first element, in SVG's own namespace or none. The core reads the rest too. */
+/** Whether `text` is a drawing: sound XML whose first element is SVG's, in its namespace or none, as the core tells one. */
 function isDrawing(text: string): boolean {
-  const [whole, prefix, attributes = ""] = DRAWING.exec(text) ?? [];
-  if (whole === undefined) {
+  const start = text.trimStart();
+  if (!start.startsWith("<")) {
     return false;
   }
-  const given = new RegExp(`\\sxmlns${prefix === undefined ? "" : `:${prefix}`}\\s*=\\s*["']([^"']*)["']`).exec(attributes)?.[1];
-  return given === undefined ? prefix === undefined : given === SVG;
+  const read = new DOMParser().parseFromString(start, "image/svg+xml");
+  const { localName, namespaceURI } = read.documentElement;
+  // Some browsers leave what they read before a mistake, with a note of it inside.
+  return read.querySelector("parsererror") === null && localName === "svg" && (namespaceURI === null || namespaceURI === SVG);
 }
 
 /** The image type read from the bytes, never a name: png, jpg, gif, webp or svg (which the core cleans too). */

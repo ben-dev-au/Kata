@@ -21,33 +21,40 @@ const SNIFF_BYTES: usize = 4096;
 pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let name = params.get("filename").and_then(Value::as_str).filter(|n| !n.trim().is_empty());
     let name = name.ok_or("storeMediaFile needs a `filename`.")?;
+    match keep(ctx, name, params) {
+        Ok(Some(link)) => ctx.door.names().remember(name, link),
+        Ok(None) => ctx.door.names().forget(name),
+        Err(why) => {
+            ctx.door.names().forget(name);
+            return Err(why);
+        }
+    }
+    Ok(Value::from(name))
+}
+
+/// The link the image sent as `name` is kept under, or `None` for one not
+/// kept.
+fn keep(ctx: &Ctx<'_>, name: &str, params: &Value) -> Result<Option<String>, String> {
     let bytes = if let Some(data) = params.get("data").and_then(Value::as_str) {
         crate::base64::decode(data).ok_or("`data` isn't base64.")?
     } else if let Some(path) = params.get("path").and_then(Value::as_str) {
         if !ctx.reads_paths {
             return Err("Kata reads files by path only for apps holding the key, not for a web page: send the image's bytes as data.".into());
         }
-        match read_image(Path::new(path))? {
-            Some(bytes) => bytes,
-            None => {
-                ctx.door.names().forget(name);
-                return Ok(Value::from(name));
-            }
-        }
+        let Some(bytes) = read_image(Path::new(path))? else { return Ok(None) };
+        bytes
     } else if params.get("url").is_some() {
         return Err("Kata doesn't fetch files from the web: send the image's bytes as data.".into());
     } else {
         return Err("storeMediaFile needs `data` or a `path`.".into());
     };
-    if is_kept(&bytes) {
-        let Response::Media { link } = ctx.call(Request::AddMedia { name: name.to_owned(), bytes })? else {
-            return Err("Kata gave an answer it shouldn't have.".into());
-        };
-        ctx.door.names().remember(name, link);
-    } else {
-        ctx.door.names().forget(name);
+    if !is_kept(&bytes) {
+        return Ok(None);
     }
-    Ok(Value::from(name))
+    match ctx.call(Request::AddMedia { name: name.to_owned(), bytes })? {
+        Response::Media { link } => Ok(Some(link)),
+        _ => Err("Kata gave an answer it shouldn't have.".into()),
+    }
 }
 
 /// Whether a file starting with `head` may be an SVG whose first element
