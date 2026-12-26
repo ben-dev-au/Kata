@@ -644,7 +644,7 @@ fn likely_kind(from: &From) -> CardKind {
     match from.said.kind {
         Some(CardKind::Cloze) if !has_cloze() => from.kind,
         Some(CardKind::Reversed | CardKind::Typed)
-            if !(from.is_cloze() && has_cloze()) && !has(Side::Back, |field| !field.trim().is_empty()) =>
+            if !(has(Side::Back, |field| !field.trim().is_empty()) || from.is_cloze() && has_cloze()) =>
         {
             CardKind::Basic
         }
