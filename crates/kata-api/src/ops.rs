@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Each operation, written once: every door's requests end here.
 
+use kata_core::CoreError;
 use kata_core::event::{CardField, DraftNote, EntityRef, Suggestion};
 use std::collections::HashSet;
 
@@ -462,7 +463,12 @@ fn add_media(lib: &mut Library, name: &str, bytes: &[u8]) -> Result<Response, Ap
     if bytes.len() > MEDIA_BYTES {
         return Err(ApiError::TooLarge { field: FieldName::Image });
     }
-    Ok(Response::Media { link: lib.add_media(bytes)? })
+    // A drawing can grow past the limit once it is written anew.
+    let link = lib.add_media(bytes).map_err(|e| match e {
+        CoreError::FieldTooLarge { .. } => ApiError::TooLarge { field: FieldName::Image },
+        e => e.into(),
+    })?;
+    Ok(Response::Media { link })
 }
 
 fn set_tags(

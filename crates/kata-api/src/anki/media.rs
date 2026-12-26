@@ -15,8 +15,7 @@ use serde_json::Value;
 use super::envelope::Ctx;
 use crate::request::{Request, Response};
 
-/// Bytes read to tell whether a file is an image: enough for what may come
-/// before an SVG's first element.
+/// Bytes read to tell whether a file may be an image.
 const SNIFF_BYTES: usize = 4096;
 
 pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
@@ -30,7 +29,10 @@ pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
         }
         match read_image(Path::new(path))? {
             Some(bytes) => bytes,
-            None => return Ok(Value::from(name)),
+            None => {
+                ctx.door.names().forget(name);
+                return Ok(Value::from(name));
+            }
         }
     } else if params.get("url").is_some() {
         return Err("Kata doesn't fetch files from the web: send the image's bytes as data.".into());
@@ -42,11 +44,21 @@ pub(super) fn store(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
             return Err("Kata gave an answer it shouldn't have.".into());
         };
         ctx.door.names().remember(name, link);
+    } else {
+        ctx.door.names().forget(name);
     }
     Ok(Value::from(name))
 }
 
-/// The image at `path`, or `None` for a file that isn't one (not read).
+/// Whether a file starting with `head` may be an SVG whose first element
+/// comes later: any amount of space and comments may come before it.
+fn may_be_a_drawing(head: &[u8]) -> bool {
+    let head = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
+    matches!(head.trim_ascii_start().first(), None | Some(b'<'))
+}
+
+/// The image at `path`, or `None` for a file that isn't one (read no further
+/// than it takes to tell).
 fn read_image(path: &Path) -> Result<Option<Vec<u8>>, String> {
     if !path.is_absolute() {
         return Err("Kata needs the file's full path.".into());
@@ -59,12 +71,15 @@ fn read_image(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let mut file = File::open(path).map_err(|e| format!("Kata can't read that file: {e}."))?;
     let mut head = Vec::with_capacity(SNIFF_BYTES);
     (&mut file).take(SNIFF_BYTES as u64).read_to_end(&mut head).map_err(|e| e.to_string())?;
-    if ImageKind::of(&head).is_none() {
+    if ImageKind::of(&head).is_none() && !may_be_a_drawing(&head) {
         return Ok(None);
     }
     let mut bytes = head;
     // One byte past the limit, so an image too large is told apart.
     file.take((MEDIA_BYTES + 1 - bytes.len()) as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if ImageKind::of(&bytes).is_none() {
+        return Ok(None);
+    }
     if bytes.len() > MEDIA_BYTES {
         return Err(crate::request::ApiError::TooLarge { field: crate::FieldName::Image }.to_string());
     }

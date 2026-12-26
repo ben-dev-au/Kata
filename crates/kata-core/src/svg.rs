@@ -372,21 +372,32 @@ pub fn is_one(bytes: &[u8]) -> bool {
 }
 
 /// Where the document type `bytes` start with ends. Its own entities, if it
-/// has any, are in square brackets.
+/// has any, are in square brackets. What is in quotes, a comment or an
+/// instruction ends nothing.
 fn doctype_end(bytes: &[u8]) -> Option<usize> {
-    let first = bytes.iter().position(|b| matches!(b, b'[' | b'>'))?;
-    if bytes[first] == b'>' {
-        return Some(first + 1);
-    }
-    let mut at = first;
+    let mut at = 0;
+    let mut in_brackets = false;
     loop {
-        at += bytes[at..].iter().position(|&b| b == b']')? + 1;
-        let after = bytes[at..].trim_ascii_start();
-        if after.starts_with(b">") {
-            return Some(bytes.len() - after.len() + 1);
-        }
-        // Past the space just read, so none is read twice.
-        at = bytes.len() - after.len();
+        let rest = &bytes[at..];
+        at += match *rest.first()? {
+            quote @ (b'"' | b'\'') => rest[1..].iter().position(|&b| b == quote)? + 2,
+            b'<' if rest.starts_with(b"<!--") => find(&rest[4..], b"-->")? + 7,
+            b'<' if rest.starts_with(b"<?") => find(rest, b"?>")? + 2,
+            b'[' => {
+                in_brackets = true;
+                1
+            }
+            b']' => {
+                let after = rest[1..].trim_ascii_start();
+                if after.starts_with(b">") {
+                    return Some(bytes.len() - after.len() + 1);
+                }
+                // Past the space just read, so none is read twice.
+                rest.len() - after.len()
+            }
+            b'>' if !in_brackets => return Some(at + 1),
+            _ => 1,
+        };
     }
 }
 

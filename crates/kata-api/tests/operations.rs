@@ -342,6 +342,16 @@ fn add_media_keeps_an_image_and_refuses_other_bytes() {
 }
 
 #[test]
+fn a_drawing_too_large_once_written_anew_is_refused_for_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
+    let svg = format!("<svg><text>{}</text></svg>", ">".repeat(kata_core::store::MEDIA_BYTES / 2));
+    let bytes = base64::encode(svg.as_bytes());
+    let refused = call(&mut lib, &Caller::Cli, "addMedia", json!({ "name": "x.svg", "bytes": bytes }));
+    assert_eq!(refused.unwrap_err(), ApiError::TooLarge { field: FieldName::Image });
+}
+
+#[test]
 fn import_plans_and_applies_a_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("verbs.tsv");

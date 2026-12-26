@@ -1,0 +1,16 @@
+[
+  ["<svg/>", true],
+  ["<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>", true],
+  ["\ufeff\n<?xml version=\"1.0\"?>\n<!-- a <b> -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg xmlns=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<!DOCTYPE svg [<!ENTITY a \"]>\">]><svg xmlns=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"/>", true],
+  ["<svg xmlns='http://www.w3.org/2000/svg'/>", true],
+  ["<svg xmlns=\"urn:x\"/>", false],
+  ["<s:svg/>", false],
+  ["<s:svg xmlns:s=\"urn:x\"/>", false],
+  ["<svgs/>", false],
+  ["<html><svg/></html>", false],
+  ["words <svg/>", false],
+  ["<!-- <svg/>", false]
+]
