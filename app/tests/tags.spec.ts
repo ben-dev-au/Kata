@@ -422,3 +422,16 @@ test("an_image_refused_is_said_before_a_new_card_is_added_without_it", async ({ 
   await expect(note).toHaveText("Added to Capitals.");
   expect(await total(page)).toBe(2);
 });
+
+test("nothing_is_typed_in_a_deleted_card_while_it_is_added_again", async ({ page }) => {
+  const { back, again } = await deletedWhileOpen(page);
+  await slow(page, 1_000);
+  await again.click();
+  // What is typed now would be in no card.
+  await back.evaluate((content) => (content as HTMLElement).focus());
+  await page.keyboard.type("more");
+  await expect(back).toBeVisible();
+  await expect(back).not.toContainText("more");
+  await expect(top(page)).not.toHaveAttribute("data-page", "editor");
+  expect(await total(page)).toBe(1);
+});

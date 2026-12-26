@@ -168,6 +168,11 @@
 
   const what = $derived(scope.kind === "all" ? "Today" : (library.deck(scope.deck)?.name ?? ""));
   const current = $derived(session.current);
+  /** What is asked of which card; empty once there is nothing left to ask. */
+  const asking = $derived(current ? `${current.view.prompt.card} ${current.view.prompt.key}` : "");
+  /** The prompt that took the place of a card added again: that is said over it, and goes with it. */
+  let addedOver = $state<string | null>(null);
+  const addedWords = $derived(addedOver === asking ? "Added as a new card." : "");
   const deckName = $derived(scope.kind === "all" && current ? (library.deck(current.view.deck)?.name ?? "") : null);
 
   async function begin() {
@@ -412,20 +417,29 @@
     if (!anyway && editor && !(await editor.finish(() => void doneEditing(true)))) {
       return;
     }
+    // Closed another way while this waited: an editor opened since isn't this one's to close.
+    if (editing !== card) {
+      return;
+    }
+    const before = asking;
     editing = null;
     try {
       session.refreshCard(card.id, await library.core.studyCard(card.id, mode));
     } catch {
       // Asked as it was: the edit is saved and shows next session.
     }
+    // The card was set aside: the one that takes its place comes with its answer hidden.
+    if (asking !== before) {
+      revealed = false;
+    }
     await tick();
     stage.querySelector<HTMLElement>("button:not([disabled])")?.focus();
   }
 
   /** The card edited was gone and is added as a new one: its editor saves nothing more, so it closes. */
-  function readded() {
-    void say("Added as a new card.");
-    void doneEditing(true);
+  async function readded() {
+    await doneEditing(true);
+    addedOver = asking;
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -562,7 +576,7 @@
           <h2 id="edit-card">Edit card</h2>
           <button class="btn primary" onclick={() => void doneEditing()}>Done</button>
         </div>
-        <CardEditor bind:this={editor} deck={editing.deck} card={editing} onreadded={readded} onleft={() => void doneEditing(true)} />
+        <CardEditor bind:this={editor} deck={editing.deck} card={editing} onreadded={() => void readded()} onleft={() => void doneEditing(true)} />
       </section>
     {/if}
     <div class="stage" class:away={editing} class:matching inert={waiting} bind:this={stage}>
@@ -604,7 +618,8 @@
 
     <div class="acts" class:away={editing}>
       <!-- Always here, so what comes into it is heard; words only, so its buttons aren't read out with it. -->
-      <p class="unseen" role="status" data-review-status>{savingWords}</p>
+      <p class="unseen" role="status" data-review-status>{savingWords || addedWords}</p>
+      {#if addedWords}<p class="saving" aria-hidden="true" data-added-again>{addedWords}</p>{/if}
       {#if editProblem}<p class="saving" role="alert" data-edit-failed>{editProblem}</p>{/if}
       {#if waiting}
         <p class="saving" data-closing>

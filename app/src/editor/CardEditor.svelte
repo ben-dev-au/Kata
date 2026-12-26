@@ -259,6 +259,8 @@
 
   /** An "add it as a new card" on its way: a second press waits for it. */
   let addingAgain = false;
+  /** It is being written: nothing more can be typed, as it would be in no card. */
+  let writingAgain = $state(false);
 
   async function addAgain() {
     if (guard.released || addingAgain) {
@@ -279,6 +281,7 @@
         note = left;
         return;
       }
+      writingAgain = true;
       await core.addCards(deck, [inputOf(whole())]);
       void library.reload().catch(() => undefined);
       if (guard.released) {
@@ -291,6 +294,7 @@
       note = couldntAdd(error);
     } finally {
       addingAgain = false;
+      writingAgain = false;
     }
   }
 
@@ -417,7 +421,7 @@
   {#if previewing}
     <div class="card"><Preview card={inputOf(draft)} /></div>
   {/if}
-  <div class="writing" hidden={previewing}>
+  <div class="writing" hidden={previewing} inert={writingAgain}>
     <div class="top-tools">
       <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
     </div>

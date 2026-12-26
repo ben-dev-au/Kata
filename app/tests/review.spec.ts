@@ -1223,6 +1223,8 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
   await still(page);
   const front = await card(page).locator("[data-front]").innerText();
   const shown = front === "Capital of Australia?" ? id : null;
+  await layer(page).locator("[data-show]").click();
+  await expect(layer(page).locator("[data-show]")).toHaveCount(0);
   await layer(page).getByRole("button", { name: "Session menu" }).click();
   await page.getByRole("menuitem", { name: "Edit this card" }).click();
   const editor = layer(page).locator("[data-review-editor]");
@@ -1251,6 +1253,10 @@ test("a_card_deleted_while_editing_in_review_is_added_again_once", async ({ page
   await gone.getByRole("button", { name: "Add it as a new card" }).click();
   // Added once, and the editor closes: nothing typed after would be saved.
   await expect(editor).toHaveCount(0);
+  await expect(layer(page).locator("[data-added-again]")).toHaveText("Added as a new card.");
+  // The next card comes with its answer hidden, though the last one's was showing.
+  await expect(card(page).locator("[data-front]")).not.toHaveText(front);
+  await expect(layer(page).locator("[data-show]")).toBeVisible();
   const fronts = await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { browse(q: object, a: null, l: number): Promise<{ rows: { id: string }[] }>; cardForEdit(id: string): Promise<{ front: string } | null> } }).kataFake;
     const rows = (await fake.browse({ text: "", deck: null }, null, 10)).rows;

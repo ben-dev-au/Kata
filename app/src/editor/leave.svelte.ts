@@ -157,6 +157,10 @@ export class LeaveGuard {
   #allow(retry: () => void, among: Leaves, asked: number): boolean {
     if (this.#images?.busy && !this.released) {
       // An image is still being kept: leave once it has gone in (a moment) and is saved, not before.
+      // One of its kind already asked about gives way to it.
+      if (this.#asked?.among === among) {
+        this.#asked = null;
+      }
       void this.#images.settled().then(() => {
         if (this.#attached && asked === among.latest) {
           this.#leaveOnceSaved(retry, among);

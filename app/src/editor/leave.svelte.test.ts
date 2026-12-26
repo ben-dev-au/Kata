@@ -183,6 +183,27 @@ test("pages moved beneath a review don't call off its Done, and leaving without 
   stop();
 });
 
+test("a leave that waits for an image takes the place of one already asked about", async () => {
+  let stray = $state<string | null>("A tag isn't saved.");
+  const { router, guard, image, keep, write, stop } = waiting({ why: () => stray, leave: "Leave without that tag", drop: () => (stray = null) });
+  expect(router.back()).toBe(false);
+  image();
+  router.go("stats");
+  // Its own question comes once the image is in.
+  expect(guard.held).toBeNull();
+  keep();
+  await settled();
+  write();
+  await settled();
+  expect(guard.held).toBe("A tag isn't saved.");
+  guard.leaveAnyway();
+  await settled();
+  write();
+  await settled();
+  expect(router.place).toBe("stats");
+  stop();
+});
+
 test("an image pasted while Done saves doesn't take its place in asking", async () => {
   let state = $state<SaveState>("waiting");
   const images = new ImagesInFlight();
