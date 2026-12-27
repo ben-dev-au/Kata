@@ -10,7 +10,9 @@ use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
-use kata_core::store::{Ask, BrowseQuery, CardMatch, CardSort, Library, Scope, SortKey, StudyQuery};
+use kata_core::store::{
+    Ask, BrowseQuery, CardMatch, CardSort, Library, MatchField, Scope, SortKey, StudyQuery,
+};
 
 const IMAGE: &str = "![A cell](media/0000000000000000000000000000000000000000000000000000000000000000.png)";
 
@@ -174,6 +176,10 @@ fn another_app_s_search_reads_a_picture_card_as_a_list_does() {
     let found = |text: &str| lib.match_cards(&CardMatch::Text(text.into())).unwrap().len();
     assert_eq!((found("c:n"), found("which"), found("cell")), (1, 1, 1));
     assert_eq!((found("rect"), found("image-occlusion"), found("width")), (0, 0, 0));
+    let field =
+        |pattern: &str| lib.match_cards(&CardMatch::Field(MatchField::Front, pattern.into())).unwrap().len();
+    assert_eq!((field("*c:n*"), field("which*")), (1, 1));
+    assert_eq!((field("*rect*"), field("*left=.1*")), (0, 0));
 }
 
 #[test]

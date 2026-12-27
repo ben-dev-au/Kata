@@ -232,6 +232,14 @@ describe("undo", () => {
     expect(asked(edit)).toEqual([[1, "Organelles", 2], [2, "", 1]]);
   });
 
+  it("keeps it too when one of its boxes was in the question brought back", () => {
+    const edit = new PictureEdit(front(box("1,2", "A"), box("1"), box("2")), []);
+    edit.remove(2);
+    edit.name(1, "Organelles");
+    edit.undo();
+    expect(edit.boxes.map((b) => [b.box.numbers, b.box.name])).toEqual([[[1, 2], "Organelles"], [[1], ""], [[2], ""]]);
+  });
+
   it("brings back a replaced picture with its words, which the new one doesn't take", () => {
     const edit = new PictureEdit(front(box("1")).replace("![]", "![A plant cell]"), []);
     edit.setImage("media/b.png");
@@ -263,6 +271,29 @@ describe("the card changed elsewhere, and mine kept", () => {
     edit.add("rect", area);
     edit.learn(front(box("1"), box("2"), box("3")), [3], opened);
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
+  });
+
+  it("keeps the numbers the card was opened with, whatever it was saved as since", () => {
+    const edit = new PictureEdit(front(box("1"), box("2")), [1]);
+    // Saved as a basic card meanwhile, then made a picture again there and here.
+    edit.learn(front(box("1"), box("2")), [1], "Which?");
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2]);
+  });
+
+  it("never brings a box back under a number the other copy took, and still undoes the rest", () => {
+    const opened = front(box("1"), box("2"));
+    const edit = new PictureEdit(opened, []);
+    const id = edit.add("rect", area);
+    edit.place(id, { ...area, left: 0.7 });
+    edit.remove(3);
+    edit.learn(front(box("1"), box("2"), box("3")), [3], opened);
+    edit.undo();
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
+    expect(edit.next).toBe(5);
+    edit.undo();
+    expect(edit.boxes[2]?.box).toMatchObject({ numbers: [4], left: 0.5 });
+    edit.undo();
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2]);
   });
 });
 
