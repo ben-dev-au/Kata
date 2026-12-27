@@ -226,9 +226,10 @@ impl Columns {
         let nearness = |i: usize| if i < mask { (1, i) } else { (0, count - i) };
         let shown = on_question(t);
         let named = t.fields.iter().enumerate().filter(|(_, name)| shown.contains(*name)).map(|(i, _)| i);
-        let mut question: BTreeSet<usize> = named.filter(|i| !own.contains(i)).collect();
+        let shown: BTreeSet<usize> = named.collect();
+        let mut question: BTreeSet<usize> = shown.difference(&own).copied().collect();
         // One only told with the answer is never the one asked about.
-        let is_shown = |i: &usize| !own.contains(i) && (question.is_empty() || question.contains(i));
+        let is_shown = |i: &usize| !own.contains(i) && (shown.is_empty() || shown.contains(i));
         let image =
             (0..count).filter(|i| is_shown(i) && alone[*i] > 0).max_by_key(|&i| (alone[i], nearness(i)));
         question.extend(image);

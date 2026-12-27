@@ -7,7 +7,9 @@ mod common;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use common::parts::{CELL, Files, Part, bytes_of, file, package, package_named, part, rect, with_cards};
+use common::parts::{
+    CELL, Files, Part, bytes_asking, bytes_of, file, package, package_named, part, rect, with_cards,
+};
 use common::read_bytes;
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
@@ -297,6 +299,23 @@ fn a_picture_only_told_with_the_answer_is_never_the_one_asked() {
     let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("stem.png", "made up".into())];
     let plan = planned(&package(&parts, &files));
     assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]));
+}
+
+#[test]
+fn a_type_that_asks_with_only_its_mask_never_shows_the_picture() {
+    let media = [
+        (CELL, b"\x89PNG\r\n\x1a\nmade up".to_vec()),
+        ("a1-ao-O.svg", file(&rect("a1-ao-1", 20)).into_bytes()),
+    ];
+    let cards = |question: &[&str]| {
+        let bytes = bytes_asking(question, "Image Occlusion Enhanced", &[part("a1-ao", 1)], &media, 1);
+        let plan = planned(&read_bytes(&bytes, &Limits::DEFAULT).unwrap());
+        (plan.cards.len(), plan.skipped)
+    };
+    assert_eq!(cards(&["Image", "Question Mask"]), (1, vec![]));
+    for question in [&["Question Mask"][..], &["Header", "Question Mask"]] {
+        assert_eq!(cards(question), (0, vec![(SkipWhy::ImageOcclusion, 1)]), "{question:?}");
+    }
 }
 
 #[test]

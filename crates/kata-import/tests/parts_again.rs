@@ -18,7 +18,7 @@ use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::{CardDetail, Library};
 use kata_import::apply::{ImportSummary, apply, puts_back};
 use kata_import::plan::{self, Again, CardState, Choices, ImportPlan, SkipWhy};
-use kata_import::{Limits, Package, PackageFiles, anki};
+use kata_import::{Limits, NoteType, Package, PackageFiles, anki};
 use kata_render::Picture;
 
 const NOW: i64 = 1_803_945_600_000;
@@ -519,29 +519,52 @@ fn parts_of_two_note_types_each_bring_their_words() {
     assert_eq!(plan.cards[0].card.new.extra, "One\n\nTwo");
 }
 
-#[test]
-fn words_in_a_field_only_one_note_type_has_come_in_too() {
+/// What the card says with its answers once its second part, saying "Two"
+/// and `more` in Extra 2, is of a type of its own, both types as `change`
+/// leaves them.
+fn told_by_two_types(more: &str, change: impl FnOnce(&mut NoteType, &mut NoteType)) -> String {
     let here = library();
     here.import(&exported([asked("a1-ao", 1, 10, 5), asked("a1-ao", 2, 10, 6)]), Again::Update);
     let one = headed("X?", Part { remarks: "One", ..asked("a1-ao", 1, 20, 5) });
     let two = headed("Y?", Part { remarks: "Two", ..asked("a1-ao", 2, 20, 6) });
     let (mut package, _) = here.read(&exported([one, two]));
-    // The second part's type calls its remarks something else, and has a
-    // field its cards never show.
-    let mut other = package.types[&package.notes[1].mid].clone();
-    let at = |name: &str| other.fields.iter().position(|f| f == name).unwrap();
-    let (remarks, unseen) = (at("Remarks"), at("Extra 2"));
-    other.fields[remarks] = "Mnemonic".into();
-    other.fields[unseen] = "Private".into();
-    for side in &mut other.templates {
-        side.back = side.back.replace("Remarks", "Mnemonic").replace("Extra 2", "Extra 1");
-    }
-    package.notes[1].fields[unseen] = "Never shown".into();
+    let mid = package.notes[0].mid;
+    let mut first = package.types[&mid].clone();
+    let mut second = first.clone();
+    let extra = first.fields.iter().position(|f| f == "Extra 2").unwrap();
+    package.notes[1].fields[extra] = more.into();
     package.notes[1].mid = -99;
-    package.types.insert(-99, other);
+    change(&mut first, &mut second);
+    package.types.extend([(mid, first), (-99, second)]);
     let plan = here.planned(&package, Again::Update);
     assert_eq!(plan.cards.len(), 1);
-    assert_eq!(plan.cards[0].card.new.extra, "One\n\nTwo");
+    plan.cards[0].card.new.extra.clone()
+}
+
+#[test]
+fn words_in_a_field_only_one_note_type_has_come_in_too() {
+    let extra = told_by_two_types("", |_, second| {
+        let at = second.fields.iter().position(|f| f == "Remarks").unwrap();
+        second.fields[at] = "Mnemonic".into();
+        second.templates[0].back = second.templates[0].back.replace("Remarks", "Mnemonic");
+    });
+    assert_eq!(extra, "One\n\nTwo");
+}
+
+#[test]
+fn a_part_s_words_go_by_what_its_own_note_type_tells() {
+    let hide = |t: &mut NoteType| {
+        t.templates[0].back = t.templates[0].back.replace("{{Extra 2}}", "");
+    };
+    let ask = |t: &mut NoteType| t.templates[0].front.push_str("{{Extra 2}}");
+    let all = "One\n\nTwo\n\nMore";
+    // Told by its own type, though the other never shows it or asks with it.
+    assert_eq!(told_by_two_types("More", |first, _| hide(first)), all);
+    assert_eq!(told_by_two_types("More", |first, _| ask(first)), all);
+    assert_eq!(told_by_two_types("More", |_, _| ()), "One\n\nTwo\n\n**Extra 2**\n\nMore");
+    // Never told by its own type, though the other does.
+    assert_eq!(told_by_two_types("Private", |_, second| hide(second)), "One\n\nTwo");
+    assert_eq!(told_by_two_types("Asked", |_, second| ask(second)), "One\n\nTwo");
 }
 
 #[test]

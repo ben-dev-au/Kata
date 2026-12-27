@@ -41,6 +41,8 @@ pub const MAX_OPEN: usize = 8;
 /// Start with a plan made before another import wrote.
 const STALE: &str =
     "Another import wrote to the library since this plan was made. Check it again, then import.";
+/// Start with a plan that isn't the latest.
+const CHANGED: &str = "The plan has changed since. Check it again, then import.";
 /// Start while another import is writing.
 const RUNNING: &str = "Another import is still running. Wait for it to finish, then import this file.";
 /// A dropped package moved or replaced between its plan and Import.
@@ -78,6 +80,16 @@ enum Run {
     Done(RunView),
 }
 
+/// The latest plan built.
+#[derive(Clone)]
+struct Latest {
+    version: u32,
+    /// The imports' writes count when it began.
+    writes: u32,
+    /// None once the file is read differently than it was for it.
+    planned: Option<Arc<Planned>>,
+}
+
 struct Session {
     /// The file's name, as the page shows it; empty for pasted text.
     name: String,
@@ -86,9 +98,7 @@ struct Session {
     dir: PathBuf,
     input: Mutex<Input>,
     read: Mutex<Option<Reading>>,
-    /// The latest plan built, with its version and the imports' writes
-    /// count when it began.
-    plan: Mutex<Option<(u32, u32, Arc<Planned>)>>,
+    latest: Mutex<Option<Latest>>,
     /// What the package's images would be stored as, once looked at.
     names: Mutex<apply::StoredNames>,
     /// The last version handed out; each plan asked for takes the next.
@@ -205,7 +215,7 @@ impl Imports {
             dir,
             input: Mutex::new(input),
             read: Mutex::new(None),
-            plan: Mutex::new(None),
+            latest: Mutex::new(None),
             names: Mutex::new(HashMap::new()),
             versions: AtomicU32::new(0),
             run: Mutex::new(Run::Waiting),
@@ -374,9 +384,11 @@ impl Imports {
             Source::Text(_) | Source::Notes(_) => HashMap::new(),
         };
         if read.settle(&known) {
-            // Its rows name notes by their place, which this one may not reach
-            // the end to replace.
-            *lock(&session.plan) = None;
+            // The last plan's rows name notes by their place, and this one may
+            // fail before it takes over.
+            if let Some(latest) = &mut *lock(&session.latest) {
+                latest.planned = None;
+            }
         }
         let names = library.with(|lib| collection_names(lib)).map_err(CommandError::from)?;
         let choices = options.choices(&names);
@@ -416,9 +428,10 @@ impl Imports {
             .into_iter()
             .map(|b| b.name)
             .collect();
-        let mut latest = lock(&session.plan);
-        if latest.as_ref().is_none_or(|(v, _, _)| *v < version) {
-            *latest = Some((version, writes, Arc::new(Planned { plan, choices, roles })));
+        let mut latest = lock(&session.latest);
+        if latest.as_ref().is_none_or(|latest| latest.version < version) {
+            let planned = Some(Arc::new(Planned { plan, choices, roles }));
+            *latest = Some(Latest { version, writes, planned });
         }
         Ok(PlanView { version, comes_back, ..view })
     }
@@ -427,7 +440,7 @@ impl Imports {
     fn planned<T>(&self, id: ImportId, ask: impl FnOnce(&Reading, &Planned) -> T) -> Result<T, CommandError> {
         let session = self.session(id)?;
         let read = lock(&session.read);
-        let plan = lock(&session.plan).as_ref().map(|(_, _, plan)| Arc::clone(plan));
+        let plan = lock(&session.latest).as_ref().and_then(|latest| latest.planned.clone());
         match (read.as_ref(), plan) {
             (Some(read), Some(plan)) => Ok(ask(read, &plan)),
             _ => Err(CommandError::BadInput { message: "no plan yet".into() }),
@@ -516,14 +529,12 @@ impl Imports {
         library: Arc<L>,
     ) -> Result<(), CommandError> {
         let session = self.session(id)?;
-        let (latest, planned_at, planned) = lock(&session.plan)
+        let latest = lock(&session.latest)
             .clone()
             .ok_or_else(|| CommandError::BadInput { message: "no plan yet".into() })?;
-        if latest != version {
-            return Err(CommandError::BadInput {
-                message: "The plan has changed since. Check it again, then import.".into(),
-            });
-        }
+        let Some(planned) = latest.planned.filter(|_| latest.version == version) else {
+            return Err(CommandError::BadInput { message: CHANGED.into() });
+        };
         let path = match &*lock(&session.input) {
             Input::File(path) => Some(path.clone()),
             _ => None,
@@ -541,7 +552,7 @@ impl Imports {
             if self.writing.load(Ordering::SeqCst) > 0 {
                 return Err(CommandError::BadInput { message: RUNNING.into() });
             }
-            if self.writes.load(Ordering::SeqCst) != planned_at {
+            if self.writes.load(Ordering::SeqCst) != latest.writes {
                 return Err(CommandError::BadInput { message: STALE.into() });
             }
             let mut run = lock(&session.run);
@@ -784,16 +795,17 @@ mod tests {
     fn a_plan_that_fails_never_leaves_the_last_one_beside_a_file_it_was_not_made_from() {
         let dir = tempfile::tempdir().unwrap();
         let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
-        let library = Mutex::new(
+        let library = Arc::new(Mutex::new(
             Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(0))).unwrap(),
-        );
+        ));
         let id = imports.text(String::new()).unwrap();
+        let session = imports.session(id).unwrap();
         let read = Reading::new(Source::Package(Box::new(parts_of_a_picture())));
-        *lock(&imports.session(id).unwrap().read) = Some(read);
+        *lock(&session.read) = Some(read);
         let options = PlanOptions::default();
-        imports.plan(id, &options, &library).unwrap();
+        imports.plan(id, &options, library.as_ref()).unwrap();
         let cells = ["Cells".to_owned()];
-        assert_eq!(imports.cards(id, &cells, 0, 10, &library).unwrap().len(), 2);
+        assert_eq!(imports.cards(id, &cells, 0, 10, library.as_ref()).unwrap().len(), 2);
         // Another device's card asks both parts, so the file is read as one.
         let card = ImportCard {
             matched: None,
@@ -818,11 +830,20 @@ mod tests {
             started_ms: 0,
         };
         library.with(|lib| lib.import_batch(&batch)).unwrap();
+        // The latest plan was the 99th asked for.
+        lock(&session.latest).as_mut().unwrap().version = 99;
         imports.plan(id, &options, &Failing(&library, AtomicU32::new(1))).unwrap_err();
         // The two rows it had are of notes that are one now.
-        imports.cards(id, &cells, 0, 10, &library).unwrap_err();
-        imports.plan(id, &options, &library).unwrap();
-        assert_eq!(imports.cards(id, &cells, 0, 10, &library).unwrap().len(), 1);
+        let rows = || imports.cards(id, &cells, 0, 10, library.as_ref());
+        rows().unwrap_err();
+        let start = imports.start(id, 99, Arc::clone(&library)).unwrap_err();
+        assert!(matches!(&start, CommandError::BadInput { message } if message == CHANGED), "{start:?}");
+        // One asked for before it never takes its place, but one after does.
+        imports.plan(id, &options, library.as_ref()).unwrap();
+        rows().unwrap_err();
+        session.versions.store(99, Ordering::SeqCst);
+        imports.plan(id, &options, library.as_ref()).unwrap();
+        assert_eq!(rows().unwrap().len(), 1);
     }
 
     #[test]

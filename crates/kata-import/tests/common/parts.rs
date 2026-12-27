@@ -112,6 +112,18 @@ fn package_of(type_name: &str, parts: &[Part], files: &[(&str, String)], cards: 
 
 /// The package file itself, holding `media` and nothing else.
 pub fn bytes_of(type_name: &str, parts: &[Part], media: &[(&str, Vec<u8>)], cards: i64) -> Vec<u8> {
+    let question = ["Header", "Image", "Question Mask", "Footer"];
+    bytes_asking(&question, type_name, parts, media, cards)
+}
+
+/// As [`bytes_of`], its type showing only these fields with the question.
+pub fn bytes_asking(
+    question: &[&str],
+    type_name: &str,
+    parts: &[Part],
+    media: &[(&str, Vec<u8>)],
+    cards: i64,
+) -> Vec<u8> {
     let fields: Vec<String> =
         FIELDS.iter().enumerate().map(|(i, f)| format!("{{\"name\": \"{f}\", \"ord\": {i}}}")).collect();
     let shown = |names: &[&str]| {
@@ -124,7 +136,7 @@ pub fn bytes_of(type_name: &str, parts: &[Part], media: &[(&str, Vec<u8>)], card
         "{{\"9\": {{\"id\": 9, \"name\": \"{type_name}\", \"type\": 0, \"css\": \".card {{}}\", \"flds\": [{}], \
          \"tmpls\": [{{\"name\": \"IO Card\", \"ord\": 0, \"qfmt\": \"{}\", \"afmt\": \"{}\"}}]}}}}",
         fields.join(", "),
-        shown(&["Header", "Image", "Question Mask", "Footer"]),
+        shown(question),
         shown(&["Header", "Image", "Answer Mask", "Footer", "Remarks", "Sources", "Extra 1", "Extra 2"]),
     );
     let bytes = legacy_with(|c| {

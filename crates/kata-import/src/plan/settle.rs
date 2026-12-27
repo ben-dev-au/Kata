@@ -17,7 +17,7 @@ use kata_core::store::SourceState;
 use super::anki::source_id;
 use super::classify::{on_question, only_on_answer};
 use crate::convert::occlusion;
-use crate::package::{Note, NoteType, Package};
+use crate::package::{Note, Package};
 
 /// `package` with each joined picture's notes as the cards here have them:
 /// one note for each card, asking what that card does.
@@ -340,9 +340,10 @@ fn apply(package: &mut Package, changes: Vec<Cards>) {
     }
 }
 
-/// Fields' words as one's, each part's once.
-fn joined<'t>(fields: impl IntoIterator<Item = &'t str>) -> String {
-    occlusion::each_once(fields.into_iter().flat_map(|field| field.split(occlusion::BETWEEN)))
+/// What one part's field says and another's, each part's words once.
+fn joined(field: &str, more: Option<&String>) -> String {
+    let more = more.map_or("", String::as_str);
+    occlusion::each_once([field, more].iter().flat_map(|f| f.split(occlusion::BETWEEN)))
 }
 
 /// One note of `pieces`: the words of the one that asks most, with what the
@@ -357,10 +358,6 @@ fn merged(package: &Package, pieces: &[Piece]) -> (usize, Note) {
     let mut all = shapes(base);
     let t = package.types.get(&note.mid);
     let question = t.map_or_else(HashSet::new, on_question);
-    let place_of = |other: &Note, t: Option<&NoteType>, i: usize| {
-        let (name, theirs) = (t?.fields.get(i)?, package.types.get(&other.mid)?);
-        theirs.fields.iter().position(|field| field == name)
-    };
     let is_told =
         |i: usize| i > 1 && t.and_then(|t| t.fields.get(i)).is_some_and(|name| !question.contains(name));
     for piece in pieces.iter().filter(|p| p.note != base.note) {
@@ -368,21 +365,21 @@ fn merged(package: &Package, pieces: &[Piece]) -> (usize, Note) {
         let other = &package.notes[piece.note];
         note.modified_s = note.modified_s.max(other.modified_s);
         note.tags.extend(other.tags.iter().cloned());
-        for (i, field) in note.fields.iter_mut().enumerate().filter(|(i, _)| is_told(*i)) {
-            // Another type may keep the field of this name elsewhere.
-            let more = if other.mid == note.mid { Some(i) } else { place_of(other, t, i) };
-            let more = more.and_then(|i| other.fields.get(i)).map_or("", String::as_str);
-            *field = joined([field.as_str(), more]);
+        if other.mid == note.mid {
+            for (i, field) in note.fields.iter_mut().enumerate().filter(|(i, _)| is_told(*i)) {
+                *field = joined(field, other.fields.get(i));
+            }
+            continue;
         }
-        // Words in a field this type hasn't got go with the first it tells.
-        if other.mid != note.mid
-            && let (Some(t), Some(theirs)) = (t, package.types.get(&other.mid))
-            && let Some(field) =
-                only_on_answer(t).into_iter().find(|&i| i > 1).and_then(|i| note.fields.get_mut(i))
-        {
-            let more = only_on_answer(theirs).into_iter().filter(|&i| !t.fields.contains(&theirs.fields[i]));
-            let more = more.filter_map(|i| other.fields.get(i)).map(String::as_str);
-            *field = joined(std::iter::once(field.as_str()).chain(more));
+        // Another type tells with the answer what its own cards do: in the
+        // field of the same name, if this one tells that, else in its first.
+        let (Some(t), Some(theirs)) = (t, package.types.get(&other.mid)) else { continue };
+        let told: Vec<usize> = only_on_answer(t).into_iter().filter(|&i| i > 1).collect();
+        for i in only_on_answer(theirs).into_iter().filter(|&i| i > 1) {
+            let same = told.iter().find(|&&at| t.fields[at] == theirs.fields[i]).or(told.first());
+            if let Some(field) = same.and_then(|&at| note.fields.get_mut(at)) {
+                *field = joined(field, other.fields.get(i));
+            }
         }
     }
     let mut seen = HashSet::new();
