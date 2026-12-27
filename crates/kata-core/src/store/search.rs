@@ -51,7 +51,8 @@ pub(super) fn front_of_k() -> String {
 
 /// Card `k`'s front as a search reads it: a picture card's question and the
 /// names of its boxes, never how a box is written.
-const FRONT_TO_SEARCH: &str = "CASE k.kind WHEN 'picture' THEN kata_picture_words(k.front) ELSE k.front END";
+pub(super) const FRONT_TO_SEARCH: &str =
+    "CASE k.kind WHEN 'picture' THEN kata_picture_words(k.front) ELSE k.front END";
 
 /// A card is often forgotten once a prompt of it has been learnt and then
 /// got wrong this many times.
@@ -282,9 +283,8 @@ impl Filter {
             .take_while(|(_, folded)| folded.chars().count() >= INDEXED_CHARS)
             .count();
         if indexed > 0 {
-            let phrases: Vec<String> =
-                words[..indexed].iter().map(|(w, _)| format!("\"{}\"", w.replace('"', "\"\""))).collect();
-            let phrases = self.value(Value::Text(phrases.join(" ")));
+            let phrases: Vec<String> = words[..indexed].iter().map(|(w, _)| phrase(w)).collect();
+            let phrases = self.value(Value::Text(phrases.join(" AND ")));
             let _ = write!(
                 self.sql,
                 " AND k.rowid IN (SELECT rowid FROM card_text WHERE card_text MATCH {phrases})"
@@ -617,9 +617,7 @@ impl StoredRow {
     /// The row without its answers, before its first line
     /// is taken: a cloze may run over lines, or past what was read.
     pub(super) fn without_answers(mut self) -> Result<Self> {
-        if let Cow::Owned(front) = without_answers(kind_from_text(&self.kind)?, &self.front) {
-            self.front = front;
-        }
+        self.front = without_answers(kind_from_text(&self.kind)?, &self.front).into_owned();
         Ok(self)
     }
 
@@ -654,6 +652,24 @@ pub(super) fn without_answers(kind: CardKind, front: &str) -> Cow<'_, str> {
         CardKind::Picture => without_boxes(front, cut()),
         _ => Cow::Borrowed(front),
     }
+}
+
+/// `word` as the index is asked for it. A box's name is indexed as written,
+/// with a backslash before each of its marks, so a word holding one is
+/// looked for that way too.
+fn phrase(word: &str) -> String {
+    let quoted = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
+    if !word.contains([':', '\\', '{', '}']) {
+        return quoted(word);
+    }
+    let mut escaped = String::with_capacity(word.len() + 4);
+    for c in word.chars() {
+        if matches!(c, ':' | '\\' | '{' | '}') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    format!("({} OR {})", quoted(word), quoted(&escaped))
 }
 
 /// `days` rounded down, so a card short of mastered never reads as there.
