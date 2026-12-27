@@ -74,17 +74,28 @@ pub(super) fn join_words(new: &mut NewCard, here: &CardDetail, words: Words) {
     new.tags = here.tags.iter().cloned().chain(more).collect();
 }
 
-/// The words here, then each paragraph of `given` they lack any of. What is
-/// here is told by its blank lines alone, whatever is around it, so words
-/// once joined are never joined again.
+/// The words here, then each paragraph of `given` they lack. What is here is
+/// told by its blank lines alone, whatever is around it, so words once joined
+/// are never joined again.
 fn both(here: &str, given: &str) -> String {
     let (here, given) = (here.trim(), given.trim());
-    let had: HashSet<&str> = blocks(here).collect();
-    let more = paragraphs(given).into_iter().filter(|p| blocks(p).any(|b| !had.contains(b)));
+    let had: Vec<&str> = blocks(here).collect();
+    let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, block) in had.iter().enumerate() {
+        places.entry(block.trim_start()).or_default().push(at);
+    }
+    // All of its blocks in a row: code put in another order is other code.
+    let is_here = |paragraph: &&str| {
+        let mut rest = blocks(paragraph);
+        let first = rest.next().unwrap_or_default().trim_start();
+        let rest: Vec<&str> = rest.collect();
+        places.get(first).is_some_and(|places| places.iter().any(|&at| had[at + 1..].starts_with(&rest)))
+    };
+    let more = paragraphs(given).into_iter().filter(|p| !is_here(p));
     Some(here).filter(|here| !here.is_empty()).into_iter().chain(more).collect::<Vec<_>>().join("\n\n")
 }
 
-/// What stands between the blank lines of `text`.
+/// What stands between the blank lines of `text`, each with its indent.
 fn blocks(text: &str) -> impl Iterator<Item = &str> {
     let mut at = 0;
     let ends = text.split_inclusive('\n').filter_map(move |line| {
@@ -93,7 +104,7 @@ fn blocks(text: &str) -> impl Iterator<Item = &str> {
     });
     let mut start = 0;
     ends.chain([text.len()])
-        .map(move |end| text[std::mem::replace(&mut start, end)..end].trim())
+        .map(move |end| text[std::mem::replace(&mut start, end)..end].trim_end())
         .filter(|block| !block.is_empty())
 }
 
@@ -163,11 +174,11 @@ mod tests {
 
     #[test]
     fn words_joined_once_are_never_joined_again() {
-        let pieces = ["a", "", "$$", "$$x$$ where $a$$b$", "```", "``` b", "~~~", " \u{2028}", "\t"];
-        // Every text of up to three such lines, beside every other.
-        let line = |n: usize| pieces[n % pieces.len()];
-        let texts: Vec<String> =
-            (0..729).map(|n| format!("{}\n{}\n{}", line(n / 81), line(n / 9), line(n))).collect();
+        let pieces = ["a", "", "$$", "$$x$$ where $a$$b$", "```", "``` b", "~~~", " \u{2028}", "  a"];
+        // Texts of five such lines, spread over all there are.
+        let texts: Vec<String> = (0..700)
+            .map(|n| (0..5).map(|at| pieces[n * 83 / 9_usize.pow(at) % 9]).collect::<Vec<_>>().join("\n"))
+            .collect();
         for here in texts.iter().step_by(7) {
             for given in &texts {
                 let once = both(here, given);

@@ -716,6 +716,7 @@ fn dollars_in_a_sentence_are_no_maths_and_words_said_twice_stay() {
         Again::Update,
     );
     let extra = here.card().extra;
+    assert_eq!(extra, "Its id is `$$`, or costs \\$$ a lot\n\nTwo");
     for modified in [11, 12] {
         here.import(&saying(modified, [(2, "Two")]), Again::Update);
         assert_eq!(here.card().extra, extra);
@@ -731,6 +732,7 @@ fn words_after_maths_over_lines_come_in_once() {
         here.import(&saying(10, [(1, one)]), Again::Update);
         here.import(&saying(11, [(2, "Two")]), Again::Update);
         let extra = here.card().extra;
+        assert!(extra.starts_with("$$a\nb$$") && extra.ends_with("\n\nLeaf\n\nTwo"), "{extra:?}");
         for modified in [20, 21] {
             here.import(&saying(modified, [(1, one)]), Again::Update);
             assert_eq!(here.card().extra, extra);
@@ -751,10 +753,32 @@ fn words_never_grow_however_their_maths_is_read() {
         here.import(&saying(10, [(1, one)]), Again::Update);
         here.import(&saying(11, [(2, two)]), Again::Update);
         let extra = here.card().extra;
+        assert!(extra.ends_with("\n\nLeaf\n\n$$c\nd$$\n\nStem"), "{extra:?}");
         for modified in [20, 30] {
             here.import(&saying(modified, [(1, one)]), Again::Update);
             here.import(&saying(modified + 1, [(2, two)]), Again::Update);
             assert_eq!(here.card().extra, extra);
         }
+    }
+}
+
+#[test]
+fn code_put_right_comes_in_though_each_piece_is_here() {
+    let wrong = "<pre><code>open()<br><br>read()<br><br>    close()</code></pre>";
+    let right = [
+        "<pre><code>open()<br><br>read()<br><br>close()</code></pre>",
+        "<pre><code>read()<br><br>open()<br><br>    close()</code></pre>",
+        "<pre><code>open()<br><br>    close()</code></pre>",
+    ];
+    for right in right {
+        let here = library();
+        here.import(&saying(10, [(1, wrong), (2, "Two")]), Again::Update);
+        let before = here.card().extra;
+        here.import(&saying(20, [(1, right)]), Again::Update);
+        let after = here.card().extra;
+        let more = after.strip_prefix(&before).unwrap();
+        assert!(more.contains("open()") && more.contains("close()"), "{after:?}");
+        here.import(&saying(21, [(1, right)]), Again::Update);
+        assert_eq!(here.card().extra, after);
     }
 }

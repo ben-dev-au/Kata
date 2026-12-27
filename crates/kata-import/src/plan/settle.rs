@@ -75,6 +75,9 @@ fn changes(package: &Package, known: &HashMap<String, SourceState>) -> Vec<Cards
             here.entry(set).or_default().push(Here { guid, state });
         }
     }
+    if here.is_empty() {
+        return Vec::new();
+    }
     let answers = Answers::of(package, notes.values().flatten().copied());
     notes
         .into_iter()
