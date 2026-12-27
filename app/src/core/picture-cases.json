@@ -102,5 +102,13 @@
       { "numbers": [2], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" }
     ],
     "broken": 0
+  },
+  {
+    "why": "a box written in the picture's own words is only its words",
+    "front": "![{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.4:name=X}}](media/cell.png)\n{{c2::image-occlusion:rect:left=0:top=0:width=.1:height=.1}}",
+    "question": "",
+    "image": { "alt": "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.4:name=X}}", "src": "media/cell.png" },
+    "boxes": [{ "numbers": [2], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" }],
+    "broken": 0
   }
 ]

@@ -3,7 +3,7 @@
 //! answer and its multiple-choice options.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
 use std::rc::Rc;
@@ -899,7 +899,9 @@ fn answers_like(key: PromptKey, kind: CardKind, front: &str, back: &str) -> Vec<
             .take(CLOZES_LOOKED_AT)
             .filter_map(|fields| short_answer(fields))
             .collect(),
-        (PromptKey::Cloze(_), CardKind::Picture) => names_in(front),
+        (PromptKey::Cloze(_), CardKind::Picture) => {
+            names_in(front).into_iter().take(CLOZES_LOOKED_AT).collect()
+        }
         (PromptKey::Cloze(_), _) => Vec::new(),
         (key, kind) => answer_of(kind, key, front, back).into_iter().collect(),
     }
@@ -908,8 +910,16 @@ fn answers_like(key: PromptKey, kind: CardKind, front: &str, back: &str) -> Vec<
 /// The answers a picture card's boxes give, question by question.
 fn names_in(front: &str) -> Vec<Answer> {
     let picture = Picture::read(front);
-    let numbers: BTreeSet<_> = picture.boxes.iter().flat_map(|b| &b.numbers).copied().collect();
-    numbers.into_iter().take(CLOZES_LOOKED_AT).filter_map(|n| named(&picture.names(n))).collect()
+    let mut names: BTreeMap<NonZeroU16, Vec<&str>> = BTreeMap::new();
+    for shape in picture.boxes.iter().filter(|b| !b.name.is_empty()) {
+        for number in &shape.numbers {
+            let asked = names.entry(*number).or_default();
+            if !asked.contains(&shape.name.as_str()) {
+                asked.push(&shape.name);
+            }
+        }
+    }
+    names.values().filter_map(|asked| named(asked)).collect()
 }
 
 /// A number fixed by the prompt (64-bit FNV-1a of its card and key), so a

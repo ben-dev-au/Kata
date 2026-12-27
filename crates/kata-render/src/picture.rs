@@ -156,7 +156,13 @@ impl<'a> Picture<'a> {
 #[must_use]
 pub fn picture_numbers(front: &str) -> BTreeSet<NonZeroU16> {
     let mut numbers = BTreeSet::new();
+    let mut pictured = false;
     for line in front.lines() {
+        // The picture's own line is only its address and its words.
+        if !pictured && image_line(line).is_some() {
+            pictured = true;
+            continue;
+        }
         let mut at = 0;
         while let Some(found) = next_box(line, at) {
             if let Some(shape) = read_box(line, &found) {
