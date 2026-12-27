@@ -40,9 +40,14 @@ function numberIn(broken: string): number {
   return Math.max(0, ...(/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n <= 65_535));
 }
 
-/** Which boxes are asked with each: how the questions are grouped. */
-function together(boxes: readonly EditBox[]): Map<number, string> {
-  return new Map(boxes.map(({ id, box }) => [id, boxes.filter((b) => b.id === id || b.box.numbers.some((n) => box.numbers.includes(n))).map((b) => b.id).join(" ")]));
+/** The numbers a card uses, a broken box's among them. */
+function numbersOf(card: PictureCard): Set<number> {
+  return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)]);
+}
+
+/** A question by the boxes it asks together, whatever its number. */
+function together(asked: readonly EditBox[]): string {
+  return asked.map((b) => b.id).join(" ");
 }
 
 /** `boxes` with their questions numbered from one, in the same order, with no gaps. */
@@ -67,11 +72,13 @@ export class PictureEdit {
   /** Above every number a question of this card has had. */
   #next: number;
   readonly #studied: Set<number>;
+  /** The numbers it was opened with. */
+  readonly #first: ReadonlySet<number>;
   readonly #fresh: boolean;
   readonly #onchange: () => void;
   #ids = 0;
-  /** Boxes named as part of a question of several: no name of their own. */
-  readonly #namedTogether = new Set<number>();
+  /** Boxes named as part of a question of several, by those it asked: no name of their own. */
+  readonly #namedTogether = new Map<number, string>();
   /** What is to be covered, chosen while there was no box to say. */
   #coverNew = $state(true);
   /** The text it was opened from, while nothing has changed. */
@@ -87,7 +94,8 @@ export class PictureEdit {
     this.image = card.image;
     this.boxes = card.boxes.map((box) => this.#made(box));
     this.broken = card.broken;
-    this.#next = Math.max(0, ...studied, ...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)) + 1;
+    this.#first = numbersOf(card);
+    this.#next = Math.max(0, ...studied, ...this.#first) + 1;
     this.#untouched = front;
   }
 
@@ -195,9 +203,11 @@ export class PictureEdit {
     this.#past = this.#past.slice(0, -1);
     // A name isn't drawn: one typed since stays, but not one for boxes no longer asked together.
     const now = new Map(this.boxes.map((b) => [b.id, b.box.name]));
-    const [before, after] = [together(this.boxes), together(was.boxes)];
+    const numbers = new Set(was.boxes.flatMap((b) => b.box.numbers));
+    const still = new Set([...numbers].map((n) => together(was.boxes.filter((b) => b.box.numbers.includes(n)))));
     const boxes = was.boxes.map((b) => {
-      const parted = this.#namedTogether.has(b.id) && before.get(b.id) !== after.get(b.id);
+      const named = this.#namedTogether.get(b.id);
+      const parted = named !== undefined && !still.has(named);
       const name = parted ? b.box.name : (now.get(b.id) ?? b.box.name);
       return name === b.box.name ? b : { id: b.id, box: { ...b.box, name, text: null } };
     });
@@ -241,32 +251,34 @@ export class PictureEdit {
    * since `opened` under one takes another.
    */
   learn(theirs: string, studied: readonly number[], opened: string): void {
-    const numbersOf = (front: string) => {
-      const card = readPicture(front);
-      return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)]);
-    };
     for (const n of studied) {
       this.#studied.add(n);
     }
-    const [mine, taken] = [numbersOf(opened), new Set([...numbersOf(theirs), ...studied])];
+    const mine = new Set([...this.#first, ...numbersOf(readPicture(opened))]);
+    const taken = new Set([...numbersOf(readPicture(theirs)), ...studied]);
     this.#next = Math.max(this.#next, ...[...taken].map((n) => n + 1));
     const moved = new Map<number, number>();
-    for (const { number } of this.questions) {
+    // What Undo would bring back goes by the same numbers.
+    const kept = [this.boxes, ...this.#past.map((was) => was.boxes)];
+    const numbers = new Set(kept.flatMap((boxes) => boxes.flatMap((b) => b.box.numbers)));
+    for (const number of [...numbers].sort((a, b) => a - b)) {
       if (taken.has(number) && !mine.has(number)) {
         moved.set(number, this.#next);
         this.#next += 1;
       }
     }
     if (moved.size > 0) {
-      const boxes = this.boxes.map((b) => {
-        if (!b.box.numbers.some((n) => moved.has(n))) return b;
-        const numbers = b.box.numbers.map((n) => moved.get(n) ?? n).sort((x, y) => x - y);
-        return { id: b.id, box: { ...b.box, numbers, text: null } };
-      });
-      // What Undo holds goes by the old numbers.
-      this.#past = [];
-      this.#change(boxes);
-      this.#onchange();
+      const renumbered = (boxes: readonly EditBox[]) =>
+        boxes.map((b) => {
+          if (!b.box.numbers.some((n) => moved.has(n))) return b;
+          const numbers = b.box.numbers.map((n) => moved.get(n) ?? n).sort((x, y) => x - y);
+          return { id: b.id, box: { ...b.box, numbers, text: null } };
+        });
+      this.#past = this.#past.map((was) => ({ ...was, boxes: renumbered(was.boxes) }));
+      if (this.questions.some((q) => moved.has(q.number))) {
+        this.#change(renumbered(this.boxes));
+        this.#onchange();
+      }
     }
   }
 
@@ -303,7 +315,7 @@ export class PictureEdit {
     const asked = this.boxes.filter((b) => b.box.numbers.includes(number));
     for (const { id } of asked) {
       if (asked.length > 1) {
-        this.#namedTogether.add(id);
+        this.#namedTogether.set(id, together(asked));
       } else {
         this.#namedTogether.delete(id);
       }

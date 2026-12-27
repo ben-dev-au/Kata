@@ -26,7 +26,7 @@ pub enum MatchField {
 impl MatchField {
     const fn column(self) -> &'static str {
         match self {
-            Self::Front => "k.front",
+            Self::Front => FRONT_TO_SEARCH,
             Self::Back => "k.back",
             Self::Extra => "k.extra",
         }

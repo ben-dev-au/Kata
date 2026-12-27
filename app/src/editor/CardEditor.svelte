@@ -214,7 +214,11 @@
   }
 
   function pictureOf(front: string, studied: readonly string[] = []): PictureEdit {
-    const made: PictureEdit = new PictureEdit(front, studiedNumbers(studied), { fresh: saver === null, onchange: () => set("front", made.front) });
+    const onchange = () => {
+      // Kept while the card is another type, whose front is what was typed.
+      if (made === pictured) set("front", made.front);
+    };
+    const made: PictureEdit = new PictureEdit(front, studiedNumbers(studied), { fresh: saver === null, onchange });
     return made;
   }
 

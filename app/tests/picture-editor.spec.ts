@@ -375,6 +375,19 @@ test("a_box_added_after_keeping_mine_takes_no_question_studied_elsewhere", async
   await expect.poll(() => front(page)).toMatch(/\{\{c1::[^\n]+\n\{\{c2::[^\n]+\n\{\{c4::[^\n]+$/);
 });
 
+test("keeping_mine_after_the_type_changed_keeps_what_was_typed_since", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await changeElsewhere(page, `${STUDIED}\n${box(3, 0.7, "Wall")}`, "c3");
+  await drag(page, [70, 70], [80, 80]);
+  await expect(top(page).locator("[data-changed-elsewhere]")).toBeVisible();
+  await top(page).getByLabel("Card type").selectOption("basic");
+  await top(page).locator("[data-field=front] .cm-content").focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Capital of France?");
+  await top(page).locator("[data-changed-elsewhere]").getByRole("button", { name: "Keep mine" }).click();
+  await expect.poll(async () => (await front(page)).trim()).toBe("Capital of France?");
+});
+
 test("a_picture_kept_late_never_goes_over_the_card_as_changed_elsewhere", async ({ page }) => {
   const theirs = STUDIED.replace("Which?", "Theirs?");
   await edit(page, STUDIED, []);
