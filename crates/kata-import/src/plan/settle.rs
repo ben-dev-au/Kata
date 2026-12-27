@@ -6,6 +6,7 @@
 //! asks goes by the file.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kata_core::ids::PromptKey;
@@ -74,10 +75,11 @@ fn changes(package: &Package, known: &HashMap<String, SourceState>) -> Vec<Cards
             here.entry(set).or_default().push(Here { guid, state });
         }
     }
+    let answers = Answers::of(package, notes.values().flatten().copied());
     notes
         .into_iter()
         .filter_map(|(set, notes)| {
-            let cards = cards(package, set, &notes, here.get_mut(set)?);
+            let cards = cards(package, &answers, set, &notes, here.get_mut(set)?);
             let as_they_are = cards.len() == notes.len()
                 && cards.iter().all(|(guid, pieces)| {
                     matches!(&pieces[..], [piece] if package.notes[piece.note].guid == *guid)
@@ -94,6 +96,46 @@ fn set_of(guid: &str) -> Option<&str> {
     Some(named.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-'))
 }
 
+/// Which of `all` ask each number.
+fn by_number(all: &[BTreeSet<u16>]) -> BTreeMap<u16, Vec<usize>> {
+    let mut by: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for (at, numbers) in all.iter().enumerate() {
+        for &number in numbers {
+            by.entry(number).or_default().push(at);
+        }
+    }
+    by
+}
+
+/// When the file's joined notes were answered, by their place in it.
+struct Answers(HashMap<(usize, u16), Vec<(PromptKey, i64)>>);
+
+impl Answers {
+    fn of(package: &Package, notes: impl Iterator<Item = usize>) -> Answers {
+        let notes: HashMap<i64, usize> = notes.map(|at| (package.notes[at].id, at)).collect();
+        let number = |ord: u32| u16::try_from(ord.checked_add(1)?).ok();
+        let cards: HashMap<i64, (usize, u16)> = package
+            .cards
+            .iter()
+            .filter_map(|c| Some((c.id, (*notes.get(&c.note)?, number(c.ord)?))))
+            .collect();
+        let mut answers: HashMap<(usize, u16), Vec<(PromptKey, i64)>> = HashMap::new();
+        for r in &package.reviews {
+            if let Some(&at) = cards.get(&r.card)
+                && let Some(key) = PromptKey::cloze(at.1)
+            {
+                answers.entry(at).or_default().push((key, r.at_ms));
+            }
+        }
+        Answers(answers)
+    }
+
+    /// Those to `number` of the note at `note`.
+    fn to(&self, note: usize, number: u16) -> &[(PromptKey, i64)] {
+        self.0.get(&(note, number)).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// The numbers a note's shapes ask.
 fn numbers(note: &Note) -> BTreeSet<u16> {
     asked(&prompt_keys(CardKind::Picture, note.fields.first().map_or("", String::as_str)))
@@ -107,14 +149,18 @@ fn asked(keys: &[PromptKey]) -> BTreeSet<u16> {
     keys.iter().filter_map(number).collect()
 }
 
-fn cards(package: &Package, set: &str, notes: &[usize], here: &mut [Here<'_>]) -> Cards {
+fn cards(package: &Package, answers: &Answers, set: &str, notes: &[usize], here: &mut [Here<'_>]) -> Cards {
     // Of two that ask the same, a card before a deleted one.
     here.sort_by_key(|h| (h.state.deleted, h.guid));
     let guids: Vec<&str> = notes.iter().map(|&at| package.notes[at].guid.as_str()).collect();
     let mut asks: Vec<BTreeSet<u16>> = notes.iter().map(|&at| numbers(&package.notes[at])).collect();
     let mut places = Places::new(here);
     let mut cards = Cards::new();
-    let mut pieces = places.claimed(&guids, &mut asks);
+    let alike = |note: usize, number: u16, card: usize| {
+        let held = &here[card].state.held;
+        answers.to(notes[note], number).iter().filter(|&&(key, at)| held.has(key, at)).count()
+    };
+    let mut pieces = places.claimed(&guids, &mut asks, alike);
     for ((&at, own), (pieces, left)) in notes.iter().zip(&guids).zip(pieces.iter_mut().zip(&mut asks)) {
         // What no card asks goes with most of the rest, unless that card was
         // deleted: it's no part of what was, but for the picture's own card.
@@ -176,28 +222,35 @@ impl<'h> Places<'h> {
         self.claimed.insert((card, number))
     }
 
-    /// What each note, by its guid, asks of the cards that ask it already:
-    /// its own first, then any other. Takes those numbers out of `asks`.
-    fn claimed(&mut self, guids: &[&str], asks: &mut [BTreeSet<u16>]) -> Vec<BTreeMap<usize, BTreeSet<u16>>> {
-        let mut askers: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
-        for (card, numbers) in self.asks.iter().enumerate() {
-            for &number in numbers {
-                askers.entry(number).or_default().push(card);
-            }
-        }
+    /// What each note, by its guid, asks of the cards that ask it already.
+    /// Takes those numbers out of `asks`. Where several notes or cards ask
+    /// one, a card goes with the note whose answers it holds, as `alike`
+    /// counts them: names follow how a file groups its parts, and change
+    /// with it. Then a note's own card comes first.
+    fn claimed(
+        &mut self,
+        guids: &[&str],
+        asks: &mut [BTreeSet<u16>],
+        alike: impl Fn(usize, u16, usize) -> usize,
+    ) -> Vec<BTreeMap<usize, BTreeSet<u16>>> {
+        let (askers, askings) = (by_number(&self.asks), by_number(asks));
         let mut pieces: Vec<BTreeMap<usize, BTreeSet<u16>>> = vec![BTreeMap::new(); guids.len()];
-        for is_own in [true, false] {
-            for ((guid, asks), pieces) in guids.iter().zip(asks.iter_mut()).zip(&mut pieces) {
-                let own = self.by_guid.get(guid).copied();
-                asks.retain(|&number| {
-                    let all = askers.get(&number).map_or(&[][..], Vec::as_slice);
-                    let mut open = all.iter().copied().filter(|&card| !is_own || Some(card) == own);
-                    let card = open.find(|&card| self.claimed.insert((card, number)));
-                    if let Some(card) = card {
-                        pieces.entry(card).or_default().insert(number);
-                    }
-                    card.is_none()
-                });
+        for (number, notes) in askings {
+            let cards = askers.get(&number).map_or(&[][..], Vec::as_slice);
+            let mut pairs: Vec<_> = notes
+                .iter()
+                .flat_map(|&note| cards.iter().map(move |&card| (note, card)))
+                .map(|(note, card)| {
+                    let is_own = self.here[card].guid == guids[note];
+                    (Reverse((alike(note, number, card), is_own)), card, note)
+                })
+                .collect();
+            pairs.sort_unstable();
+            for (_, card, note) in pairs {
+                if asks[note].contains(&number) && self.claim(card, number) {
+                    asks[note].remove(&number);
+                    pieces[note].entry(card).or_default().insert(number);
+                }
             }
         }
         pieces
@@ -277,7 +330,7 @@ fn apply(package: &mut Package, changes: Vec<Cards>) {
         !gone.contains(&(at - 1))
     });
     for card in &mut package.cards {
-        let number = u16::try_from(card.ord + 1).unwrap_or(0);
+        let number = u16::try_from(card.ord.saturating_add(1)).unwrap_or(0);
         if let Some(&note) = moved.get(&(card.note, number)) {
             card.note = note;
         }

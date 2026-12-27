@@ -93,6 +93,7 @@ pub struct ImportCard {
     pub added: Option<i64>,
     /// For a new card only.
     pub suspended: bool,
+    /// For a matched picture card, only those to take ([`SourceState::to_take`]).
     pub reviews: Vec<ImportReview>,
 }
 
@@ -158,13 +159,18 @@ pub struct SourceState {
 }
 
 impl SourceState {
-    /// Whether an answer from the source is one to take: past the mark,
-    /// held only as undone, or not held by a picture card.
+    /// Those of `answers`, all the source holds of the card, to take: past
+    /// the mark, held only as undone, or not held by a picture card.
     #[must_use]
-    pub fn takes(&self, answer: &ImportReview) -> bool {
-        answer.at_ms > self.answers_to
-            || self.undone.contains(&(answer.key, answer.at_ms))
-            || self.kind == CardKind::Picture && !self.held.holds(answer)
+    pub fn to_take(&self, answers: &[ImportReview]) -> Vec<ImportReview> {
+        let is_picture = self.kind == CardKind::Picture;
+        let lacked = if is_picture { self.held.lacked(answers) } else { HashSet::new() };
+        let is_new = |r: &&ImportReview| {
+            let at = (r.key, r.at_ms);
+            self.undone.contains(&at)
+                || if is_picture { lacked.contains(&at) } else { r.at_ms > self.answers_to }
+        };
+        answers.iter().filter(is_new).copied().collect()
     }
 }
 
@@ -172,26 +178,47 @@ impl SourceState {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct HeldAnswers {
     times: HashSet<(PromptKey, i64)>,
-    /// When each answer of a question, grade and length was first given.
-    first: HashMap<(PromptKey, Grade, u32), i64>,
+    /// When each answer of a question, grade and length was given.
+    alike: HashMap<(PromptKey, Grade, u32), Vec<i64>>,
 }
 
 impl HeldAnswers {
     fn add(&mut self, held: &ImportReview) {
         self.times.insert((held.key, held.at_ms));
-        let first = self.first.entry((held.key, held.grade, held.duration_ms)).or_insert(held.at_ms);
-        *first = held.at_ms.min(*first);
+        self.alike.entry((held.key, held.grade, held.duration_ms)).or_default().push(held.at_ms);
     }
 
-    /// Whether `answer` is held, at its own time or, for one from the future
-    /// moved back to the import that brought it, an earlier one: then its
-    /// grade and length, to the millisecond, tell it.
-    fn holds(&self, answer: &ImportReview) -> bool {
-        self.times.contains(&(answer.key, answer.at_ms))
-            || self
-                .first
-                .get(&(answer.key, answer.grade, answer.duration_ms))
-                .is_some_and(|&at| at < answer.at_ms)
+    /// Whether an answer to `key` given at `at_ms` is held at that time.
+    #[must_use]
+    pub fn has(&self, key: PromptKey, at_ms: i64) -> bool {
+        self.times.contains(&(key, at_ms))
+    }
+
+    /// Which of `answers`, all the source holds of the card, aren't held.
+    /// One from the future was moved back to the import that brought it: an
+    /// answer held at a time the source has none stands for the latest of
+    /// its grade and length after it.
+    fn lacked(&self, answers: &[ImportReview]) -> HashSet<(PromptKey, i64)> {
+        let given: HashSet<(PromptKey, i64)> = answers.iter().map(|r| (r.key, r.at_ms)).collect();
+        let mut lacked: HashSet<(PromptKey, i64)> = given.difference(&self.times).copied().collect();
+        let mut latest_first: Vec<&ImportReview> =
+            answers.iter().filter(|r| lacked.contains(&(r.key, r.at_ms))).collect();
+        latest_first.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+        let mut moved: HashMap<(PromptKey, Grade, u32), Vec<i64>> = HashMap::new();
+        for r in latest_first {
+            let alike = (r.key, r.grade, r.duration_ms);
+            let moved = moved.entry(alike).or_insert_with(|| {
+                let held = self.alike.get(&alike).into_iter().flatten().copied();
+                let mut moved: Vec<i64> = held.filter(|&at| !given.contains(&(r.key, at))).collect();
+                moved.sort_unstable();
+                moved
+            });
+            if moved.last().is_some_and(|&at| at < r.at_ms) {
+                moved.pop();
+                lacked.remove(&(r.key, r.at_ms));
+            }
+        }
+        lacked
     }
 }
 
@@ -390,7 +417,7 @@ impl Library {
                 if !seen.insert((r.key, r.at_ms)) {
                     continue;
                 }
-                if mark.is_some_and(|m| r.at_ms <= m) && held.as_ref().is_none_or(|h| h.holds(r)) {
+                if mark.is_some_and(|m| r.at_ms <= m) && held.as_ref().is_none_or(|h| h.has(r.key, r.at_ms)) {
                     // Taken before: given again only if every copy here is
                     // undone (a rewind past the import that brought it).
                     if undone.is_some_and(|u| u.contains(&(r.key, r.at_ms))) {
@@ -696,7 +723,8 @@ impl Library {
                 let held = self.held_past(c, mark)?;
                 let changes = self.takes_fields(c, card, files)?
                     || c.reviews.iter().any(|r| {
-                        mark.is_none_or(|m| r.at_ms > m) || held.as_ref().is_some_and(|h| !h.holds(r))
+                        mark.is_none_or(|m| r.at_ms > m)
+                            || held.as_ref().is_some_and(|h| !h.has(r.key, r.at_ms))
                     })
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews

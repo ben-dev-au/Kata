@@ -174,7 +174,9 @@ fn an_answer_from_the_future_comes_in_once_whatever_the_kind() {
         c.reviews = vec![ImportReview { key, ..answer(T0 + 120_000) }];
         assert_eq!(first(&mut lib, vec![c.clone()]).reviews, 1);
         for started_ms in [T0, T0 + 60_000, T0 + 180_000] {
-            assert_eq!(again(&mut lib, vec![c.clone()], started_ms).reviews, 0, "{kind:?}");
+            assert_eq!(source(&lib, "g1").to_take(&c.reviews), [], "{kind:?}");
+            let taken = ImportCard { reviews: Vec::new(), ..c.clone() };
+            assert_eq!(again(&mut lib, vec![taken], started_ms).reviews, 0, "{kind:?}");
         }
     }
 }

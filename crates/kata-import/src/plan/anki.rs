@@ -604,15 +604,14 @@ impl<'a> Planner<'a> {
                 }
                 source.version = state.version;
             }
-            let mut answers = self.answers(cards, fields.new.kind, from.is_cloze());
-            answers.retain(|r| state.takes(r));
+            let mut answers = state.to_take(&self.answers(cards, fields.new.kind, from.is_cloze()));
             keep_shown(&mut answers, &fields.new);
             (fields.new, fields.changes, fields.inline, answers)
         } else {
-            let mut answers = self.answers(cards, state.kind, from.is_cloze());
+            let mut answers = state.to_take(&self.answers(cards, state.kind, from.is_cloze()));
             // An answer to what the card doesn't ask waits until it does.
             let is_asked = |r: &ImportReview| state.kind != CardKind::Picture || state.asks.contains(&r.key);
-            answers.retain(|r| state.takes(r) && is_asked(r));
+            answers.retain(is_asked);
             if answers.is_empty() {
                 return made;
             }
@@ -865,7 +864,8 @@ fn keep_shown(answers: &mut Vec<ImportReview>, card: &NewCard) {
 /// Whether `text` shows the picture `name`, as Markdown or as kept HTML.
 fn shows(text: &str, name: &str) -> bool {
     let name = encode_uri(name);
-    ["](", "=\""].iter().any(|before| text.contains(&format!("{before}{name}")))
+    let is_linked = text.contains(&format!("]({name}"));
+    is_linked || text.contains(&format!("src=\"{}\"", name.replace('&', "&amp;")))
 }
 
 /// A side's fields: the first as it is, each after it under its name.

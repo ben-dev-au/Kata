@@ -88,6 +88,28 @@ impl Here {
         apply(&plan, Some(&mut files), &self.lib, &|_| {}, &AtomicBool::new(false)).unwrap()
     }
 
+    /// Imports `parts`, each answered on those days for so many
+    /// milliseconds; how many answers the plan said, and how many came in.
+    fn answered(&self, parts: &[(Part, &[(i64, u32)])]) -> (u32, u32) {
+        let (mut package, mut files) =
+            self.read(&exported(parts.iter().map(|(part, _)| Part { answered_ms: None, ..part.clone() })));
+        let first = package.reviews[0];
+        let answers = (1_i64..).zip(parts).flat_map(|(i, (_, answers))| {
+            // A made-up package numbers its cards in tens.
+            answers.iter().map(move |&(day, duration_ms)| (i * 10, FIRST + day * DAY, duration_ms))
+        });
+        package.reviews = answers
+            .map(|(card, at_ms, duration_ms)| {
+                let mut review = first;
+                (review.card, review.at_ms, review.duration_ms) = (card, at_ms, duration_ms);
+                review
+            })
+            .collect();
+        let plan = self.planned(&package, Again::Update);
+        let came = apply(&plan, Some(&mut files), &self.lib, &|_| {}, &AtomicBool::new(false)).unwrap();
+        (plan.progress.answers, came.answers)
+    }
+
     fn card(&self) -> CardDetail {
         let lib = self.lib.lock().unwrap();
         let sources = lib.sources("anki:").unwrap();
@@ -586,4 +608,83 @@ fn words_beside_code_are_joined_each_once() {
     // A line of the code is no words of its own.
     here.import(&saying(20, [(4, "b = 2")]), Again::Update);
     assert_eq!(here.card().extra, format!("{extra}\n\nb = 2"));
+}
+
+/// As long as Anki times an answer, so many last just this.
+const LONGEST: u32 = 60_000;
+
+#[test]
+fn answers_just_as_long_are_told_apart() {
+    let here = library();
+    let [one, two] = [1, 2].map(|n| asked("a1-ao", n, 10, 0));
+    here.answered(&[(one.clone(), &[(10, 5_000)]), (two.clone(), &[(2, LONGEST)])]);
+    // Synced to Anki since, from before the other part's last.
+    let later: [(Part, &[(i64, u32)]); 2] =
+        [(one, &[(10, 5_000)]), (two, &[(2, LONGEST), (5, LONGEST), (6, LONGEST)])];
+    assert_eq!(here.answered(&later), (2, 2));
+    assert_eq!(here.answered(&later), (0, 0));
+    assert_eq!(here.asks(), [(1, 1), (2, 3)]);
+}
+
+#[test]
+fn an_answer_from_the_future_stands_for_no_other() {
+    let here = library();
+    let part = asked("a1-ao", 1, 10, 0);
+    assert_eq!(here.answered(&[(part.clone(), &[(1, LONGEST), (2_000, LONGEST)])]), (2, 2));
+    let more: &[(i64, u32)] = &[(1, LONGEST), (5, LONGEST), (6, LONGEST), (2_000, LONGEST)];
+    assert_eq!(here.answered(&[(part.clone(), more)]), (2, 2));
+    assert_eq!(here.answered(&[(part, more)]), (0, 0));
+}
+
+#[test]
+fn copies_keep_their_answers_however_the_file_groups_them() {
+    let on = |header, number, modified| headed(header, asked("a1-ao", number, modified, 0));
+    // The header of part 1 moves to the copy's; a new part shares the copy's.
+    let first: [(Part, &[(i64, u32)]); 3] = [
+        (on("X?", 1, 10), &[(1, 5_001)]),
+        (on("X?", 2, 10), &[(2, 5_002)]),
+        (on("Y?", 2, 10), &[(3, 5_003)]),
+    ];
+    let moved = [(on("Y?", 1, 20), first[0].1), first[1].clone(), first[2].clone()];
+    let here = library();
+    assert_eq!(here.answered(&first), (3, 3));
+    assert_eq!(here.answered(&moved), (0, 0));
+
+    let two = [first[1].clone(), first[2].clone()];
+    let shared = [two[0].clone(), two[1].clone(), (on("Y?", 1, 20), first[0].1)];
+    let here = library();
+    assert_eq!(here.answered(&two), (2, 2));
+    for came in [1, 0] {
+        assert_eq!(here.answered(&shared), (came, came));
+    }
+    assert_eq!(counts(&here.questions()), [vec![(2, 1)], vec![(1, 1), (2, 1)]]);
+}
+
+#[test]
+fn a_new_part_and_its_copy_come_in_once() {
+    let here = library();
+    let on = |header, number, modified| headed(header, asked("a1-ao", number, modified, 0));
+    let old: (Part, &[(i64, u32)]) = (on("Y?", 3, 10), &[(1, 5_001)]);
+    here.answered(std::slice::from_ref(&old));
+    let all: [(Part, &[(i64, u32)]); 3] =
+        [old, (on("X?", 2, 20), &[(2, 5_002), (3, 5_003)]), (on("Y?", 2, 20), &[(4, 5_004)])];
+    for came in [3, 0, 0] {
+        assert_eq!(here.answered(&all), (came, came));
+    }
+}
+
+#[test]
+fn dollars_in_a_sentence_are_no_maths_and_words_said_twice_stay() {
+    let here = library();
+    here.import(
+        &saying(10, [(1, "Its id is <code>$$</code>, or costs $$ a lot"), (2, "Two")]),
+        Again::Update,
+    );
+    let extra = here.card().extra;
+    for modified in [11, 12] {
+        here.import(&saying(modified, [(2, "Two")]), Again::Update);
+        assert_eq!(here.card().extra, extra);
+    }
+    here.import(&saying(20, [(3, "Monday<br><br>closed<br><br>Tuesday<br><br>closed")]), Again::Update);
+    assert_eq!(here.card().extra, format!("{extra}\n\nMonday\n\nclosed\n\nTuesday\n\nclosed"));
 }

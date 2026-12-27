@@ -77,8 +77,8 @@ pub(super) fn join_words(new: &mut NewCard, here: &CardDetail, words: Words) {
 /// The words here, then each paragraph of `given` they lack.
 fn both(here: &str, given: &str) -> String {
     let (here, given) = (here.trim(), given.trim());
-    let mut had: HashSet<&str> = paragraphs(here).into_iter().collect();
-    let more = paragraphs(given).into_iter().filter(|p| had.insert(p));
+    let had: HashSet<&str> = paragraphs(here).into_iter().collect();
+    let more = paragraphs(given).into_iter().filter(|p| !had.contains(p));
     Some(here).filter(|here| !here.is_empty()).into_iter().chain(more).collect::<Vec<_>>().join("\n\n")
 }
 
@@ -95,16 +95,25 @@ fn paragraphs(text: &str) -> Vec<&str> {
             if bare.starts_with(open) && bare.trim_start_matches(&open[..1]).is_empty() {
                 fence = None;
             }
-        } else if let Some(mark) = ["`", "~"].into_iter().find(|mark| bare.starts_with(&mark.repeat(3))) {
+        } else if is_maths {
+            is_maths = !bare.ends_with("$$");
+        } else if let Some(mark) = fence_mark(bare) {
             fence = Some(&bare[..bare.len() - bare.trim_start_matches(mark).len()]);
-        } else if bare.is_empty() && !is_maths {
+        } else if bare.is_empty() {
             all.push(&text[start..at]);
             start = at + line.len();
-        } else if bare.matches("$$").count() % 2 == 1 {
-            is_maths = !is_maths;
+        } else {
+            // Displayed maths starts its line; `$$` in a sentence is only that.
+            is_maths = bare.starts_with("$$") && bare.matches("$$").count() == 1;
         }
         at += line.len();
     }
     all.push(&text[start..]);
     all.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
+}
+
+/// The mark of the code fence `line` opens: one of backticks has none after.
+fn fence_mark(line: &str) -> Option<&'static str> {
+    let mark = ["`", "~"].into_iter().find(|mark| line.starts_with(&mark.repeat(3)))?;
+    (mark == "~" || !line.trim_start_matches('`').contains('`')).then_some(mark)
 }
