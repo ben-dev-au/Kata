@@ -257,14 +257,17 @@ export class PictureEdit {
     // Saved as another type, the last copy says nothing of the numbers.
     const saved = numbersOf(readPicture(opened));
     const mine = saved.size > 0 ? saved : this.#first;
-    const taken = new Set([...numbersOf(readPicture(theirs)), ...studied]);
+    const used = numbersOf(readPicture(theirs));
+    const taken = new Set([...used, ...studied]);
     this.#next = Math.max(this.#next, ...[...taken].map((n) => n + 1));
     const moved = new Map<number, number>();
     // What Undo would bring back goes by the same numbers.
     const kept = [this.boxes, ...this.#past.map((was) => was.boxes)];
     const numbers = new Set(kept.flatMap((boxes) => boxes.flatMap((b) => b.box.numbers)));
     for (const number of [...numbers].sort((a, b) => a - b)) {
-      if (taken.has(number) && !mine.has(number)) {
+      // One saved without since is this card's still, unless theirs uses it.
+      const isOurs = mine.has(number) || (this.#first.has(number) && !used.has(number));
+      if (taken.has(number) && !isOurs) {
         moved.set(number, this.#next);
         this.#next += 1;
       }
