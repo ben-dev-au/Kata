@@ -27,6 +27,7 @@
   import { PictureDesk } from "./picture-desk.svelte";
   import { PictureEdit } from "./picture-edit.svelte";
   import { liftPicture } from "../card/picture";
+  import AskDialog from "../names/AskDialog.svelte";
   import Preview from "./Preview.svelte";
   import SaveStatus from "./SaveStatus.svelte";
   import { LeaveGuard, type Stray } from "./leave.svelte";
@@ -217,6 +218,17 @@
     return made;
   }
 
+  /** Another type for the card: asked first when that takes out boxes that have been studied. */
+  let changing = $state<Draft["kind"] | null>(null);
+
+  function chooseKind(kind: Draft["kind"]) {
+    if (kind !== "picture" && pictured && pictured.lostWith(pictured.boxes.map((b) => b.id)).length > 0) {
+      changing = kind;
+    } else {
+      setKind(kind);
+    }
+  }
+
   function setKind(kind: Draft["kind"]) {
     if (kind === "picture" && !pictured) {
       if (picture) {
@@ -246,11 +258,14 @@
     const into = picture;
     return inFlight.track(
       keepImage(core, file).then((kept) => {
-        if (kept.ok) {
-          into?.setImage(kept.src);
+        if (!kept.ok) {
+          refuse(kept.why);
+        } else if (into !== null && into === pictured) {
+          into.setImage(kept.src);
           note = "";
         } else {
-          refuse(kept.why);
+          // Another type now, or the fields were replaced by the card as changed elsewhere.
+          refuse("That picture wasn't used, as the card changed while Kata was keeping it.");
         }
       }),
     );
@@ -258,9 +273,11 @@
 
   /** The button goes with the note: writing carries on in the field last written in. */
   async function makeCloze() {
-    setKind("cloze");
+    chooseKind("cloze");
     await tick();
-    active?.focus();
+    if (changing === null) {
+      active?.focus();
+    }
   }
 
   function setDeck(id: string) {
@@ -369,6 +386,16 @@
     } finally {
       addingAgain = false;
       writingAgain = false;
+    }
+  }
+
+  function keepMine() {
+    if (saver) {
+      const theirs = saver.theirs;
+      if (theirs?.kind === "picture") {
+        picture?.learn(theirs.front, studiedNumbers(theirs.studied), saver.opened.front);
+      }
+      void saver.keepMine();
     }
   }
 
@@ -481,7 +508,7 @@
 
 <div class="editor" class:pictured data-editor bind:this={root}>
   <div class="choose">
-    <ChooseCard kind={draft.kind} {deck} onkind={setKind} ondeck={setDeck} />
+    <ChooseCard kind={draft.kind} {deck} onkind={chooseKind} ondeck={setDeck} />
     <button class="preview-toggle" aria-pressed={previewing} onclick={togglePreview}>Preview</button>
     {#if !saver}
       <button class="add" disabled={adding} onclick={add}>Add card<kbd aria-hidden="true">Cmd+Enter</kbd></button>
@@ -489,7 +516,7 @@
   </div>
 
   {#if saver && !guard.released}
-    <SaveStatus {saver} onkeep={() => void saver.keepMine()} onuse={useTheirs} onaddagain={() => void addAgain()} />
+    <SaveStatus {saver} onkeep={keepMine} onuse={useTheirs} onaddagain={() => void addAgain()} />
   {/if}
   {#if guard.held}
     <p class="held" role="alert" data-leave-held>
@@ -600,6 +627,15 @@
     </div>
   </div>
 
+  {#if changing}
+    {@const kind = changing}
+    <AskDialog
+      title="Change this card's type?"
+      body="You've studied questions on its picture. Its boxes are taken out, so they won't be asked any more."
+      answers={[{ label: "Change type", kind: "danger", act: () => Promise.resolve(setKind(kind)) }]}
+      onclose={() => (changing = null)}
+    />
+  {/if}
   <FormatQuestion {question} />
   <p class="note" data-editor-note aria-live="polite">{note}</p>
   {#if draft.kind === "multiple_choice" && overChoices(draft.choices)}

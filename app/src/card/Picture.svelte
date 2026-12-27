@@ -9,7 +9,7 @@
   import BoxShape from "./BoxShape.svelte";
   import PictureFrame from "./PictureFrame.svelte";
   import { namesIn, type ShownBox, type ShownPicture } from "./shown-picture";
-  import { onPart, WHOLE, type View } from "./zoom";
+  import { keyed, NO_ROOM, onPart, WHOLE, type Room, type View } from "./zoom";
   import { zoomGestures } from "./zoom-gestures";
 
   interface Props {
@@ -25,7 +25,9 @@
   /** `mark` is the highlighter's ink under a shown part's edge. */
   type Look = "asked" | "shown" | "mark" | "covered" | "read" | "label";
 
+  const id = $props.id();
   let view = $state.raw<View>(WHOLE);
+  let room = $state.raw<Room>(NO_ROOM);
   /** The view last changed by a button: it glides there. */
   let glides = $state(false);
   let others = $state(false);
@@ -58,7 +60,18 @@
       return;
     }
     const part = picture.boxes.find((b) => ask !== null && b.numbers.includes(ask.cloze));
-    view = part ? onPart((part.left + part.width / 2) / 100, (part.top + part.height / 2) / 100) : onPart(0.5, 0.5);
+    view = part ? onPart((part.left + part.width / 2) / 100, (part.top + part.height / 2) / 100, room) : onPart(0.5, 0.5, room);
+  }
+
+  /** With the zoom button in use, keys look around: they aren't the card's then. */
+  function look(event: KeyboardEvent) {
+    const next = event.metaKey || event.ctrlKey || event.altKey ? null : keyed(view, event.key, room);
+    if (next) {
+      event.preventDefault();
+      event.stopPropagation();
+      glides = !(app?.motion.reduced ?? false);
+      view = next;
+    }
   }
 
   function leaveFocus(row: HTMLElement) {
@@ -74,6 +87,7 @@
       view = next;
     },
     one: () => true,
+    room: () => room,
   });
 </script>
 
@@ -101,7 +115,8 @@
 {#snippet tools()}
   <!-- Pressed with a pointer, they leave the focus where it was: Space goes on to show the answer. -->
   <div class="under" {@attach leaveFocus}>
-    <button type="button" onclick={zoom}>{view.z > 1 ? "Whole picture" : "Zoom in"}</button>
+    <button type="button" onclick={zoom} onkeydown={look} aria-describedby={view.z > 1 ? `${id}-keys` : undefined}>{view.z > 1 ? "Whole picture" : "Zoom in"}</button>
+    <span class="unseen" id="{id}-keys">Arrow keys move the picture.</span>
     {#if ask?.shown && covering}
       <button type="button" onclick={() => (others = !others)}>{others ? "Cover the others" : "Show the others"}</button>
     {/if}
@@ -111,7 +126,7 @@
 {#if plain}
   <PictureFrame src={picture.src} alt={picture.alt} {view} plain>{@render boxes()}</PictureFrame>
 {:else}
-  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} under={tools} {@attach gestures}>{@render boxes()}</PictureFrame>
+  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} under={tools} onroom={(r) => (room = r)} {@attach gestures}>{@render boxes()}</PictureFrame>
 {/if}
 {#if ask === null && numbers.length > 0}
   <ol class="names" data-picture-names>
@@ -209,6 +224,14 @@
   .under button:hover {
     background: var(--sunk);
     color: var(--ink);
+  }
+
+  .unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .names {

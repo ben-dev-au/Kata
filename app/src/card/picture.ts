@@ -44,6 +44,8 @@ const KNOWN = new Set(["left", "top", "width", "height", "rx", "ry", "points", "
 const MAX_NUMBER = 65_535;
 const MAX_NUMBERS = 100;
 const LABEL_HEIGHT = 0.05;
+/** The largest width, height or radius, in the picture's own. */
+const MAX_SIZE = 3;
 
 /** A part of one as a percentage, to three places, as the core rounds it. */
 export function percent(part: number): number {
@@ -168,7 +170,7 @@ function readBox(numbers: string, content: string, text: string): PictureBox | n
   };
   const size = (name: string) => {
     const n = numberOf(values.get(name));
-    return n !== null && n > 0 && n <= 3 ? n : null;
+    return n !== null && n > 0 && n <= MAX_SIZE ? n : null;
   };
   const left = at("left");
   const top = at("top");
@@ -299,6 +301,11 @@ function written(n: number): string {
   return text.replace(/^(-?)0\./, "$1.");
 }
 
+/** A size: never so small as to be written as nought, which isn't one. */
+function sized(n: number): string {
+  return written(Math.max(n, 0.0001));
+}
+
 /** `box` as text. */
 export function boxText(box: PictureBox): string {
   if (box.text !== null) {
@@ -307,17 +314,19 @@ export function boxText(box: PictureBox): string {
   const { left, top, width, height, form } = box;
   const values = [`left=${written(left)}`, `top=${written(top)}`];
   if (form === "rect") {
-    values.push(`width=${written(width)}`, `height=${written(height)}`);
+    values.push(`width=${sized(width)}`, `height=${sized(height)}`);
   } else if (form === "ellipse") {
-    values.push(`rx=${written(width / 2)}`, `ry=${written(height / 2)}`);
+    values.push(`rx=${sized(width / 2)}`, `ry=${sized(height / 2)}`);
   } else if (form === "polygon") {
     const pairs: string[] = [];
     for (let i = 0; i + 1 < box.points.length; i += 2) {
-      pairs.push(`${written(left + ((box.points[i] ?? 0) / 100) * width)},${written(top + ((box.points[i + 1] ?? 0) / 100) * height)}`);
+      pairs.push(`${written(left + ((box.points[i] ?? 0) / 100) * Math.max(width, 0.0001))},${written(top + ((box.points[i + 1] ?? 0) / 100) * Math.max(height, 0.0001))}`);
     }
     values.push(`points=${pairs.join(" ")}`);
   } else {
-    values.push(`fs=${written(height)}`);
+    // Letters larger than a size may be are written as smaller ones, scaled.
+    const scale = Math.max(1, Math.ceil(height / MAX_SIZE));
+    values.push(`fs=${sized(height / scale)}`, ...(scale > 1 ? [`scale=${String(scale)}`] : []));
   }
   if (box.turn !== 0) {
     values.push(`angle=${String(Math.round(box.turn / 0.036))}`);

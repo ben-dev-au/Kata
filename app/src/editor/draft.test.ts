@@ -105,3 +105,11 @@ test("a_picture_card_added_leaves_no_picture_for_the_next", () => {
 test("the_questions_studied_are_the_numbered_ones", () => {
   expect(studiedNumbers(["front", "back", "c3", "c12"])).toEqual([3, 12]);
 });
+
+test("keeps boxes drawn on another picture while the card was being added", () => {
+  const box = (n: number, left: number) => `{{c${String(n)}::image-occlusion:rect:left=${String(left)}:top=.2:width=.1:height=.1:oi=1}}`;
+  const front = (src: string, ...boxes: string[]) => `Which?\n\n![](media/${src})\n\n${boxes.join("\n")}`;
+  const sent = { ...EMPTY, kind: "picture" as const, front: front("a.png", box(1, 0.1)) };
+  expect(afterAdding(sent, { ...sent, front: front("b.png", box(1, 0.1), box(2, 0.5)) }).front).toBe(`![](media/b.png)\n\n${box(2, 0.5)}`);
+  expect(afterAdding(sent, sent).front).toBe("");
+});

@@ -116,6 +116,10 @@ test("a box says nothing but what the core writes", () => {
   }
   const good = 'data-box="1 2" data-form="polygon" data-at="-4.2 27 12.6 5.6" data-turn="45" data-points="0 0 100 0 50 100" data-covers=""';
   expect(cleaned(good)).toBe(`<div class="kata-picture"><span class="kata-box" ${good}></span></div>`);
+  // As large as the core reads one: an oval over the whole of a picture, and more; a label twice over.
+  for (const large of ['data-at="-100 -100 600 600"', 'data-at="0 0 0 900"']) {
+    expect(cleaned(large)).toContain(large);
+  }
   expect(sanitise('<p data-box="1" class="kata-box">x</p>')).toBe("<p>x</p>");
 });
 

@@ -2,7 +2,7 @@
 // Where a box goes as it is drawn, moved and sized. Pure, and all in parts
 // of the picture's own width and height.
 import type { PictureBox } from "../card/picture";
-import type { View } from "../card/zoom";
+import { frameAt, NO_ROOM, type View } from "../card/zoom";
 import type { Area } from "./picture-edit.svelte";
 
 export interface Point {
@@ -39,7 +39,8 @@ export function sizedBy({ left, top, width, height, turn }: Area & Pick<PictureB
 }
 
 /** A new box in the middle of the part of the picture seen, for one put there without a pointer. */
-export function middleOf({ z, x, y }: View): Area {
+export function middleOf({ z, x, y }: View, room = NO_ROOM): Area {
   const [width, height] = [0.2 / z, 0.1 / z];
-  return { left: (0.5 - x) / z - width / 2, top: (0.5 - y) / z - height / 2, width, height };
+  const frame = frameAt(z, room);
+  return { left: (frame.x / 2 - x) / z - width / 2, top: (frame.y / 2 - y) / z - height / 2, width, height };
 }

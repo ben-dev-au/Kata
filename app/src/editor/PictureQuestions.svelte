@@ -13,13 +13,15 @@
     joining: number | null;
     onchoose: (number: number) => void;
     onjoin: (number: number) => void;
+    /** Give each of a question's boxes one of its own. */
+    onseparate: (number: number) => void;
     onremove: (number: number) => void;
     onremovebox: (id: number) => void;
     /** A name is being typed, or no longer is. */
     ontyping: (typing: boolean) => void;
   }
 
-  const { edit, joining, onchoose, onjoin, onremove, onremovebox, ontyping }: Props = $props();
+  const { edit, joining, onchoose, onjoin, onseparate, onremove, onremovebox, ontyping }: Props = $props();
   let list = $state<HTMLElement>();
   const chosen = $derived(edit.boxes.find((b) => b.id === edit.selected)?.box.numbers ?? []);
 
@@ -51,11 +53,11 @@
   <p class="cap">Questions: {edit.questions.length}</p>
   {#if edit.questions.length > 0}
     <ul>
-      {#each edit.questions as { number, name, boxes } (boxes[0]?.id)}
+      {#each edit.questions as { number, name, boxes } (number)}
         {@const on = chosen.includes(number)}
         <li class:on data-question={number}>
           <div class="row">
-            <button type="button" class="number" aria-pressed={on} aria-label={joining !== null && joining !== number ? `Join question ${String(number)} to ${String(joining)}` : `Question ${String(number)}`} onclick={() => onchoose(number)}
+            <button type="button" class="number" data-number aria-pressed={on} aria-label={joining !== null && joining !== number ? `Join question ${String(number)} to ${String(joining)}` : `Question ${String(number)}`} onclick={() => onchoose(number)}
               >{number}</button
             >
             <input
@@ -74,8 +76,8 @@
           </div>
           {#if on && joining === null && (edit.questions.length > 1 || boxes.length > 1)}
             <div class="row acts">
-              {#if edit.questions.length > 1}<button type="button" class="act" onclick={() => onjoin(number)}>Join with another</button>{/if}
-              {#if boxes.length > 1}<button type="button" class="act" onclick={() => edit.separate(number)}>Separate its boxes</button>{/if}
+              {#if edit.questions.length > 1}<button type="button" class="act" data-join onclick={() => onjoin(number)}>Join with another</button>{/if}
+              {#if boxes.length > 1}<button type="button" class="act" onclick={() => onseparate(number)}>Separate its boxes</button>{/if}
             </div>
           {/if}
         </li>

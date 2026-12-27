@@ -113,7 +113,7 @@ function judge(tag: string, name: string, value: string): string | undefined {
     case "data-form":
       return ["rect", "ellipse", "polygon", "text"].includes(value) ? value : undefined;
     case "data-at":
-      return numbers(value, (n) => n === 4, -100, 300) ? value : undefined;
+      return numbers(value, (n) => n === 4, -100, 900) ? value : undefined;
     case "data-turn":
       return numbers(value, (n) => n === 1, -360, 360) ? value : undefined;
     case "data-points":
