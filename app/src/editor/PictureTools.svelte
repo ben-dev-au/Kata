@@ -11,13 +11,15 @@
   interface Props {
     edit: PictureEdit;
     desk: PictureDesk;
+    /** Take back the last change, asking first when something studied would go. */
+    onundo: () => void;
     /** Choose another picture; left out where the build keeps no files. */
     onpick?: (() => void) | undefined;
     /** A field is in use: on a phone its own tools show instead. */
     away: boolean;
   }
 
-  const { edit, desk, onpick, away }: Props = $props();
+  const { edit, desk, onundo, onpick, away }: Props = $props();
   const { motion } = useApp();
   const dock = aboveKeyboard();
   let height = $state(0);
@@ -41,7 +43,7 @@
   <div class="tools" class:away role="group" aria-label="Picture tools" data-picture-tools bind:offsetHeight={height} style:--dock="{dock.inset}px">
     {@render tool("box", "Box", () => (desk.draws = "rect"), desk.draws === "rect")}
     {@render tool("oval", "Oval", () => (desk.draws = "ellipse"), desk.draws === "ellipse")}
-    {@render tool("undo", "Undo", () => edit.undo())}
+    {@render tool("undo", "Undo", onundo)}
     {@render tool("zoom", near ? "Whole picture" : "Zoom in", () => desk.zoom(edit, motion.reduced), undefined, look)}
     <span class="unseen" id="{id}-keys">Arrow keys move the picture.</span>
     {#if onpick}<span class="change">{@render tool("picture", "Change picture", onpick)}</span>{/if}

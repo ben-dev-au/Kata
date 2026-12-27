@@ -375,6 +375,80 @@ test("a_box_added_after_keeping_mine_takes_no_question_studied_elsewhere", async
   await expect.poll(() => front(page)).toMatch(/\{\{c1::[^\n]+\n\{\{c2::[^\n]+\n\{\{c4::[^\n]+$/);
 });
 
+test("undo_asks_before_it_takes_out_a_question_studied_elsewhere", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await drag(page, [70, 70], [80, 80]);
+  await expect.poll(() => front(page)).toContain("{{c3::");
+  await changeElsewhere(page, (await front(page)).replace("Which?", "Theirs?"), "c3");
+  await names(page).first().fill("Core");
+  await top(page).locator("[data-changed-elsewhere]").getByRole("button", { name: "Keep mine" }).click();
+  await expect.poll(() => front(page)).toContain("name=Core");
+  const asked = page.locator("[data-ask]");
+  await undo(page).click();
+  await expect(asked).toContainText("Remove question 3?");
+  await asked.getByRole("button", { name: "Cancel" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(boxes(page)).toHaveCount(3);
+  // The question closing puts the focus back a moment later, off the box.
+  await expect(async () => {
+    await boxes(page).first().focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(asked).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await asked.getByRole("button", { name: "Remove" }).click();
+  await expect(boxes(page)).toHaveCount(2);
+});
+
+test("a_picture_kept_late_never_replaces_one_chosen_after_it", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  const last = await page.evaluate(() => {
+    const w = window as unknown as { kataFake: Fake; go: () => void };
+    const held = new Promise<void>((resolve) => (w.go = resolve));
+    let kept = 0;
+    w.kataFake.addMedia = async () => {
+      kept += 1;
+      const name = `${String(kept).repeat(64)}.svg`;
+      if (kept === 1) await held;
+      return name;
+    };
+    return `${"2".repeat(64)}.svg`;
+  });
+  await pick(page, "Change picture");
+  await pick(page, "Change picture");
+  await expect.poll(() => front(page)).toContain(last);
+  await letGo(page);
+  await still(page);
+  await names(page).first().fill("Core");
+  await expect.poll(() => front(page)).toContain("name=Core");
+  expect(await front(page)).toContain(last);
+});
+
+test("a_preview_follows_the_card_s_type", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  const shown = top(page).locator("[data-preview-front]");
+  await expect(shown.locator("[data-look]").first()).toBeVisible();
+  await top(page).getByLabel("Card type").selectOption("basic");
+  await expect(shown.locator("img")).toBeVisible();
+  await expect(shown.locator("[data-look]")).toHaveCount(0);
+});
+
+test("a_picture_pasted_as_the_page_is_left_changes_nothing", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await page.evaluate(() => {
+    document.querySelector("[data-page][data-top]")?.setAttribute("inert", "");
+    const data = new DataTransfer();
+    data.items.add(new File(["<svg xmlns='http://www.w3.org/2000/svg'/>"], "a.svg", { type: "image/svg+xml" }));
+    const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+    document.body.dispatchEvent(paste);
+    document.querySelector("[data-page][data-top]")?.removeAttribute("inert");
+  });
+  await still(page);
+  await names(page).first().fill("Core");
+  await expect.poll(() => front(page)).toContain("name=Core");
+  expect(await front(page)).toContain("0123456789abcdef".repeat(4));
+});
+
 test("keeping_mine_after_the_type_changed_keeps_what_was_typed_since", async ({ page }) => {
   await edit(page, STUDIED, []);
   await changeElsewhere(page, `${STUDIED}\n${box(3, 0.7, "Wall")}`, "c3");

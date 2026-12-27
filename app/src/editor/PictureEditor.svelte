@@ -166,6 +166,10 @@
     };
   }
 
+  export function undo() {
+    removing(edit.lostToUndo(), () => edit.undo());
+  }
+
   /** The focus was on what has gone: on to `next`, or to where a box is made. */
   async function focusAfter(next: () => HTMLElement | null | undefined) {
     await tick();
@@ -212,7 +216,7 @@
     }
     if (command && !event.shiftKey && event.key.toLowerCase() === "z" && !(target instanceof HTMLInputElement)) {
       event.preventDefault();
-      edit.undo();
+      undo();
       return;
     }
     const on = edit.boxes.find((b) => String(b.id) === target.dataset["box"]);
@@ -259,7 +263,8 @@
     const file = imageOf(event.clipboardData?.files);
     // A name takes the words copied with a picture, as from a spreadsheet.
     const typing = event.target instanceof HTMLInputElement;
-    if (event.defaultPrevented || !file || !here || typing || root.offsetParent === null) {
+    // One being left still shows as it slides away.
+    if (event.defaultPrevented || !file || !here || typing || root.offsetParent === null || root.closest("[inert]")) {
       return;
     }
     event.preventDefault();
@@ -302,7 +307,7 @@
           glides={desk.glides}
           draws
           onshape={(s) => (shape = s)}
-          onroom={(room) => (desk.room = room)}
+          onroom={(room) => desk.fit(room)}
           role="group"
           aria-labelledby="{id}-picture"
           {@attach zooming}

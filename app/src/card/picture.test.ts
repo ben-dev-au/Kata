@@ -94,3 +94,25 @@ it.each([
   expect(again.boxes[0]?.name).toBe("New");
   expect(again.boxes[0]?.height).toBeCloseTo(boxes[0]?.height ?? 0, 3);
 });
+
+it("a corner far from the picture's own is still read once its box is changed", () => {
+  for (const text of ["left=0:top=0:points=-3,0 3,0 0,1", "left=2:top=-1:points=0,0 2.5,0 0,3", "left=-1:top=2:points=-3,-3 3,3 0,1"]) {
+    const [box] = readPicture(`{{c1::image-occlusion:polygon:${text}}}`).boxes;
+    if (!box) throw new Error("no box");
+    const again = readPicture(boxText({ ...box, name: "New", text: null }));
+    expect(again.broken).toEqual([]);
+    expect(again.boxes.map(shown)).toEqual([{ ...shown(box), name: "New" }]);
+  }
+});
+
+it("finds a card's first picture in one pass", () => {
+  expect(liftPicture("![a ![b](media/a.png) c")).toBe("c\n\n![a ![b](media/a.png)");
+  expect(liftPicture("![a](not one) ![b](media/a.png)")).toBe("![a](not one)\n\n![b](media/a.png)");
+  const escaped = "![a\\](x) ![b\\]c](media/a.png)";
+  expect(liftPicture(`What? ${escaped}`)).toBe(`What?\n\n${escaped}`);
+  const start = performance.now();
+  for (const piece of ["![", "![]", "![](", "![](a", "![\\]", "[](a)", "![]("]) {
+    liftPicture(piece.repeat(Math.floor((64 * 1024) / piece.length)));
+  }
+  expect(performance.now() - start).toBeLessThan(500);
+});

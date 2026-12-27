@@ -5,6 +5,8 @@ import { PictureEdit } from "./picture-edit.svelte";
 
 const box = (n: string, name = "", more = ":oi=1", left = 0.1) => `{{c${n}::image-occlusion:rect:left=${String(left)}:top=.2:width=.1:height=.1${name === "" ? "" : `:name=${name}`}${more}}}`;
 const front = (...boxes: string[]) => `Which?\n\n![](media/a.png)\n\n${boxes.join("\n")}`;
+/** The card as it was last saved. */
+const saved = (text: string) => ({ kind: "picture" as const, front: text });
 const area = { left: 0.5, top: 0.5, width: 0.2, height: 0.1 };
 const asked = (edit: PictureEdit) => edit.questions.map((q) => [q.number, q.name, q.boxes.length]);
 
@@ -37,6 +39,17 @@ describe("numbers", () => {
     edit.setImage("media/b.png");
     expect(readPicture(edit.front)).toMatchObject({ image: { src: "media/b.png" }, boxes: [{ numbers: [3], left: 0.5, width: 0.2, name: "Cell nucleus" }] });
   });
+
+  it("never writes one too high to be read", () => {
+    const edit = new PictureEdit(front(box("3"), box("65535")), [1]);
+    edit.add("rect", area);
+    edit.add("rect", area);
+    expect(asked(edit).map(([n]) => n)).toEqual([2, 3, 4, 65535]);
+    edit.join(3, 2);
+    edit.separate(3);
+    expect(readPicture(edit.front).broken).toEqual([]);
+    expect(asked(edit)).toHaveLength(4);
+  });
 });
 
 describe("a card not added yet", () => {
@@ -49,6 +62,12 @@ describe("a card not added yet", () => {
     edit.undo();
     edit.undo();
     expect(asked(edit).map(([, name]) => name)).toEqual(["A", "B", "C"]);
+  });
+
+  it("keeps a new box apart when the card it began from had a gap", () => {
+    const edit = new PictureEdit(front(box("2")), [], { fresh: true });
+    edit.add("rect", area);
+    expect(asked(edit).map(([n, , boxes]) => [n, boxes])).toEqual([[1, 1], [2, 1]]);
   });
 });
 
@@ -254,13 +273,35 @@ describe("undo", () => {
     edit.settle();
     expect(edit.canUndo).toBe(false);
   });
+
+  it("takes back what is covered, chosen while there was no box to say", () => {
+    const edit = new PictureEdit(front(), []);
+    edit.coverAll(false);
+    expect(edit.covers).toBe(false);
+    edit.undo();
+    expect(edit.covers).toBe(true);
+    edit.add("rect", area);
+    expect(edit.boxes[0]?.box.covers).toBe(true);
+  });
+
+  it("says which studied questions it would take out", () => {
+    const opened = front(box("1"));
+    const edit = new PictureEdit(opened, [1]);
+    edit.add("rect", area);
+    expect(edit.lostToUndo()).toEqual([]);
+    // Saved with it, and it was studied on another device since.
+    edit.learn(edit.front, [1, 2], saved(edit.front));
+    expect(edit.lostToUndo()).toEqual([2]);
+    edit.undo();
+    expect(edit.lostToUndo()).toEqual([]);
+  });
 });
 
 describe("the card changed elsewhere, and mine kept", () => {
   it("gives a new box no number the other copy used or studied", () => {
     const opened = front(box("1"), box("2"));
     const edit = new PictureEdit(opened, []);
-    edit.learn(front(box("1"), box("2"), box("3")), [5], opened);
+    edit.learn(front(box("1"), box("2"), box("3")), [5], saved(opened));
     expect(edit.next).toBe(6);
     expect(edit.isStudied(5)).toBe(true);
   });
@@ -269,31 +310,38 @@ describe("the card changed elsewhere, and mine kept", () => {
     const opened = front(box("1"), box("2"));
     const edit = new PictureEdit(opened, []);
     edit.add("rect", area);
-    edit.learn(front(box("1"), box("2"), box("3")), [3], opened);
+    edit.learn(front(box("1"), box("2"), box("3")), [3], saved(opened));
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
   });
 
   it("keeps the numbers the card was opened with, whatever it was saved as since", () => {
     const edit = new PictureEdit(front(box("1"), box("2")), [1]);
     // Saved as a basic card meanwhile, then made a picture again there and here.
-    edit.learn(front(box("1"), box("2")), [1], "Which?");
+    edit.learn(front(box("1"), box("2")), [1], { kind: "basic", front: "Which?" });
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2]);
   });
 
   it("never brings back a box saved without under the number another took since", () => {
     const edit = new PictureEdit(front(box("1"), box("2"), box("3")), []);
     edit.remove(3);
-    const saved = front(box("1"), box("2"));
-    edit.learn(front(box("1"), box("2"), box("3")), [3], saved);
+    edit.learn(front(box("1"), box("2"), box("3")), [3], saved(front(box("1"), box("2"))));
     edit.undo();
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
+  });
+
+  it("nor the last box, saved without", () => {
+    const edit = new PictureEdit(front(box("1")), []);
+    edit.remove(1);
+    edit.learn(front(box("1", "Another")), [1], saved(front()));
+    edit.undo();
+    expect(asked(edit).map(([n]) => n)).toEqual([2]);
   });
 
   it("brings back a studied box under its own number while no other uses it", () => {
     const edit = new PictureEdit(front(box("1"), box("2"), box("3")), [1, 2, 3]);
     edit.remove(3);
-    const saved = front(box("1"), box("2"));
-    edit.learn(saved, [1, 2, 3], saved);
+    const now = front(box("1"), box("2"));
+    edit.learn(now, [1, 2, 3], saved(now));
     edit.undo();
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 3]);
   });
@@ -304,7 +352,7 @@ describe("the card changed elsewhere, and mine kept", () => {
     const id = edit.add("rect", area);
     edit.place(id, { ...area, left: 0.7 });
     edit.remove(3);
-    edit.learn(front(box("1"), box("2"), box("3")), [3], opened);
+    edit.learn(front(box("1"), box("2"), box("3")), [3], saved(opened));
     edit.undo();
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
     expect(edit.next).toBe(5);

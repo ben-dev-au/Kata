@@ -3,7 +3,7 @@
 // edited one per line, as text; the core gets them as a list, and only for
 // a multiple-choice card.
 import type { CardEdit, CardInput, CardKind, EditableCard } from "../core/api";
-import { pictureNumbers, readPicture, writePicture } from "../card/picture";
+import { closeGaps, pictureNumbers, readPicture, writePicture } from "../card/picture";
 import { clozeNumbers } from "./cloze";
 
 /** The most wrong options a card keeps. */
@@ -161,11 +161,14 @@ export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft 
   return next;
 }
 
-/** A picture card's front as `afterAdding` leaves it: its boxes go with the picture they were on; any drawn on another since stay. */
+/** A picture card's front as `afterAdding` leaves it: its boxes go, and its picture unless more have been drawn on it; any drawn on another since stay. */
 function pictureAfter(sent: string, now: string): string {
   const [was, is] = [readPicture(sent), readPicture(now)];
-  const image = is.image?.src === was.image?.src ? null : is.image;
-  const added = new Set(was.boxes.map((b) => b.text));
-  const boxes = image === null ? [] : is.boxes.filter((b) => !added.has(b.text));
-  return writePicture({ question: typedInto(was.question, is.question), image, boxes, broken: [] });
+  const isSame = is.image?.src === was.image?.src;
+  const texts = new Set(was.boxes.map((b) => b.text));
+  const numbers = new Set(was.boxes.flatMap((b) => b.numbers));
+  // One of the added card's may have been moved or named since: on its own picture, a new box is one with a new number.
+  const drawn = is.boxes.filter((b) => (isSame ? b.numbers.length > 0 && !b.numbers.some((n) => numbers.has(n)) : !texts.has(b.text)));
+  const image = isSame && drawn.length === 0 ? null : is.image;
+  return writePicture({ question: typedInto(was.question, is.question), image, boxes: [...closeGaps(drawn)], broken: [] });
 }

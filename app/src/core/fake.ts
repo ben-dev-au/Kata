@@ -1391,7 +1391,9 @@ export class FakeCore implements CoreApi {
     // The latest answer is undone exactly; an older one is only forgotten,
     // as the fake can't work a schedule out again.
     if (history.at(-1) === review && card) {
-      card.prompts.set(record.key, record.before);
+      // One the card no longer asks stays that way.
+      const holds = card.prompts.has(record.key) ? card.prompts : card.rested;
+      holds?.set(record.key, record.before);
       card.progress = progressNow(card);
     }
     const at = history.indexOf(review);

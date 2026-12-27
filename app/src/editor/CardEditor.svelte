@@ -83,6 +83,7 @@
   /** The picture and boxes of a picture card, kept while the card is another type, to come back to. */
   let picture = $state.raw<PictureEdit | null>(opened.kind === "picture" ? pictureOf(opened.front, first.card?.studied) : null);
   let desk = $state.raw(new PictureDesk());
+  let pictureEditor = $state<PictureEditor>();
   /** The picture's own field for choosing a file was asked for, not the image button of a text field. */
   let pickingPicture = false;
   /** A picture card has no Back of its own: only one brought from another type shows. */
@@ -257,14 +258,22 @@
     drawn += 1;
   }
 
+  /** Pictures chosen, counted, and the one in use: one kept late never replaces one chosen after it. */
+  let choices = 0;
+  let inUse = 0;
+
   /** `file` as the card's picture; boxes already drawn stay where they are. */
   function usePicture(file: File): Promise<void> {
     const into = picture;
+    const choice = ++choices;
     return inFlight.track(
       keepImage(core, file).then((kept) => {
         if (!kept.ok) {
           refuse(kept.why);
+        } else if (choice < inUse) {
+          return;
         } else if (into !== null && into === pictured) {
+          inUse = choice;
           into.setImage(kept.src);
           note = "";
         } else {
@@ -397,7 +406,7 @@
     if (saver) {
       const theirs = saver.theirs;
       if (theirs?.kind === "picture") {
-        picture?.learn(theirs.front, studiedNumbers(theirs.studied), saver.opened.front);
+        picture?.learn(theirs.front, studiedNumbers(theirs.studied), saver.opened);
       }
       void saver.keepMine();
     }
@@ -535,7 +544,7 @@
   {/if}
   <div class="writing" hidden={previewing} inert={writingAgain}>
     {#if pictured}
-      <PictureTools edit={pictured} {desk} onpick={pickPicture} away={place !== null || desk.typing} />
+      <PictureTools edit={pictured} {desk} onundo={() => pictureEditor?.undo()} onpick={pickPicture} away={place !== null || desk.typing} />
     {:else}
       <div class="top-tools">
         <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
@@ -546,6 +555,7 @@
       {#key drawn}
         {#if pictured}
           <PictureEditor
+            bind:this={pictureEditor}
             edit={pictured}
             {desk}
             live={!editor.source}

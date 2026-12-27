@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, it } from "vitest";
-import { bring, keyed, MOST, moved, onPart, pinched, WHOLE, zoomed } from "./zoom";
+import { bring, keyed, MOST, moved, onPart, pinched, WHOLE, within, zoomed } from "./zoom";
 
 it("keeps the point under the fingers where it is", () => {
   const view = zoomed(WHOLE, 2, 0.25, 0.75);
@@ -58,4 +58,10 @@ it("is moved and zoomed by keys", () => {
   // Whole, there is nowhere to go: the key is the page's.
   expect(keyed(WHOLE, "ArrowRight")).toBeNull();
   expect(keyed(view, "a")).toBeNull();
+});
+
+it("leaves no gap when the frame's room changes, and moves nothing that fits", () => {
+  const view = { z: 2, x: -0.5, y: -0.5 };
+  expect(within(view, { x: 1, y: 2 })).toEqual({ z: 2, x: -0.5, y: 0 });
+  expect(within(view, { x: 1, y: 1 })).toEqual(view);
 });

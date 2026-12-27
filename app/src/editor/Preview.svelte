@@ -41,11 +41,23 @@
   });
   const prompt = $derived(prompts[asked] ?? prompts[0]);
 
-  // The card can't change while it's previewed: read it once.
+  const kind = $derived(card.kind);
+  let reads = 0;
+
+  // Only its type can change while it's previewed, which may take the boxes out of its text.
   $effect(() => {
+    void kind;
+    const read = ++reads;
     untrack(() => library.core.previewCard(card)).then(
-      (read) => (html = read),
-      () => (failed = true),
+      (found) => {
+        if (read === reads) {
+          html = found;
+          failed = false;
+        }
+      },
+      () => {
+        if (read === reads) failed = true;
+      },
     );
   });
 

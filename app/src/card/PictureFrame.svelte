@@ -9,7 +9,7 @@
 </script>
 
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
   import { frameAt, NO_ROOM, type Room, type View } from "./zoom";
 
@@ -47,7 +47,11 @@
   const frame = $derived(frameAt(view.z, room));
   const missing = $derived(failed || src === null);
 
-  $effect(() => onroom?.(room));
+  $effect(() => {
+    const now = room;
+    // Told once for each change of it, whatever is read in answer.
+    untrack(() => onroom?.(now));
+  });
 
   function measure(event: Event) {
     const image = event.currentTarget as HTMLImageElement;

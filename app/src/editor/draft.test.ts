@@ -110,6 +110,18 @@ test("keeps boxes drawn on another picture while the card was being added", () =
   const box = (n: number, left: number) => `{{c${String(n)}::image-occlusion:rect:left=${String(left)}:top=.2:width=.1:height=.1:oi=1}}`;
   const front = (src: string, ...boxes: string[]) => `Which?\n\n![](media/${src})\n\n${boxes.join("\n")}`;
   const sent = { ...EMPTY, kind: "picture" as const, front: front("a.png", box(1, 0.1)) };
-  expect(afterAdding(sent, { ...sent, front: front("b.png", box(1, 0.1), box(2, 0.5)) }).front).toBe(`![](media/b.png)\n\n${box(2, 0.5)}`);
+  expect(afterAdding(sent, { ...sent, front: front("b.png", box(1, 0.1), box(2, 0.5)) }).front).toBe(`![](media/b.png)\n\n${box(1, 0.5).replace("0.5", ".5")}`);
   expect(afterAdding(sent, sent).front).toBe("");
+});
+
+test("keeps_boxes_drawn_on_the_same_picture_while_the_card_was_being_added", () => {
+  const box = (n: number, left: number, name = "") => `{{c${String(n)}::image-occlusion:rect:left=${String(left)}:top=.2:width=.1:height=.1${name === "" ? "" : `:name=${name}`}:oi=1}}`;
+  const front = (...boxes: string[]) => `Which?\n\n![A cell](media/a.png)\n\n${boxes.join("\n")}`;
+  const sent = { ...EMPTY, kind: "picture" as const, front: front(box(1, 0.1), box(2, 0.3)) };
+  const next = afterAdding(sent, { ...sent, front: front(box(1, 0.1), box(2, 0.3), box(3, 0.5, "Wall")) }).front;
+  expect(next).toBe(`![A cell](media/a.png)\n\n${box(1, 0.5, "Wall").replace("0.5", ".5")}`);
+  // One only moved or named since is the added card's still.
+  expect(afterAdding(sent, { ...sent, front: front(box(1, 0.2), box(2, 0.3, "Sap")) }).front).toBe("");
+  // One taken out since leaves the others under lower numbers.
+  expect(afterAdding(sent, { ...sent, front: front(box(1, 0.3)) }).front).toBe("");
 });
