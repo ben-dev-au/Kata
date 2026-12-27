@@ -21,6 +21,7 @@ use kata_core::store::{ImportCard, ImportCollection};
 
 pub use anki::{Index, Preview, build, build_with, preview};
 pub use choices::{Choices, RowChoice, TagChoice, TextAs};
+pub(crate) use classify::on_question;
 pub use table::{Added, CardState, Cell, DeckRow, ROW_TAGS, RowTag, Table, TableCard, Tick};
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 
@@ -165,6 +166,8 @@ pub struct AgainCounts {
     pub to_replace: u32,
     /// Matched cards [`Again::ReadAgain`] makes again from the file.
     pub to_read: u32,
+    /// Pictures' cards here that gain questions under [`Again::AddNewOnly`].
+    pub to_add_to: u32,
     /// Cards new to the library.
     pub added: u32,
     /// Answers the file gained since the matched cards last took its answers.
@@ -176,10 +179,23 @@ pub struct AgainCounts {
     pub deleted_in_kata: u32,
 }
 
+/// How a card already here takes what the file has for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joins {
+    /// All of it, in place of its own.
+    Not,
+    /// All of it, keeping each question it asks that the file doesn't: a
+    /// picture's parts are notes of their own, and may be in several files.
+    Whole,
+    /// Only the questions it doesn't ask yet.
+    Questions,
+}
+
 /// One card to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedCard {
     pub card: ImportCard,
+    pub joins: Joins,
     /// The collection a new card goes to, by its place in the plan's list;
     /// none for one already here, which stays where it is.
     pub into: Option<usize>,

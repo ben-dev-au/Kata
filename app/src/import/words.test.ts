@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { ImportPlan } from "../core/api";
-import { editedWords, finishWords, importLabel, plural, restoresWords, size, skipWords, stateWords } from "./words";
+import { AGAIN_WAYS, againCounts, editedWords, finishWords, importLabel, plural, restoresWords, size, skipWords, stateWords } from "./words";
 
 /** A made-up plan of `cards`, with `again` counts when the file matched. */
 function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
@@ -25,7 +25,7 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
   };
 }
 
-const AGAIN = { same: 10, changed: 3, toRead: 13, toUpdate: 3, toReplace: 3, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
+const AGAIN = { same: 10, changed: 3, toRead: 13, toUpdate: 3, toReplace: 3, toAddTo: 0, added: 2, newAnswers: 0, editedInKata: 0, deletedInKata: 0 };
 
 test("the_import_button_says_what_it_writes", () => {
   expect(importLabel(plan(1))).toBe("Import 1 card");
@@ -48,6 +48,16 @@ test("a_card_edited_here_counts_where_it_is_written_and_not_where_it_stays", () 
   const alone = { ...edited, changed: 0, toUpdate: 0, toReplace: 1 };
   expect(importLabel(plan(0, alone))).toBeNull();
   expect(importLabel(plan(1, alone, "replace"))).toBe("Update 1 card");
+});
+
+test("pictures_that_gain_questions_count_where_only_new_cards_come_in", () => {
+  const more = { ...AGAIN, toAddTo: 1 };
+  expect(importLabel(plan(3, more, "addNewOnly"))).toBe("Add 2, update 1");
+  expect(importLabel(plan(1, { ...more, added: 0 }, "addNewOnly"))).toBe("Update 1 card");
+  expect(againCounts(plan(3, more), "update").update).toBe(3);
+  const says = (again: ImportPlan["again"]) => AGAIN_WAYS.find((way) => way.choice === "addNewOnly")?.says(plan(3, again));
+  expect(says(AGAIN)).toBe("Only new cards come in. Cards already here stay as they are.");
+  expect(says(more)).toBe("Only new cards come in, and new parts of a picture join its card. Everything else already here stays as it is.");
 });
 
 test("an_import_of_only_new_reviews_still_offers_its_button", () => {

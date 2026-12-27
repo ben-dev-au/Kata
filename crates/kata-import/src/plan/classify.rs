@@ -37,12 +37,16 @@ pub(crate) struct PictureFields {
 
 impl PictureFields {
     /// The fields most of `notes` keep them in, else the first and second:
-    /// their names are in the source's language, so they say nothing.
+    /// their names are in the source's language, so they say nothing. A note
+    /// joined from a picture's own keeps them there.
     fn of<'n>(fields: usize, notes: &(impl Iterator<Item = &'n Note> + Clone)) -> PictureFields {
-        let most = |sign: &str, but: Option<usize>| {
+        if notes.clone().any(|n| n.guid.starts_with(occlusion::JOINED)) {
+            return PictureFields { boxes: 0, image: 1 };
+        }
+        let most = |sign: fn(&str) -> bool, but: Option<usize>| {
             let mut best = (0, None);
             for i in (0..fields).filter(|i| Some(*i) != but) {
-                let holds = |n: &&Note| n.fields.get(i).is_some_and(|f| f.contains(sign));
+                let holds = |n: &&Note| n.fields.get(i).is_some_and(|f| sign(f));
                 let count = notes.clone().filter(holds).count();
                 if count > best.0 {
                     best = (count, Some(i));
@@ -50,8 +54,12 @@ impl PictureFields {
             }
             best.1
         };
-        let boxes = most(occlusion::MARK, None).unwrap_or(0);
-        PictureFields { boxes, image: most("<img", Some(boxes)).unwrap_or(1) }
+        let boxes = most(|f| f.contains(occlusion::MARK), None).unwrap_or(0);
+        // One beside words is part of them, unless no field holds only one.
+        let image = most(occlusion::is_one_image, Some(boxes))
+            .or_else(|| most(|f| f.contains("<img"), Some(boxes)))
+            .unwrap_or(1);
+        PictureFields { boxes, image }
     }
 }
 
@@ -78,6 +86,23 @@ fn card_kind(t: &NoteType, questions: &str) -> CardKind {
     }
 }
 
+/// The fields `t`'s cards show with the question, by name.
+pub(crate) fn on_question(t: &NoteType) -> HashSet<String> {
+    let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
+    fronts.filter(|r| !r.section).map(|r| r.field).collect()
+}
+
+/// Whether more than half of `notes` hold a shape: one with a shape among
+/// ordinary clozes says nothing of the others.
+fn most_have_shapes<'n>(notes: impl Iterator<Item = &'n Note>) -> bool {
+    let (mut all, mut shaped) = (0_usize, 0_usize);
+    for note in notes {
+        all += 1;
+        shaped += usize::from(note.fields.iter().any(|f| f.contains(occlusion::MARK)));
+    }
+    shaped * 2 > all
+}
+
 /// `notes` are the type's notes, for telling image occlusion apart.
 pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> + Clone) -> Classified {
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
@@ -99,7 +124,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
 
     let io = t.name.to_lowercase().contains("image occlusion")
         || t.css.contains("image-occlusion")
-        || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains(occlusion::MARK)));
+        || most_have_shapes(notes.clone());
     let kind = if io { CardKind::Picture } else { card_kind(t, &q) };
     let picture = io.then(|| PictureFields::of(t.fields.len(), &notes));
     let base = stock_name(&t.name);

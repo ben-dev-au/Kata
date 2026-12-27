@@ -881,8 +881,8 @@ export interface ImportPlan {
   content: { removed: number; readAsText: number };
   progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; answers: number };
   media: { images: number; sounds: number; keptBytes: number; notKept: NotKept[] };
-  /** Only when the file matches cards already here: what each way in would change. */
-  again: { same: number; changed: number; toRead: number; toUpdate: number; toReplace: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
+  /** Only when the file matches cards already here: what each way in would change. `toAddTo` counts the pictures' cards that gain questions where only new cards come in. */
+  again: { same: number; changed: number; toRead: number; toUpdate: number; toReplace: number; toAddTo: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
   /** The way in this plan was built for. */
   chosen: AgainChoice;
   /** The archived collection and decks the import adds to or updates, top first; importing restores them. */

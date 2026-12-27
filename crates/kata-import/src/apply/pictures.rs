@@ -99,7 +99,7 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
     true
 }
 
-fn is_stored(target: &str) -> bool {
+pub(super) fn is_stored(target: &str) -> bool {
     target.strip_prefix("media/").is_some_and(is_image_name)
 }
 

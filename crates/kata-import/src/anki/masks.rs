@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use kata_core::event::MAX_FIELD_BYTES;
 
@@ -16,6 +16,7 @@ use crate::convert::escape::decode_uri_component;
 use crate::convert::occlusion;
 use crate::convert::strip_tags;
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
+use crate::plan::on_question;
 
 /// The largest mask file read, and the most read of them all.
 const FILE_BYTES: u64 = 4 << 20;
@@ -23,6 +24,9 @@ const ALL_BYTES: u64 = 256 << 20;
 /// The most text all the joined shapes may be: far past any real file, where
 /// one drawing shared by many notes would otherwise be written out for each.
 const ALL_SHAPES: usize = 256 << 20;
+/// The longest name of a picture read: kept for each of its shapes, and made
+/// part of its card's id.
+const MAX_NAME: usize = 150;
 /// How the add-on ends the names of a note's three mask files: the one over
 /// the question, the one over the answer, and the one all are drawn in.
 const QUESTION: &str = "-Q.svg";
@@ -41,7 +45,9 @@ impl NoteId {
     pub fn read(text: &str) -> Option<NoteId> {
         let (set, number) = text.trim().rsplit_once('-')?;
         let (picture, mode) = set.rsplit_once('-')?;
-        let named = !picture.is_empty() && !set.contains(|c: char| c.is_whitespace() || "<>\"'&".contains(c));
+        let named = !picture.is_empty()
+            && set.len() <= MAX_NAME
+            && !set.contains(|c: char| c.is_whitespace() || "<>\"'&".contains(c));
         let is_mode = mode.len() == 2 && mode.bytes().all(|b| b.is_ascii_lowercase());
         let digits = number.bytes().all(|b| b.is_ascii_digit());
         let number = number.parse().ok().filter(|n| *n > 0)?;
@@ -68,11 +74,20 @@ struct Part {
     drawn: Option<String>,
 }
 
-/// The parts of a picture whose other fields say the same: one card.
+/// The parts of a picture whose question reads the same: one card.
 struct Set {
     parts: Vec<Part>,
-    /// What the card's own fields hold.
-    words: Vec<String>,
+}
+
+/// What a type's fields hold, by place.
+struct Columns {
+    /// The add-on's own things (a note's name, its masks): never words.
+    own: BTreeSet<usize>,
+    /// The picture; none when no note has one to itself.
+    image: Option<usize>,
+    /// What is shown with the question, the picture among them.
+    question: BTreeSet<usize>,
+    count: usize,
 }
 
 /// Joins the notes of each picture in `package`, reading its mask file.
@@ -90,17 +105,19 @@ pub(super) fn join(package: &mut Package, files: &mut PackageFiles) {
     for (mid, parts) in by_type {
         let Some(joined) = mid.checked_neg().filter(|id| !package.types.contains_key(id)) else { continue };
         let Some(old) = package.types.get(&mid) else { continue };
-        let own = own_fields(package, &parts);
+        let columns = Columns::of(package, old, &parts);
+        let named = |i: usize| old.fields.get(i).cloned().unwrap_or_default();
         let new_type = NoteType {
             name: old.name.clone(),
-            fields: std::iter::once("Shapes".to_owned()).chain(but(&old.fields, &own)).collect(),
+            fields: std::iter::once("Shapes".to_owned()).chain(columns.each(named)).collect(),
             templates: old.templates.clone(),
             // It only laid the masks over the picture.
             css: String::new(),
             cloze: false,
         };
-        for set in sets(package, parts, &own) {
-            if let Some(shapes) = shapes(package, &set, &own, &mut drawings) {
+        for set in sets(package, parts, &columns) {
+            if let Some(shapes) = shapes(package, &set, &columns, &mut drawings) {
+                let words = columns.joined(package, &set.parts);
                 let first = set.parts[0].note;
                 let guid = guid(&set.parts[0].id, mid, package.notes[first].id, &mut guids);
                 cards.point(package, &set.parts);
@@ -111,11 +128,11 @@ pub(super) fn join(package: &mut Package, files: &mut PackageFiles) {
                 let note = &mut package.notes[first];
                 (note.guid, note.tags) = (guid, tags.into_iter().collect());
                 note.modified_s = modified.unwrap_or(note.modified_s);
-                (note.mid, note.fields) = (joined, std::iter::once(shapes).chain(set.words).collect());
+                (note.mid, note.fields) = (joined, std::iter::once(shapes).chain(words).collect());
             } else {
                 for part in &set.parts {
                     let note = &mut package.notes[part.note];
-                    let words = but(&note.fields, &own);
+                    let words = columns.each(|i| note.fields.get(i).cloned().unwrap_or_default());
                     let fields = std::iter::once(occlusion::UNREAD.to_owned()).chain(words).collect();
                     (note.mid, note.fields) = (joined, fields);
                 }
@@ -160,48 +177,111 @@ fn images(html: &str) -> Vec<String> {
     out
 }
 
-/// The fields that hold the add-on's own things (a note's name, its masks),
-/// by place: never a card's words.
-fn own_fields(package: &Package, parts: &[Part]) -> BTreeSet<usize> {
-    let mut own = BTreeSet::new();
-    for part in parts {
-        for (i, field) in package.notes[part.note].fields.iter().enumerate() {
-            let mask = || images(field).iter().any(|name| ENDS.iter().any(|end| name.ends_with(end)));
-            if mask() || NoteId::read(&strip_tags(field)).as_ref() == Some(&part.id) {
-                own.insert(i);
-            }
-        }
-    }
-    own
+/// What one field of a part holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// The add-on's own things and nothing else: the note's name, or masks.
+    Own,
+    /// None of them.
+    Words,
+    Both,
 }
 
-/// `all` without those at `own`.
-fn but<'a>(all: &'a [String], own: &'a BTreeSet<usize>) -> impl Iterator<Item = String> + 'a {
-    all.iter().enumerate().filter(|(i, _)| !own.contains(i)).map(|(_, field)| field.clone())
+fn held(field: &str, id: &NoteId) -> Held {
+    let is_mask = |name: &String| ENDS.iter().any(|end| name.ends_with(end));
+    let (images, text) = (images(field), strip_tags(field));
+    let named = NoteId::read(&text).as_ref() == Some(id);
+    if !named && !images.iter().any(is_mask) {
+        Held::Words
+    } else if images.iter().all(is_mask) && (named || text.trim().is_empty()) {
+        Held::Own
+    } else {
+        Held::Both
+    }
+}
+
+impl Columns {
+    fn of(package: &Package, t: &NoteType, parts: &[Part]) -> Columns {
+        let count = parts.iter().map(|p| package.notes[p.note].fields.len()).max().unwrap_or(0);
+        let count = count.max(t.fields.len());
+        // How many of the parts hold at each place the add-on's own things,
+        // anything at all, and one image alone.
+        let (mut own, mut any, mut alone) =
+            (vec![0_usize; count], vec![0_usize; count], vec![0_usize; count]);
+        let mut question_mask = vec![0_usize; count];
+        for part in parts {
+            for (i, field) in
+                package.notes[part.note].fields.iter().enumerate().filter(|(_, f)| !f.is_empty())
+            {
+                any[i] += 1;
+                own[i] += usize::from(held(field, &part.id) != Held::Words);
+                alone[i] += usize::from(occlusion::is_one_image(field));
+                question_mask[i] += usize::from(field.contains(QUESTION));
+            }
+        }
+        // One note's slip doesn't make a field the add-on's.
+        let own: BTreeSet<usize> = (0..count).filter(|&i| own[i] * 2 > any[i]).collect();
+        let mask = (0..count).max_by_key(|&i| question_mask[i]).unwrap_or(0);
+        // The masks lie over the picture, which the add-on keeps just before them.
+        let nearness = |i: usize| if i < mask { (1, i) } else { (0, count - i) };
+        let image =
+            (0..count).filter(|i| !own.contains(i) && alone[*i] > 0).max_by_key(|&i| (alone[i], nearness(i)));
+        let shown = on_question(t);
+        let named = t.fields.iter().enumerate().filter(|(_, name)| shown.contains(*name)).map(|(i, _)| i);
+        let question = named.chain(image).filter(|i| !own.contains(i)).collect();
+        Columns { own, image, question, count }
+    }
+
+    /// What `of` gives for each field a joined note keeps: its picture first.
+    fn each(&self, of: impl Fn(usize) -> String) -> Vec<String> {
+        let rest = (0..self.count).filter(|i| !self.own.contains(i) && Some(*i) != self.image);
+        std::iter::once(self.image.map_or_else(String::new, &of)).chain(rest.map(&of)).collect()
+    }
+
+    /// The fields of the card `parts` make. What is told with the answers
+    /// may differ from part to part: each says its own, once.
+    fn joined(&self, package: &Package, parts: &[Part]) -> Vec<String> {
+        self.each(|i| {
+            let said = parts.iter().filter_map(|p| package.notes[p.note].fields.get(i));
+            if self.question.contains(&i) {
+                return said.take(1).cloned().collect();
+            }
+            let mut seen = HashSet::new();
+            let each: Vec<&str> =
+                said.map(|f| f.trim()).filter(|f| !f.is_empty() && seen.insert(*f)).collect();
+            each.join("<br><br>")
+        })
+    }
 }
 
 /// The parts that make one card each time: one picture's, with the same
-/// words. The set with a picture's lowest number comes first, and in each
-/// the lowest number first.
-fn sets(package: &Package, mut parts: Vec<Part>, own: &BTreeSet<usize>) -> Vec<Set> {
+/// question. A part copied with other words starts another card, for it and
+/// the other copies. The set with a picture's lowest number comes first, and
+/// in each the lowest number first.
+fn sets(package: &Package, mut parts: Vec<Part>, columns: &Columns) -> Vec<Set> {
     parts.sort_by(|a, b| (&a.id.set, a.id.number, a.note).cmp(&(&b.id.set, b.id.number, b.note)));
     let mut sets: Vec<Set> = Vec::new();
-    // By the hash of what they hold, so the words aren't kept twice.
-    let mut at: HashMap<u64, Vec<usize>> = HashMap::new();
+    // All by the hash of what they hold, so the words aren't kept twice.
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    let mut cards: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut copies: HashMap<(u64, u16), usize> = HashMap::new();
+    let mut placed: HashMap<(u64, u16, u64), usize> = HashMap::new();
     for part in parts {
-        let words: Vec<String> = but(&package.notes[part.note].fields, own).collect();
-        let mut hasher = DefaultHasher::new();
-        (&part.id.set, &words).hash(&mut hasher);
-        let places = at.entry(hasher.finish()).or_default();
-        let same = |place: &&usize| {
-            let set: &Set = &sets[**place];
-            set.parts[0].id.set == part.id.set && set.words == words
-        };
-        if let Some(&place) = places.iter().find(same) {
+        let fields = &package.notes[part.note].fields;
+        let question: Vec<Option<&String>> = columns.question.iter().map(|&i| fields.get(i)).collect();
+        let card = hasher.hash_one((&part.id.set, question));
+        let words = hasher.hash_one(columns.each(|i| fields.get(i).cloned().unwrap_or_default()));
+        let at = *placed.entry((card, part.id.number, words)).or_insert_with(|| {
+            let copy = copies.entry((card, part.id.number)).or_default();
+            *copy += 1;
+            *copy - 1
+        });
+        let made = cards.entry(card).or_default();
+        if let Some(&place) = made.get(at) {
             sets[place].parts.push(part);
         } else {
-            places.push(sets.len());
-            sets.push(Set { parts: vec![part], words });
+            made.push(sets.len());
+            sets.push(Set { parts: vec![part] });
         }
     }
     sets
@@ -209,23 +289,23 @@ fn sets(package: &Package, mut parts: Vec<Part>, own: &BTreeSet<usize>) -> Vec<S
 
 /// The shapes `set`'s card asks, as Anki's own kind writes them; `None` when
 /// they can't be carried whole.
-fn shapes(
-    package: &Package,
-    set: &Set,
-    own: &BTreeSet<usize>,
-    drawings: &mut Drawings<'_>,
-) -> Option<String> {
+fn shapes(package: &Package, set: &Set, columns: &Columns, drawings: &mut Drawings<'_>) -> Option<String> {
     let first = &set.parts[0];
     let covers_all = first.id.covers_all()?;
     let drawn = first.drawn.as_ref()?;
     let mut asked = BTreeSet::new();
     for part in &set.parts {
-        // Two notes for one part, or words where the add-on keeps its own.
-        let words = |i: &usize| {
-            let text = package.notes[part.note].fields.get(*i).map_or_else(String::new, |f| strip_tags(f));
-            !text.trim().is_empty() && NoteId::read(&text).as_ref() != Some(&part.id)
+        // Two notes for one part, or something out of place: words or a
+        // picture where the add-on keeps its own, or its own among them.
+        let fields = &package.notes[part.note].fields;
+        let misplaced = |(i, field): (usize, &String)| {
+            !field.is_empty()
+                && held(field, &part.id) != if columns.own.contains(&i) { Held::Own } else { Held::Words }
         };
-        if part.drawn.as_ref() != Some(drawn) || !asked.insert(part.id.number) || own.iter().any(words) {
+        if part.drawn.as_ref() != Some(drawn)
+            || !asked.insert(part.id.number)
+            || fields.iter().enumerate().any(misplaced)
+        {
             return None;
         }
     }
@@ -257,7 +337,7 @@ fn shapes(
 /// A name for a picture's card that stays the same each time the file is
 /// read: the picture's, with the card's lowest number where it has several.
 fn guid(id: &NoteId, mid: i64, note: i64, taken: &mut HashSet<String>) -> String {
-    let whole = format!("ioe:{}", id.set);
+    let whole = format!("{}{}", occlusion::JOINED, id.set);
     let numbered = format!("{whole}-{}", id.number);
     let typed = format!("{numbered}-{mid}");
     // A note's own id is no other's.
@@ -344,6 +424,8 @@ mod tests {
     fn a_note_id_is_a_picture_a_mode_and_a_number() {
         let read = |text: &str| NoteId::read(text).map(|id| (id.set, id.number));
         assert_eq!(read(" 3f9c-e1-ao-4 "), Some(("3f9c-e1-ao".into(), 4)));
+        assert!(read(&format!("{}-ao-1", "a".repeat(147))).is_some());
+        assert_eq!(read(&format!("{}-ao-1", "a".repeat(148))), None);
         for not in
             ["", "svg_1", "ao-1", "-ao-1", "a-ao-0", "a-ao-+1", "a-ao-99999", "a-AO-1", "a b-ao-1", "a-b-1"]
         {

@@ -394,7 +394,7 @@ fn add_cards(
     for card in &cards {
         checks::check(card)?;
         check_tags(&card.tags)?;
-        check_asks(card.kind, &card.front)?;
+        check_asks(card.kind, &card.front, None)?;
     }
     // The person's own cards go straight in unless they ask otherwise.
     let as_draft =
@@ -410,9 +410,10 @@ fn add_cards(
     Ok(Response::Ids(ids.into_iter().map(|id| id.to_string()).collect()))
 }
 
-/// Refuses a card that couldn't be studied, saying why.
-fn check_asks(kind: CardKind, front: &str) -> Result<(), ApiError> {
-    checks::unasked(kind, front).map_or(Ok(()), |why| Err(ApiError::BadInput(why)))
+/// Refuses a card that couldn't be studied, saying why; `was` as in
+/// [`checks::unasked`].
+fn check_asks(kind: CardKind, front: &str, was: Option<&str>) -> Result<(), ApiError> {
+    checks::unasked(kind, front, was).map_or(Ok(()), |why| Err(ApiError::BadInput(why)))
 }
 
 fn edit_card(
@@ -432,7 +433,8 @@ fn edit_card(
     // Checked only when the change could be what breaks it.
     if edit.kind.is_some() || edit.front.is_some() {
         let here = lib.card(card)?.ok_or_else(|| gone(caller, id))?;
-        check_asks(edit.kind.unwrap_or(here.kind), edit.front.as_ref().unwrap_or(&here.front))?;
+        let was = (here.kind == CardKind::Picture).then_some(here.front.as_str());
+        check_asks(edit.kind.unwrap_or(here.kind), edit.front.as_ref().unwrap_or(&here.front), was)?;
     }
     let as_suggestion =
         suggest.is_some() && matches!(caller, Caller::Cli) || caller.arrival(lib)? == Arrival::Drafts;

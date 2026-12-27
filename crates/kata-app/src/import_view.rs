@@ -251,6 +251,8 @@ pub struct AgainView {
     /// Cards that take the file's version under Update, and under Replace.
     pub to_update: u32,
     pub to_replace: u32,
+    /// Pictures' cards that gain questions under Add new only.
+    pub to_add_to: u32,
     pub added: u32,
     pub new_answers: u32,
     pub edited_in_kata: u32,
@@ -450,6 +452,7 @@ pub fn plan_view(
             to_read: a.to_read,
             to_update: a.to_update,
             to_replace: a.to_replace,
+            to_add_to: a.to_add_to,
             added: a.added,
             new_answers: a.new_answers,
             edited_in_kata: u32::try_from(a.edited_in_kata.len()).unwrap_or(u32::MAX),

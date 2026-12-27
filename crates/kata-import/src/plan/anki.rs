@@ -19,15 +19,17 @@ use super::places::{Here, Places};
 use super::shape::{Shape, join_two, prompt_for};
 use super::table::{CardState, Filling, Row};
 use super::{
-    Again, AgainCounts, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
+    Again, AgainCounts, ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
     SkipWhy, Skips, Why, count, deck_name, dedupe, field_tags, source_prefix,
 };
-use crate::convert::escape::escape;
+use crate::convert::escape::{encode_uri, escape};
 use crate::convert::{
     Changes, ConvertOptions, language_from_deck, markdown_as_written, occlusion, shows_something,
     to_markdown_after,
 };
-use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned};
+use crate::package::{
+    MediaEntry, Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned,
+};
 
 /// Images Kata keeps, by extension, up to [`IMAGE_BYTES`].
 const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
@@ -208,9 +210,23 @@ struct Read<'a> {
     cards: Vec<&'a SourceCard>,
     path: Vec<String>,
     said: Said,
+    /// What the card here takes of it.
+    take: Take,
+    /// The questions it asks that the picture's card here doesn't.
+    gains: Vec<PromptKey>,
     /// The card it makes, or why it can't; none when the plan won't write
     /// one, so its fields weren't read.
     fields: Option<Result<Fields, SkipWhy>>,
+}
+
+/// What a card takes of its note's fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    Nothing,
+    /// The questions it lacks, whatever is chosen: a picture's parts are
+    /// notes of their own, new to the library though their card isn't.
+    Questions,
+    Fields,
 }
 
 /// Reads the notes, which don't depend on one another, so they're shared
@@ -277,19 +293,28 @@ impl<'a> Reader<'a> {
             Some(row) => deck.then(row),
             None => deck,
         };
-        let mut read = Read { note, t, id, kind: made_kind(t.kind, &cards), cards, path, said, fields: None };
-        if read.said.include && self.takes(note, &read.id) {
+        let state = self.known.get(&id);
+        let gains = state.map_or_else(Vec::new, |state| gains(note, state));
+        let take = self.take(note, state, &gains);
+        let kind = made_kind(t.kind, &cards);
+        let mut read = Read { note, t, id, kind, cards, path, said, take, gains, fields: None };
+        if read.said.include && take != Take::Nothing {
             read.fields = Some(fields(self.package, self.index, &self.from(&read)));
         }
         Ok(read)
     }
 
-    /// Whether the card with this id takes the file's fields, as chosen.
-    fn takes(&self, note: &Note, id: &str) -> bool {
-        match self.known.get(id) {
+    /// What the card here, if there is one, takes of the file's, as chosen.
+    fn take(&self, note: &Note, state: Option<&SourceState>, gains: &[PromptKey]) -> Take {
+        let all = match state {
             None => true,
             Some(state) if state.deleted => self.choices.restore,
             Some(state) => takes_fields(self.choices.again, note, state),
+        };
+        match state {
+            _ if all => Take::Fields,
+            Some(state) if takes_questions(state, gains) => Take::Questions,
+            _ => Take::Nothing,
         }
     }
 
@@ -315,6 +340,29 @@ fn takes_fields(again: Again, note: &Note, state: &SourceState) -> bool {
         // The file's version, older or newer, whenever the card holds another.
         Again::Replace => note.modified_s != state.version || state.edited_since,
     }
+}
+
+/// Whether a card here takes the questions it lacks: one edited here is
+/// left as it is.
+fn takes_questions(state: &SourceState, gains: &[PromptKey]) -> bool {
+    !gains.is_empty() && !state.deleted && !state.edited_since
+}
+
+/// The questions a picture's note asks that its card here doesn't; none for
+/// any other note, whose card is all of it.
+fn gains(note: &Note, state: &SourceState) -> Vec<PromptKey> {
+    if !is_joined(note) || state.kind != CardKind::Picture {
+        return Vec::new();
+    }
+    let shapes = note.fields.first().map_or("", String::as_str);
+    let mut asked = prompt_keys(CardKind::Picture, shapes);
+    asked.retain(|key| !state.asks.contains(key));
+    asked
+}
+
+/// Whether `note` was joined from a picture's own, one for each part.
+fn is_joined(note: &Note) -> bool {
+    note.guid.starts_with(occlusion::JOINED)
 }
 
 struct Planner<'a> {
@@ -376,8 +424,10 @@ impl<'a> Planner<'a> {
         }
         let source = SourceMark { id: read.id.clone(), version: read.note.modified_s };
         let became = match state {
-            _ if !read.said.include => Made { state: standing(read.note, state), kind: None, written: false },
-            Some(state) if !state.deleted => self.matched(&from, &read.cards, source, state, made),
+            _ if !read.said.include => {
+                Made { state: standing(read.note, state, &read.gains), kind: None, written: false }
+            }
+            Some(state) if !state.deleted => self.matched(&from, &read, source, state, made),
             _ => {
                 self.counts.deleted_in_kata += u32::from(state.is_some());
                 match made {
@@ -388,7 +438,7 @@ impl<'a> Planner<'a> {
         };
         let mut tags = read.note.tags.clone();
         tags.extend(tag_fields(self.package, &from));
-        let takes = reader.takes(read.note, &read.id);
+        let takes = read.take == Take::Fields;
         let row = Row {
             key: read.id.clone(),
             note: at,
@@ -437,6 +487,9 @@ impl<'a> Planner<'a> {
             Err(why) => return self.skipped(why),
         };
         let kind = fields.new.kind;
+        if kind == CardKind::Picture && !self.shows_picture(&fields) {
+            return self.skipped(SkipWhy::ImageOcclusion);
+        }
         let mut answers = self.answers(cards, kind, from.is_cloze());
         keep_shown(&mut answers, &fields.new);
         let added = (!answers.is_empty()).then(|| {
@@ -473,8 +526,23 @@ impl<'a> Planner<'a> {
             suspended: suspended == cards.len(),
             reviews: answers,
         };
-        self.push(card, fields.changes, fields.inline);
+        self.push(card, Joins::Not, fields.changes, fields.inline);
         Made { state: CardState::New, kind: Some(kind), written: true }
+    }
+
+    /// Whether a picture card's picture is one the file holds and Kata keeps:
+    /// without it the card asks about nothing.
+    fn shows_picture(&self, fields: &Fields) -> bool {
+        occlusion::picture_address(&fields.new.front).is_some_and(|address| {
+            let named = |name: &&String| encode_uri(name) == address;
+            address.starts_with("inline:")
+                || fields
+                    .changes
+                    .linked
+                    .iter()
+                    .find(named)
+                    .is_some_and(|name| kept(self.package, name).is_ok())
+        })
     }
 
     fn skipped(&mut self, why: SkipWhy) -> Made {
@@ -485,25 +553,29 @@ impl<'a> Planner<'a> {
     fn matched(
         &mut self,
         from: &From,
-        cards: &[&SourceCard],
-        source: SourceMark,
+        read: &Read,
+        mut source: SourceMark,
         state: &SourceState,
-        read: Option<Result<Fields, SkipWhy>>,
+        fields: Option<Result<Fields, SkipWhy>>,
     ) -> Made {
-        let mut made = Made { state: standing(from.note, Some(state)), kind: None, written: false };
-        let changed = from.note.modified_s > state.version;
+        let Read { cards, take, gains, .. } = read;
+        let stands = standing(from.note, Some(state), gains);
+        let changed = stands == CardState::Changed;
+        let mut made = Made { state: stands, kind: None, written: false };
         if changed {
             self.counts.changed += 1;
         } else {
             self.counts.same += 1;
         }
         // One known not to make a card is none to write.
-        let makes = !matches!(read, Some(Err(_)));
-        let counted = |again| u32::from(makes && takes_fields(again, from.note, state));
+        let makes = !matches!(fields, Some(Err(_)));
+        let lacks = takes_questions(state, gains);
+        let counted = |again| u32::from(makes && (lacks || takes_fields(again, from.note, state)));
         self.counts.to_update += counted(Again::Update);
         self.counts.to_replace += counted(Again::Replace);
         self.counts.to_read += counted(Again::ReadAgain);
-        if self.choices.again == Again::AddNewOnly {
+        self.counts.to_add_to += counted(Again::AddNewOnly);
+        if self.choices.again == Again::AddNewOnly && *take == Take::Nothing {
             return made;
         }
         let listed = match self.choices.again {
@@ -513,14 +585,25 @@ impl<'a> Planner<'a> {
         if listed && makes {
             self.counts.edited_in_kata.push(state.card);
         }
-        // Past the card's mark, or one it holds only as undone (decision 149).
-        let taken = |r: &ImportReview| r.at_ms > state.answers_to || state.undone.contains(&(r.key, r.at_ms));
-        let take_fields = read.is_some();
-        let (new, converted, inline, answers) = if let Some(read) = read {
-            let fields = match read {
+        // Past the card's mark, one it holds only as undone (decision 149),
+        // or one to a question it gains.
+        let taken = |r: &ImportReview| {
+            r.at_ms > state.answers_to
+                || state.undone.contains(&(r.key, r.at_ms))
+                || *take != Take::Nothing && gains.contains(&r.key)
+        };
+        let take_fields = fields.is_some();
+        let (new, converted, inline, answers) = if let Some(fields) = fields {
+            let mut fields = match fields {
                 Ok(fields) => fields,
                 Err(why) => return self.skipped(why),
             };
+            if *take == Take::Questions {
+                // The card keeps its own picture and words, and stays the
+                // version it is.
+                (fields.changes, fields.inline) = (Changes::default(), Vec::new());
+                source.version = state.version;
+            }
             let mut answers = self.answers(cards, fields.new.kind, from.is_cloze());
             answers.retain(taken);
             keep_shown(&mut answers, &fields.new);
@@ -548,7 +631,7 @@ impl<'a> Planner<'a> {
             matched: Some(state.card),
             take_fields,
             // An edit made after this plan is kept too.
-            keep_edits: self.choices.again != Again::Replace,
+            keep_edits: self.choices.again != Again::Replace || *take == Take::Questions,
             deck: Vec::new(),
             new,
             source: Some(source),
@@ -556,17 +639,22 @@ impl<'a> Planner<'a> {
             suspended: false,
             reviews: answers,
         };
-        self.push(card, converted, inline);
+        let joins = match take {
+            Take::Questions => Joins::Questions,
+            Take::Fields if is_joined(from.note) => Joins::Whole,
+            _ => Joins::Not,
+        };
+        self.push(card, joins, converted, inline);
         made
     }
 
-    fn push(&mut self, card: ImportCard, mut changes: Changes, inline: Vec<Vec<u8>>) {
+    fn push(&mut self, card: ImportCard, joins: Joins, mut changes: Changes, inline: Vec<Vec<u8>>) {
         self.progress.answers += count(card.reviews.len());
         dedupe(&mut changes.linked);
         dedupe(&mut changes.missing);
         let (images, missing) = (changes.linked.clone(), changes.missing.clone());
         self.content.add(changes.once_a_card());
-        self.cards.push(PlannedCard { card, into: None, images, missing, inline });
+        self.cards.push(PlannedCard { card, joins, into: None, images, missing, inline });
     }
 
     fn finish(self) -> ImportPlan {
@@ -629,11 +717,11 @@ struct Made {
 }
 
 /// How a note stands to the library, whatever is chosen.
-fn standing(note: &Note, state: Option<&SourceState>) -> CardState {
+fn standing(note: &Note, state: Option<&SourceState>, gains: &[PromptKey]) -> CardState {
     match state {
         None => CardState::New,
         Some(state) if state.deleted => CardState::Deleted,
-        Some(state) if note.modified_s > state.version => CardState::Changed,
+        Some(state) if note.modified_s > state.version || !gains.is_empty() => CardState::Changed,
         Some(_) => CardState::Same,
     }
 }
@@ -670,6 +758,11 @@ fn tag_fields(package: &Package, from: &From) -> Vec<String> {
 /// The note's fields as a card, or why it can't be one.
 fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipWhy> {
     let From { note, t, kind, sides, path, said } = from;
+    // A shape among ordinary clozes has no picture to lie on.
+    let shaped = |(field, side): (&String, &Side)| *side == Side::Front && field.contains(occlusion::MARK);
+    if t.kind == CardKind::Cloze && note.fields.iter().zip(*sides).any(shaped) {
+        return Err(SkipWhy::ImageOcclusion);
+    }
     let field_names = &package.types[&note.mid].fields;
     let hint = language_from_deck(path);
     let mut parts: [Vec<(&str, String)>; 3] = Default::default();
@@ -786,20 +879,31 @@ fn extension(name: &str) -> String {
     name.rsplit_once('.').map_or_else(String::new, |(_, ext)| ext.to_ascii_lowercase())
 }
 
+/// The package's image `name`, by what the package says of it, or why it
+/// can't be kept.
+fn kept<'p>(package: &'p Package, name: &str) -> Result<&'p MediaEntry, Why> {
+    if !IMAGES.contains(&extension(name).as_str()) {
+        return Err(Why::NotAnImage);
+    }
+    match package.media.get(name) {
+        Some(file) if file.size > IMAGE_BYTES => Err(Why::TooLarge),
+        Some(file) => Ok(file),
+        None => Err(Why::Missing),
+    }
+}
+
 /// The images the cards show, and what can't be kept.
 fn media(package: &Package, content: &Changes) -> MediaPlan {
     let mut plan = MediaPlan::default();
     for name in &content.linked {
-        let size = package.media.get(name).map_or(0, |m| m.size);
-        let ext = extension(name);
-        if !IMAGES.contains(&ext.as_str()) {
-            plan.not_kept.push((name.clone(), Why::NotAnImage));
-        } else if size > IMAGE_BYTES {
-            plan.not_kept.push((name.clone(), Why::TooLarge));
-        } else if let Some(entry) = package.media.get(name) {
-            plan.images += 1;
-            plan.kept_bytes += size;
-            plan.entries.insert(name.clone(), entry.entry.clone());
+        match kept(package, name) {
+            Ok(file) => {
+                plan.images += 1;
+                plan.kept_bytes += file.size;
+                plan.entries.insert(name.clone(), file.entry.clone());
+            }
+            Err(Why::Missing) => {}
+            Err(why) => plan.not_kept.push((name.clone(), why)),
         }
     }
     for name in package.media.keys().filter(|n| SOUNDS.contains(&extension(n).as_str())) {

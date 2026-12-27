@@ -14,6 +14,8 @@ use super::path::{Point, numbers, outlines, points};
 
 /// More shapes than this isn't a picture marked by hand.
 const MAX_SHAPES: usize = 2_000;
+/// Groups inside one another past this aren't any editor's.
+const MAX_DEPTH: usize = 100;
 /// How many corners an oval that is turned or slanted becomes.
 const CORNERS: u32 = 32;
 
@@ -47,6 +49,9 @@ pub(super) fn read(svg: &str) -> Option<Vec<Mask>> {
                     (_, Some(_)) if ended => return None,
                     ("g", Some(_)) => {
                         if opens {
+                            if open.len() > MAX_DEPTH {
+                                return None;
+                            }
                             open.push(open.last()?.within(e)?);
                         }
                     }

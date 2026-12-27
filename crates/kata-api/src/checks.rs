@@ -3,6 +3,8 @@
 //! every one passes before it is written: each field within 256 KB, named
 //! when it isn't, and tags one word each.
 
+use std::collections::HashSet;
+
 use kata_core::event::{CardField, MAX_FIELD_BYTES};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
@@ -116,22 +118,26 @@ pub fn check(card: &CardInput) -> Result<(), TooLarge> {
 
 /// Why a card of `kind` with this front can't be studied, if it can't: a
 /// picture card needs its picture, and every box on it to be one Kata reads.
+/// `was` is the front it had, if it was a picture card already: what was
+/// wrong with that is no reason to refuse a change that puts other things right.
 #[must_use]
-pub fn unasked(kind: CardKind, front: &str) -> Option<String> {
+pub fn unasked(kind: CardKind, front: &str, was: Option<&str>) -> Option<String> {
     if kind != CardKind::Picture {
         return None;
     }
+    let asks = |p: &Picture<'_>| p.boxes.iter().any(|b| !b.numbers.is_empty());
     let picture = Picture::read(front);
-    if let Some(text) = picture.broken.first() {
+    let was = was.map(Picture::read);
+    let old: HashSet<&str> = was.iter().flat_map(|was| &was.broken).copied().collect();
+    if let Some(text) = picture.broken.iter().find(|text| !old.contains(*text)) {
         return Some(format!("Kata can't read this box: `{}`.", crate::ops::shown(text)));
     }
-    if picture.image.is_none() {
+    if picture.image.is_none() && was.as_ref().is_none_or(|was| was.image.is_some()) {
         return Some(
             "A picture card's front needs its picture alone on a line: `![name](media/file.png)`.".into(),
         );
     }
-    let asks = picture.boxes.iter().any(|b| !b.numbers.is_empty());
-    (!asks).then(|| {
+    (!asks(&picture) && was.as_ref().is_none_or(asks)).then(|| {
         "A picture card's front needs a box for each part it asks, such as `{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:name=Nucleus:oi=1}}` (parts of the picture's width and height).".into()
     })
 }

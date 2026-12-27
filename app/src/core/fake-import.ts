@@ -275,7 +275,7 @@ export class FakeImports {
       content: { removed: 0, readAsText: 0 },
       progress: { new: Math.max(0, written - 10), review: 8, learning: 2, suspended: 1, partlySuspended: 0, answers },
       media: { images: 1, sounds: 1, keptBytes: 48_000, notKept: PACKAGE_NOT_KEPT },
-      again: matched ? { same: of("same"), changed: of("changed"), toRead: taking("readAgain"), toUpdate: taking("update"), toReplace: taking("replace"), added: of("new"), newAnswers: AGAIN_ANSWERS, editedInKata: 1, deletedInKata: all.filter((c) => c.state === "deleted").length } : null,
+      again: matched ? { same: of("same"), changed: of("changed"), toRead: taking("readAgain"), toUpdate: taking("update"), toReplace: taking("replace"), toAddTo: taking("addNewOnly"), added: of("new"), newAnswers: AGAIN_ANSWERS, editedInKata: 1, deletedInKata: all.filter((c) => c.state === "deleted").length } : null,
       chosen: again,
       columns: null,
     });

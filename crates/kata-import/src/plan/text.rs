@@ -20,7 +20,9 @@ use super::choices::{Choices, Said, TextAs};
 use super::places::{Here, Places};
 use super::shape::Shape;
 use super::table::{CardState, Filling, Row};
-use super::{ImportPlan, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, count, dedupe};
+use super::{
+    ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, count, dedupe,
+};
 use crate::convert::escape::escape;
 use crate::convert::{Changes, ConvertOptions, markdown_as_written, to_markdown_after};
 use crate::notes::{NoteCard, NoteKind, NotesSource};
@@ -439,7 +441,14 @@ impl<'a> TextPlan<'a> {
             suspended: false,
             reviews: Vec::new(),
         };
-        self.cards.push(PlannedCard { card, into: None, images: Vec::new(), missing: Vec::new(), inline });
+        self.cards.push(PlannedCard {
+            card,
+            joins: Joins::Not,
+            into: None,
+            images: Vec::new(),
+            missing: Vec::new(),
+            inline,
+        });
     }
 
     fn finish(self) -> ImportPlan {

@@ -718,3 +718,25 @@ fn a_card_keeping_its_edit_leaves_its_archived_deck_alone() {
     assert_eq!(report.updated, 0);
     assert_eq!(archived_names(&lib), ["Spanish"]);
 }
+
+#[test]
+fn a_question_the_card_gains_brings_answers_from_before_its_mark() {
+    let boxed = |n: u16| format!("{{{{c{n}::image-occlusion:rect:left=.{n}:top=.1:width=.1:height=.1}}}}");
+    let picture = |numbers: &[u16], answers: &[(u16, i64)], version| {
+        let front: Vec<String> = numbers.iter().map(|n| boxed(*n)).collect();
+        let reviews =
+            answers.iter().map(|&(n, at)| ImportReview { key: PromptKey::cloze(n).unwrap(), ..answer(at) });
+        let mut c = from_file(&front.join("\n"), "g1", version);
+        (c.new.kind, c.reviews) = (CardKind::Picture, reviews.collect());
+        c
+    };
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![picture(&[1], &[(1, T0 - DAY_MS)], 1)]);
+    assert_eq!(source(&lib, "g1").asks, [PromptKey::cloze(1).unwrap()]);
+    // Answered before the mark: the one it holds isn't given twice.
+    let more = picture(&[1, 2], &[(1, T0 - DAY_MS), (2, T0 - 3 * DAY_MS), (2, T0 - 2 * DAY_MS)], 2);
+    assert_eq!(again(&mut lib, vec![more.clone()], T0).reviews, 2);
+    assert_eq!(answer_times(&lib), [T0 - 3 * DAY_MS, T0 - 2 * DAY_MS, T0 - DAY_MS]);
+    assert_eq!(source(&lib, "g1").answers_to, T0 - DAY_MS, "the mark stays the later");
+    assert_eq!(again(&mut lib, vec![more], T0).reviews, 0);
+}

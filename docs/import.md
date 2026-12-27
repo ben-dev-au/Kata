@@ -78,12 +78,12 @@ When the import is done, each collection the cards went to has a button to open 
 - A field over 256 KB is kept whole as a text file beside the card. The card shows its opening and a "Show all" link, which opens the whole text as plain text.
 - Review history: each Anki answer graded 1 to 4, with its own time and duration. Kata works out each card's schedule from its answers with its own FSRS; Anki's scheduling settings aren't carried over. Answers dated after the import starts move back to it, in order, and the summary says how many.
 - Anki's image occlusion notes, as picture cards: one card for each note, with its shapes, its header as the question, and each shape's progress on the box it becomes. Shapes joined in Anki stay joined, and "Hide All" or "Hide One" stays as it was. A picture card stays one: its kind can't be changed on the plan.
-- Notes from the older Image Occlusion Enhanced add-on, which makes one note for each part of a picture. They're joined into one picture card for each picture, each part's progress on its own box. A part whose other fields say something different becomes a card of its own. In "Hide All", a part with no card in the file still covers.
+- Notes from the older Image Occlusion Enhanced add-on, which makes one note for each part of a picture. They're joined into one picture card for each picture, each part's progress on its own box. What the parts say with their answers may differ: the card keeps each different text once. A part shown with another question (another header, say) becomes a card of its own. In "Hide All", a part with no card in the file still covers.
 - Suspended cards: a Kata card is suspended when all its Anki cards are. A card suspended on one side only comes in unsuspended and is listed.
 
 **Not kept, and listed in the summary:**
 
-- An image occlusion note whose picture or shapes can't all be read (one from the add-on with labels typed on the picture, say): brought in without them, it would drop a question silently.
+- An image occlusion note whose picture or shapes can't all be read (one from the add-on with labels typed on the picture, say), or whose picture isn't in the file: brought in without them, it would drop a question silently, or ask about nothing. The same goes for a note with one of these shapes in an ordinary cloze type.
 - Sounds and video, and images over 20 MB.
 - Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where in the new words (one beside a picture was swapped for another, say, even to mend its spelling; making one bold is fine), the card stays as it is, and is counted with what was left out.
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
@@ -98,7 +98,9 @@ Anki and Mochi cards are matched by the file's own ids, kept on each imported ca
 - **Update** (chosen at first): new cards are added; cards the file changed take its changes, unless you've edited them here since, which keep your edit and are listed.
 - **Replace:** new cards are added; cards the file changed take its version, and so does every card you edited here.
 - **Read every card again:** new cards are added; every matched card is made again from the file, changed or not, unless you've edited it here since. Use it to mend cards an older Kata read badly. Only cards that come out different are written, an older file never takes back what a newer one gave, and a file exported without its pictures never takes away the ones here.
-- **Add new only:** matched cards are left as they are.
+- **Add new only:** matched cards are left as they are, but for the parts of a picture below.
+
+A picture made with the older add-on may have its parts in several files, as each part was a note. In all four ways its card gains the parts it lacks, with their progress, even from an older file, and never loses one the file doesn't have. If you've edited the card here since, only Replace adds them.
 
 In all four, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted unless you tick "Bring back", and a card the file no longer has is never deleted.
 

@@ -7,6 +7,7 @@
 //! leaves whole batches only.
 
 mod fit;
+mod parts;
 mod pictures;
 
 use std::borrow::Cow;
@@ -22,7 +23,7 @@ use kata_core::store::media::stored_as;
 use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
 
 use crate::convert::escape::encode_uri;
-use crate::plan::{ImportPlan, PlannedCard, SkipWhy, Why};
+use crate::plan::{ImportPlan, Joins, PlannedCard, SkipWhy, Why};
 use crate::{ImportError, PackageFiles};
 
 /// Cards written in one batch, with their images and answers.
@@ -103,7 +104,7 @@ pub fn apply<L: LibraryAccess>(
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
     let mut collections = plan.collections.clone();
-    let (mut skipped, mut left) = (0, 0);
+    let (mut skipped, mut left, mut bare) = (0, 0, 0);
     let mut done = 0_u32;
     for (into, batch) in batches(plan) {
         if stop.load(Ordering::SeqCst) {
@@ -120,6 +121,7 @@ pub fn apply<L: LibraryAccess>(
                     cards.push(*card);
                 }
                 Ready::TooLarge => skipped += 1,
+                Ready::NoPicture => bare += 1,
                 Ready::Stopped => {
                     stopped = true;
                     break;
@@ -151,6 +153,9 @@ pub fn apply<L: LibraryAccess>(
     }
     if skipped > 0 {
         summary.skipped.push((SkipWhy::TooLarge, skipped));
+    }
+    if bare > 0 {
+        summary.skipped.push((SkipWhy::ImageOcclusion, bare));
     }
     if left > 0 {
         summary.skipped.push((SkipWhy::Pictures, left));
@@ -199,13 +204,16 @@ pub fn puts_back(
         .partition(|p| p.card.matched.is_some() && p.card.take_fields && !lacking(plan, p).is_empty());
     let mut by: BTreeMap<Option<usize>, Vec<Cow<'_, ImportCard>>> = BTreeMap::new();
     for planned in sure {
-        by.entry(planned.into).or_default().push(as_stored(plan, planned));
+        by.entry(planned.into).or_default().push(as_stored(plan, planned, lib)?);
     }
     for (into, cards) in by {
         let collection = into.map_or(ImportCollection::Nowhere, |at| plan.collections[at].clone());
         add(&mut back, lib.import_puts_back(&collection, cards.iter().map(AsRef::as_ref))?);
     }
-    let at_most: Vec<Cow<'_, ImportCard>> = unsure.iter().map(|planned| as_stored(plan, planned)).collect();
+    let at_most = unsure
+        .iter()
+        .map(|planned| as_stored(plan, planned, lib))
+        .collect::<kata_core::Result<Vec<Cow<'_, ImportCard>>>>()?;
     let nowhere = ImportCollection::Nowhere;
     let mut most = back.clone();
     add(&mut most, lib.import_puts_back(&nowhere, at_most.iter().map(AsRef::as_ref))?);
@@ -263,7 +271,11 @@ fn as_kept(
         relink(field, &links, &HashSet::new());
     }
     if let Some(id) = card.matched {
-        card.take_fields = pictures::keep(&mut card.new, lib.card(id)?.as_ref(), &missing);
+        let here = lib.card(id)?;
+        if let Some(here) = &here {
+            parts::join(&mut card.new, here, planned.joins);
+        }
+        card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
     }
     shorten(&mut card.new);
     Ok(card)
@@ -286,13 +298,18 @@ fn stand_in(n: usize, ext: &str) -> String {
 
 /// A card already here as it would be written, with names standing in for
 /// the files not stored yet.
-fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportCard> {
+fn as_stored<'p>(
+    plan: &ImportPlan,
+    planned: &'p PlannedCard,
+    lib: &Library,
+) -> kata_core::Result<Cow<'p, ImportCard>> {
     let card = &planned.card;
     let long = [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MAX_FIELD_BYTES);
     let pictures = !planned.images.is_empty() || !planned.inline.is_empty();
-    if card.matched.is_none() || !card.take_fields || !(pictures || long) {
-        return Cow::Borrowed(card);
-    }
+    let joins = planned.joins != Joins::Not;
+    let Some(id) = card.matched.filter(|_| card.take_fields && (pictures || long || joins)) else {
+        return Ok(Cow::Borrowed(card));
+    };
     let kept = planned.images.iter().filter(|name| plan.media.entries.contains_key(*name));
     let inline = (0..planned.inline.len()).map(|i| format!("inline:{i}"));
     let names = kept.map(|name| encode_uri(name)).chain(inline).enumerate();
@@ -301,8 +318,11 @@ fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportC
     for field in fields_mut(&mut card.new) {
         relink(field, &links, &HashSet::new());
     }
+    if joins && let Some(here) = lib.card(id)? {
+        parts::join(&mut card.new, &here, planned.joins);
+    }
     shorten(&mut card.new);
-    Cow::Owned(card)
+    Ok(Cow::Owned(card))
 }
 
 /// The fields that hold text.
@@ -324,6 +344,8 @@ enum Ready {
     /// A cloze whose text can't be cut without losing a cloze, or a field
     /// past what a text file holds.
     TooLarge,
+    /// A new picture card whose picture couldn't be stored.
+    NoPicture,
     Stopped,
 }
 
@@ -379,9 +401,18 @@ impl<L: LibraryAccess> Store<'_, L> {
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
             relink(field, &links, &dropped);
         }
-        if let Some(id) = card.matched.filter(|_| card.take_fields && !missing.is_empty()) {
+        let joins = planned.joins != Joins::Not;
+        if let Some(id) = card.matched.filter(|_| card.take_fields && (joins || !missing.is_empty())) {
             let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
-            card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
+            if let Some(here) = &here {
+                parts::join(&mut card.new, here, planned.joins);
+            }
+            if !missing.is_empty() {
+                card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
+            }
+        }
+        if card.matched.is_none() && card.new.kind == CardKind::Picture && !parts::has_picture(&card.new) {
+            return Ok(Ready::NoPicture);
         }
         // Cut short, a cloze or a picture card would ask less than it did.
         let whole = matches!(card.new.kind, CardKind::Cloze | CardKind::Picture);

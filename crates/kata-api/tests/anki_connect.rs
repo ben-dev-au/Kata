@@ -560,7 +560,7 @@ fn an_image_occlusion_note_is_a_picture_card_both_ways() {
         k.ok("modelFieldNames", json!({ "modelName": "Image Occlusion" })),
         json!(["Occlusion", "Image", "Header", "Back Extra", "Comments"])
     );
-    let note = occlusion(&k, SHAPES, r#"<img src="cell.png">"#);
+    let note = occlusion(&k, SHAPES, r#"<img src="cell.png" alt="A &quot;leaf&quot; &amp; stem">"#);
     let id = k.ok("addNote", json!({ "note": note }));
     let made = k.card(&id);
     assert_eq!(made.kind, kata_core::model::CardKind::Picture);
@@ -577,6 +577,7 @@ fn an_image_occlusion_note_is_a_picture_card_both_ways() {
     let value = |field: &str| info[0]["fields"][field]["value"].as_str().unwrap().to_owned();
     assert_eq!(value("Header"), "<p>What is <strong>this</strong>?</p>");
     assert_eq!(value("Occlusion"), SHAPES);
+    assert!(value("Image").ends_with(r#" alt="A &quot;leaf&quot; &amp; stem">"#), "{}", value("Image"));
     // Sent back as they were read, they change nothing.
     let same = json!({ "Occlusion": value("Occlusion"), "Image": value("Image"), "Header": value("Header") });
     k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": same } }));
@@ -596,8 +597,12 @@ fn an_image_occlusion_note_kata_cannot_read_is_refused() {
         (star, image, "the Occlusion field"),
         (SHAPES, "", "the Image field"),
         (SHAPES, "words", "the Image field"),
+        // Never sent, and its name can't be written in a card.
+        (SHAPES, r#"<img src="other (1).png">"#, "its picture alone on a line"),
     ] {
-        let error = k.error("addNote", json!({ "note": occlusion(&k, shapes, image) }));
+        let note = occlusion(&k, shapes, image);
+        assert_eq!(k.ok("canAddNotes", json!({ "notes": [note] })), json!([false]), "{shapes} {image}");
+        let error = k.error("addNote", json!({ "note": note }));
         assert!(error.contains(says), "{shapes} {image}: {error}");
     }
     let id = k.ok("addNote", json!({ "note": occlusion(&k, SHAPES, image) }));

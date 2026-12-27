@@ -195,6 +195,7 @@ mod tests {
                 edited_since: false,
                 deleted: false,
                 tags: Vec::new(),
+                asks: Vec::new(),
                 undone: HashSet::new(),
             };
             here.add(&path(file), &state);

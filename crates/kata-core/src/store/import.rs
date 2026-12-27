@@ -16,6 +16,7 @@ use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::{CardKind, Grade, NewCard, StudyMode};
+use crate::prompts::prompt_keys;
 
 /// Undone answers a card, beyond which [`Library::undone_held`] asks card
 /// by card rather than reading every undone answer.
@@ -146,6 +147,8 @@ pub struct SourceState {
     pub edited_since: bool,
     pub deleted: bool,
     pub tags: Vec<String>,
+    /// The questions a picture card asks, in order; empty for any other kind.
+    pub asks: Vec<PromptKey>,
     /// Answers the card holds only as undone (every copy of that prompt
     /// and time undone, as by a rewind): importing again gives them back.
     pub undone: HashSet<(PromptKey, i64)>,
@@ -159,7 +162,8 @@ impl Library {
     /// `keep_edits`, it has no edit since), and one that is deleted is never
     /// written. Answers given twice, or at or before a card's mark, are
     /// skipped, except one the card holds only as undone, which is given
-    /// again (a rewind past the import that brought it); the rest keep their own times, except those
+    /// again (a rewind past the import that brought it), and those to a
+    /// question it holds no answers to at all (one it has just gained); the rest keep their own times, except those
     /// after `started_ms`, which move back to it in order.
     ///
     /// # Errors
@@ -199,7 +203,8 @@ impl Library {
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags
+            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags,
+                    CASE c.kind WHEN 'picture' THEN c.front END
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
@@ -221,17 +226,20 @@ impl Library {
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
                     tags: Vec::new(),
+                    asks: Vec::new(),
                     undone: HashSet::new(),
                     path: Arc::clone(&nowhere),
                 },
                 r.get::<_, Option<Uuid>>(7)?,
                 r.get::<_, Option<String>>(8)?,
                 r.get::<_, Option<String>>(9)?,
+                r.get::<_, Option<String>>(10)?,
             ))
         })?;
         for row in rows {
-            let (source, mut state, deck, kind, tags) = row?;
+            let (source, mut state, deck, kind, tags, picture) = row?;
             state.kind = kind.as_deref().map_or(Ok(CardKind::Basic), kind_from_text)?;
+            state.asks = picture.map_or_else(Vec::new, |front| prompt_keys(CardKind::Picture, &front));
             state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
             if let Some(deck) = deck {
                 state.path = if let Some(path) = paths.get(&deck) {
@@ -329,13 +337,14 @@ impl Library {
                 (CardId::new(), None, fields)
             };
             let undone = undone.get(&id);
+            let gained = self.gained(c, mark)?;
             let mut seen = HashSet::new();
             let mut latest = mark;
             for r in &c.reviews {
                 if !seen.insert((r.key, r.at_ms)) {
                     continue;
                 }
-                if mark.is_some_and(|m| r.at_ms <= m) {
+                if mark.is_some_and(|m| r.at_ms <= m) && !gained.contains(&r.key) {
                     // Taken before: given again only if every copy here is
                     // undone (a rewind past the import that brought it).
                     if undone.is_some_and(|u| u.contains(&(r.key, r.at_ms))) {
@@ -448,6 +457,23 @@ impl Library {
             }
         }
         Ok(held)
+    }
+
+    /// The questions a matched card holds no answers to, of those `c` brings
+    /// answers to at or before its `mark`: ones it didn't ask when it was
+    /// last read from its file.
+    fn gained(&self, c: &ImportCard, mark: Option<i64>) -> Result<HashSet<PromptKey>> {
+        let mut gained = HashSet::new();
+        let (Some(card), Some(mark)) = (c.matched, mark) else { return Ok(gained) };
+        let asked: HashSet<PromptKey> = c.reviews.iter().filter(|r| r.at_ms <= mark).map(|r| r.key).collect();
+        let mut held =
+            self.conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM reviews WHERE card = ?1 AND key = ?2)")?;
+        for key in asked {
+            if !held.query_row(params![card.as_uuid(), key.to_string()], |r| r.get::<_, bool>(0))? {
+                gained.insert(key);
+            }
+        }
+        Ok(gained)
     }
 
     /// Whether a matched card is live, and its source answer mark.
@@ -571,8 +597,8 @@ impl Library {
     /// `collection` adds to or updates, collections first, then decks top
     /// first, each once. A new card restores `collection` and each archived
     /// deck on its path; a matched card the file changes (its fields,
-    /// answers past its mark, or answers it holds only as undone, which come
-    /// back) restores its own collection and each archived
+    /// answers past its mark, those to a question it gains, or answers it
+    /// holds only as undone, which come back) restores its own collection and each archived
     /// deck holding it, wherever it is. A matched card with nothing new,
     /// or keeping its own edit, restores nothing. The import puts each back.
     ///
@@ -609,8 +635,9 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
+                let gained = self.gained(c, mark)?;
                 let changes = self.takes_fields(c, card, files)?
-                    || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m))
+                    || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m) || gained.contains(&r.key))
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews
                             .iter()

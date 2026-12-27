@@ -8,7 +8,7 @@ use kata_api::{
     ApiError, Backend, Caller, CardLine, DeckLine, Direct, FieldName, Request, Response, base64, run,
 };
 use kata_core::clock::ManualClock;
-use kata_core::event::{DraftNote, EntityRef};
+use kata_core::event::{CardField, DraftNote, EntityRef};
 use kata_core::ids::{CardId, api_id};
 use kata_core::settings::Setting;
 use kata_core::store::Library;
@@ -375,6 +375,30 @@ fn a_picture_card_that_could_not_be_studied_is_refused_with_the_reason() {
     call(&mut lib, &Caller::Cli, "editCard", json!({ "id": plain, "edit": { "kind": "picture" } }))
         .unwrap_err();
     ok(&mut lib, &Caller::Cli, "editCard", json!({ "id": id, "edit": { "extra": "More" } }));
+}
+
+#[test]
+fn a_picture_card_with_a_broken_box_takes_a_change_that_breaks_no_more() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Cells" }));
+    let shape = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1}}";
+    let star = |n: u8| format!("{{{{c{n}::image-occlusion:star:left=.1}}}}");
+    let good = format!("Wich?\n\n![](media/a.png)\n\n{shape}");
+    let cards = json!({ "deck": "Cells", "cards": [{ "kind": "picture", "front": good, "back": "" }] });
+    let id = ids(ok(&mut lib, &Caller::Cli, "addCards", cards)).remove(0);
+    // Broken by hand in Kata, which takes what is typed and says so.
+    let front = format!("{good}\n{}", star(2));
+    lib.edit_card(id.parse().unwrap(), vec![CardField::Front(front.clone())]).unwrap();
+    let mut edit = |front: &str| {
+        call(&mut lib, &Caller::Cli, "editCard", json!({ "id": id, "edit": { "front": front } }))
+    };
+    let refused = message(&edit(&format!("{front}\n{}", star(3))).unwrap_err());
+    assert!(refused.contains("{{c3::image-occlusion:star"), "{refused}");
+    let refused = message(&edit(&front.replace("![](media/a.png)", "")).unwrap_err());
+    assert!(refused.contains("its picture alone"), "{refused}");
+    edit(&front.replace("Wich", "Which")).unwrap();
+    edit(&good).unwrap();
+    edit(&front).unwrap_err();
 }
 
 #[test]

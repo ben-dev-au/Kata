@@ -172,3 +172,45 @@ fn a_row_says_the_question_and_never_a_shape() {
     let package = package(&[[RECT, "", "No picture here", "", ""]]);
     assert_eq!(plan::note_line(&package.notes[0]), "No picture here");
 }
+
+#[test]
+fn a_picture_beside_the_words_never_takes_the_place_of_the_one_asked() {
+    let beside = "Seen <img src=\"stem.png\"> here";
+    let plan = planned(
+        &package(&[
+            [RECT, CELL, beside, "", ""],
+            [RECT, CELL, beside, "", ""],
+            [RECT, "", beside, "", ""],
+            [RECT, "", beside, "", ""],
+            [RECT, "", beside, "", ""],
+        ]),
+        Again::Update,
+    );
+    assert_eq!(plan.cards.len(), 2);
+    assert_eq!(plan.skipped, [(SkipWhy::ImageOcclusion, 3)]);
+    assert!(plan.cards[0].card.new.front.ends_with(&format!("![](cell%20(1).png)\n\n{RECT}")));
+}
+
+#[test]
+fn one_note_with_a_shape_never_makes_its_type_a_picture_s() {
+    let typed = |cloze: bool, notes: &[[&str; 5]]| {
+        let mut package = package(notes);
+        let t = package.types.get_mut(&8).unwrap();
+        (t.name, t.cloze) = ("Words".into(), cloze);
+        if !cloze {
+            t.templates[0].front = "{{Ocultación}}".into();
+            t.templates[0].back = "{{Imagen}}".into();
+        }
+        planned(&package, Again::Update)
+    };
+    let ordinary = ["{{c1::one}} and {{c3::two}}", "", "", "", ""];
+    let plan = typed(true, &[ordinary, ordinary, [RECT, CELL, "", "", ""]]);
+    let kinds: Vec<CardKind> = plan.cards.iter().map(|c| c.card.new.kind).collect();
+    assert_eq!(kinds, [CardKind::Cloze; 2]);
+    assert_eq!(plan.skipped, [(SkipWhy::ImageOcclusion, 1)]);
+    // Where clozes ask nothing, it is only text.
+    let plan =
+        typed(false, &[["one", "two", "", "", ""], ["three", "four", "", "", ""], [RECT, "how", "", "", ""]]);
+    assert_eq!((plan.cards.len(), plan.skipped.len()), (3, 0));
+    assert_eq!(plan.cards[2].card.new.kind, CardKind::Basic);
+}

@@ -4,10 +4,11 @@
 
 mod common;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use common::{Entry, LEGACY_SCHEMA, legacy_with, read_bytes, with_media_list};
+use common::parts::{CELL, Files, Part, bytes_of, file, package, package_named, part, rect, with_cards};
+use common::read_bytes;
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_import::plan::{self, Again, ImportPlan, SkipWhy};
@@ -15,132 +16,6 @@ use kata_import::{Limits, Package};
 use kata_render::Picture;
 
 const NOW: i64 = 1_803_945_600_000;
-/// The add-on's fields, in its order.
-const FIELDS: [&str; 11] = [
-    "ID (hidden)",
-    "Header",
-    "Image",
-    "Question Mask",
-    "Footer",
-    "Remarks",
-    "Sources",
-    "Extra 1",
-    "Extra 2",
-    "Answer Mask",
-    "Original Mask",
-];
-
-/// One note as the add-on makes it: a part of a picture.
-#[derive(Clone)]
-struct Part {
-    /// The picture's id and mode, `<id>-ao`.
-    set: &'static str,
-    number: u32,
-    remarks: &'static str,
-    tags: &'static str,
-}
-
-fn part(set: &'static str, number: u32) -> Part {
-    Part { set, number, remarks: "From a <b>leaf</b>", tags: "cells" }
-}
-
-impl Part {
-    fn fields(&self) -> [String; 11] {
-        let Part { set, number, remarks, .. } = self;
-        let image = |name: String| format!("<img src=\"{name}\" />");
-        [
-            format!("{set}-{number}"),
-            "Which part?".into(),
-            image("cell.png".into()),
-            image(format!("{set}-{number}-Q.svg")),
-            String::new(),
-            (*remarks).into(),
-            String::new(),
-            String::new(),
-            String::new(),
-            image(format!("{set}-{number}-A.svg")),
-            image(format!("{set}-O.svg")),
-        ]
-    }
-}
-
-/// Mask files, by name.
-type Files = Vec<(&'static str, String)>;
-
-/// A mask file as the add-on's editor writes one, holding `shapes`.
-fn file(shapes: &str) -> String {
-    format!(
-        "<svg width=\"200\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:svg=\"http://www.w3.org/2000/svg\">\n\
-         <!-- made up -->\n<g>\n<title>Labels</title>\n</g>\n<g>\n<title>Masks</title>\n{shapes}\n</g>\n</svg>"
-    )
-}
-
-fn rect(id: &str, x: u32) -> String {
-    format!(
-        "<rect id=\"{id}\" x=\"{x}\" y=\"10\" width=\"20\" height=\"10\" fill=\"#FFEBA2\" stroke=\"#2D2D2D\"/>"
-    )
-}
-
-/// A package of `parts`, one card each, answered once, and the mask `files`.
-fn package_named(type_name: &str, parts: &[Part], files: &[(&str, String)]) -> Package {
-    package_of(type_name, parts, files, 1)
-}
-
-/// As [`package`], each note with `cards` cards, as an altered type makes.
-fn with_cards(parts: &[Part], files: &[(&str, String)], cards: i64) -> Package {
-    package_of("Image Occlusion Enhanced", parts, files, cards)
-}
-
-fn package_of(type_name: &str, parts: &[Part], files: &[(&str, String)], cards: i64) -> Package {
-    let fields: Vec<String> =
-        FIELDS.iter().enumerate().map(|(i, f)| format!("{{\"name\": \"{f}\", \"ord\": {i}}}")).collect();
-    let shown = |names: &[&str]| {
-        names.iter().fold(String::new(), |mut out, n| {
-            let _ = write!(out, "{{{{#{n}}}}}<div>{{{{{n}}}}}</div>{{{{/{n}}}}}");
-            out
-        })
-    };
-    let models = format!(
-        "{{\"9\": {{\"id\": 9, \"name\": \"{type_name}\", \"type\": 0, \"css\": \".card {{}}\", \"flds\": [{}], \
-         \"tmpls\": [{{\"name\": \"IO Card\", \"ord\": 0, \"qfmt\": \"{}\", \"afmt\": \"{}\"}}]}}}}",
-        fields.join(", "),
-        shown(&["Header", "Image", "Question Mask", "Footer"]),
-        shown(&["Header", "Image", "Answer Mask", "Footer", "Remarks", "Sources", "Extra 1", "Extra 2"]),
-    );
-    let bytes = legacy_with(|c| {
-        c.execute_batch(LEGACY_SCHEMA).unwrap();
-        c.execute("UPDATE col SET models = ?1", [&models]).unwrap();
-        for (i, part) in (1_i64..).zip(parts) {
-            c.execute(
-                "INSERT INTO notes VALUES (?1, ?2, 9, ?3, ?4, ?5)",
-                rusqlite::params![i, format!("g{i}"), 5 + i, part.tags, part.fields().join("\u{1f}")],
-            )
-            .unwrap();
-            for ord in 0..cards {
-                let card = i * 10 + ord;
-                c.execute("INSERT INTO cards VALUES (?1, ?2, 1, ?3, 2, 2)", [card, i, ord]).unwrap();
-                c.execute(
-                    "INSERT INTO revlog VALUES (?1, ?2, 3, 4000, 1)",
-                    [1_700_000_100_000 + i + ord * 1_000, card],
-                )
-                .unwrap();
-            }
-        }
-    });
-    let mut names = BTreeMap::from([("0".to_string(), "cell.png".to_string())]);
-    let mut extra = vec![Entry::stored("0", b"\x89PNG\r\n\x1a\nmade up".to_vec())];
-    for (i, (name, svg)) in (1..).zip(files) {
-        names.insert(i.to_string(), (*name).to_string());
-        extra.push(Entry::deflated(&i.to_string(), svg.clone().into_bytes()));
-    }
-    let list = serde_json::to_vec(&names).unwrap();
-    read_bytes(&with_media_list(&bytes, list, extra), &Limits::DEFAULT).unwrap()
-}
-
-fn package(parts: &[Part], files: &[(&str, String)]) -> Package {
-    package_named("Image Occlusion Enhanced", parts, files)
-}
-
 fn planned(package: &Package) -> ImportPlan {
     plan::build(package, &HashMap::new(), Again::Update, NOW)
 }
@@ -228,16 +103,31 @@ fn a_view_box_sets_the_scale() {
     assert_eq!(Picture::read(&plan.cards[0].card.new.front).boxes[0].at, [10.0, 20.0, 20.0, 20.0]);
 }
 
+fn sources(plan: &ImportPlan) -> Vec<&str> {
+    plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect()
+}
+
 #[test]
-fn a_part_with_words_of_its_own_is_a_card_of_its_own() {
-    let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60)].concat();
-    let parts = [part("a1-ao", 1), Part { remarks: "Another word", ..part("a1-ao", 2) }];
-    let package = package(&parts, &[("a1-ao-O.svg", file(&shapes))]);
-    let plan = planned(&package);
-    let extras: Vec<&str> = plan.cards.iter().map(|c| c.card.new.extra.as_str()).collect();
-    assert_eq!(extras, ["From a **leaf**", "Another word"]);
-    let sources: Vec<&str> = plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect();
-    assert_eq!(sources, ["anki:ioe:a1-ao", "anki:ioe:a1-ao-2"]);
+fn words_told_with_the_answers_are_joined_each_once() {
+    let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60), rect("a1-ao-3", 100)].concat();
+    let parts = [
+        part("a1-ao", 1),
+        Part { remarks: "Another word", ..part("a1-ao", 2) },
+        Part { remarks: "", ..part("a1-ao", 3) },
+    ];
+    let plan = planned(&package(&parts, &[("a1-ao-O.svg", file(&shapes))]));
+    assert_eq!(sources(&plan), ["anki:ioe:a1-ao"]);
+    assert_eq!(plan.cards[0].card.new.extra, "From a **leaf**\n\nAnother word");
+}
+
+#[test]
+fn a_part_with_another_question_is_a_card_of_its_own() {
+    let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60), rect("a1-ao-3", 100)].concat();
+    let parts = [part("a1-ao", 1), Part { header: "And this?", ..part("a1-ao", 2) }, part("a1-ao", 3)];
+    let plan = planned(&package(&parts, &[("a1-ao-O.svg", file(&shapes))]));
+    assert_eq!(sources(&plan), ["anki:ioe:a1-ao", "anki:ioe:a1-ao-2"]);
+    let numbers = |i: usize| kata_render::picture_numbers(&plan.cards[i].card.new.front).len();
+    assert_eq!((numbers(0), numbers(1)), (2, 1));
 }
 
 #[test]
@@ -355,4 +245,71 @@ fn the_same_file_read_again_matches_its_cards() {
     };
     // A part deleted from the source, or a card moved about, leaves the picture's id.
     assert_eq!(ids(&[part("a1-ao", 1), part("a1-ao", 2)]), ids(&[part("a1-ao", 2)]));
+}
+
+#[test]
+fn a_picture_in_the_remarks_never_takes_the_place_of_the_one_asked() {
+    let parts = [
+        Part { remarks: "Beside <img src=\"stem.png\">", ..part("a1-ao", 1) },
+        Part { remarks: "<img src=\"stem.png\">", ..part("b2-ao", 1) },
+        // Most notes of this type have a picture there, and one lacks its own.
+        Part { remarks: "<img src=\"stem.png\">", image: String::new(), ..part("c3-ao", 1) },
+    ];
+    let files =
+        ["a1", "b2", "c3"].map(|id| (format!("{id}-ao-O.svg"), file(&rect(&format!("{id}-ao-1"), 20))));
+    let files: Vec<(&str, String)> = files.iter().map(|(name, svg)| (name.as_str(), svg.clone())).collect();
+    let plan = planned(&package(&parts, &files));
+    assert_eq!(plan.skipped, [(SkipWhy::ImageOcclusion, 1)]);
+    let shown: Vec<&str> =
+        plan.cards.iter().map(|c| Picture::read(&c.card.new.front).image.unwrap().src).collect();
+    assert_eq!(shown, [CELL, CELL]);
+}
+
+#[test]
+fn a_mask_in_the_wrong_field_of_one_note_costs_no_other_its_words() {
+    // One note's remarks hold a mask: the others' remarks are still theirs.
+    let parts = [
+        part("a1-ao", 1),
+        part("b2-ao", 1),
+        Part { remarks: "<img src=\"c3-ao-1-A.svg\">", ..part("c3-ao", 1) },
+    ];
+    let files =
+        ["a1", "b2", "c3"].map(|id| (format!("{id}-ao-O.svg"), file(&rect(&format!("{id}-ao-1"), 20))));
+    let files: Vec<(&str, String)> = files.iter().map(|(name, svg)| (name.as_str(), svg.clone())).collect();
+    let plan = planned(&package(&parts, &files));
+    let extras: Vec<&str> = plan.cards.iter().map(|c| c.card.new.extra.as_str()).collect();
+    assert_eq!(extras, ["From a **leaf**"; 2]);
+    assert_eq!(plan.skipped, [(SkipWhy::ImageOcclusion, 1)]);
+}
+
+#[test]
+fn a_new_card_without_its_picture_is_left_out_and_listed() {
+    let svg = file(&rect("a1-ao-1", 20)).into_bytes();
+    let read = |media: &[(&str, Vec<u8>)], image: &str| {
+        let parts = [Part { image: image.into(), ..part("a1-ao", 1) }];
+        let bytes = bytes_of("Image Occlusion Enhanced", &parts, media, 1);
+        planned(&read_bytes(&bytes, &Limits::DEFAULT).unwrap())
+    };
+    let mask = ("a1-ao-O.svg", svg);
+    let here = format!("<img src=\"{CELL}\">");
+    for (media, image) in [
+        (vec![mask.clone()], here.as_str()),
+        (vec![mask.clone(), ("cell.mp4", b"film".to_vec())], "<img src=\"cell.mp4\">"),
+        (vec![mask], "<img src=\"https://example.com/cell.png\">"),
+    ] {
+        let plan = read(&media, image);
+        assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]), "{image}");
+        assert_eq!(plan.media.images, 0);
+    }
+}
+
+#[test]
+fn names_and_groups_past_any_real_file_are_refused() {
+    let long = format!("{}-ao-1", "a".repeat(300));
+    let deep = format!("{}{}{}", "<g>".repeat(5_000), rect("a1-ao-1", 20), "</g>".repeat(5_000));
+    let named = file(&format!("{}{}", rect("a1-ao-1", 20), rect(&long, 60)));
+    for svg in [named, file(&deep)] {
+        let plan = planned(&package(&[part("a1-ao", 1)], &[("a1-ao-O.svg", svg)]));
+        assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]));
+    }
 }

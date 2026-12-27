@@ -59,9 +59,14 @@ pub(super) fn shown_as(card: &CardView) -> (&'static str, Vec<(&'static str, Str
             let boxes = Parts::read(&card.front).boxes;
             boxes.iter().map(|b| escaped(b)).collect::<Vec<_>>().join("<br>")
         }
-        "Image" => Picture::read(&card.front)
-            .image
-            .map_or_else(String::new, |image| format!("<img src=\"{}\">", escaped(image.src))),
+        "Image" => Picture::read(&card.front).image.map_or_else(String::new, |image| {
+            let alt = if image.alt.is_empty() {
+                String::new()
+            } else {
+                format!(" alt=\"{}\"", escaped(&image.alt))
+            };
+            format!("<img src=\"{}\"{alt}>", escaped(image.src))
+        }),
         // The question, which is drawn above the picture.
         "Header" => {
             let question = card.front_html.rsplit_once("<div class=\"kata-picture\">");
@@ -276,6 +281,9 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     let card = CardInput { kind, front, back, extra, choices: Vec::new(), tags };
     // Checked here, before any note is written, so a batch is all or none.
     crate::checks::check(&card).map_err(|e| crate::ApiError::from(e).to_string())?;
+    if let Some(why) = crate::checks::unasked(card.kind, &card.front, None) {
+        return Err(why);
+    }
     if let Some(tag) = crate::checks::bad_tag(&card.tags) {
         return Err(format!(
             "a tag is one word of at most 120 characters: `{}` isn't",
