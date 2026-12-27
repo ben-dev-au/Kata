@@ -108,12 +108,25 @@ fn blocks(text: &str) -> impl Iterator<Item = &str> {
         .filter(|block| !block.is_empty())
 }
 
-/// The paragraphs of `text`. A blank line parts anything, maths too, but the
-/// code in a fence; one never closed is no fence.
+/// The paragraphs of `text`: parted by blank lines, but for those in a code
+/// fence and those before an indented line, which is in the list item above.
 fn paragraphs(text: &str) -> Vec<&str> {
+    let (mut all, is_open) = parted(text, true);
+    if is_open {
+        // A fence never closed would hold all the words after it.
+        let rest = all.pop().unwrap_or_default();
+        all.extend(parted(rest, false).0);
+    }
+    all
+}
+
+/// The paragraphs of `text`, by its fences or not, and whether the last is in
+/// a fence still open.
+fn parted(text: &str, by_fences: bool) -> (Vec<&str>, bool) {
     let mut all = Vec::new();
     let (mut start, mut at) = (0, 0);
     let mut fence: Option<&str> = None;
+    let mut is_after_blank = false;
     for line in text.split_inclusive('\n') {
         let bare = line.trim();
         if let Some(open) = fence {
@@ -121,21 +134,23 @@ fn paragraphs(text: &str) -> Vec<&str> {
             if bare.starts_with(open) && bare.trim_start_matches(&open[..1]).is_empty() {
                 fence = None;
             }
-        } else if let Some(mark) = fence_mark(bare) {
-            fence = Some(&bare[..bare.len() - bare.trim_start_matches(mark).len()]);
         } else if bare.is_empty() {
-            all.push(&text[start..at]);
-            start = at + line.len();
+            is_after_blank = true;
+        } else {
+            if is_after_blank && !line.starts_with([' ', '\t']) {
+                all.push(&text[start..at]);
+                start = at;
+            }
+            is_after_blank = false;
+            // One further in is a list item's, and so is all it holds.
+            if let Some(mark) = fence_mark(line).filter(|_| by_fences) {
+                fence = Some(&line[..line.len() - line.trim_start_matches(mark).len()]);
+            }
         }
         at += line.len();
     }
-    let rest = &text[start..];
-    if fence.is_some() {
-        all.extend(blocks(rest));
-    } else {
-        all.push(rest);
-    }
-    all.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
+    all.push(&text[start..]);
+    (all.into_iter().map(str::trim_end).filter(|p| !p.is_empty()).collect(), fence.is_some())
 }
 
 /// The mark of the code fence `line` opens: one of backticks has none after.
@@ -149,12 +164,15 @@ mod tests {
     use super::{both, paragraphs};
 
     #[test]
-    fn a_blank_line_parts_words_but_not_code() {
-        let cases: [(&str, &[&str]); 5] = [
+    fn a_blank_line_parts_words_but_not_code_or_a_list_item() {
+        let cases: [(&str, &[&str]); 8] = [
             ("a\n\nb", &["a", "b"]),
             ("```\na\n\nb\n```\n\nc", &["```\na\n\nb\n```", "c"]),
             ("```a``b``` c\n\nd", &["```a``b``` c", "d"]),
             ("~~~ Note ~~~\n\nb\n\nc", &["~~~ Note ~~~", "b", "c"]),
+            ("```\na\n\n  b\n\nc", &["```\na\n\n  b", "c"]),
+            ("- a\n\n  b\n\n- c", &["- a\n\n  b", "- c"]),
+            ("- ```\n  a\n\n  b\n  ```\n\nc", &["- ```\n  a\n\n  b\n  ```", "c"]),
             // As it is shown: no maths goes over a blank line.
             ("$$a\nb$$.\n\n$$ c\n\nd$$", &["$$a\nb$$.", "$$ c", "d$$"]),
         ];
@@ -165,7 +183,7 @@ mod tests {
 
     #[test]
     fn words_joined_once_are_never_joined_again() {
-        let pieces = ["a", "", "$$", "$$x$$ where $a$$b$", "```", "``` b", "~~~", " \u{2028}", "  a"];
+        let pieces = ["a", "", "- ```", "\u{a0}b", "```", "``` b", "~~~", " \u{2028}", "  a"];
         // Texts of five such lines, spread over all there are.
         let texts: Vec<String> = (0..700)
             .map(|n| (0..5).map(|at| pieces[n * 83 / 9_usize.pow(at) % 9]).collect::<Vec<_>>().join("\n"))

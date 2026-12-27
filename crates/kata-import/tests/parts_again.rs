@@ -788,6 +788,9 @@ fn a_file_without_a_part_between_two_adds_no_words() {
     let cases = [
         ("```<br>a", "Three"),
         ("~~~ Note ~~~", "Three"),
+        ("<ul><li>a</li></ul>", "<ul><li>c</li></ul>"),
+        ("<ul><li><pre>a</pre></li></ul>", "<ul><li><pre>c</pre></li></ul>"),
+        ("<ul><li><pre>a</pre></li></ul>", "<pre>c<br><br>d</pre>"),
         ("\\[x\\] where \\(a\\)\\(b\\) grows", "\\[c<br>d\\]"),
         ("\\[x\\] where <code>$$</code> is it", "\\[c<br>d\\]"),
     ];
@@ -799,5 +802,23 @@ fn a_file_without_a_part_between_two_adds_no_words() {
             here.import(&saying(modified, words), Again::Update);
             assert_eq!(here.card().extra, whole);
         }
+    }
+}
+
+#[test]
+fn words_joined_keep_what_a_list_or_code_holds() {
+    let cases = [
+        "<ul><li><p>One</p><p>More</p></li></ul>",
+        "<ol><li><p>One</p><pre>a\n  b</pre></li><li><p>Two</p></li></ol>",
+        "<ul><li><pre>a\n\nb</pre></li></ul>",
+        "```<br>def f():<br><br>&nbsp;&nbsp;&nbsp;&nbsp;return 1",
+    ];
+    for two in cases {
+        let (here, alone) = (library(), library());
+        here.import(&saying(10, [(1, "First")]), Again::Update);
+        for lib in [&here, &alone] {
+            lib.import(&saying(20, [(2, two), (3, "Last")]), Again::Update);
+        }
+        assert_eq!(here.card().extra, format!("First\n\n{}", alone.card().extra));
     }
 }
