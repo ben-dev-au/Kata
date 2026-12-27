@@ -132,7 +132,7 @@
         bind:this={questionTiles[i]}
         onclick={() => pickQuestion(i)}
       >
-        <CardHtml html={prompt.view.frontHtml} ask={asked === null ? null : { cloze: asked, shown: false }} />
+        <CardHtml html={prompt.view.frontHtml} ask={asked === null ? null : { cloze: asked, shown: false }} plain />
       </button>
     {/each}
   </div>

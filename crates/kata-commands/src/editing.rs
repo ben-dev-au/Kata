@@ -5,7 +5,7 @@
 
 use kata_core::CoreError;
 use kata_core::event::{CardField, DeckField};
-use kata_core::ids::{CardId, DeckId};
+use kata_core::ids::{CardId, DeckId, PromptKey};
 use kata_core::model::{CardKind, NewCard, StudyMode};
 use kata_core::store::{EditOutcome, EditStamp, EditableCard, Library, StudyPrompt};
 use serde::Serialize;
@@ -30,6 +30,8 @@ pub struct EditableCardView {
     pub choices: Vec<String>,
     pub nice: bool,
     pub tags: Vec<String>,
+    /// Every question of it ever studied, those it no longer asks too.
+    pub studied: Vec<PromptKey>,
     pub seen: String,
 }
 
@@ -45,6 +47,7 @@ impl From<EditableCard> for EditableCardView {
             choices: card.choices,
             nice: card.nice,
             tags: card.tags,
+            studied: card.studied,
             seen: card.seen.token(),
         }
     }

@@ -97,24 +97,27 @@ pub(crate) struct CardText<'a> {
 }
 
 /// Render a card's fields, sharing one highlighting allowance. Turn clozes
-/// on for the front of a cloze card only, since prompts come from the front
-/// alone.
+/// on for the front of a cloze card only, and boxes for a picture card's,
+/// since prompts come from the front alone.
 pub(crate) fn render(renderer: &Renderer, card: &CardText<'_>) -> (CardHtml, Vec<FieldNote>) {
     let mut fields = renderer.card();
     let mut notes = Vec::new();
-    let mut field = |which, text: &str, clozes| {
-        let out = fields.render_field(text, clozes);
+    let mut field = |which, text: &str, kind| {
+        let out = match kind {
+            CardKind::Picture => fields.render_picture(text),
+            kind => fields.render_field(text, kind == CardKind::Cloze),
+        };
         notes.push(FieldNote::of(which, &out));
         out
     };
-    let front = field(RenderedField::Front, card.front, card.kind == CardKind::Cloze);
-    let back = field(RenderedField::Back, card.back, false).html;
-    let extra = field(RenderedField::Extra, card.extra, false).html;
+    let front = field(RenderedField::Front, card.front, card.kind);
+    let back = field(RenderedField::Back, card.back, CardKind::Basic).html;
+    let extra = field(RenderedField::Extra, card.extra, CardKind::Basic).html;
     let choices = card
         .choices
         .iter()
         .enumerate()
-        .map(|(i, c)| field(RenderedField::Choice(i), c, false).html)
+        .map(|(i, c)| field(RenderedField::Choice(i), c, CardKind::Basic).html)
         .collect();
     let html = CardHtml {
         front: front.html,

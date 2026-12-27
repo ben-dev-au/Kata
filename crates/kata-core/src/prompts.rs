@@ -17,6 +17,7 @@ pub fn prompt_keys(kind: CardKind, front: &str) -> Vec<PromptKey> {
         // never change with the renderer. The renderer reports any cloze it
         // can't hide (`Rendered::unhideable`) for the editor to warn about.
         CardKind::Cloze => kata_render::cloze_numbers(front).into_iter().map(PromptKey::Cloze).collect(),
+        CardKind::Picture => kata_render::picture_numbers(front).into_iter().map(PromptKey::Cloze).collect(),
     }
 }
 

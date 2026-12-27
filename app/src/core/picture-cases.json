@@ -1,0 +1,114 @@
+[
+  {
+    "why": "a question, a picture and two boxes",
+    "front": "What is this part?\n\n![A plant cell](media/cell.png)\n\n{{c1::image-occlusion:rect:left=.042:top=.27:width=.126:height=.056:name=Nucleus:oi=1}}\n{{c2::image-occlusion:ellipse:left=.4:top=.5:rx=.06:ry=.03}}",
+    "question": "What is this part?",
+    "image": { "alt": "A plant cell", "src": "media/cell.png" },
+    "boxes": [
+      { "numbers": [1], "form": "rect", "at": [4.2, 27, 12.6, 5.6], "turn": 0, "covers": true, "name": "Nucleus" },
+      { "numbers": [2], "form": "ellipse", "at": [40, 50, 12, 6], "turn": 0, "covers": false, "name": "" }
+    ],
+    "broken": 0
+  },
+  {
+    "why": "a picture alone",
+    "front": "![](media/cell.png)",
+    "question": "",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [],
+    "broken": 0
+  },
+  {
+    "why": "only the first picture on a line of its own is the picture",
+    "front": "See ![](media/a.png) here\n![b](media/b.png)\n![c](media/c.png)",
+    "question": "See ![](media/a.png) here\n![c](media/c.png)",
+    "image": { "alt": "b", "src": "media/b.png" },
+    "boxes": [],
+    "broken": 0
+  },
+  {
+    "why": "joined boxes share a number, and one box may be in two questions",
+    "front": "![](media/cell.png)\n{{c3::image-occlusion:rect:left=0:top=0:width=.1:height=.1}}\n{{c3::image-occlusion:rect:left=.5:top=0:width=.1:height=.1}}\n{{c1,2::image-occlusion:rect:left=.8:top=0:width=.1:height=.1}}",
+    "question": "",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [
+      { "numbers": [3], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" },
+      { "numbers": [3], "form": "rect", "at": [50, 0, 10, 10], "turn": 0, "covers": false, "name": "" },
+      { "numbers": [1, 2], "form": "rect", "at": [80, 0, 10, 10], "turn": 0, "covers": false, "name": "" }
+    ],
+    "broken": 0
+  },
+  {
+    "why": "a label, which asks nothing, with a colon written both ways",
+    "front": "![](media/cell.png)\n{{c0::image-occlusion:text:left=.05:top=.1:text=Stage 2\\: growth:scale=1:fs=.04}}\n{{c0::image-occlusion:text:left=.05:top=.2:text=Stage 3: rest:fs=.04}}",
+    "question": "",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [
+      { "numbers": [], "form": "text", "at": [5, 10, 0, 4], "turn": 0, "covers": false, "name": "Stage 2: growth" },
+      { "numbers": [], "form": "text", "at": [5, 20, 0, 4], "turn": 0, "covers": false, "name": "Stage 3: rest" }
+    ],
+    "broken": 0
+  },
+  {
+    "why": "a turned box, and a shape with corners, moved to where it says it is",
+    "front": "![](media/cell.png)\n{{c1::image-occlusion:rect:left=.6:top=.6:width=.2:height=.05:angle=1250:fill=#ff0000}}\n{{c2::image-occlusion:polygon:left=.1:top=.7:points=0,0 .2,0 .1,.1}}",
+    "question": "",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [
+      { "numbers": [1], "form": "rect", "at": [60, 60, 20, 5], "turn": 45, "covers": false, "name": "" },
+      { "numbers": [2], "form": "polygon", "at": [10, 70, 20, 10], "turn": 0, "covers": false, "name": "", "points": [0, 0, 100, 0, 50, 100] }
+    ],
+    "broken": 0
+  },
+  {
+    "why": "a name with every mark that is written after a backslash",
+    "front": "![](media/cell.png)\n{{c1::image-occlusion:rect:left=0:top=0:width=.1:height=.1:name=\\{\\{c2\\:\\:a\\}\\} \\\\ b=c \\d}}",
+    "question": "",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [{ "numbers": [1], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "{{c2::a}} \\ b=c \\d" }],
+    "broken": 0
+  },
+  {
+    "why": "boxes that can't be read ask nothing, and are counted",
+    "front": "![](media/cell.png)\n{{c1::image-occlusion:rect:left=.1:top=.1:width=.1}}\n{{c2::image-occlusion:rect:left=x:top=.1:width=.1:height=.1}}\n{{c3::image-occlusion:star:left=.1:top=.1}}\n{{c4::image-occlusion:rect:left=.1:top=.1:width=0:height=.1}}\n{{c5::image-occlusion:rect:left=1e2:top=.1:width=.1:height=.1}}\n{{c70000::image-occlusion:rect:left=.1:top=.1:width=.1:height=.1}}\n{{c6::image-occlusion:rect:left=.1:top=.1:width=.1:height=.1}}\n{{c7::image-occlusion:rect:left=.1",
+    "question": "",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [{ "numbers": [6], "form": "rect", "at": [10, 10, 10, 10], "turn": 0, "covers": false, "name": "" }],
+    "broken": 7
+  },
+  {
+    "why": "a cloze that isn't a box is only text",
+    "front": "The {{c1::heart}} pumps.\n![](media/cell.png)",
+    "question": "The {{c1::heart}} pumps.",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [],
+    "broken": 0
+  },
+  {
+    "why": "no picture: the boxes are still read",
+    "front": "Where?\n{{c1::image-occlusion:rect:left=0:top=0:width=.1:height=.1}}",
+    "question": "Where?",
+    "image": null,
+    "boxes": [{ "numbers": [1], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" }],
+    "broken": 0
+  },
+  {
+    "why": "boxes in a line of text, and blank lines the boxes leave",
+    "front": "One {{c1::image-occlusion:rect:left=0:top=0:width=.1:height=.1}} two\n\n![](media/cell.png)\n\n{{c2::image-occlusion:rect:left=0:top=0:width=.1:height=.1}}\n\nThree",
+    "question": "One  two\n\nThree",
+    "image": { "alt": "", "src": "media/cell.png" },
+    "boxes": [
+      { "numbers": [1], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" },
+      { "numbers": [2], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" }
+    ],
+    "broken": 0
+  },
+  {
+    "why": "a box written in the picture's own words is only its words",
+    "front": "![{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.4:name=X}}](media/cell.png)\n{{c2::image-occlusion:rect:left=0:top=0:width=.1:height=.1}}",
+    "question": "",
+    "image": { "alt": "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.4:name=X}}", "src": "media/cell.png" },
+    "boxes": [{ "numbers": [2], "form": "rect", "at": [0, 0, 10, 10], "turn": 0, "covers": false, "name": "" }],
+    "broken": 0
+  }
+]

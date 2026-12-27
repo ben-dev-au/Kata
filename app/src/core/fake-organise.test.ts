@@ -174,6 +174,22 @@ test("an_answer_undone_while_its_deck_is_deleted_stays_undone_on_restore", async
   expect((await core.card(card))?.state).toBe("new");
 });
 
+test("undoing_the_answer_to_a_box_since_removed_never_brings_it_back", async () => {
+  const core = new FakeCore(EMPTY);
+  const deck = await core.createDeck("Cells", null);
+  const box = (n: number) => `{{c${String(n)}::image-occlusion:rect:left=.${String(n)}:top=.2:width=.1:height=.1}}`;
+  const front = (...boxes: string[]) => `![](media/a.png)\n${boxes.join("\n")}`;
+  const [card = ""] = await core.addCards(deck, [{ ...basic(front(box(1), box(2))), kind: "picture" }]);
+  const { ticket } = await core.review({ card, key: "c2" }, "good", "flip", 1_000);
+  const open = await core.cardForEdit(card);
+  await core.editCard(card, open?.seen ?? "", { front: front(box(1)) });
+  expect((await core.cardForEdit(card))?.studied).toEqual(["c2"]);
+  await core.retract(ticket);
+  await core.settleWrites();
+  expect((await core.cardForEdit(card))?.studied).toEqual([]);
+  expect((await core.today(todayHere())).offered).toEqual([{ card, key: "c1" }]);
+});
+
 test("changing_a_decks_code_language_counts_as_a_change", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(1_800_000_000_000);

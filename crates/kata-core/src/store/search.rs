@@ -2,9 +2,10 @@
 //! Searching every card's text, and paging through cards in deck order.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use kata_render::blank_clozes;
+use kata_render::{blank_clozes, without_boxes};
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension as _, Row, Statement, Transaction, params_from_iter};
 use serde::Serialize;
@@ -37,6 +38,9 @@ const INDEXED_CHARS: usize = 3;
 /// 21 ms with 4.
 const INDEXED_WORDS: usize = 4;
 
+/// What a box's name is written with a backslash before.
+const MARKS: [char; 4] = [':', '\\', '{', '}'];
+
 /// A row shows this many characters of the front at most.
 const ROW_CHARS: usize = 200;
 
@@ -48,6 +52,11 @@ const ROW_READ_CHARS: u32 = 2_000;
 pub(super) fn front_of_k() -> String {
     format!("substr(k.front, 1, {})", ROW_READ_CHARS + 1)
 }
+
+/// Card `k`'s front as a search reads it: a picture card's question and the
+/// names of its boxes, never how a box is written.
+pub(super) const FRONT_TO_SEARCH: &str =
+    "CASE k.kind WHEN 'picture' THEN kata_picture_words(k.front) ELSE k.front END";
 
 /// A card is often forgotten once a prompt of it has been learnt and then
 /// got wrong this many times.
@@ -262,33 +271,60 @@ impl Filter {
     /// by `kata_has`, which folds as the index does, after the index has
     /// narrowed the cards. A word's length is counted as the index counts
     /// it, accents removed: `e\u{301}e` is two characters, too short for it.
+    ///
+    /// The index holds a box's name as written, and any of [`MARKS`] in one
+    /// may have a backslash before it. So of a word with marks the index is
+    /// asked only for the pieces between them, and the word itself is looked
+    /// for as the others are.
     fn text(&mut self, text: &str) {
-        let mut words: Vec<(&str, String)> = Vec::new();
-        for word in text.split_whitespace() {
-            if !words.iter().any(|(w, _)| *w == word) {
-                words.push((word, fold(word)));
+        let mut seen = HashSet::new();
+        // What the index may be asked for: each word or piece, folded, and
+        // whether it is a whole word.
+        let mut parts: Vec<(&str, String, bool)> = Vec::new();
+        let mut scanned: Vec<String> = Vec::new();
+        for word in text.split_whitespace().filter(|word| seen.insert(*word)) {
+            if word.contains(MARKS) {
+                scanned.push(fold(word));
+                parts.extend(word.split(MARKS).map(|piece| (piece, fold(piece), false)));
+            } else {
+                parts.push((word, fold(word), true));
             }
         }
         // Longest first: a long word is likely the rarest. The sort is
         // stable, so words of one length keep the order typed.
-        words.sort_by_cached_key(|(_, folded)| std::cmp::Reverse(folded.chars().count()));
-        let indexed = words
+        parts.sort_by_cached_key(|(_, folded, _)| std::cmp::Reverse(folded.chars().count()));
+        let indexed = parts
             .iter()
             .take(INDEXED_WORDS)
-            .take_while(|(_, folded)| folded.chars().count() >= INDEXED_CHARS)
+            .take_while(|(_, folded, _)| folded.chars().count() >= INDEXED_CHARS)
             .count();
-        if indexed > 0 {
-            let phrases: Vec<String> =
-                words[..indexed].iter().map(|(w, _)| format!("\"{}\"", w.replace('"', "\"\""))).collect();
-            let phrases = self.value(Value::Text(phrases.join(" ")));
+        let rest = parts.split_off(indexed);
+        scanned.extend(rest.into_iter().filter(|(.., whole)| *whole).map(|(_, folded, _)| folded));
+        if !parts.is_empty() {
+            let phrases: Vec<String> = parts.iter().map(|(part, ..)| phrase(part)).collect();
+            let phrases = self.value(Value::Text(phrases.join(" AND ")));
             let _ = write!(
                 self.sql,
                 " AND k.rowid IN (SELECT rowid FROM card_text WHERE card_text MATCH {phrases})"
             );
         }
-        for (_, folded) in &words[indexed..] {
-            let word = self.value(Value::Text(folded.clone()));
-            let _ = write!(self.sql, " AND kata_has({word}, k.front, k.back, k.extra)");
+        for folded in scanned {
+            let word = self.value(Value::Text(folded));
+            let _ = write!(self.sql, " AND kata_has({word}, {FRONT_TO_SEARCH}, k.back, k.extra)");
+        }
+        // The index holds a picture card's boxes as written, so each word it
+        // found there is looked for again in what the card says.
+        let found: Vec<String> =
+            parts.into_iter().filter(|(.., whole)| *whole).map(|(_, folded, _)| folded).collect();
+        if !found.is_empty() {
+            self.sql.push_str(" AND (k.kind IS NOT 'picture'");
+            for (i, folded) in found.into_iter().enumerate() {
+                let word = self.value(Value::Text(folded));
+                let join = if i == 0 { " OR (" } else { " AND " };
+                let _ =
+                    write!(self.sql, "{join}kata_has({word}, kata_picture_words(k.front), k.back, k.extra)");
+            }
+            self.sql.push_str("))");
         }
     }
 
@@ -598,12 +634,10 @@ impl StoredRow {
         })
     }
 
-    /// The row with a cloze card's answers blanked, before its first line
+    /// The row without its answers, before its first line
     /// is taken: a cloze may run over lines, or past what was read.
     pub(super) fn without_answers(mut self) -> Result<Self> {
-        if kind_from_text(&self.kind)? == CardKind::Cloze {
-            self.front = without_clozes(&self.front).into_owned();
-        }
+        self.front = without_answers(kind_from_text(&self.kind)?, &self.front).into_owned();
         Ok(self)
     }
 
@@ -628,10 +662,21 @@ impl StoredRow {
     }
 }
 
-/// The start of a cloze's front, as [`front_of_k`] reads it, with its
-/// answers blanked, one whose end is past what was read among them.
-pub(super) fn without_clozes(front: &str) -> Cow<'_, str> {
-    blank_clozes(front, front.chars().nth(ROW_READ_CHARS as usize).is_some())
+/// The start of a front, as [`front_of_k`] reads it, without its answers:
+/// a cloze's blanked, a picture's boxes left out, one whose end is past what
+/// was read among them.
+pub(super) fn without_answers(kind: CardKind, front: &str) -> Cow<'_, str> {
+    let cut = || front.chars().nth(ROW_READ_CHARS as usize).is_some();
+    match kind {
+        CardKind::Cloze => blank_clozes(front, cut()),
+        CardKind::Picture => without_boxes(front, cut()),
+        _ => Cow::Borrowed(front),
+    }
+}
+
+/// `word` as the index is asked for it: only ever text.
+fn phrase(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
 }
 
 /// `days` rounded down, so a card short of mastered never reads as there.

@@ -11,11 +11,12 @@ use uuid::Uuid;
 
 use super::Library;
 use super::codec::{HLC_KEY_LEN, hlc_from_key, hlc_key, kind_from_text, list_from_json};
+use super::queries::parse_key;
 use super::render::{self, CardText};
 use super::search::{from_hex, to_hex};
 use crate::clock::Hlc;
 use crate::event::CardField;
-use crate::ids::{CardId, DeckId, DeviceId};
+use crate::ids::{CardId, DeckId, DeviceId, PromptKey};
 use crate::model::CardKind;
 use crate::{CoreError, Result};
 
@@ -53,6 +54,9 @@ pub struct EditableCard {
     /// Nice to learn by its own mark (not its deck's).
     pub nice: bool,
     pub tags: Vec<String>,
+    /// Every question of it ever studied, in card order: those it no longer
+    /// asks too, as their progress comes back with them.
+    pub studied: Vec<PromptKey>,
     /// Each edited field's clock at this read: save from here.
     pub seen: EditStamp,
 }
@@ -212,8 +216,20 @@ impl Library {
             choices: list_from_json(&choices)?,
             nice,
             tags: list_from_json(&tags)?,
+            studied: self.ever_studied(id)?,
             seen,
         }))
+    }
+
+    /// Every prompt of a card with a review behind it, asked now or not.
+    fn ever_studied(&self, id: CardId) -> Result<Vec<PromptKey>> {
+        self.conn
+            .prepare_cached(
+                "SELECT key FROM prompts WHERE card = ?1 AND last_review IS NOT NULL ORDER BY ord",
+            )?
+            .query_map(params![id.as_uuid()], |r| r.get::<_, String>(0))?
+            .map(|key| parse_key(&key?))
+            .collect()
     }
 
     /// Each edited field's clock now.

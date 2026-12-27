@@ -151,6 +151,11 @@ export class CardSaver {
     }
   }
 
+  /** The card as last saved here: what this window's changes were made to. */
+  get opened(): Readonly<Draft> {
+    return this.#saved;
+  }
+
   /** Save this window's card over the one changed elsewhere. */
   keepMine(): Promise<void> {
     const theirs = this.theirs;

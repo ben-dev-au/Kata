@@ -256,6 +256,42 @@ test("the_ready_panel_starts_from_the_left", async ({ page }) => {
   }
 });
 
+test("the_ready_panel_is_spaced_evenly_with_one_edge_at_every_width", async ({ page }) => {
+  for (const width of [390, 700, 900, 1100, 1280, 1600]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?library=");
+    const panel = home(page).locator("[data-ready]");
+    await expect(panel.locator("[data-ready-day]")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const seen = await panel.evaluate((tray) => {
+      const of = tray.getBoundingClientRect();
+      // What is seen of an element: its words and marks, not the room it has.
+      const ink = (el: Element) => {
+        const parts = [...el.querySelectorAll("b, i, svg, li > span, .time > span")].map((part) => {
+          const range = document.createRange();
+          range.selectNodeContents(part);
+          return part.matches("i, svg") ? part.getBoundingClientRect() : range.getBoundingClientRect();
+        });
+        return { left: Math.min(...parts.map((r) => r.left)) - of.left, right: Math.max(...parts.map((r) => r.right)) - of.left };
+      };
+      const box = (selector: string) => {
+        const r = tray.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
+        return { left: r.left - of.left, right: r.right - of.left };
+      };
+      const keys = [...tray.querySelectorAll("[data-key]")].map(ink);
+      return { width: of.width, across: getComputedStyle(tray.querySelector(".keys") as Element).display === "contents", run: [box(".arcs"), ...keys, box(".sumline"), ink(tray.querySelector("[data-ready-time]") as Element), box(".divide"), box("[data-review-open]")], ring: box(".arcs"), go: box("[data-review-open]"), bar: box("[data-library-progress] > :last-child") };
+    });
+    expect(Math.abs(seen.ring.left - seen.bar.left), `left edge at ${String(width)}`).toBeLessThan(1);
+    expect(Math.abs(seen.go.right - seen.bar.right), `right edge at ${String(width)}`).toBeLessThan(1);
+    expect(Math.abs(seen.bar.left - (seen.width - seen.bar.right)), `both edges at ${String(width)}`).toBeLessThan(1);
+    expect(seen.bar.left, `room at the edge at ${String(width)}`).toBeGreaterThanOrEqual(20);
+    if (width >= 1100) expect(seen.across, `one row at ${String(width)}`).toBe(true);
+    if (!seen.across) continue;
+    const gaps = seen.run.slice(1).map((part, i) => part.left - (seen.run[i]?.right ?? 0));
+    expect(Math.max(...gaps) - Math.min(...gaps), `gaps at ${String(width)}: ${gaps.map((g) => g.toFixed(1)).join(", ")}`).toBeLessThan(4);
+  }
+});
+
 test("the_ready_panel_fits_at_every_width_and_text_size", async ({ page }) => {
   await page.goto("/");
   const panel = home(page).locator("[data-ready]");

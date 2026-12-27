@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 900 600" font-family="Helvetica, Arial, sans-serif" font-size="24">
+<rect width="900" height="600" fill="#ffffff"/>
+<path d="M250 96 L640 84 Q682 84 690 126 L704 452 Q704 500 658 506 L262 518 Q214 518 210 470 L200 146 Q202 98 250 96Z" fill="#dcebc8" stroke="#5d8a3c" stroke-width="12"/>
+<path d="M258 112 L636 100 Q668 100 674 132 L688 448 Q688 484 652 490 L268 502 Q230 502 226 466 L216 150 Q218 114 258 112Z" fill="#eef6e2" stroke="#8fb86c" stroke-width="3"/>
+<path d="M420 190 Q560 150 620 230 Q664 320 610 410 Q540 462 440 420 Q372 380 380 290 Q384 214 420 190Z" fill="#cfe4f2" stroke="#7aa9c8" stroke-width="3"/>
+<circle cx="308" cy="214" r="62" fill="#d9c9ea" stroke="#8a6cb0" stroke-width="4"/><circle cx="322" cy="204" r="21" fill="#8a6cb0"/>
+<g fill="#7fb35a" stroke="#47782b" stroke-width="3"><ellipse cx="300" cy="432" rx="50" ry="26" transform="rotate(-14 300 432)"/><ellipse cx="560" cy="136" rx="46" ry="22" transform="rotate(6 560 136)"/><ellipse cx="420" cy="466" rx="42" ry="20" transform="rotate(8 420 466)"/></g>
+<g stroke="#cfe8b8" stroke-width="3"><path d="M272 440 L328 424M280 446 L336 430M530 132 L590 140"/></g>
+<g fill="#f3c49a" stroke="#b9722f" stroke-width="3"><ellipse cx="286" cy="332" rx="38" ry="19" transform="rotate(18 286 332)"/><ellipse cx="634" cy="456" rx="32" ry="15" transform="rotate(-20 634 456)"/></g>
+<path d="M260 326 q8 -10 14 4 q8 12 14 0 q8 -10 14 6 q6 10 10 2" fill="none" stroke="#b9722f" stroke-width="3"/>
+<g stroke="#3a3f46" stroke-width="2" fill="none"><path d="M150 178 L262 204M148 330 L252 330M158 458 L254 440M742 156 L692 176M742 306 L618 306M742 452 L664 454"/></g>
+<g fill="#1b1e22"><text x="146" y="186" text-anchor="end">Nucleus</text><text x="140" y="324" text-anchor="end" font-size="20">Mito-</text><text x="140" y="348" text-anchor="end" font-size="20">chondrion</text><text x="150" y="466" text-anchor="end">Chloroplast</text><text x="750" y="164">Cell wall</text><text x="750" y="314">Vacuole</text><text x="750" y="460" font-size="20">Mitochondrion</text></g>
+</svg>

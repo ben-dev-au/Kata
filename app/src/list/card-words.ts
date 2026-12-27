@@ -5,6 +5,12 @@ import { daysAgo } from "../home/ago";
 
 const n = (count: number) => count.toLocaleString("en-AU");
 
+/** A card's first line as a list shows it: a picture alone on it by its words, or as "Picture". */
+export function frontWords(front: string): string {
+  const image = /^!\[((?:\\.|[^\]\\])*)\]\([^\s()]+\)$/.exec(front);
+  return image ? (image[1] ?? "").replace(/\\([!-/:-@[-`{-~])/g, "$1").trim() || "Picture" : front || "(empty front)";
+}
+
 /** When a card is next asked, in the device's calendar days: "Today" for one due already. One in an archived deck isn't. */
 export function dueWords({ due, suspended }: Pick<BrowseRow, "due" | "suspended">, now: number, archived = false): string {
   if (suspended) return "Suspended";

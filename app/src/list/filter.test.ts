@@ -38,7 +38,7 @@ test("each_line_says_what_it_is_set_to", () => {
   expect(says("states", { states: ["due"] })).toBe("Due only");
   expect(says("states", { states: [] })).toBe("None");
   expect(says("kinds", { kinds: ["basic", "cloze", "typed"] })).toBe("Basic, cloze and typed");
-  expect(says("kinds", { kinds: ["basic", "reversed", "cloze", "typed"] })).toBe("All but multiple choice");
+  expect(says("kinds", { kinds: ["basic", "reversed", "cloze", "typed", "picture"] })).toBe("All but multiple choice");
   expect(says("decks", {})).toBe("All");
   expect(says("decks", { decks: ["h"] })).toBe("Histology");
   expect(says("decks", { decks: ["gone"] })).toBe("A deleted deck");

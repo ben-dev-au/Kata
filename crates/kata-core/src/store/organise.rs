@@ -9,7 +9,7 @@
 //! with the same device and wall time as the thing deleted, and inside it.
 //! Every device works that out the same way from the same rows.
 
-use kata_render::blank_clozes;
+use kata_render::{blank_clozes, without_boxes};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
@@ -527,7 +527,8 @@ impl Library {
     }
 
     /// A deck's or collection's name, or the first line of a card's front, a
-    /// cloze card's answers blanked: it can be restored and asked again. A
+    /// cloze card's answers blanked and a picture's boxes left out: it can be
+    /// restored and asked again. A
     /// card whose kind hasn't synced yet may be one, so its are blanked too.
     pub(super) fn name_of(&self, target: EntityRef) -> Result<String> {
         let (table, id) = Table::of(target);
@@ -541,11 +542,11 @@ impl Library {
             .optional()?
             .unwrap_or_default();
         let mut text = text.unwrap_or_default();
-        let blanked = match kind {
-            Some(kind) => kind_from_text(&kind)? == CardKind::Cloze,
-            None => is_card,
-        };
-        if blanked {
+        let kind = kind.as_deref().map(kind_from_text).transpose()?;
+        if is_card && kind.is_none_or(|k| k == CardKind::Picture) {
+            text = without_boxes(&text, false).into_owned();
+        }
+        if is_card && kind.is_none_or(|k| k == CardKind::Cloze) {
             text = blank_clozes(&text, false).into_owned();
         }
         Ok(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned())

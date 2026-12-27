@@ -3,10 +3,11 @@
 // wrong options one per line, and only what changed going to the core.
 import { expect, test } from "vitest";
 import type { EditableCard } from "../core/api";
-import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd } from "./draft";
+import { readPicture } from "../card/picture";
+import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd, stillNeeds, studiedNumbers } from "./draft";
 
 test("each_type_has_its_names", () => {
-  expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice"]);
+  expect(KINDS.map((k) => k.name)).toEqual(["Basic", "Reversed", "Cloze", "Typed", "Multiple choice", "Picture"]);
   expect(kindOf("cloze").front).toBe("Text");
   expect(kindOf("multiple_choice").back).toBe("Right answer");
   expect(kindOf("typed").back).toBe("Answer");
@@ -28,7 +29,7 @@ test("only_a_multiple_choice_card_keeps_its_options", () => {
 });
 
 test("a_card_read_back_is_a_draft_again", () => {
-  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, tags: ["t"], seen: "s" };
+  const card: EditableCard = { id: "i", deck: "d", kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: ["x", "y"], nice: false, tags: ["t"], studied: [], seen: "s" };
   expect(draftOf(card)).toEqual({ kind: "multiple_choice", front: "Q", back: "A", extra: "E", choices: "x\ny", nice: false, tags: ["t"] });
   expect(draftOf({ ...card, nice: true }).nice).toBe(true);
 });
@@ -82,4 +83,37 @@ test("after_adding_only_what_was_typed_is_kept_wherever_the_cursor_was", () => {
 test("the_next_card_keeps_the_type_and_tags", () => {
   const sent = { ...EMPTY, kind: "cloze" as const, front: "{{c1::a}}", tags: ["exam"] };
   expect(afterAdding(sent, sent)).toEqual({ ...EMPTY, kind: "cloze", tags: ["exam"] });
+});
+
+const BOX = "{{c1::image-occlusion:rect:left=.1:top=.1:width=.2:height=.1:oi=1}}";
+const pictured = (front: string) => ({ ...EMPTY, kind: "picture" as const, front });
+
+test("what_a_picture_card_still_needs_is_said", () => {
+  expect(stillNeeds(pictured(""))).toBe("Add a picture first.");
+  expect(stillNeeds(pictured("What is this?"))).toBe("Add a picture first.");
+  expect(stillNeeds(pictured("![](media/a.png)"))).toBe("Cover a part of the picture first.");
+  expect(stillNeeds(pictured(`![](media/a.png)\n\n${BOX}`))).toBeNull();
+});
+
+test("a_picture_card_added_leaves_no_picture_for_the_next", () => {
+  const sent = pictured(`Which?\n\n![](media/a.png)\n\n${BOX}`);
+  expect(afterAdding(sent, sent)).toMatchObject({ kind: "picture", front: "" });
+  // Typed, or another picture chosen, while it was being written: the start of the next.
+  expect(afterAdding(sent, pictured(`Which? Next\n\n![](media/a.png)\n\n${BOX}`)).front).toBe(" Next");
+  expect(afterAdding(sent, pictured(`Which?\n\n![](media/b.png)\n\n${BOX}`)).front).toBe("![](media/b.png)");
+});
+
+test("the_questions_studied_are_the_numbered_ones", () => {
+  expect(studiedNumbers(["front", "back", "c3", "c12"])).toEqual([3, 12]);
+});
+
+test("keeps_boxes_drawn_while_the_card_was_being_added_with_their_picture", () => {
+  const box = (n: number, left: string) => `{{c${String(n)}::image-occlusion:rect:left=${left}:top=.2:width=.1:height=.1:oi=1}}`;
+  const front = (src: string, ...boxes: string[]) => `Which?\n\n![A cell](media/${src})\n\n${boxes.join("\n")}`;
+  const sent = pictured(front("a.png", box(1, ".1"), box(2, ".3")));
+  for (const src of ["a.png", "b.png"]) {
+    const now = pictured(front(src, box(1, ".1"), box(2, ".3"), box(3, ".5")));
+    const drawn = readPicture(now.front).boxes.slice(2);
+    expect(afterAdding(sent, now, drawn).front).toBe(`![A cell](media/${src})\n\n${box(1, ".5")}`);
+  }
 });

@@ -12,6 +12,8 @@ pub enum CardKind {
     Cloze,
     Typed,
     MultipleChoice,
+    /// A picture with boxes over the parts it asks.
+    Picture,
 }
 
 /// How well a prompt was remembered.

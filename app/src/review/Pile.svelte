@@ -5,7 +5,9 @@
      tint goes full. -->
 <script lang="ts">
   import { askedCloze } from "../card/ask";
+  import AskedNames from "../card/AskedNames.svelte";
   import CardHtml from "../card/CardHtml.svelte";
+  import { PINCH } from "../card/zoom-gestures";
   import type { StudyPrompt } from "../core/api";
   import { hash, seeded } from "../home/seeded";
   import { STATE_NAMES } from "../list/states";
@@ -52,6 +54,7 @@
   const stamp = $derived(STATE_NAMES[prompt.state]);
   /** The cloze this prompt asks: blanked on the front until the answer shows. */
   const asked = $derived(askedCloze(prompt.view.prompt.key));
+  const pictured = $derived(prompt.view.frontHtml.includes("kata-picture"));
   const answerHtml = $derived([prompt.view.backHtml, prompt.view.extraHtml].filter((h) => h !== "").join(""));
 
   /** Pick the card up; letting go past the line grades it, anywhere else it springs home. */
@@ -181,9 +184,19 @@
       home();
     };
 
+    /** Two fingers took hold of the card's picture: the one that began a drag no longer grades. */
+    const pinch = () => {
+      if (start) {
+        letGo();
+        home();
+      }
+    };
+
     el.addEventListener("pointerdown", down);
+    el.addEventListener(PINCH, pinch);
     return () => {
       el.removeEventListener("pointerdown", down);
+      el.removeEventListener(PINCH, pinch);
       letGo();
     };
   }
@@ -209,6 +222,7 @@
     <article
       class="card"
       class:rise={!reduced}
+      class:pictured
       data-review-card
       data-prompt="{prompt.view.prompt.card}/{prompt.view.prompt.key}"
       data-shown={revealed ? "" : undefined}
@@ -221,7 +235,7 @@
       {#if deckName !== null}<p class="deck" data-card-deck dir="auto">{deckName}</p>{/if}
       <div class="front" id="{uid}-front" data-front><CardHtml html={prompt.view.frontHtml} ask={asked === null ? null : { cloze: asked, shown: revealed }} /></div>
       {#if revealed}
-        <div class="answer" id="{uid}-answer" data-answer {@attach opens}><CardHtml html={answerHtml} /></div>
+        <div class="answer" id="{uid}-answer" data-answer {@attach opens}><div class="words"><AskedNames html={prompt.view.frontHtml} {asked} />{#if answerHtml !== "" || !pictured}<CardHtml html={answerHtml} />{/if}</div></div>
       {/if}
       <span class="tint" aria-hidden="true"></span>
     </article>
@@ -258,6 +272,12 @@
     -webkit-user-select: none;
     outline: none;
     transition: box-shadow 180ms;
+  }
+
+  /* A picture is worth the room there is: the whole of it, without scrolling where it fits. */
+  .pictured {
+    --picture-tallest: max(11rem, calc(100dvh - 27rem));
+    max-height: calc(100dvh - 15rem);
   }
 
   .card:global(.lifted) {
@@ -301,10 +321,14 @@
     overflow: hidden;
   }
 
-  .answer > :global(.card-html) {
+  .words {
     margin-top: 0.875rem;
     padding-top: 0.875rem;
     box-shadow: inset 0 1.5px 0 var(--danger);
+  }
+
+  .words > :global(* + .card-html) {
+    margin-top: 0.625rem;
   }
 
   .tint {
@@ -329,8 +353,15 @@
   }
 
   @media (min-width: 760px) {
-    .card {
+    .card:not(.pictured) {
       max-height: 25rem;
+    }
+
+    .pictured {
+      --picture-tallest: max(11rem, calc(100dvh - 30.5rem));
+    }
+
+    .card {
       padding: 1.625rem 1.75rem 1.75rem;
       font-size: 1.1875rem;
     }

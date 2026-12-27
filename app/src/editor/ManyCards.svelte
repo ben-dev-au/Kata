@@ -177,7 +177,7 @@
 
 <div class="many" data-many>
   <div class="choose">
-    <ChooseCard kind={many.kind} {deck} onkind={setKind} ondeck={(id) => (deck = id)} />
+    <ChooseCard kind={many.kind} {deck} rows onkind={setKind} ondeck={(id) => (deck = id)} />
     <button class="add" disabled={adding || ready === 0} onclick={add}>
       Add {ready}
       {ready === 1 ? "card" : "cards"}<kbd aria-hidden="true">Cmd+Enter</kbd>

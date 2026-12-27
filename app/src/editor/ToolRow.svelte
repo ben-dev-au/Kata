@@ -5,10 +5,9 @@
      phone keyboard hides. Wide screens use the toolbar instead. -->
 <script lang="ts">
   import type { EditorView } from "@codemirror/view";
-  import { onMount } from "svelte";
   import { blockAt, chosenLanguage, indent, languageFor, outdent } from "./code-blocks";
   import { commands } from "./commands";
-  import { keyboardInset } from "./phone-input";
+  import { aboveKeyboard } from "./dock.svelte";
 
   interface Props {
     /** The field in use, or none (the row hides). */
@@ -35,28 +34,8 @@
   });
   const code = $derived(block?.inCode ? block : null);
   const language = $derived(code ? (languageFor(code.info)?.name ?? (chosenLanguage(code.info) || "Plain text")) : "");
-  let inset = $state(0);
+  const dock = aboveKeyboard();
   let height = $state(0);
-
-  onMount(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) {
-      return;
-    }
-    const follow = () => {
-      // Above the keyboard, or above the tabs when there is none on screen (a hardware keyboard).
-      const tabs = document.querySelector<HTMLElement>("[data-tabs]");
-      const below = tabs ? window.innerHeight - tabs.getBoundingClientRect().top : 0;
-      inset = Math.max(keyboardInset(window.innerHeight, viewport), below);
-    };
-    follow();
-    viewport.addEventListener("resize", follow);
-    viewport.addEventListener("scroll", follow);
-    return () => {
-      viewport.removeEventListener("resize", follow);
-      viewport.removeEventListener("scroll", follow);
-    };
-  });
 
   /** Run `change` on the field and keep the keyboard up. */
   function act(change: (view: EditorView) => unknown) {
@@ -73,8 +52,8 @@
 
 {#if view}
   <!-- Room at the page's end, so the last lines can scroll up above the keyboard and the row. -->
-  <div class="room" style:height="{inset + height}px" aria-hidden="true"></div>
-  <div class="row" bind:offsetHeight={height} role="toolbar" aria-label="Formatting" style:bottom="{inset}px" data-tool-row={code ? "code" : "prose"}>
+  <div class="room" style:height="{dock.inset + height}px" aria-hidden="true"></div>
+  <div class="row" bind:offsetHeight={height} role="toolbar" aria-label="Formatting" style:bottom="{dock.inset}px" data-tool-row={code ? "code" : "prose"}>
     <!-- Buttons keep the field's focus, so the keyboard stays up. -->
     {#if code}
       {#if onlanguage}

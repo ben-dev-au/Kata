@@ -599,7 +599,8 @@ struct NotAppliedFile {
 /// clozes blanked so a notice never gives an answer away. Whatever the card's
 /// kind, as a deleted card's isn't read.
 fn named(front: &str) -> String {
-    let front = kata_render::blank_clozes(front, false);
+    let front = kata_render::without_boxes(front, false);
+    let front = kata_render::blank_clozes(&front, false);
     let line = front.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let mut name: String = line.chars().take(80).collect();
     if line.chars().count() > 80 {

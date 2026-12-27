@@ -74,6 +74,18 @@ test("the_deck_shows_its_modes_cards_and_progress", async ({ page }) => {
   await expect(deck.locator("[data-figure=mastered]")).toContainText(String(mastered));
   const cards = Number((await deck.locator("[data-figure=cards] b").textContent())?.replace(/,/g, ""));
   expect(cards).toBeGreaterThan(0);
+  // Each figure stands in the middle of its column, over its word.
+  for (const figure of await deck.locator("[data-figure]").all()) {
+    const off = await figure.evaluate((column) => {
+      const middle = (r: DOMRect) => r.left + r.width / 2;
+      return [...column.children].map((part) => {
+        const words = document.createRange();
+        words.selectNodeContents(part);
+        return Math.abs(middle(words.getBoundingClientRect()) - middle(column.getBoundingClientRect()));
+      });
+    });
+    expect(Math.max(...off)).toBeLessThanOrEqual(1);
+  }
 
   const study = deck.locator("[data-study]");
   await expect(study.locator("[data-mode] b")).toHaveText(MODES.map(([label]) => label));

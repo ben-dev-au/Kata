@@ -43,7 +43,7 @@
     grid-template-columns: minmax(0, 1fr);
     overflow-wrap: anywhere;
     gap: 0.75rem;
-    padding: var(--space-pad);
+    padding: var(--edge);
     border-top: 1px solid var(--rule);
     color: var(--muted);
     font-size: 0.875rem;

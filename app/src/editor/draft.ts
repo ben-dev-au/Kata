@@ -3,6 +3,7 @@
 // edited one per line, as text; the core gets them as a list, and only for
 // a multiple-choice card.
 import type { CardEdit, CardInput, CardKind, EditableCard } from "../core/api";
+import { closeGaps, pictureNumbers, readPicture, writePicture, type PictureBox } from "../card/picture";
 import { clozeNumbers } from "./cloze";
 
 /** The most wrong options a card keeps. */
@@ -37,6 +38,7 @@ export const KINDS: readonly KindLabels[] = [
   { kind: "cloze", name: "Cloze", front: "Text", back: "Back", note: "Select words, then press Cloze. Back is shown with the answer." },
   { kind: "typed", name: "Typed", front: "Question", back: "Answer", note: "Only right on the first try counts as right." },
   { kind: "multiple_choice", name: "Multiple choice", front: "Question", back: "Right answer", note: "Wrong options are kept on the card." },
+  { kind: "picture", name: "Picture", front: "Question", back: "Back", note: "" },
 ];
 
 export function kindOf(kind: CardKind): KindLabels {
@@ -94,12 +96,28 @@ export function changesFrom(before: Draft, now: Draft): CardEdit {
   return edit;
 }
 
-/** Whether the card asks anything yet: a front, and a cloze on a cloze card. */
-export function readyToAdd(draft: Draft): boolean {
-  if (draft.front.trim() === "") {
-    return false;
+/** What the card needs before it asks anything, to be said; `null` once it does. */
+export function stillNeeds(draft: Draft): string | null {
+  if (draft.kind === "picture") {
+    if (readPicture(draft.front).image === null) {
+      return "Add a picture first.";
+    }
+    return pictureNumbers(draft.front).length === 0 ? "Cover a part of the picture first." : null;
   }
-  return draft.kind !== "cloze" || clozeNumbers(draft.front).length > 0;
+  if (draft.front.trim() === "") {
+    return `Write the ${kindOf(draft.kind).front.toLowerCase()} first.`;
+  }
+  return draft.kind === "cloze" && clozeNumbers(draft.front).length === 0 ? "Add a cloze first: select words, then press Cloze." : null;
+}
+
+/** Whether the card asks anything yet. */
+export function readyToAdd(draft: Draft): boolean {
+  return stillNeeds(draft) === null;
+}
+
+/** The numbers among the prompt `keys`: a cloze's, or a picture's box's. */
+export function studiedNumbers(keys: readonly string[]): number[] {
+  return keys.filter((key) => /^c\d+$/.test(key)).map((key) => Number(key.slice(1)));
 }
 
 const TEXTS = ["front", "back", "extra", "choices"] as const;
@@ -130,12 +148,22 @@ function typedInto(was: string, is: string): string {
  * The fields once `sent` is added, while `now` is what they hold: what was
  * typed after Add, wherever the cursor was, is the start of the next card,
  * and the rest clears. The type and tags stay: cards written in a run
- * mostly share them.
+ * mostly share them. `drawn`: the boxes made on a picture card since.
  */
-export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft {
+export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>, drawn: readonly PictureBox[] = []): Draft {
   const next: Draft = { ...EMPTY, kind: now.kind, tags: now.tags };
   for (const key of TEXTS) {
     next[key] = typedInto(sent[key], now[key]);
   }
+  if (sent.kind === "picture") {
+    next.front = pictureAfter(sent.front, now.front, drawn);
+  }
   return next;
+}
+
+/** A picture card's front as `afterAdding` leaves it: only the boxes `drawn` since stay, with their picture; one chosen since stays without any. */
+function pictureAfter(sent: string, now: string, drawn: readonly PictureBox[]): string {
+  const [was, is] = [readPicture(sent), readPicture(now)];
+  const image = is.image?.src === was.image?.src && drawn.length === 0 ? null : is.image;
+  return writePicture({ question: typedInto(was.question, is.question), image, boxes: [...closeGaps(drawn)], broken: [] });
 }

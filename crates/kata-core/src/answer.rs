@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A prompt's answer as plain text, and whether a typed answer matches it.
 
-use kata_render::{cloze_answers, plain_text};
+use kata_render::{Picture, cloze_answers, plain_text};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::ids::PromptKey;
@@ -35,7 +35,8 @@ pub enum Accents {
 }
 
 /// The plain answer to prompt `key` of a card: the other side, or a
-/// cloze's hidden text (each place it is hidden, in order). `None` when
+/// cloze's hidden text (each place it is hidden, in order), or the name of a
+/// picture's box. `None` when
 /// the card doesn't ask `key`, or the answer isn't one line of at most
 /// [`ANSWER_CHARS`] characters once its Markdown is removed.
 #[must_use]
@@ -49,6 +50,7 @@ pub fn answer_of(kind: CardKind, key: PromptKey, front: &str, back: &str) -> Opt
         }
         (CardKind::Reversed, PromptKey::Back) => vec![front],
         (CardKind::Cloze, PromptKey::Cloze(n)) => cloze_answers(front, n),
+        (CardKind::Picture, PromptKey::Cloze(n)) => return named(&Picture::read(front).names(n)),
         _ => return None,
     };
     short_answer(&fields)
@@ -65,8 +67,18 @@ pub(crate) fn short_answer(fields: &[&str]) -> Option<Answer> {
         return None;
     }
     let code = parts.len() == 1 && parts[0].code;
-    let text = parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" \u{2026} ");
-    let answer = Answer { text, code };
+    asked(&parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), code)
+}
+
+/// The answer the names of a picture's boxes make: words as written, never
+/// Markdown.
+pub(crate) fn named(names: &[&str]) -> Option<Answer> {
+    asked(names, false)
+}
+
+/// The answer `parts` make together, if it can be asked for.
+fn asked(parts: &[&str], code: bool) -> Option<Answer> {
+    let answer = Answer { text: parts.join(" \u{2026} "), code };
     // A short line that leaves something to type once a final full stop is
     // let off.
     let fits = !answer.text.contains('\n') && answer.text.chars().count() <= ANSWER_CHARS;
