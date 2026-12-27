@@ -108,12 +108,12 @@ fn blocks(text: &str) -> impl Iterator<Item = &str> {
         .filter(|block| !block.is_empty())
 }
 
-/// The paragraphs of `text`. A blank line inside code or maths parts nothing.
+/// The paragraphs of `text`. A blank line parts anything, maths too, but the
+/// code in a fence; one never closed is no fence.
 fn paragraphs(text: &str) -> Vec<&str> {
     let mut all = Vec::new();
     let (mut start, mut at) = (0, 0);
     let mut fence: Option<&str> = None;
-    let mut is_maths = false;
     for line in text.split_inclusive('\n') {
         let bare = line.trim();
         if let Some(open) = fence {
@@ -121,28 +121,21 @@ fn paragraphs(text: &str) -> Vec<&str> {
             if bare.starts_with(open) && bare.trim_start_matches(&open[..1]).is_empty() {
                 fence = None;
             }
-        } else if is_maths {
-            is_maths = !is_half(bare);
         } else if let Some(mark) = fence_mark(bare) {
             fence = Some(&bare[..bare.len() - bare.trim_start_matches(mark).len()]);
         } else if bare.is_empty() {
             all.push(&text[start..at]);
             start = at + line.len();
-        } else {
-            // Displayed maths starts its line and is closed on a later one:
-            // any other `$$` is only that.
-            let rest = &text[at + line.len()..];
-            is_maths = bare.starts_with("$$") && is_half(bare) && rest.lines().any(is_half);
         }
         at += line.len();
     }
-    all.push(&text[start..]);
+    let rest = &text[start..];
+    if fence.is_some() {
+        all.extend(blocks(rest));
+    } else {
+        all.push(rest);
+    }
     all.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
-}
-
-/// Whether `line` opens or closes maths that goes over lines.
-fn is_half(line: &str) -> bool {
-    line.matches("$$").count() % 2 == 1
 }
 
 /// The mark of the code fence `line` opens: one of backticks has none after.
@@ -156,16 +149,14 @@ mod tests {
     use super::{both, paragraphs};
 
     #[test]
-    fn a_blank_line_parts_words_but_not_code_or_maths() {
-        let cases: [(&str, &[&str]); 7] = [
+    fn a_blank_line_parts_words_but_not_code() {
+        let cases: [(&str, &[&str]); 5] = [
             ("a\n\nb", &["a", "b"]),
             ("```\na\n\nb\n```\n\nc", &["```\na\n\nb\n```", "c"]),
             ("```a``b``` c\n\nd", &["```a``b``` c", "d"]),
-            ("$$a\n\nb$$.\n\nc", &["$$a\n\nb$$.", "c"]),
-            ("$$a\nb$$ and $$c$$\n\nd", &["$$a\nb$$ and $$c$$", "d"]),
-            ("costs $$ a lot\n\nc", &["costs $$ a lot", "c"]),
-            // Never closed, it is no maths.
-            ("$$ a lot\n\nb\n\nc", &["$$ a lot", "b", "c"]),
+            ("~~~ Note ~~~\n\nb\n\nc", &["~~~ Note ~~~", "b", "c"]),
+            // As it is shown: no maths goes over a blank line.
+            ("$$a\nb$$.\n\n$$ c\n\nd$$", &["$$a\nb$$.", "$$ c", "d$$"]),
         ];
         for (text, parts) in cases {
             assert_eq!(paragraphs(text), parts, "{text:?}");

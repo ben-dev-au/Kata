@@ -782,3 +782,22 @@ fn code_put_right_comes_in_though_each_piece_is_here() {
         assert_eq!(here.card().extra, after);
     }
 }
+
+#[test]
+fn a_file_without_a_part_between_two_adds_no_words() {
+    let cases = [
+        ("```<br>a", "Three"),
+        ("~~~ Note ~~~", "Three"),
+        ("\\[x\\] where \\(a\\)\\(b\\) grows", "\\[c<br>d\\]"),
+        ("\\[x\\] where <code>$$</code> is it", "\\[c<br>d\\]"),
+    ];
+    for (one, three) in cases {
+        let here = library();
+        here.import(&saying(10, [(1, one), (2, "Two"), (3, three), (4, "Four")]), Again::Update);
+        let whole = here.card().extra;
+        for (modified, words) in [(20, [(1, one), (3, three)]), (30, [(1, one), (4, "Four")])] {
+            here.import(&saying(modified, words), Again::Update);
+            assert_eq!(here.card().extra, whole);
+        }
+    }
+}
