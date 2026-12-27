@@ -41,11 +41,14 @@ const OPENER = /\{\{c([\d,]*)::image-occlusion:/g;
 const IMAGE = /^!\[((?:\\.|[^\]\\])*)\]\(([^\s()]+)\)$/;
 const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)$/;
 const KNOWN = new Set(["left", "top", "width", "height", "rx", "ry", "points", "angle", "fs", "scale", "text", "name", "oi"]);
-const MAX_NUMBER = 65_535;
+/** The highest number a question may have. */
+export const MAX_NUMBER = 65_535;
 const MAX_NUMBERS = 100;
 const LABEL_HEIGHT = 0.05;
 /** The largest width, height or radius, in the picture's own. */
 const MAX_SIZE = 3;
+/** The furthest a polygon's corner is written from the picture's, either way. */
+const MAX_CORNER = 3;
 
 /** A part of one as a percentage, to three places, as the core rounds it. */
 export function percent(part: number): number {
@@ -122,7 +125,7 @@ function corners(points: string): { points: number[]; width: number; height: num
     const comma = pair.indexOf(",");
     const x = numberOf(pair.slice(0, comma));
     const y = numberOf(pair.slice(comma + 1));
-    if (comma < 0 || x === null || y === null || Math.abs(x) > 3 || Math.abs(y) > 3) {
+    if (comma < 0 || x === null || y === null || Math.abs(x) > MAX_CORNER || Math.abs(y) > MAX_CORNER) {
       return null;
     }
     pairs.push([x, y]);
@@ -306,6 +309,21 @@ function sized(n: number): string {
   return written(Math.max(n, 0.0001));
 }
 
+/** Where a shape's corners start, as near `at` as keeps every one near enough to be read. */
+function cornerFrom(at: number, size: number): number {
+  return Math.max(-MAX_CORNER, Math.min(at, MAX_CORNER - size));
+}
+
+/** `boxes` with their questions numbered from one, in the same order, with no gaps. */
+export function closeGaps(boxes: readonly PictureBox[]): readonly PictureBox[] {
+  const had = [...new Set(boxes.flatMap((b) => b.numbers))].sort((a, b) => a - b);
+  if (had.every((n, i) => n === i + 1)) {
+    return boxes;
+  }
+  const now = new Map(had.map((n, i) => [n, i + 1]));
+  return boxes.map((box) => ({ ...box, numbers: box.numbers.map((n) => now.get(n) ?? n), text: null }));
+}
+
 /** `box` as text. */
 export function boxText(box: PictureBox): string {
   if (box.text !== null) {
@@ -319,8 +337,10 @@ export function boxText(box: PictureBox): string {
     values.push(`rx=${sized(width / 2)}`, `ry=${sized(height / 2)}`);
   } else if (form === "polygon") {
     const pairs: string[] = [];
+    // Written where they lie on the picture, unless that is too far off to be read: only their shape is.
+    const [x, y] = [cornerFrom(left, width), cornerFrom(top, height)];
     for (let i = 0; i + 1 < box.points.length; i += 2) {
-      pairs.push(`${written(left + ((box.points[i] ?? 0) / 100) * Math.max(width, 0.0001))},${written(top + ((box.points[i + 1] ?? 0) / 100) * Math.max(height, 0.0001))}`);
+      pairs.push(`${written(x + ((box.points[i] ?? 0) / 100) * Math.max(width, 0.0001))},${written(y + ((box.points[i + 1] ?? 0) / 100) * Math.max(height, 0.0001))}`);
     }
     values.push(`points=${pairs.join(" ")}`);
   } else {
@@ -350,15 +370,48 @@ export function writePicture(card: PictureCard): string {
   return [...head, boxes].filter((part) => part !== "").join("\n\n");
 }
 
+/** The first image in `text` and where it starts, found in one pass however many begin. */
+function inlineImage(text: string): { at: number; image: string } | null {
+  const address = /\]\([^\s()]+\)/y;
+  const lineEnds = /[\n\r\u2028\u2029]/;
+  let at = text.indexOf("![");
+  while (at >= 0) {
+    let close = at + 2;
+    let isWhole = true;
+    while (isWhole && close < text.length && text[close] !== "]") {
+      if (text[close] !== "\\") {
+        close += 1;
+      } else if (lineEnds.test(text[close + 1] ?? "")) {
+        isWhole = false;
+      } else {
+        close += 2;
+      }
+    }
+    if (close >= text.length) {
+      return null;
+    }
+    address.lastIndex = close;
+    if (isWhole && address.test(text)) {
+      return { at, image: text.slice(at, address.lastIndex) };
+    }
+    // Any begun before this one stopped would stop here too.
+    at = text.indexOf("![", close + 1);
+  }
+  return null;
+}
+
 /** `front` ready to be a picture card: with no picture on a line of its own, its first is given one. */
 export function liftPicture(front: string): string {
   if (readPicture(front).image !== null) {
     return front;
   }
-  const inline = /!\[(?:\\.|[^\]\\])*\]\([^\s()]+\)/.exec(front);
+  const inline = inlineImage(front);
   if (!inline) {
     return front;
   }
-  const question = front.slice(0, inline.index) + front.slice(inline.index + inline[0].length);
-  return [question.trim(), inline[0]].filter((part) => part !== "").join("\n\n");
+  const question = front.slice(0, inline.at) + front.slice(inline.at + inline.image.length);
+  // The picture is read from one line.
+  const lines = inline.image.split(/[\n\r]/).map((line) => line.trim());
+  const image = lines.filter((line) => line !== "").join(" ");
+  return [question.trim(), image].filter((part) => part !== "").join("\n\n");
 }

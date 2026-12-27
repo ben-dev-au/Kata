@@ -531,7 +531,7 @@
           <div class="scope" role="group" aria-label="Which cards">
             <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
             <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => choose(true)}
-              ><Icon name="one" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
+              ><Icon name="deck" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
             >
           </div>
         {/if}
@@ -655,6 +655,7 @@
     padding: 0.6875rem 0.875rem;
     box-shadow: inset 1px 0 0 var(--rule);
     min-width: 0;
+    text-align: center;
   }
 
   .figures div:first-child {

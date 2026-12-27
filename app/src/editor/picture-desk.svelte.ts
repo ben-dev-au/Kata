@@ -2,7 +2,7 @@
 // What the picture's tools and the picture itself share: the shape a drag
 // draws, and how far in the picture is looked at.
 import type { BoxForm } from "../card/picture";
-import { bring, keyed, NO_ROOM, onPart, WHOLE, type Room, type View } from "../card/zoom";
+import { bring, keyed, NO_ROOM, onPart, WHOLE, within, type Room, type View } from "../card/zoom";
 import type { Area, PictureEdit } from "./picture-edit.svelte";
 
 export class PictureDesk {
@@ -19,6 +19,12 @@ export class PictureDesk {
   look(view: View): void {
     this.glides = false;
     this.view = view;
+  }
+
+  /** The frame has another room to grow: the picture still fills it. */
+  fit(room: Room): void {
+    this.room = room;
+    this.view = within(this.view, room);
   }
 
   /** To `area`, when it is out of sight. */

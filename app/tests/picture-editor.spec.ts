@@ -7,6 +7,7 @@ import { CELL, near, pinch, serveCell, still, within } from "./picture-media";
 
 interface Fake {
   addMedia(bytes: Uint8Array): Promise<string>;
+  addCards(deck: string, cards: unknown[]): Promise<string[]>;
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; seen: string } | null>;
@@ -373,6 +374,151 @@ test("a_box_added_after_keeping_mine_takes_no_question_studied_elsewhere", async
   await expect.poll(() => front(page)).toContain("name=Core");
   await drag(page, [70, 70], [80, 80]);
   await expect.poll(() => front(page)).toMatch(/\{\{c1::[^\n]+\n\{\{c2::[^\n]+\n\{\{c4::[^\n]+$/);
+});
+
+test("undo_asks_before_it_takes_out_a_question_studied_elsewhere", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await drag(page, [70, 70], [80, 80]);
+  await expect.poll(() => front(page)).toContain("{{c3::");
+  await changeElsewhere(page, (await front(page)).replace("Which?", "Theirs?"), "c3");
+  await names(page).first().fill("Core");
+  await top(page).locator("[data-changed-elsewhere]").getByRole("button", { name: "Keep mine" }).click();
+  await expect.poll(() => front(page)).toContain("name=Core");
+  const asked = page.locator("[data-ask]");
+  await undo(page).click();
+  await expect(asked).toContainText("Remove question 3?");
+  await asked.getByRole("button", { name: "Cancel" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(boxes(page)).toHaveCount(3);
+  // The question closing puts the focus back a moment later, off the box.
+  await expect(async () => {
+    await boxes(page).first().focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(asked).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await asked.getByRole("button", { name: "Remove" }).click();
+  await expect(boxes(page)).toHaveCount(2);
+});
+
+test("a_picture_kept_late_never_replaces_one_chosen_after_it", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  const last = await page.evaluate(() => {
+    const w = window as unknown as { kataFake: Fake; go: () => void };
+    const held = new Promise<void>((resolve) => (w.go = resolve));
+    let kept = 0;
+    w.kataFake.addMedia = async () => {
+      kept += 1;
+      const name = `${String(kept).repeat(64)}.svg`;
+      if (kept === 1) await held;
+      return name;
+    };
+    return `${"2".repeat(64)}.svg`;
+  });
+  await pick(page, "Change picture");
+  await pick(page, "Change picture");
+  await expect.poll(() => front(page)).toContain(last);
+  await letGo(page);
+  await still(page);
+  await names(page).first().fill("Core");
+  await expect.poll(() => front(page)).toContain("name=Core");
+  expect(await front(page)).toContain(last);
+});
+
+/** A new picture card with its picture and a box, whose adding waits until `go` is called on the window. */
+async function newHeld(page: Page): Promise<void> {
+  await open(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await still(page);
+  await top(page).getByLabel("Card type").selectOption("picture");
+  await pick(page, "Choose a picture");
+  await drag(page, [10, 10], [20, 20]);
+  await page.evaluate(() => {
+    const w = window as unknown as { kataFake: Fake; go: () => void };
+    const add = w.kataFake.addCards.bind(w.kataFake);
+    const held = new Promise<void>((resolve) => (w.go = resolve));
+    w.kataFake.addCards = async (...args) => {
+      await held;
+      return add(...args);
+    };
+  });
+}
+
+test("a_box_drawn_while_a_card_is_added_starts_the_next", async ({ page }) => {
+  await newHeld(page);
+  await drag(page, [30, 30], [40, 40]);
+  await top(page).getByRole("button", { name: "Add card" }).click();
+  await top(page).getByRole("button", { name: "Remove question 1" }).click();
+  await drag(page, [60, 60], [80, 80]);
+  await letGo(page);
+  await expect(note(page)).toHaveText("Added to Plant cells.");
+  await expect(boxes(page)).toHaveCount(1);
+  near((await within(boxes(page).first(), top(page).locator("[data-picture-sheet]"))).slice(0, 2), [60, 60], 1.5);
+});
+
+test("a_card_waits_for_the_box_being_drawn", async ({ page }) => {
+  await newHeld(page);
+  const at = await sheet(page).boundingBox();
+  if (!at) throw new Error("no picture");
+  const to = (x: number, y: number) => page.mouse.move(at.x + at.width * x, at.y + at.height * y, { steps: 3 });
+  // Sent with the button still down: the box is in the card.
+  await to(0.3, 0.3);
+  await page.mouse.down();
+  await to(0.4, 0.4);
+  await boxes(page).first().focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await to(0.5, 0.5);
+  await page.mouse.up();
+  // Another begun before the card is in, and still being drawn when it is: the next card's, whole.
+  await to(0.6, 0.6);
+  await page.mouse.down();
+  await to(0.63, 0.6);
+  await letGo(page);
+  await expect.poll(() => front(page)).toContain("image-occlusion");
+  await to(0.8, 0.8);
+  await page.mouse.up();
+  await expect(note(page)).toHaveText("Added to Plant cells.");
+  expect((await front(page)).match(/image-occlusion/g)).toHaveLength(2);
+  await expect(boxes(page)).toHaveCount(1);
+  near(await within(boxes(page).first(), sheet(page)), [60, 60, 20, 20], 1.5);
+});
+
+test("a_preview_follows_the_card_s_text_when_theirs_is_used", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await changeElsewhere(page, STUDIED.replace("Which?", "Theirs?"), "c1");
+  await names(page).first().fill("Core");
+  const asked = top(page).locator("[data-changed-elsewhere]");
+  await expect(asked).toBeVisible();
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  const shown = top(page).locator("[data-preview-front]");
+  await expect(shown).toContainText("Which?");
+  await asked.getByRole("button", { name: "Use theirs" }).click();
+  await expect(shown).toContainText("Theirs?");
+});
+
+test("a_preview_follows_the_card_s_type", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  const shown = top(page).locator("[data-preview-front]");
+  await expect(shown.locator("[data-look]").first()).toBeVisible();
+  await top(page).getByLabel("Card type").selectOption("basic");
+  await expect(shown.locator("img")).toBeVisible();
+  await expect(shown.locator("[data-look]")).toHaveCount(0);
+});
+
+test("a_picture_pasted_as_the_page_is_left_changes_nothing", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await page.evaluate(() => {
+    document.querySelector("[data-page][data-top]")?.setAttribute("inert", "");
+    const data = new DataTransfer();
+    data.items.add(new File(["<svg xmlns='http://www.w3.org/2000/svg'/>"], "a.svg", { type: "image/svg+xml" }));
+    const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+    document.body.dispatchEvent(paste);
+    document.querySelector("[data-page][data-top]")?.removeAttribute("inert");
+  });
+  await still(page);
+  await names(page).first().fill("Core");
+  await expect.poll(() => front(page)).toContain("name=Core");
+  expect(await front(page)).toContain("0123456789abcdef".repeat(4));
 });
 
 test("keeping_mine_after_the_type_changed_keeps_what_was_typed_since", async ({ page }) => {

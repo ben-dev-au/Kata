@@ -38,7 +38,7 @@ export function frameAt(z: number, room: Room): Spot {
 }
 
 /** `view` with no gap inside the frame's edges. */
-function within({ z, x, y }: View, room: Room): View {
+export function within({ z, x, y }: View, room: Room): View {
   const frame = frameAt(z, room);
   // Adding nought turns a minus nought plain.
   const held = (v: number, size: number) => Math.min(0, Math.max(size - z, v)) + 0;

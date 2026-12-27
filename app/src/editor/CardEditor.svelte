@@ -83,6 +83,7 @@
   /** The picture and boxes of a picture card, kept while the card is another type, to come back to. */
   let picture = $state.raw<PictureEdit | null>(opened.kind === "picture" ? pictureOf(opened.front, first.card?.studied) : null);
   let desk = $state.raw(new PictureDesk());
+  let pictureEditor = $state<PictureEditor>();
   /** The picture's own field for choosing a file was asked for, not the image button of a text field. */
   let pickingPicture = false;
   /** A picture card has no Back of its own: only one brought from another type shows. */
@@ -257,14 +258,24 @@
     drawn += 1;
   }
 
+  /** Pictures chosen, counted, and the one in use: one kept late never replaces one chosen after it. */
+  let choices = 0;
+  let inUse = 0;
+
   /** `file` as the card's picture; boxes already drawn stay where they are. */
   function usePicture(file: File): Promise<void> {
     const into = picture;
+    const choice = ++choices;
     return inFlight.track(
-      keepImage(core, file).then((kept) => {
+      keepImage(core, file).then(async (kept) => {
+        // Not under a box being drawn, whose press may yet come to nothing.
+        await into?.rested();
         if (!kept.ok) {
           refuse(kept.why);
+        } else if (choice < inUse) {
+          return;
         } else if (into !== null && into === pictured) {
+          inUse = choice;
           into.setImage(kept.src);
           note = "";
         } else {
@@ -298,6 +309,14 @@
     }
   }
 
+  /** Once no image is being kept and no box is half drawn. */
+  async function atRest() {
+    do {
+      await inFlight.settled();
+      await pictured?.rested();
+    } while (inFlight.busy);
+  }
+
   async function add() {
     if (adding) {
       return;
@@ -306,10 +325,10 @@
     const taken = taking(draft.tags, typedTag);
     draft = { ...draft, tags: taken.tags };
     typedTag = taken.left;
-    // An image pasted just before Add goes in this card, not the next.
+    // An image pasted just before Add goes in this card, not the next, and so does a box being drawn.
     adding = true;
     const before = refused;
-    await inFlight.settled();
+    await atRest();
     adding = false;
     // One refused is said first.
     if (refused !== before) {
@@ -322,13 +341,14 @@
     }
     adding = true;
     const sent = draft;
+    const sentDrawn = pictured?.now;
     try {
       await core.addCards(deck, [inputOf(sent)]);
       // An image pasted while the card was written lands before the fields are drawn
       // again, so it starts the next card rather than going nowhere.
-      await inFlight.settled();
+      await atRest();
       note = `Added to ${deckName}.`;
-      draft = afterAdding(sent, draft);
+      draft = afterAdding(sent, draft, sentDrawn && pictured?.since(sentDrawn));
       // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
       more = draft.extra !== "" || draft.tags.length > 0 || typedTag !== "";
       // Carry on where the typing went; Front when nothing was typed. In Tags, not drawn again, the cursor is there still.
@@ -397,7 +417,7 @@
     if (saver) {
       const theirs = saver.theirs;
       if (theirs?.kind === "picture") {
-        picture?.learn(theirs.front, studiedNumbers(theirs.studied), saver.opened.front);
+        picture?.learn(theirs.front, studiedNumbers(theirs.studied), saver.opened);
       }
       void saver.keepMine();
     }
@@ -535,7 +555,7 @@
   {/if}
   <div class="writing" hidden={previewing} inert={writingAgain}>
     {#if pictured}
-      <PictureTools edit={pictured} {desk} onpick={pickPicture} away={place !== null || desk.typing} />
+      <PictureTools edit={pictured} {desk} onundo={() => pictureEditor?.undo()} onpick={pickPicture} away={place !== null || desk.typing} />
     {:else}
       <div class="top-tools">
         <Toolbar target={() => active} onimage={pickImage} onlanguage={languageFromToolbar} onformat={formatFromToolbar} />
@@ -546,6 +566,7 @@
       {#key drawn}
         {#if pictured}
           <PictureEditor
+            bind:this={pictureEditor}
             edit={pictured}
             {desk}
             live={!editor.source}

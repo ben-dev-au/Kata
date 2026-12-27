@@ -9,7 +9,7 @@
   import BoxShape from "./BoxShape.svelte";
   import PictureFrame from "./PictureFrame.svelte";
   import { namesIn, type ShownBox, type ShownPicture } from "./shown-picture";
-  import { keyed, NO_ROOM, onPart, WHOLE, type Room, type View } from "./zoom";
+  import { keyed, NO_ROOM, onPart, WHOLE, within, type Room, type View } from "./zoom";
   import { zoomGestures } from "./zoom-gestures";
 
   interface Props {
@@ -74,6 +74,11 @@
     }
   }
 
+  function fit(now: Room) {
+    room = now;
+    view = within(view, now);
+  }
+
   function leaveFocus(row: HTMLElement) {
     const press = (event: MouseEvent) => event.preventDefault();
     row.addEventListener("mousedown", press);
@@ -126,7 +131,7 @@
 {#if plain}
   <PictureFrame src={picture.src} alt={picture.alt} {view} plain>{@render boxes()}</PictureFrame>
 {:else}
-  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} under={tools} onroom={(r) => (room = r)} {@attach gestures}>{@render boxes()}</PictureFrame>
+  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} under={tools} onroom={fit} {@attach gestures}>{@render boxes()}</PictureFrame>
 {/if}
 {#if ask === null && numbers.length > 0}
   <ol class="names" data-picture-names>

@@ -57,6 +57,13 @@ fn each_box_is_its_own_question_and_joined_ones_are_one() {
 }
 
 #[test]
+fn a_box_written_in_the_picture_s_own_words_asks_nothing() {
+    let front = format!("![{}](media/{}.png)\n{}", boxed(1, "X"), "0".repeat(64), boxed(2, "Nucleus"));
+    let (lib, _) = library(&front);
+    assert_eq!(asked(&lib, StudyMode::Flip).into_iter().map(|a| a.0).collect::<Vec<_>>(), [cloze(2)]);
+}
+
+#[test]
 fn moving_or_naming_a_box_keeps_its_progress_and_a_broken_one_s_waits() {
     let front = cell(&[(1, "Nucleus"), (2, "Vacuole")]);
     let (mut lib, id) = library(&front);
@@ -84,6 +91,16 @@ fn a_box_s_name_is_its_answer_and_the_others_names_are_the_wrong_ones() {
     let mut options = choices[0].2.clone();
     options.sort();
     assert_eq!(options, ["Cell wall", "Nucleus", "Stoma", "Vacuole"]);
+}
+
+#[test]
+fn a_picture_s_own_names_are_all_choices_however_many_have_none() {
+    let mut boxes: Vec<(u16, &str)> = (1..=8).map(|n| (n, "")).collect();
+    boxes.extend([(9, "Nucleus"), (10, "Vacuole"), (11, "Cell wall"), (12, "Stoma")]);
+    let (lib, _) = library(&cell(&boxes));
+    let choices = asked(&lib, StudyMode::MultipleChoice);
+    assert_eq!(choices.iter().map(|c| c.0).collect::<Vec<_>>(), [cloze(9), cloze(10), cloze(11), cloze(12)]);
+    assert!(choices.iter().all(|c| c.2.len() == 4));
 }
 
 #[test]
@@ -165,9 +182,17 @@ fn search_finds_a_name_with_the_marks_a_box_is_written_with() {
     for text in [r"C\:N", "N:C", "left=.1:top"] {
         assert_eq!(found(&lib, text), 0, "{text:?}");
     }
+    // Some of its marks written plainly, as other apps may.
+    lib.edit_card(id, vec![CardField::Front(cell(&[(1, r"C:N\{a\} long:name")]))]).unwrap();
+    for text in ["C:N{a}", "{a}", "long:name", "ng:na c:n"] {
+        assert_eq!(found(&lib, text), 1, "{text:?}");
+    }
+    assert_eq!(found(&lib, r"C:N\{a\}"), 0);
     // Any other card is found by what it holds, as typed.
     lib.edit_card(id, vec![CardField::Kind(CardKind::Basic), CardField::Front("std::io".into())]).unwrap();
-    assert_eq!((found(&lib, "std::io"), found(&lib, "std:io")), (1, 0));
+    assert_eq!((found(&lib, "std::io"), found(&lib, "std:io"), found(&lib, r"std\:\:io")), (1, 0, 0));
+    lib.edit_card(id, vec![CardField::Front(r"std\:\:io".into())]).unwrap();
+    assert_eq!((found(&lib, "std::io"), found(&lib, r"std\:\:io")), (0, 1));
 }
 
 #[test]

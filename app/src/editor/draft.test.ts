@@ -3,6 +3,7 @@
 // wrong options one per line, and only what changed going to the core.
 import { expect, test } from "vitest";
 import type { EditableCard } from "../core/api";
+import { readPicture } from "../card/picture";
 import { MAX_CHOICES, afterAdding, changesFrom, choicesOf, draftOf, EMPTY, inputOf, KINDS, kindOf, overChoices, readyToAdd, stillNeeds, studiedNumbers } from "./draft";
 
 test("each_type_has_its_names", () => {
@@ -106,10 +107,13 @@ test("the_questions_studied_are_the_numbered_ones", () => {
   expect(studiedNumbers(["front", "back", "c3", "c12"])).toEqual([3, 12]);
 });
 
-test("keeps boxes drawn on another picture while the card was being added", () => {
-  const box = (n: number, left: number) => `{{c${String(n)}::image-occlusion:rect:left=${String(left)}:top=.2:width=.1:height=.1:oi=1}}`;
-  const front = (src: string, ...boxes: string[]) => `Which?\n\n![](media/${src})\n\n${boxes.join("\n")}`;
-  const sent = { ...EMPTY, kind: "picture" as const, front: front("a.png", box(1, 0.1)) };
-  expect(afterAdding(sent, { ...sent, front: front("b.png", box(1, 0.1), box(2, 0.5)) }).front).toBe(`![](media/b.png)\n\n${box(2, 0.5)}`);
-  expect(afterAdding(sent, sent).front).toBe("");
+test("keeps_boxes_drawn_while_the_card_was_being_added_with_their_picture", () => {
+  const box = (n: number, left: string) => `{{c${String(n)}::image-occlusion:rect:left=${left}:top=.2:width=.1:height=.1:oi=1}}`;
+  const front = (src: string, ...boxes: string[]) => `Which?\n\n![A cell](media/${src})\n\n${boxes.join("\n")}`;
+  const sent = pictured(front("a.png", box(1, ".1"), box(2, ".3")));
+  for (const src of ["a.png", "b.png"]) {
+    const now = pictured(front(src, box(1, ".1"), box(2, ".3"), box(3, ".5")));
+    const drawn = readPicture(now.front).boxes.slice(2);
+    expect(afterAdding(sent, now, drawn).front).toBe(`![A cell](media/${src})\n\n${box(1, ".5")}`);
+  }
 });

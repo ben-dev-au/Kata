@@ -41,11 +41,24 @@
   });
   const prompt = $derived(prompts[asked] ?? prompts[0]);
 
-  // The card can't change while it's previewed: read it once.
+  /** What there is to show: the same text in another card is nothing new. */
+  const said = $derived(JSON.stringify({ ...card, tags: [] }));
+  let reads = 0;
+
+  // It can still be given another type, or replaced by the copy from elsewhere or the next card.
   $effect(() => {
+    void said;
+    const read = ++reads;
     untrack(() => library.core.previewCard(card)).then(
-      (read) => (html = read),
-      () => (failed = true),
+      (found) => {
+        if (read === reads) {
+          html = found;
+          failed = false;
+        }
+      },
+      () => {
+        if (read === reads) failed = true;
+      },
     );
   });
 

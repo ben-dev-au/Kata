@@ -3,7 +3,8 @@
 // over it. A box keeps its number whatever is done to it, as its progress
 // goes by that; a number once used is never given to another.
 /* eslint-disable svelte/prefer-svelte-reactivity -- each set here is made and read in one go, never kept to be watched */
-import { liftPicture, namesOf, readPicture, writePicture, type BoxForm, type PictureBox, type PictureCard } from "../card/picture";
+import { closeGaps, liftPicture, MAX_NUMBER, namesOf, readPicture, writePicture, type BoxForm, type PictureBox, type PictureCard } from "../card/picture";
+import type { CardKind } from "../core/api";
 
 export interface EditBox {
   /** Its own while the card is open, so a selection outlives a change. */
@@ -21,9 +22,14 @@ export interface Question {
 /** A place on the picture, in parts of its width and height. */
 export type Area = Pick<PictureBox, "left" | "top" | "width" | "height">;
 
-interface Moment {
+/** What was on the picture at one time. */
+interface Drawn {
   readonly boxes: readonly EditBox[];
   readonly image: PictureCard["image"];
+}
+
+interface Moment extends Drawn {
+  readonly coverNew: boolean;
 }
 
 interface Options {
@@ -35,14 +41,14 @@ interface Options {
 
 const MOST_UNDONE = 100;
 
-/** The highest number a broken box was written with. */
-function numberIn(broken: string): number {
-  return Math.max(0, ...(/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n <= 65_535));
+/** The numbers a broken box was written with. */
+function numbersIn(broken: string): number[] {
+  return (/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n > 0 && n <= MAX_NUMBER);
 }
 
 /** The numbers a card uses, a broken box's among them. */
 function numbersOf(card: PictureCard): Set<number> {
-  return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)]);
+  return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.flatMap(numbersIn)]);
 }
 
 /** A question by the boxes it asks together, whatever its number. */
@@ -52,12 +58,14 @@ function together(asked: readonly EditBox[]): string {
 
 /** `boxes` with their questions numbered from one, in the same order, with no gaps. */
 function closedUp(boxes: readonly EditBox[]): readonly EditBox[] {
-  const had = [...new Set(boxes.flatMap((b) => b.box.numbers))].sort((a, b) => a - b);
-  if (had.every((n, i) => n === i + 1)) {
-    return boxes;
-  }
-  const now = new Map(had.map((n, i) => [n, i + 1]));
-  return boxes.map(({ id, box }) => ({ id, box: { ...box, numbers: box.numbers.map((n) => now.get(n) ?? n), text: null } }));
+  const before = boxes.map((b) => b.box);
+  const after = closeGaps(before);
+  return after === before ? boxes : boxes.map(({ id, box }, i) => ({ id, box: after[i] ?? box }));
+}
+
+/** Whether two are in one place, under one name. */
+function sameThere(a: PictureBox, b: PictureBox): boolean {
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height && a.name === b.name;
 }
 
 export class PictureEdit {
@@ -69,8 +77,12 @@ export class PictureEdit {
   #past = $state.raw<readonly Moment[]>([]);
   /** As it was when a press began, until it ends. */
   #began: (Moment & { readonly next: number; readonly untouched: string | null }) | null = null;
+  /** Those waiting for that press to end. */
+  #waiting: (() => void)[] = [];
   /** Above every number a question of this card has had. */
   #next: number;
+  /** The numbers known to have been used, for when there are none above them. */
+  readonly #had: Set<number>;
   readonly #studied: Set<number>;
   /** The numbers it was opened with. */
   readonly #first: ReadonlySet<number>;
@@ -95,7 +107,8 @@ export class PictureEdit {
     this.boxes = card.boxes.map((box) => this.#made(box));
     this.broken = card.broken;
     this.#first = numbersOf(card);
-    this.#next = Math.max(0, ...studied, ...this.#first) + 1;
+    this.#had = new Set([...studied, ...this.#first]);
+    this.#next = Math.max(0, ...this.#had) + 1;
     this.#untouched = front;
   }
 
@@ -129,7 +142,25 @@ export class PictureEdit {
 
   /** The number the next question takes. */
   get next(): number {
-    return this.#tidies ? this.questions.length + 1 : this.#next;
+    if (this.#tidies) {
+      return (this.questions.at(-1)?.number ?? 0) + 1;
+    }
+    if (this.#next <= MAX_NUMBER) {
+      return this.#next;
+    }
+    let free = 1;
+    while (this.#had.has(free)) {
+      free += 1;
+    }
+    return free;
+  }
+
+  /** A number for a new question, and no other's: `next`, once any gap is closed. */
+  #take(): number {
+    const number = this.#tidies ? this.#next : this.next;
+    this.#had.add(number);
+    this.#next = Math.max(this.#next, number + 1);
+    return number;
   }
 
   /** Whether numbers may still change: a broken box's can't, so then none do. */
@@ -161,7 +192,7 @@ export class PictureEdit {
 
   /** Something that can be taken back is about to change. */
   begin(): void {
-    this.#began ??= { boxes: this.boxes, image: this.image, next: this.#next, untouched: this.#untouched };
+    this.#began ??= { boxes: this.boxes, image: this.image, coverNew: this.#coverNew, next: this.#next, untouched: this.#untouched };
   }
 
   /** It has: one Undo takes back all of it since `begin`. */
@@ -169,8 +200,20 @@ export class PictureEdit {
     const was = this.#began;
     this.#began = null;
     if (was && (was.boxes !== this.boxes || was.image !== this.image)) {
-      this.#past = [...this.#past.slice(1 - MOST_UNDONE), { boxes: was.boxes, image: was.image }];
+      this.#past = [...this.#past.slice(1 - MOST_UNDONE), { boxes: was.boxes, image: was.image, coverNew: was.coverNew }];
       this.#onchange();
+    }
+    this.#rest();
+  }
+
+  /** Once no press is changing the boxes. */
+  rested(): Promise<void> {
+    return this.#began === null ? Promise.resolve() : new Promise((resolve) => this.#waiting.push(resolve));
+  }
+
+  #rest(): void {
+    for (const go of this.#waiting.splice(0)) {
+      go();
     }
   }
 
@@ -181,9 +224,11 @@ export class PictureEdit {
     if (was) {
       this.#change(was.boxes);
       this.image = was.image;
+      this.#coverNew = was.coverNew;
       this.#next = was.next;
       this.#untouched = was.untouched;
     }
+    this.#rest();
   }
 
   #once(change: () => void): void {
@@ -212,8 +257,33 @@ export class PictureEdit {
       return name === b.box.name ? b : { id: b.id, box: { ...b.box, name, text: null } };
     });
     this.image = was.image;
+    this.#coverNew = was.coverNew;
     this.#change(boxes);
     this.#onchange();
+  }
+
+  /** The studied questions Undo would leave with no box. */
+  lostToUndo(): number[] {
+    const was = this.#past.at(-1);
+    const kept = new Set(was?.boxes.flatMap((b) => b.box.numbers));
+    return was ? this.questions.map((q) => q.number).filter((n) => this.isStudied(n) && !kept.has(n)) : [];
+  }
+
+  /** The boxes and their picture, to be told from what is there later. */
+  get now(): Drawn {
+    return { boxes: this.boxes, image: this.image };
+  }
+
+  /** The boxes made since `then`: on another picture, every box of a question placed or named for it too. */
+  since(then: Drawn): PictureBox[] {
+    const had = new Map(then.boxes.map((b) => [b.id, b.box]));
+    const isSame = this.image?.src === then.image?.src;
+    const changed = this.boxes.filter(({ id, box }) => {
+      const was = had.get(id);
+      return !isSame && was !== undefined && !sameThere(was, box);
+    });
+    const asked = new Set(changed.flatMap((b) => b.box.numbers));
+    return this.boxes.filter((b) => !had.has(b.id) || changed.includes(b) || b.box.numbers.some((n) => asked.has(n))).map((b) => b.box);
   }
 
   setQuestion(text: string): void {
@@ -248,17 +318,19 @@ export class PictureEdit {
   /**
    * The card was changed elsewhere, to `theirs`, and this copy is kept over it.
    * A number that one used or studied isn't free any more, so a box made here
-   * since `opened` under one takes another.
+   * since it was last saved, as `opened`, takes another.
    */
-  learn(theirs: string, studied: readonly number[], opened: string): void {
+  learn(theirs: string, studied: readonly number[], opened: { readonly kind: CardKind; readonly front: string }): void {
     for (const n of studied) {
       this.#studied.add(n);
     }
     // Saved as another type, the last copy says nothing of the numbers.
-    const saved = numbersOf(readPicture(opened));
-    const mine = saved.size > 0 ? saved : this.#first;
+    const mine = opened.kind === "picture" ? numbersOf(readPicture(opened.front)) : this.#first;
     const used = numbersOf(readPicture(theirs));
     const taken = new Set([...used, ...studied]);
+    for (const n of taken) {
+      this.#had.add(n);
+    }
     this.#next = Math.max(this.#next, ...[...taken].map((n) => n + 1));
     const moved = new Map<number, number>();
     // What Undo would bring back goes by the same numbers.
@@ -268,8 +340,7 @@ export class PictureEdit {
       // One saved without since is this card's still, unless theirs uses it.
       const isOurs = mine.has(number) || (this.#first.has(number) && !used.has(number));
       if (taken.has(number) && !isOurs) {
-        moved.set(number, this.#next);
-        this.#next += 1;
+        moved.set(number, this.#take());
       }
     }
     if (moved.size > 0) {
@@ -303,8 +374,7 @@ export class PictureEdit {
 
   /** A new box, asking a question of its own; its id. */
   add(form: Extract<BoxForm, "rect" | "ellipse">, area: Area): number {
-    const made = this.#made({ numbers: [this.next], form, ...area, turn: 0, points: [], covers: this.covers ?? true, name: "", text: null, rest: [] });
-    this.#next += 1;
+    const made = this.#made({ numbers: [this.#take()], form, ...area, turn: 0, points: [], covers: this.covers ?? true, name: "", text: null, rest: [] });
     this.selected = made.id;
     this.#once(() => this.#change([...this.boxes, made]));
     return made.id;
@@ -390,9 +460,8 @@ export class PictureEdit {
             first = false;
             return b;
           }
-          const taken = this.#next;
+          const taken = this.#take();
           const numbers = b.box.numbers.map((n) => (n === number ? taken : n)).sort((x, y) => x - y);
-          this.#next += 1;
           return { id: b.id, box: { ...b.box, numbers, text: null } };
         }),
       ),
@@ -401,7 +470,9 @@ export class PictureEdit {
 
   /** While a part is asked, cover the others too, or only it. */
   coverAll(all: boolean): void {
-    this.#coverNew = all;
-    this.#once(() => this.#change(this.boxes.map((b) => (b.box.form === "text" || b.box.covers === all ? b : { id: b.id, box: { ...b.box, covers: all, text: null } }))));
+    this.#once(() => {
+      this.#coverNew = all;
+      this.#change(this.boxes.map((b) => (b.box.form === "text" || b.box.covers === all ? b : { id: b.id, box: { ...b.box, covers: all, text: null } })));
+    });
   }
 }

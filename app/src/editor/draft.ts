@@ -3,7 +3,7 @@
 // edited one per line, as text; the core gets them as a list, and only for
 // a multiple-choice card.
 import type { CardEdit, CardInput, CardKind, EditableCard } from "../core/api";
-import { pictureNumbers, readPicture, writePicture } from "../card/picture";
+import { closeGaps, pictureNumbers, readPicture, writePicture, type PictureBox } from "../card/picture";
 import { clozeNumbers } from "./cloze";
 
 /** The most wrong options a card keeps. */
@@ -148,24 +148,22 @@ function typedInto(was: string, is: string): string {
  * The fields once `sent` is added, while `now` is what they hold: what was
  * typed after Add, wherever the cursor was, is the start of the next card,
  * and the rest clears. The type and tags stay: cards written in a run
- * mostly share them.
+ * mostly share them. `drawn`: the boxes made on a picture card since.
  */
-export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft {
+export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>, drawn: readonly PictureBox[] = []): Draft {
   const next: Draft = { ...EMPTY, kind: now.kind, tags: now.tags };
   for (const key of TEXTS) {
     next[key] = typedInto(sent[key], now[key]);
   }
   if (sent.kind === "picture") {
-    next.front = pictureAfter(sent.front, now.front);
+    next.front = pictureAfter(sent.front, now.front, drawn);
   }
   return next;
 }
 
-/** A picture card's front as `afterAdding` leaves it: its boxes go with the picture they were on; any drawn on another since stay. */
-function pictureAfter(sent: string, now: string): string {
+/** A picture card's front as `afterAdding` leaves it: only the boxes `drawn` since stay, with their picture; one chosen since stays without any. */
+function pictureAfter(sent: string, now: string, drawn: readonly PictureBox[]): string {
   const [was, is] = [readPicture(sent), readPicture(now)];
-  const image = is.image?.src === was.image?.src ? null : is.image;
-  const added = new Set(was.boxes.map((b) => b.text));
-  const boxes = image === null ? [] : is.boxes.filter((b) => !added.has(b.text));
-  return writePicture({ question: typedInto(was.question, is.question), image, boxes, broken: [] });
+  const image = is.image?.src === was.image?.src && drawn.length === 0 ? null : is.image;
+  return writePicture({ question: typedInto(was.question, is.question), image, boxes: [...closeGaps(drawn)], broken: [] });
 }

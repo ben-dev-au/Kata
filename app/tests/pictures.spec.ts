@@ -209,3 +209,29 @@ test("a_list_names_the_card_by_its_question", async ({ page }) => {
   await top(page).locator("[data-card]").click();
   await expect(top(page).locator("[data-picture-names] li")).toHaveText([/1\s*Nucleus/, /2\s*Mitochondrion/, /3\s*Vacuole/]);
 });
+
+test("a_zoomed_picture_still_fills_its_frame_when_the_page_changes_size", async ({ page }) => {
+  await withCard(page);
+  await page.unroute("http://kata-media.localhost/**");
+  const body = `<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="900"><rect width="100%" height="100%" fill="#dde"/></svg>`;
+  await page.route("http://kata-media.localhost/**", (route) => route.fulfill({ status: 200, contentType: "image/svg+xml", body }));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await top(page).locator("[data-mode=review]").click();
+  await expect(card(page).locator("[data-picture]")).toHaveClass(/sized/);
+  await still(page);
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await still(page);
+  // Looked at from its foot, as far as it goes.
+  await page.getByRole("button", { name: "Whole picture" }).focus();
+  for (let i = 0; i < 8; i += 1) await page.keyboard.press("ArrowDown");
+  await still(page);
+  // Narrower, the picture is small enough for its frame to grow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await still(page);
+  await expect
+    .poll(async () => {
+      const [left = 1, top = 1, width = 0, height = 0] = await within(sheet(page), card(page).locator("[data-picture]"));
+      return left <= 0.5 && top <= 0.5 && left + width >= 99.5 && top + height >= 99.5;
+    })
+    .toBe(true);
+});

@@ -15,6 +15,8 @@ const openDeck = async (page: Page, name: string) => {
 test("a_deck_page_says_it_is_a_deck_and_where", async ({ page }) => {
   await openDeck(page, "Anatomy");
   await expect(top(page).locator("[data-deck-path]")).toHaveText("Deck in Medicine");
+  // More than one shape: an empty square looks like a sign the font lacks.
+  expect(await top(page).locator("[data-deck-path] svg path").count()).toBeGreaterThan(1);
   await openDeck(page, "German");
   await expect(top(page).locator("[data-deck-path]")).toHaveText("Deck, not in a collection");
 });
