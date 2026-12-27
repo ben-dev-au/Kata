@@ -637,6 +637,17 @@ fn an_answer_from_the_future_stands_for_no_other() {
 }
 
 #[test]
+fn an_answer_past_the_last_taken_is_new_however_alike() {
+    let here = library();
+    let part = asked("a1-ao", 1, 10, 0);
+    here.answered(&[(part.clone(), &[(1, 5_000), (2, LONGEST)])]);
+    // The second undone in Anki, then the part answered again.
+    let since: &[(i64, u32)] = &[(1, 5_000), (6, LONGEST)];
+    assert_eq!(here.answered(&[(part.clone(), since)]), (1, 1));
+    assert_eq!(here.answered(&[(part, since)]), (0, 0));
+}
+
+#[test]
 fn copies_keep_their_answers_however_the_file_groups_them() {
     let on = |header, number, modified| headed(header, asked("a1-ao", number, modified, 0));
     // The header of part 1 moves to the copy's; a new part shares the copy's.
@@ -687,4 +698,18 @@ fn dollars_in_a_sentence_are_no_maths_and_words_said_twice_stay() {
     }
     here.import(&saying(20, [(3, "Monday<br><br>closed<br><br>Tuesday<br><br>closed")]), Again::Update);
     assert_eq!(here.card().extra, format!("{extra}\n\nMonday\n\nclosed\n\nTuesday\n\nclosed"));
+}
+
+#[test]
+fn words_after_maths_over_lines_come_in_once() {
+    for one in ["\\[a<br>b\\].<br><br>Leaf", "\\[a<br>b\\] where b is mass<br><br>Leaf"] {
+        let here = library();
+        here.import(&saying(10, [(1, one)]), Again::Update);
+        here.import(&saying(11, [(2, "Two")]), Again::Update);
+        let extra = here.card().extra;
+        for modified in [20, 21] {
+            here.import(&saying(modified, [(1, one)]), Again::Update);
+            assert_eq!(here.card().extra, extra);
+        }
+    }
 }

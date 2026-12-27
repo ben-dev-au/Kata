@@ -164,7 +164,7 @@ impl SourceState {
     #[must_use]
     pub fn to_take(&self, answers: &[ImportReview]) -> Vec<ImportReview> {
         let is_picture = self.kind == CardKind::Picture;
-        let lacked = if is_picture { self.held.lacked(answers) } else { HashSet::new() };
+        let lacked = if is_picture { self.held.lacked(answers, self.answers_to) } else { HashSet::new() };
         let is_new = |r: &&ImportReview| {
             let at = (r.key, r.at_ms);
             self.undone.contains(&at)
@@ -197,12 +197,13 @@ impl HeldAnswers {
     /// Which of `answers`, all the source holds of the card, aren't held.
     /// One from the future was moved back to the import that brought it: an
     /// answer held at a time the source has none stands for the latest of
-    /// its grade and length after it.
-    fn lacked(&self, answers: &[ImportReview]) -> HashSet<(PromptKey, i64)> {
+    /// its grade and length after it. Only up to `mark`, the source's own
+    /// time for the last taken: any past it never came in.
+    fn lacked(&self, answers: &[ImportReview], mark: i64) -> HashSet<(PromptKey, i64)> {
         let given: HashSet<(PromptKey, i64)> = answers.iter().map(|r| (r.key, r.at_ms)).collect();
         let mut lacked: HashSet<(PromptKey, i64)> = given.difference(&self.times).copied().collect();
         let mut latest_first: Vec<&ImportReview> =
-            answers.iter().filter(|r| lacked.contains(&(r.key, r.at_ms))).collect();
+            answers.iter().filter(|r| r.at_ms <= mark && lacked.contains(&(r.key, r.at_ms))).collect();
         latest_first.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
         let mut moved: HashMap<(PromptKey, Grade, u32), Vec<i64>> = HashMap::new();
         for r in latest_first {

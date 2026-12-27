@@ -96,15 +96,17 @@ fn paragraphs(text: &str) -> Vec<&str> {
                 fence = None;
             }
         } else if is_maths {
-            is_maths = !bare.ends_with("$$");
+            is_maths = !is_half(bare);
         } else if let Some(mark) = fence_mark(bare) {
             fence = Some(&bare[..bare.len() - bare.trim_start_matches(mark).len()]);
         } else if bare.is_empty() {
             all.push(&text[start..at]);
             start = at + line.len();
         } else {
-            // Displayed maths starts its line; `$$` in a sentence is only that.
-            is_maths = bare.starts_with("$$") && bare.matches("$$").count() == 1;
+            // Displayed maths starts its line and is closed on a later one:
+            // any other `$$` is only that.
+            let rest = &text[at + line.len()..];
+            is_maths = bare.starts_with("$$") && is_half(bare) && rest.lines().any(is_half);
         }
         at += line.len();
     }
@@ -112,8 +114,35 @@ fn paragraphs(text: &str) -> Vec<&str> {
     all.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
 }
 
+/// Whether `line` opens or closes maths that goes over lines.
+fn is_half(line: &str) -> bool {
+    line.matches("$$").count() % 2 == 1
+}
+
 /// The mark of the code fence `line` opens: one of backticks has none after.
 fn fence_mark(line: &str) -> Option<&'static str> {
     let mark = ["`", "~"].into_iter().find(|mark| line.starts_with(&mark.repeat(3)))?;
     (mark == "~" || !line.trim_start_matches('`').contains('`')).then_some(mark)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paragraphs;
+
+    #[test]
+    fn a_blank_line_parts_words_but_not_code_or_maths() {
+        let cases: [(&str, &[&str]); 7] = [
+            ("a\n\nb", &["a", "b"]),
+            ("```\na\n\nb\n```\n\nc", &["```\na\n\nb\n```", "c"]),
+            ("```a``b``` c\n\nd", &["```a``b``` c", "d"]),
+            ("$$a\n\nb$$.\n\nc", &["$$a\n\nb$$.", "c"]),
+            ("$$a\nb$$ and $$c$$\n\nd", &["$$a\nb$$ and $$c$$", "d"]),
+            ("costs $$ a lot\n\nc", &["costs $$ a lot", "c"]),
+            // Never closed, it is no maths.
+            ("$$ a lot\n\nb\n\nc", &["$$ a lot", "b", "c"]),
+        ];
+        for (text, parts) in cases {
+            assert_eq!(paragraphs(text), parts, "{text:?}");
+        }
+    }
 }
