@@ -280,6 +280,15 @@ describe("the card changed elsewhere, and mine kept", () => {
     expect(asked(edit).map(([n]) => n)).toEqual([1, 2]);
   });
 
+  it("never brings back a box saved without under the number another took since", () => {
+    const edit = new PictureEdit(front(box("1"), box("2"), box("3")), []);
+    edit.remove(3);
+    const saved = front(box("1"), box("2"));
+    edit.learn(front(box("1"), box("2"), box("3")), [3], saved);
+    edit.undo();
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
+  });
+
   it("never brings a box back under a number the other copy took, and still undoes the rest", () => {
     const opened = front(box("1"), box("2"));
     const edit = new PictureEdit(opened, []);
