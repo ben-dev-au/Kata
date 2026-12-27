@@ -222,6 +222,8 @@ export interface CardView {
   /** Never asked until it is brought back. */
   suspended: boolean;
   tags: string[];
+  /** A picture card's boxes that can't be read, as written: they ask nothing. */
+  brokenBoxes: string[];
 }
 
 /** How a session asks: Flip schedules; the practice modes ask by typing, picking or pairing; Cram asks everything. */

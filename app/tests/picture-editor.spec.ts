@@ -225,7 +225,7 @@ test("removing_a_studied_question_asks_first", async ({ page }) => {
 
 test("a_box_that_cannot_be_read_is_said_and_kept_until_taken_out", async ({ page }) => {
   await edit(page, `${STUDIED}\n{{c7::image-occlusion:star:left=.1}}`, []);
-  await expect(top(page).locator("[data-broken-boxes]")).toContainText("A box can't be read, so it asks nothing:");
+  await expect(top(page).locator("[data-broken-boxes]")).toContainText("A box can't be read, so it asks nothing.");
   await drag(page, [70, 70], [80, 80]);
   await expect.poll(() => front(page)).toMatch(/\{\{c8::[\s\S]*image-occlusion:star/);
   await top(page).getByRole("button", { name: "Take it out" }).click();

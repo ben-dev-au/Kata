@@ -244,10 +244,10 @@ fn tools() -> Vec<Value> {
     let card = json!({
         "type": "object",
         "properties": {
-            "front": text("The question, in Markdown. A cloze card's text, with {{c1::hidden}} parts."),
+            "front": text("The question, in Markdown. A cloze card's text, with {{c1::hidden}} parts. A picture card's question, then its picture (one Kata keeps, from read_card) alone on a line as ![name](media/file.png), then a box for each part asked, a line each: {{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:name=Nucleus:oi=1}}, in parts of the picture's width and height."),
             "back": text("The answer, in Markdown."),
             "extra": text("More, shown after the answer."),
-            "kind": {"type": "string", "enum": ["basic", "reversed", "cloze", "typed"], "description": "Basic unless set."},
+            "kind": {"type": "string", "enum": ["basic", "reversed", "cloze", "typed", "picture"], "description": "Basic unless set."},
             "tags": tags,
         },
         "required": ["front"],

@@ -78,7 +78,7 @@ import {
   type Stats,
   type Workload,
 } from "./api";
-import { pictureNumbers } from "../card/picture";
+import { pictureNumbers, readPicture } from "../card/picture";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
@@ -1059,6 +1059,7 @@ export class FakeCore implements CoreApi {
         state: this.#state(card, this.#hidden().has(card.deck)),
         suspended: card.suspended ?? false,
         tags: [...(card.tags ?? [])],
+        brokenBoxes: card.kind === "picture" ? readPicture(card.front).broken : [],
       };
     });
   }

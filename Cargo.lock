@@ -1967,6 +1967,7 @@ dependencies = [
  "httparse",
  "kata-core",
  "kata-import",
+ "kata-render",
  "rusqlite",
  "serde",
  "serde_json",

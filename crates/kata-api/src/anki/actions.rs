@@ -7,7 +7,6 @@ use serde_json::{Map, Value, json};
 use super::envelope::Ctx;
 use super::ids::{card_ids, cards, number, numbers};
 use super::notes::{self, Decks, MODELS};
-use crate::checks::CardEdit;
 use crate::request::{Request, Response};
 
 /// AnkiConnect's version, which tools check.
@@ -193,20 +192,7 @@ fn update_fields(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
     let found = cards(ctx, &[id])?;
     let Some(card) = found.first() else { return Err(format!("Note was not found: {id}")) };
     let sent = note.get("fields").cloned().unwrap_or_else(|| json!({}));
-    let (_, [(first, _), (second, _)]) = notes::shown_as(card);
-    let mut edit = CardEdit::default();
-    let html = |name: &str| sent.get(name).and_then(Value::as_str);
-    if let Some(html) = html(first) {
-        edit.front = Some(notes::markdown(ctx, html, &card.deck_path)?);
-    }
-    if let Some(html) = html(second) {
-        let markdown = notes::markdown(ctx, html, &card.deck_path)?;
-        if first == "Text" {
-            edit.extra = Some(markdown);
-        } else {
-            edit.back = Some(markdown);
-        }
-    }
+    let edit = notes::edit(ctx, card, &sent)?;
     for card in &found {
         ctx.call(Request::EditCard { id: card.id.clone(), edit: edit.clone(), suggest: None })?;
     }

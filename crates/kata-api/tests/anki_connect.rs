@@ -147,7 +147,10 @@ fn yomitan_version_2_gets_bare_results() {
     k.ok("createDeck", json!({ "deck": "Japanese" }));
     assert_eq!(k.yomitan("version", json!({})), json!(6));
     assert_eq!(k.yomitan("deckNames", json!({})), json!(["Japanese"]));
-    assert_eq!(k.yomitan("modelNames", json!({})), json!(["Basic", "Basic (and reversed card)", "Cloze"]));
+    assert_eq!(
+        k.yomitan("modelNames", json!({})),
+        json!(["Basic", "Basic (and reversed card)", "Cloze", "Image Occlusion"])
+    );
     assert_eq!(k.yomitan("modelFieldNames", json!({ "modelName": "Cloze" })), json!(["Text", "Back Extra"]));
     // A failure still comes in an envelope, which is how Yomitan tells it apart.
     assert_eq!(
@@ -535,6 +538,74 @@ fn a_note_type_kata_lacks_is_refused_by_name() {
         k.error("addNote", json!({ "note": basic("Nowhere", "a", "b") })),
         "deck was not found: Nowhere"
     );
+}
+
+const SHAPES: &str = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:oi=1}}<br>\
+    {{c2::image-occlusion:ellipse:left=.6:top=.2:rx=.1:ry=.05:oi=1}}";
+
+/// An image occlusion note, its picture sent first.
+fn occlusion(k: &Kata, shapes: &str, image: &str) -> Value {
+    k.ok("createDeck", json!({ "deck": "Cells" }));
+    k.ok("storeMediaFile", json!({ "filename": "cell.png", "data": kata_api::base64::encode(PNG) }));
+    json!({
+        "deckName": "Cells", "modelName": "Image Occlusion", "tags": [],
+        "fields": { "Occlusion": shapes, "Image": image, "Header": "What is <b>this</b>?", "Back Extra": "<i>A cell</i>", "Comments": "c" }
+    })
+}
+
+#[test]
+fn an_image_occlusion_note_is_a_picture_card_both_ways() {
+    let k = kata();
+    assert_eq!(
+        k.ok("modelFieldNames", json!({ "modelName": "Image Occlusion" })),
+        json!(["Occlusion", "Image", "Header", "Back Extra", "Comments"])
+    );
+    let note = occlusion(&k, SHAPES, r#"<img src="cell.png">"#);
+    let id = k.ok("addNote", json!({ "note": note }));
+    let made = k.card(&id);
+    assert_eq!(made.kind, kata_core::model::CardKind::Picture);
+    let picture = kata_render::Picture::read(&made.front);
+    assert_eq!(
+        (picture.question.as_str(), picture.boxes.len(), picture.broken.len()),
+        ("What is **this**?", 2, 0)
+    );
+    assert!(picture.image.unwrap().src.starts_with("media/"), "{}", made.front);
+    assert_eq!(made.extra, "*A cell*");
+
+    let info = k.ok("notesInfo", json!({ "notes": [id] }));
+    assert_eq!(info[0]["modelName"], "Image Occlusion");
+    let value = |field: &str| info[0]["fields"][field]["value"].as_str().unwrap().to_owned();
+    assert_eq!(value("Header"), "<p>What is <strong>this</strong>?</p>");
+    assert_eq!(value("Occlusion"), SHAPES);
+    // Sent back as they were read, they change nothing.
+    let same = json!({ "Occlusion": value("Occlusion"), "Image": value("Image"), "Header": value("Header") });
+    k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": same } }));
+    assert_eq!(k.card(&id).front, made.front);
+    // One field changed leaves the rest.
+    k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": { "Header": "Name it" } } }));
+    assert_eq!(k.card(&id).front, made.front.replace("What is **this**?", "Name it"));
+}
+
+#[test]
+fn an_image_occlusion_note_kata_cannot_read_is_refused() {
+    let k = kata();
+    let image = r#"<img src="cell.png">"#;
+    let star = "{{c1::image-occlusion:star:left=.1}}";
+    for (shapes, image, says) in [
+        ("", image, "cannot create note because it is empty"),
+        (star, image, "the Occlusion field"),
+        (SHAPES, "", "the Image field"),
+        (SHAPES, "words", "the Image field"),
+    ] {
+        let error = k.error("addNote", json!({ "note": occlusion(&k, shapes, image) }));
+        assert!(error.contains(says), "{shapes} {image}: {error}");
+    }
+    let id = k.ok("addNote", json!({ "note": occlusion(&k, SHAPES, image) }));
+    let before = k.card(&id).front;
+    for fields in [json!({ "Occlusion": star }), json!({ "Image": "" })] {
+        k.error("updateNoteFields", json!({ "note": { "id": id, "fields": fields } }));
+    }
+    assert_eq!(k.card(&id).front, before);
 }
 
 #[test]

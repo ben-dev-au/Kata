@@ -47,7 +47,7 @@ pub const USAGE: &str = "Usage: kata <command> [--json]
   kata find <search> [--limit N] [--after A]
                                    cards matching Kata's search (`deck:`, `tag:`, `front:`, ...)
   kata card <id>                   one card (its id, or the first 8 characters or more)
-  kata add <deck> --front T --back T [--extra T] [--tags a,b] [--kind basic|reversed|cloze|typed]
+  kata add <deck> --front T --back T [--extra T] [--tags a,b] [--kind basic|reversed|cloze|typed|picture]
   kata add <deck> --file F [--format md|csv|tsv|json]
   kata edit <id> [--front T] [--back T] [--extra T] [--tags a,b] [--kind K] [--deck D]
   kata import <file> [--add-new-only | --read-again | --replace]

@@ -277,6 +277,9 @@ pub struct CardView {
     pub state: CardState,
     pub suspended: bool,
     pub tags: Vec<String>,
+    /// A picture card's boxes that can't be read, as written: they ask
+    /// nothing, so the card's page says so.
+    pub broken_boxes: Vec<String>,
 }
 
 /// The versions the app is built from.
@@ -387,6 +390,11 @@ pub fn card(lib: &Library, id: &str) -> Result<Option<CardView>, CommandError> {
         state,
         suspended: detail.suspended,
         tags: detail.tags,
+        broken_boxes: if detail.kind == CardKind::Picture {
+            kata_render::Picture::read(&detail.front).broken.into_iter().map(Into::into).collect()
+        } else {
+            Vec::new()
+        },
     }))
 }
 

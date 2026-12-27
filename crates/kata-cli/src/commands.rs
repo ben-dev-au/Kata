@@ -91,7 +91,10 @@ fn kind(name: &str) -> Result<CardKind, Failure> {
         "reversed" => Ok(CardKind::Reversed),
         "cloze" => Ok(CardKind::Cloze),
         "typed" => Ok(CardKind::Typed),
-        _ => Err(Failure::Usage(format!("`--kind` is basic, reversed, cloze or typed, not `{name}`."))),
+        "picture" => Ok(CardKind::Picture),
+        _ => Err(Failure::Usage(format!(
+            "`--kind` is basic, reversed, cloze, typed or picture, not `{name}`."
+        ))),
     }
 }
 

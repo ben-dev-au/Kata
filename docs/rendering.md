@@ -48,6 +48,42 @@ Each run of answer text sits in its own span:
 
 **Clozes that can't be hidden.** A cloze inside an image's alt text, a link address, a comment or a `<style>` block can't become a span. Nor can a cloze whose start or end is lost that way: each marker carries its cloze's place in the field, so the halves of two clozes of one number are never joined around the text between them. Nor can a cloze that Markdown splits by moving part of it: a footnote's text moves to the card's end, so a cloze that opens in the body and closes in a footnote would wrap everything between. A cloze wholly inside one footnote stays. Its prompt still exists, because prompts come from the text alone and never change with the renderer. `Rendered::unhideable` lists these numbers, and `CardDetail::unhideable_clozes` carries them to the editor, which warns.
 
+## Picture cards
+
+A picture card's front is Markdown: its question, then its picture alone on a line, then its boxes, a line each.
+
+```
+What is this part?
+
+![A plant cell](media/<hash>.png)
+
+{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:name=Nucleus:oi=1}}
+{{c2::image-occlusion:ellipse:left=.6:top=.2:rx=.1:ry=.05:name=Vacuole:oi=1}}
+```
+
+- **The picture** is the first image alone on a line. Its address has no spaces or brackets.
+- **A box** is written as Anki writes a shape, plus `name`, which is Kata's. Places and sizes are parts of the picture's width and height, from 0 to 1. The shapes are `rect`, `ellipse`, `polygon` and `text` (a label).
+- **Its number** is the question it is asked in. Boxes with one number are asked together. `c0` asks nothing. `c1,2` is one shape in two questions.
+- **`oi=1`** covers the box while another is asked.
+- **In a value,** `:`, `\`, `{` and `}` come after a backslash.
+- **A box Kata can't read** asks nothing. It stays in the card's text, and the card's page and the editor show it.
+
+`Renderer::render_picture` gives the question's HTML, then:
+
+```html
+<div class="kata-picture"><img src="media/<hash>.png" alt="A plant cell"><span class="kata-box" data-box="1" data-form="rect" data-at="10 20 30 10" data-covers="" data-name="Nucleus"></span></div>
+```
+
+- **`data-box`:** the box's numbers, a space between. Not there on one that asks nothing.
+- **`data-form`:** `rect`, `ellipse`, `polygon` or `text`.
+- **`data-at`:** left, top, width and height, as percentages of the picture.
+- **`data-turn`:** how far it is turned about its top left corner, in degrees, if it is.
+- **`data-points`:** a polygon's corners.
+- **`data-covers`:** there when it is covered while another is asked.
+- **`data-name`:** what it is, or a label's words.
+
+`crates/kata-render/src/picture.rs` and `app/src/card/picture.ts` read this format alike. One list of cases, `app/src/core/picture-cases.json`, tests both.
+
 ## Maths: the contract for the frontend
 
 Maths stays TeX. The frontend typesets each element with KaTeX when it shows the card.

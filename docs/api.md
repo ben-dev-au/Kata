@@ -85,7 +85,7 @@ The `kata` command does the same with `kata find "deck:Rust is:due" --limit 5`, 
 | `browse` | `query` | Opens Browse on that search in Kata's window |
 | `findIds`, `cardsByApiId` | `query`; `ids` | Cards by the numbers AnkiConnect tools know them by |
 
-A card is `{kind, front, back, extra, choices, tags}`. The kind is `basic` (the default), `reversed`, `cloze`, `typed` or `multiple_choice`. Fields are Markdown.
+A card is `{kind, front, back, extra, choices, tags}`. The kind is `basic` (the default), `reversed`, `cloze`, `typed`, `multiple_choice` or `picture`. Fields are Markdown. A picture card's front holds its picture and its boxes (see [Rendering](rendering.md#picture-cards)); one with no picture, no box, or a box Kata can't read is refused, saying which.
 
 ### Search
 
@@ -100,7 +100,7 @@ Any `POST` other than `/v1/...` is the AnkiConnect door, in AnkiConnect's versio
 | `version`, `requestPermission` | Says version 6; permission is granted, and whether the key is needed |
 | `multi` | Runs each action in `actions` |
 | `deckNames`, `deckNamesAndIds`, `createDeck` | Decks, with `::` between levels |
-| `modelNames`, `modelFieldNames` | `Basic` (Front, Back), `Basic (and reversed card)` (Front, Back) and `Cloze` (Text, Back Extra) |
+| `modelNames`, `modelFieldNames` | `Basic` (Front, Back), `Basic (and reversed card)` (Front, Back), `Cloze` (Text, Back Extra) and `Image Occlusion` (Occlusion, Image, Header, Back Extra, Comments; a picture card, whose Comments aren't kept) |
 | `addNote`, `addNotes` | Adds cards; fields arrive as HTML and are converted to Markdown |
 | `canAddNotes`, `canAddNotesWithErrorDetail` | Checks each note, duplicates included |
 | `findNotes`, `notesInfo` | Kata's search, and each card's fields |
@@ -120,7 +120,7 @@ kata decks                       every deck, with its cards and what's due
 kata create-deck <path>          a new deck (`A::B` puts B inside A)
 kata find <search> [--limit N] [--after A]
 kata card <id>                   one card (its id, or the first 8 characters or more)
-kata add <deck> --front T --back T [--extra T] [--tags a,b] [--kind basic|reversed|cloze|typed]
+kata add <deck> --front T --back T [--extra T] [--tags a,b] [--kind basic|reversed|cloze|typed|picture]
 kata add <deck> --file F [--format md|csv|tsv|json]
 kata edit <id> [--front T] [--back T] [--extra T] [--tags a,b] [--kind K] [--deck D]
 kata import <file> [--add-new-only | --read-again | --replace]

@@ -9,27 +9,35 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use kata_core::model::CardKind;
 use kata_core::store::media::is_kept;
 use kata_import::apply::link_images;
+use kata_import::convert::occlusion::{self, Parts};
 use kata_import::convert::{ConvertOptions, language_from_deck, to_markdown_after};
+use kata_render::Picture;
 use serde_json::{Value, json};
 
 use super::envelope::Ctx;
 use super::ids::number;
-use crate::checks::CardInput;
-use crate::request::{Request, Response};
+use crate::checks::{CardEdit, CardInput};
+use crate::request::{CardView, Request, Response};
 use crate::tree::parts;
 
-/// The note types Kata has, their fields in order, and the kind each makes.
-pub(super) const MODELS: [(&str, [&str; 2], CardKind); 3] = [
-    ("Basic", ["Front", "Back"], CardKind::Basic),
-    ("Basic (and reversed card)", ["Front", "Back"], CardKind::Reversed),
-    ("Cloze", ["Text", "Back Extra"], CardKind::Cloze),
+/// A note type: its name, its fields in order, and the kind it makes.
+type Model = (&'static str, &'static [&'static str], CardKind);
+
+/// The note types Kata has.
+pub(super) const MODELS: [Model; 4] = [
+    ("Basic", &["Front", "Back"], CardKind::Basic),
+    ("Basic (and reversed card)", &["Front", "Back"], CardKind::Reversed),
+    ("Cloze", &["Text", "Back Extra"], CardKind::Cloze),
+    ("Image Occlusion", &["Occlusion", "Image", "Header", "Back Extra", "Comments"], CardKind::Picture),
 ];
 
 pub(super) const DUPLICATE: &str = "cannot create note because it is a duplicate";
 pub(super) const EMPTY: &str = "cannot create note because it is empty";
+const SHAPES: &str = "the Occlusion field needs shapes Kata can read, as Anki writes them, and nothing else";
+const ONE_PICTURE: &str = "the Image field needs one picture, and nothing else";
 
 /// The note type named `name`, as its fields and kind.
-pub(super) fn model(name: &str) -> Result<([&'static str; 2], CardKind), String> {
+pub(super) fn model(name: &str) -> Result<(&'static [&'static str], CardKind), String> {
     MODELS.iter().find(|(n, ..)| *n == name).map(|&(_, fields, kind)| (fields, kind)).ok_or_else(|| {
         let shown: String = name.chars().take(120).collect();
         format!("model was not found: {shown}")
@@ -37,14 +45,94 @@ pub(super) fn model(name: &str) -> Result<([&'static str; 2], CardKind), String>
 }
 
 /// The note type a card shows as, and its fields' HTML in order.
-pub(super) fn shown_as(card: &crate::request::CardView) -> (&'static str, [(&'static str, &str); 2]) {
-    match card.kind {
-        CardKind::Cloze => ("Cloze", [("Text", &card.front_html), ("Back Extra", &card.extra_html)]),
-        CardKind::Reversed => {
-            ("Basic (and reversed card)", [("Front", &card.front_html), ("Back", &card.back_html)])
+pub(super) fn shown_as(card: &CardView) -> (&'static str, Vec<(&'static str, String)>) {
+    let kind = match card.kind {
+        kind @ (CardKind::Cloze | CardKind::Reversed | CardKind::Picture) => kind,
+        _ => CardKind::Basic,
+    };
+    let (name, fields, _) = MODELS.into_iter().find(|(.., k)| *k == kind).unwrap_or(MODELS[0]);
+    let html = |field: &str| match field {
+        "Front" | "Text" => card.front_html.clone(),
+        "Back" => card.back_html.clone(),
+        "Back Extra" => card.extra_html.clone(),
+        "Occlusion" => {
+            let boxes = Parts::read(&card.front).boxes;
+            boxes.iter().map(|b| escaped(b)).collect::<Vec<_>>().join("<br>")
         }
-        _ => ("Basic", [("Front", &card.front_html), ("Back", &card.back_html)]),
+        "Image" => Picture::read(&card.front)
+            .image
+            .map_or_else(String::new, |image| format!("<img src=\"{}\">", escaped(image.src))),
+        // The question, which is drawn above the picture.
+        "Header" => {
+            let question = card.front_html.rsplit_once("<div class=\"kata-picture\">");
+            question.map_or(card.front_html.as_str(), |(question, _)| question).to_owned()
+        }
+        _ => String::new(),
+    };
+    (name, fields.iter().map(|&field| (field, html(field))).collect())
+}
+
+/// `text` as HTML that reads back as it.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// What the note's fields sent change of the card, as Markdown; fields not
+/// sent are left.
+pub(super) fn edit(ctx: &Ctx<'_>, card: &CardView, sent: &Value) -> Result<CardEdit, String> {
+    let html = |name: &str| sent.get(name).and_then(Value::as_str);
+    let to = |name: &str| html(name).map(|html| markdown(ctx, html, &card.deck_path)).transpose();
+    if card.kind == CardKind::Picture {
+        let mut parts = Parts::read(&card.front);
+        if let Some(shapes) = html("Occlusion") {
+            parts.boxes = occlusion::boxes(shapes).ok_or(SHAPES)?;
+        }
+        if let Some(picture) = to("Image")? {
+            parts.picture = one_picture(picture)?;
+        }
+        if let Some(question) = to("Header")? {
+            parts.question = question;
+        }
+        let changed = ["Occlusion", "Image", "Header"].iter().any(|name| html(name).is_some());
+        let front = changed.then(|| parts.front());
+        return Ok(CardEdit { front, extra: to("Back Extra")?, ..CardEdit::default() });
     }
+    Ok(if card.kind == CardKind::Cloze {
+        CardEdit { front: to("Text")?, extra: to("Back Extra")?, ..CardEdit::default() }
+    } else {
+        CardEdit { front: to("Front")?, back: to("Back")?, ..CardEdit::default() }
+    })
+}
+
+fn one_picture(markdown: String) -> Result<String, String> {
+    if occlusion::is_picture(&markdown) { Ok(markdown) } else { Err(ONE_PICTURE.into()) }
+}
+
+/// A new note's front, back and extra, from its fields' HTML.
+fn sides(
+    ctx: &Ctx<'_>,
+    kind: CardKind,
+    fields: &HashMap<String, String>,
+    deck: &str,
+) -> Result<[String; 3], String> {
+    let html = |name: &str| fields.get(name).map_or("", String::as_str);
+    let to = |name: &str| markdown(ctx, html(name), deck);
+    let sides = match kind {
+        CardKind::Cloze => [to("Text")?, String::new(), to("Back Extra")?],
+        CardKind::Picture => {
+            if html("Occlusion").trim().is_empty() {
+                return Err(EMPTY.into());
+            }
+            let boxes = occlusion::boxes(html("Occlusion")).ok_or(SHAPES)?;
+            let parts = Parts { question: to("Header")?, picture: one_picture(to("Image")?)?, boxes };
+            [parts.front(), String::new(), to("Back Extra")?]
+        }
+        _ => [to("Front")?, to("Back")?, String::new()],
+    };
+    if sides[0].is_empty() || (kind == CardKind::Cloze && !sides[0].contains("{{c")) {
+        return Err(EMPTY.into());
+    }
+    Ok(sides)
 }
 
 /// Where a note's duplicates are looked for.
@@ -162,13 +250,7 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
     let mut html: HashMap<String, String> =
         names.iter().map(|&n| (n.to_owned(), field(&sent, n).to_owned())).collect();
     with_pictures(ctx, note, &mut html)?;
-    let first = markdown(ctx, &html[names[0]], deck)?;
-    let second = markdown(ctx, &html[names[1]], deck)?;
-    if first.is_empty() || (kind == CardKind::Cloze && !first.contains("{{c")) {
-        return Err(super::notes::EMPTY.into());
-    }
-    let (back, extra) =
-        if kind == CardKind::Cloze { (String::new(), second) } else { (second, String::new()) };
+    let [front, back, extra] = sides(ctx, kind, &html, deck)?;
     let tags = match note.get("tags") {
         Some(Value::Array(tags)) => tags.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
         Some(Value::String(tags)) => tags.split_whitespace().map(str::to_owned).collect(),
@@ -191,7 +273,7 @@ pub(super) fn ready(ctx: &Ctx<'_>, decks: &Decks, note: &Value) -> Result<Ready,
         children: in_deck && scope_options.get("checkChildren").and_then(Value::as_bool).unwrap_or(false),
     };
     let check = !nowhere && !options.get("allowDuplicate").and_then(Value::as_bool).unwrap_or(false);
-    let card = CardInput { kind, front: first, back, extra, choices: Vec::new(), tags };
+    let card = CardInput { kind, front, back, extra, choices: Vec::new(), tags };
     // Checked here, before any note is written, so a batch is all or none.
     crate::checks::check(&card).map_err(|e| crate::ApiError::from(e).to_string())?;
     if let Some(tag) = crate::checks::bad_tag(&card.tags) {

@@ -15,6 +15,8 @@ httparse.workspace = true
 kata-core.workspace = true
 # Importing a file someone names.
 kata-import.workspace = true
+# Whether a picture card's picture and boxes can be read.
+kata-render.workspace = true
 # Telling a busy library from a broken one.
 rusqlite.workspace = true
 serde.workspace = true

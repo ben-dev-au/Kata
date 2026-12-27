@@ -6,6 +6,7 @@
 use kata_core::event::{CardField, MAX_FIELD_BYTES};
 use kata_core::ids::DeckId;
 use kata_core::model::CardKind;
+use kata_render::Picture;
 use serde::{Deserialize, Serialize};
 
 use crate::names::MAX_NAME_CHARS;
@@ -111,6 +112,28 @@ pub fn check(card: &CardInput) -> Result<(), TooLarge> {
     fits(FieldName::Extra, card.extra.len())?;
     fits(FieldName::Choices, list_bytes(&card.choices))?;
     fits(FieldName::Tags, list_bytes(&card.tags))
+}
+
+/// Why a card of `kind` with this front can't be studied, if it can't: a
+/// picture card needs its picture, and every box on it to be one Kata reads.
+#[must_use]
+pub fn unasked(kind: CardKind, front: &str) -> Option<String> {
+    if kind != CardKind::Picture {
+        return None;
+    }
+    let picture = Picture::read(front);
+    if let Some(text) = picture.broken.first() {
+        return Some(format!("Kata can't read this box: `{}`.", crate::ops::shown(text)));
+    }
+    if picture.image.is_none() {
+        return Some(
+            "A picture card's front needs its picture alone on a line: `![name](media/file.png)`.".into(),
+        );
+    }
+    let asks = picture.boxes.iter().any(|b| !b.numbers.is_empty());
+    (!asks).then(|| {
+        "A picture card's front needs a box for each part it asks, such as `{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:name=Nucleus:oi=1}}` (parts of the picture's width and height).".into()
+    })
 }
 
 /// The fields `edit` sets, each checked; its deck read by `deck`.

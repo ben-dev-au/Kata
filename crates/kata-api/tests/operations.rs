@@ -342,6 +342,42 @@ fn add_media_keeps_an_image_and_refuses_other_bytes() {
 }
 
 #[test]
+fn a_picture_card_that_could_not_be_studied_is_refused_with_the_reason() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Cells" }));
+    let shape = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1}}";
+    let good = format!("Which?\n\n![](media/a.png)\n\n{shape}");
+    let broken = format!("{good}\n{{{{c2::image-occlusion:star:left=.1}}}}");
+    let bad = [
+        (shape.to_owned(), "its picture alone on a line"),
+        ("![](media/a.png)".to_owned(), "a box for each part"),
+        (
+            "![](media/a.png)\n\n{{c0::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1}}".to_owned(),
+            "a box for each part",
+        ),
+        (broken, "can't read this box: `{{c2::image-occlusion:star"),
+    ];
+    let one = |front: &str| json!({ "deck": "Cells", "cards": [{ "kind": "picture", "front": front, "back": "" }] });
+    let id = ids(ok(&mut lib, &Caller::Cli, "addCards", one(&good))).remove(0);
+    for caller in [Caller::Cli, assistant()] {
+        for (front, says) in &bad {
+            let refused = message(&call(&mut lib, &caller, "addCards", one(front)).unwrap_err());
+            assert!(refused.contains(says), "{front}: {refused}");
+            let refused = message(
+                &call(&mut lib, &caller, "editCard", json!({ "id": id, "edit": { "front": front } }))
+                    .unwrap_err(),
+            );
+            assert!(refused.contains(says), "{front}: {refused}");
+        }
+    }
+    // A plain card can't become one without a picture; one already here takes other changes.
+    let plain = add(&mut lib, &Caller::Cli, "Cells", &["Q"]).remove(0);
+    call(&mut lib, &Caller::Cli, "editCard", json!({ "id": plain, "edit": { "kind": "picture" } }))
+        .unwrap_err();
+    ok(&mut lib, &Caller::Cli, "editCard", json!({ "id": id, "edit": { "extra": "More" } }));
+}
+
+#[test]
 fn a_drawing_too_large_once_written_anew_is_refused_for_its_size() {
     let dir = tempfile::tempdir().unwrap();
     let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
