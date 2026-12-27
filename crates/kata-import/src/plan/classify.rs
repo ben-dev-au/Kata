@@ -38,14 +38,17 @@ pub(crate) struct PictureFields {
 impl PictureFields {
     /// The fields most of `notes` keep them in, else the first and second:
     /// their names are in the source's language, so they say nothing. A note
-    /// joined from a picture's own keeps them there.
-    fn of<'n>(fields: usize, notes: &(impl Iterator<Item = &'n Note> + Clone)) -> PictureFields {
+    /// joined from a picture's own keeps them there. A picture only told with
+    /// the answer is never the one asked about.
+    fn of<'n>(t: &NoteType, notes: &(impl Iterator<Item = &'n Note> + Clone)) -> PictureFields {
         if notes.clone().any(|n| n.guid.starts_with(occlusion::JOINED)) {
             return PictureFields { boxes: 0, image: 1 };
         }
+        let shown = on_question(t);
         let most = |sign: fn(&str) -> bool, but: Option<usize>| {
             let mut best = (0, None);
-            for i in (0..fields).filter(|i| Some(*i) != but) {
+            let is_shown = |i: usize| but.is_none() || shown.is_empty() || shown.contains(&t.fields[i]);
+            for i in (0..t.fields.len()).filter(|&i| Some(i) != but && is_shown(i)) {
                 let holds = |n: &&Note| n.fields.get(i).is_some_and(|f| sign(f));
                 let count = notes.clone().filter(holds).count();
                 if count > best.0 {
@@ -126,7 +129,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         || t.css.contains("image-occlusion")
         || most_have_shapes(notes.clone());
     let kind = if io { CardKind::Picture } else { card_kind(t, &q) };
-    let picture = io.then(|| PictureFields::of(t.fields.len(), &notes));
+    let picture = io.then(|| PictureFields::of(t, &notes));
     let base = stock_name(&t.name);
     let stock = STOCK.iter().any(|(name, k)| *name == base && *k == kind);
 

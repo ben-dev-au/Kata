@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
-use kata_core::store::{CardDetail, ImportCollection, free_name};
+use kata_core::store::{CardDetail, ImportCollection, SourceState, free_name};
 use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
@@ -268,7 +268,16 @@ impl Reading {
         Reading { source, index }
     }
 
-    /// A package's lookups, made once.
+    /// Settles a package by the cards here, `known`, before it's planned.
+    pub fn settle(&mut self, known: &HashMap<String, SourceState>) {
+        if let Source::Package(package) = &mut self.source
+            && plan::settle(package, known)
+        {
+            self.index = Some(Index::new(package));
+        }
+    }
+
+    /// A package's lookups, made anew only when settling changed it.
     pub fn index(&self) -> Option<&Index> {
         self.index.as_ref()
     }

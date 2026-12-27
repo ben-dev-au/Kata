@@ -104,7 +104,7 @@ pub(super) fn is_stored(target: &str) -> bool {
 }
 
 /// Whether `field` links the text file its whole is kept in.
-fn holds_apart(field: &str) -> bool {
+pub(super) fn holds_apart(field: &str) -> bool {
     field.contains("](media/") && {
         let mut apart = false;
         rewrite(field, "](", ')', None, |_, target| {

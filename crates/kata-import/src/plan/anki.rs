@@ -16,6 +16,7 @@ use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceStat
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::places::{Here, Places};
+use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
 use super::table::{CardState, Filling, Row};
 use super::{
@@ -46,11 +47,12 @@ pub fn build(
     choices: impl Into<Choices>,
     now_ms: i64,
 ) -> ImportPlan {
-    build_with(package, &Index::new(package), known, &choices.into(), now_ms)
+    let package = settled(package, known);
+    build_with(&package, &Index::new(&package), known, &choices.into(), now_ms)
 }
 
-/// [`build`], with the package's index made before, for a file planned again
-/// as its choices change.
+/// [`build`], with the package settled ([`super::settle`]) and its index made
+/// before, for a file planned again as its choices change.
 #[must_use]
 #[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
 pub fn build_with(
@@ -585,13 +587,6 @@ impl<'a> Planner<'a> {
         if listed && makes {
             self.counts.edited_in_kata.push(state.card);
         }
-        // Past the card's mark, one it holds only as undone (decision 149),
-        // or one to a question it gains.
-        let taken = |r: &ImportReview| {
-            r.at_ms > state.answers_to
-                || state.undone.contains(&(r.key, r.at_ms))
-                || *take != Take::Nothing && gains.contains(&r.key)
-        };
         let take_fields = fields.is_some();
         let (new, converted, inline, answers) = if let Some(fields) = fields {
             let mut fields = match fields {
@@ -599,18 +594,25 @@ impl<'a> Planner<'a> {
                 Err(why) => return self.skipped(why),
             };
             if *take == Take::Questions {
-                // The card keeps its own picture and words, and stays the
-                // version it is.
-                (fields.changes, fields.inline) = (Changes::default(), Vec::new());
+                // The card keeps its own picture, question and version: all
+                // that comes with the questions is told with the answer.
+                let told = &fields.new.extra;
+                fields.changes.linked.retain(|name| told.contains(&encode_uri(name)));
+                fields.changes.missing.retain(|name| told.contains(&encode_uri(name)));
+                if !told.contains("inline:") {
+                    fields.inline.clear();
+                }
                 source.version = state.version;
             }
             let mut answers = self.answers(cards, fields.new.kind, from.is_cloze());
-            answers.retain(taken);
+            answers.retain(|r| state.takes(r.key, r.at_ms));
             keep_shown(&mut answers, &fields.new);
             (fields.new, fields.changes, fields.inline, answers)
         } else {
             let mut answers = self.answers(cards, state.kind, from.is_cloze());
-            answers.retain(taken);
+            // An answer to what the card doesn't ask waits until it does.
+            let is_asked = |r: &ImportReview| state.kind != CardKind::Picture || state.asks.contains(&r.key);
+            answers.retain(|r| state.takes(r.key, r.at_ms) && is_asked(r));
             if answers.is_empty() {
                 return made;
             }
@@ -836,7 +838,7 @@ fn picture_front(
 /// A note's source id: the kind's prefix and the source's own note id. An
 /// Anki guid is always prefixed, so `abc` and `anki:abc` stay apart; the
 /// Mochi reader already writes its ids prefixed.
-fn source_id(kind: SourceKind, guid: &str) -> String {
+pub(super) fn source_id(kind: SourceKind, guid: &str) -> String {
     let prefix = source_prefix(kind);
     match kind {
         SourceKind::Mochi if guid.starts_with(prefix) => guid.to_string(),

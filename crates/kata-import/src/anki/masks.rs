@@ -224,11 +224,14 @@ impl Columns {
         let mask = (0..count).max_by_key(|&i| question_mask[i]).unwrap_or(0);
         // The masks lie over the picture, which the add-on keeps just before them.
         let nearness = |i: usize| if i < mask { (1, i) } else { (0, count - i) };
-        let image =
-            (0..count).filter(|i| !own.contains(i) && alone[*i] > 0).max_by_key(|&i| (alone[i], nearness(i)));
         let shown = on_question(t);
         let named = t.fields.iter().enumerate().filter(|(_, name)| shown.contains(*name)).map(|(i, _)| i);
-        let question = named.chain(image).filter(|i| !own.contains(i)).collect();
+        let mut question: BTreeSet<usize> = named.filter(|i| !own.contains(i)).collect();
+        // One only told with the answer is never the one asked about.
+        let is_shown = |i: &usize| !own.contains(i) && (question.is_empty() || question.contains(i));
+        let image =
+            (0..count).filter(|i| is_shown(i) && alone[*i] > 0).max_by_key(|&i| (alone[i], nearness(i)));
+        question.extend(image);
         Columns { own, image, question, count }
     }
 
@@ -246,10 +249,7 @@ impl Columns {
             if self.question.contains(&i) {
                 return said.take(1).cloned().collect();
             }
-            let mut seen = HashSet::new();
-            let each: Vec<&str> =
-                said.map(|f| f.trim()).filter(|f| !f.is_empty() && seen.insert(*f)).collect();
-            each.join("<br><br>")
+            occlusion::each_once(said.map(String::as_str))
         })
     }
 }

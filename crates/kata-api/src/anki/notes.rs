@@ -74,7 +74,7 @@ pub(super) fn shown_as(card: &CardView) -> (&'static str, Vec<(&'static str, Str
         }
         _ => String::new(),
     };
-    (name, fields.iter().map(|&field| (field, html(field))).collect())
+    (name, fields.iter().map(|&field| (field, html(field).trim_end().to_owned())).collect())
 }
 
 /// `text` as HTML that reads back as it.
@@ -83,9 +83,13 @@ fn escaped(text: &str) -> String {
 }
 
 /// What the note's fields sent change of the card, as Markdown; fields not
-/// sent are left.
+/// sent are left, and so is one sent as the card shows it: read back from
+/// that, its Markdown could be other than what was written.
 pub(super) fn edit(ctx: &Ctx<'_>, card: &CardView, sent: &Value) -> Result<CardEdit, String> {
-    let html = |name: &str| sent.get(name).and_then(Value::as_str);
+    let (_, shown) = shown_as(card);
+    let as_shown =
+        |name: &str, html: &str| shown.iter().any(|(field, now)| *field == name && now == html.trim_end());
+    let html = |name: &str| sent.get(name).and_then(Value::as_str).filter(|html| !as_shown(name, html));
     let to = |name: &str| html(name).map(|html| markdown(ctx, html, &card.deck_path)).transpose();
     if card.kind == CardKind::Picture {
         let mut parts = Parts::read(&card.front);

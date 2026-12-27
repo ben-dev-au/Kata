@@ -464,6 +464,7 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
         deleted,
         tags: Vec::new(),
         asks: Vec::new(),
+        held: HashSet::new(),
         undone: std::collections::HashSet::new(),
     };
     let (most, fewer) = (CollectionId::new(), CollectionId::new());
@@ -501,6 +502,7 @@ fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
         deleted: false,
         tags: Vec::new(),
         asks: Vec::new(),
+        held: HashSet::new(),
         undone: std::collections::HashSet::new(),
     };
     let again = plan::build_notes(&notes, &HashMap::from([(key, state)]), Again::Update);

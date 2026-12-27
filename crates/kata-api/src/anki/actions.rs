@@ -165,7 +165,7 @@ fn notes_info(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
                             .iter()
                             .enumerate()
                             .map(|(order, (name, html))| {
-                                ((*name).to_owned(), json!({ "value": html.trim_end(), "order": order }))
+                                ((*name).to_owned(), json!({ "value": html, "order": order }))
                             })
                             .collect();
                         json!({

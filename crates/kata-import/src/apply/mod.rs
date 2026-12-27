@@ -20,8 +20,11 @@ use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
 use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::media::stored_as;
-use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
+use kata_core::store::{
+    CardDetail, ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack,
+};
 
+use self::parts::Words;
 use crate::convert::escape::encode_uri;
 use crate::plan::{ImportPlan, Joins, PlannedCard, SkipWhy, Why};
 use crate::{ImportError, PackageFiles};
@@ -272,10 +275,7 @@ fn as_kept(
     }
     if let Some(id) = card.matched {
         let here = lib.card(id)?;
-        if let Some(here) = &here {
-            parts::join(&mut card.new, here, planned.joins);
-        }
-        card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
+        card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing);
     }
     shorten(&mut card.new);
     Ok(card)
@@ -319,10 +319,26 @@ fn as_stored<'p>(
         relink(field, &links, &HashSet::new());
     }
     if joins && let Some(here) = lib.card(id)? {
-        parts::join(&mut card.new, &here, planned.joins);
+        become_one(&mut card.new, Some(&here), planned.joins, &[]);
     }
     shorten(&mut card.new);
     Ok(Cow::Owned(card))
+}
+
+/// Makes `new` what the card `here` becomes, with the pictures here for those
+/// `missing` from the file. False when the card is best left as it is.
+fn become_one(new: &mut NewCard, here: Option<&CardDetail>, joins: Joins, missing: &[String]) -> bool {
+    let words = here.map_or(Words::Given, |here| parts::join(new, here, joins));
+    let mut told = missing.is_empty() || pictures::keep(new, here, missing);
+    if !told && joins == Joins::Questions {
+        // The questions come in still, without words whose pictures can't be told.
+        new.extra.clear();
+        told = true;
+    }
+    if let Some(here) = here.filter(|_| told) {
+        parts::join_words(new, here, words);
+    }
+    told
 }
 
 /// The fields that hold text.
@@ -404,12 +420,7 @@ impl<L: LibraryAccess> Store<'_, L> {
         let joins = planned.joins != Joins::Not;
         if let Some(id) = card.matched.filter(|_| card.take_fields && (joins || !missing.is_empty())) {
             let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
-            if let Some(here) = &here {
-                parts::join(&mut card.new, here, planned.joins);
-            }
-            if !missing.is_empty() {
-                card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
-            }
+            card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing);
         }
         if card.matched.is_none() && card.new.kind == CardKind::Picture && !parts::has_picture(&card.new) {
             return Ok(Ready::NoPicture);

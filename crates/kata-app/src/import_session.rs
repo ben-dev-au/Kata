@@ -365,16 +365,21 @@ impl Imports {
         if read.is_none() {
             *read = Some(Reading::new(self.read(&session)?));
         }
-        let Some(read) = read.as_ref() else { unreachable!("read just above") };
+        let Some(read) = read.as_mut() else { unreachable!("read just above") };
+        let known = match &read.source {
+            Source::Package(package) => {
+                let prefix = plan::source_prefix(package.source);
+                library.with(|lib| lib.sources(prefix)).map_err(CommandError::from)?
+            }
+            Source::Text(_) | Source::Notes(_) => HashMap::new(),
+        };
+        read.settle(&known);
         let names = library.with(|lib| collection_names(lib)).map_err(CommandError::from)?;
         let choices = options.choices(&names);
         let mut roles = Vec::new();
         let (plan, columns) = match &read.source {
             Source::Package(package) => {
-                let prefix = plan::source_prefix(package.source);
-                let (known, now) = library
-                    .with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))
-                    .map_err(CommandError::from)?;
+                let now = library.with(|lib| Ok(lib.now_ms())).map_err(CommandError::from)?;
                 let Some(index) = read.index() else { unreachable!("made with the package") };
                 (plan::build_with(package, index, &known, &choices, now), None)
             }

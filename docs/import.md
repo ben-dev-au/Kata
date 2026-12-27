@@ -83,7 +83,7 @@ When the import is done, each collection the cards went to has a button to open 
 
 **Not kept, and listed in the summary:**
 
-- An image occlusion note whose picture or shapes can't all be read (one from the add-on with labels typed on the picture, say), or whose picture isn't in the file: brought in without them, it would drop a question silently, or ask about nothing. The same goes for a note with one of these shapes in an ordinary cloze type.
+- An image occlusion note whose picture or shapes can't all be read (one from the add-on with labels typed on the picture, say), or whose picture isn't in the file, or is only shown with the answer: brought in without them, it would drop a question silently, or ask about nothing. The same goes for a note with one of these shapes in an ordinary cloze type.
 - Sounds and video, and images over 20 MB.
 - Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where in the new words (one beside a picture was swapped for another, say, even to mend its spelling; making one bold is fine), the card stays as it is, and is counted with what was left out.
 - A custom card template's layout and styling. Its fields come in; its look doesn't.
@@ -100,7 +100,9 @@ Anki and Mochi cards are matched by the file's own ids, kept on each imported ca
 - **Read every card again:** new cards are added; every matched card is made again from the file, changed or not, unless you've edited it here since. Use it to mend cards an older Kata read badly. Only cards that come out different are written, an older file never takes back what a newer one gave, and a file exported without its pictures never takes away the ones here.
 - **Add new only:** matched cards are left as they are, but for the parts of a picture below.
 
-A picture made with the older add-on may have its parts in several files, as each part was a note. In all four ways its card gains the parts it lacks, with their progress, even from an older file, and never loses one the file doesn't have. If you've edited the card here since, only Replace adds them.
+A picture made with the older add-on may have its parts in several files, as each part was a note. In all four ways its card gains the parts it lacks, with their progress, tags and what they say with the answer, even from an older file, and never loses one the file doesn't have. If you've edited the card here since, only Replace adds them.
+
+A part stays on the card here that already asks it, however the file groups the parts. So if you give one part another header in Anki after importing, its card keeps one header, and a part whose card you deleted here doesn't come back on another.
 
 In all four, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted unless you tick "Bring back", and a card the file no longer has is never deleted.
 

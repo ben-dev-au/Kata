@@ -152,6 +152,20 @@ pub struct SourceState {
     /// Answers the card holds only as undone (every copy of that prompt
     /// and time undone, as by a rewind): importing again gives them back.
     pub undone: HashSet<(PromptKey, i64)>,
+    /// Every answer a picture card holds, by question and time; empty for
+    /// any other kind, whose mark says enough.
+    pub held: HashSet<(PromptKey, i64)>,
+}
+
+impl SourceState {
+    /// Whether an answer from the source is one to take: past the mark,
+    /// held only as undone, or not held by a picture card.
+    #[must_use]
+    pub fn takes(&self, key: PromptKey, at_ms: i64) -> bool {
+        at_ms > self.answers_to
+            || self.undone.contains(&(key, at_ms))
+            || self.kind == CardKind::Picture && !self.held.contains(&(key, at_ms))
+    }
 }
 
 impl Library {
@@ -162,9 +176,10 @@ impl Library {
     /// `keep_edits`, it has no edit since), and one that is deleted is never
     /// written. Answers given twice, or at or before a card's mark, are
     /// skipped, except one the card holds only as undone, which is given
-    /// again (a rewind past the import that brought it), and those to a
-    /// question it holds no answers to at all (one it has just gained); the rest keep their own times, except those
-    /// after `started_ms`, which move back to it in order.
+    /// again (a rewind past the import that brought it), and any a picture
+    /// card doesn't hold: its questions may come from several files, each
+    /// answered up to its own time. The rest keep their own times, except
+    /// those after `started_ms`, which move back to it in order.
     ///
     /// # Errors
     /// `InvalidInput` for a source id that is empty or over 200 bytes, a
@@ -228,6 +243,7 @@ impl Library {
                     tags: Vec::new(),
                     asks: Vec::new(),
                     undone: HashSet::new(),
+                    held: HashSet::new(),
                     path: Arc::clone(&nowhere),
                 },
                 r.get::<_, Option<Uuid>>(7)?,
@@ -249,6 +265,9 @@ impl Library {
                     paths.insert(deck, Arc::clone(&path));
                     path
                 };
+            }
+            if state.kind == CardKind::Picture && state.answers_to > 0 {
+                state.held = self.answers_held(state.card)?;
             }
             found.entry(source).or_insert(state);
         }
@@ -337,14 +356,16 @@ impl Library {
                 (CardId::new(), None, fields)
             };
             let undone = undone.get(&id);
-            let gained = self.gained(c, mark)?;
+            let held = self.held_past(c, mark)?;
             let mut seen = HashSet::new();
             let mut latest = mark;
             for r in &c.reviews {
                 if !seen.insert((r.key, r.at_ms)) {
                     continue;
                 }
-                if mark.is_some_and(|m| r.at_ms <= m) && !gained.contains(&r.key) {
+                if mark.is_some_and(|m| r.at_ms <= m)
+                    && held.as_ref().is_none_or(|h| h.contains(&(r.key, r.at_ms)))
+                {
                     // Taken before: given again only if every copy here is
                     // undone (a rewind past the import that brought it).
                     if undone.is_some_and(|u| u.contains(&(r.key, r.at_ms))) {
@@ -459,21 +480,31 @@ impl Library {
         Ok(held)
     }
 
-    /// The questions a matched card holds no answers to, of those `c` brings
-    /// answers to at or before its `mark`: ones it didn't ask when it was
-    /// last read from its file.
-    fn gained(&self, c: &ImportCard, mark: Option<i64>) -> Result<HashSet<PromptKey>> {
-        let mut gained = HashSet::new();
-        let (Some(card), Some(mark)) = (c.matched, mark) else { return Ok(gained) };
-        let asked: HashSet<PromptKey> = c.reviews.iter().filter(|r| r.at_ms <= mark).map(|r| r.key).collect();
-        let mut held =
-            self.conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM reviews WHERE card = ?1 AND key = ?2)")?;
-        for key in asked {
-            if !held.query_row(params![card.as_uuid(), key.to_string()], |r| r.get::<_, bool>(0))? {
-                gained.insert(key);
-            }
+    /// Every answer a card holds, by question and time, undone ones too.
+    fn answers_held(&self, card: CardId) -> Result<HashSet<(PromptKey, i64)>> {
+        let mut stmt = self.conn.prepare_cached("SELECT key, at FROM reviews WHERE card = ?1")?;
+        let rows = stmt.query_map(params![card.as_uuid()], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+        let mut held = HashSet::new();
+        for row in rows {
+            let (key, at) = row?;
+            held.extend(key.parse().ok().map(|key: PromptKey| (key, at)));
         }
-        Ok(gained)
+        Ok(held)
+    }
+
+    /// The answers a matched picture card holds, if `c` brings any at or
+    /// before its `mark`; none for another kind, which goes by its mark.
+    fn held_past(&self, c: &ImportCard, mark: Option<i64>) -> Result<Option<HashSet<(PromptKey, i64)>>> {
+        let (Some(card), Some(mark)) = (c.matched, mark) else { return Ok(None) };
+        if !c.reviews.iter().any(|r| r.at_ms <= mark) {
+            return Ok(None);
+        }
+        let kind: Option<String> = self
+            .conn
+            .prepare_cached("SELECT kind FROM cards WHERE id = ?1")?
+            .query_row(params![card.as_uuid()], |r| r.get(0))?;
+        let is_picture = kind.as_deref().map(kind_from_text).transpose()? == Some(CardKind::Picture);
+        is_picture.then(|| self.answers_held(card)).transpose()
     }
 
     /// Whether a matched card is live, and its source answer mark.
@@ -597,7 +628,7 @@ impl Library {
     /// `collection` adds to or updates, collections first, then decks top
     /// first, each once. A new card restores `collection` and each archived
     /// deck on its path; a matched card the file changes (its fields,
-    /// answers past its mark, those to a question it gains, or answers it
+    /// answers past its mark, those a picture card doesn't hold, or answers it
     /// holds only as undone, which come back) restores its own collection and each archived
     /// deck holding it, wherever it is. A matched card with nothing new,
     /// or keeping its own edit, restores nothing. The import puts each back.
@@ -635,9 +666,12 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
-                let gained = self.gained(c, mark)?;
+                let held = self.held_past(c, mark)?;
                 let changes = self.takes_fields(c, card, files)?
-                    || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m) || gained.contains(&r.key))
+                    || c.reviews.iter().any(|r| {
+                        mark.is_none_or(|m| r.at_ms > m)
+                            || held.as_ref().is_some_and(|h| !h.contains(&(r.key, r.at_ms)))
+                    })
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews
                             .iter()

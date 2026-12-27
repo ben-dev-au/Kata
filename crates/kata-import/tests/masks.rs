@@ -266,6 +266,15 @@ fn a_picture_in_the_remarks_never_takes_the_place_of_the_one_asked() {
 }
 
 #[test]
+fn a_picture_only_told_with_the_answer_is_never_the_one_asked() {
+    let image = "<img src=\"cell.png\"> Fig. 1".to_owned();
+    let parts = [Part { image, remarks: "<img src=\"stem.png\">", ..part("a1-ao", 1) }];
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("stem.png", "made up".into())];
+    let plan = planned(&package(&parts, &files));
+    assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]));
+}
+
+#[test]
 fn a_mask_in_the_wrong_field_of_one_note_costs_no_other_its_words() {
     // One note's remarks hold a mask: the others' remarks are still theirs.
     let parts = [

@@ -588,6 +588,29 @@ fn an_image_occlusion_note_is_a_picture_card_both_ways() {
 }
 
 #[test]
+fn fields_sent_back_as_they_were_read_change_nothing() {
+    let k = kata();
+    let mut picture = occlusion(&k, SHAPES, r#"<img src="cell.png" alt="2*3 [x]">"#);
+    picture["fields"]["Header"] = json!(r"Name \(a_1\)");
+    let notes = [picture, basic("Cells", r"What is \(a_1\)?", r"\(b_2\) <b>or</b>")];
+    for note in notes {
+        let id = k.ok("addNote", json!({ "note": note }));
+        let made = k.card(&id);
+        assert!(made.front.contains("$a_1$"), "{}", made.front);
+        let info = k.ok("notesInfo", json!({ "notes": [id] }));
+        let fields: serde_json::Map<String, Value> = info[0]["fields"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, field)| (name.clone(), field["value"].clone()))
+            .collect();
+        k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": fields } }));
+        let now = k.card(&id);
+        assert_eq!((now.front, now.back, now.extra), (made.front, made.back, made.extra));
+    }
+}
+
+#[test]
 fn an_image_occlusion_note_kata_cannot_read_is_refused() {
     let k = kata();
     let image = r#"<img src="cell.png">"#;

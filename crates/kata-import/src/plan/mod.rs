@@ -9,6 +9,7 @@ mod anki;
 mod choices;
 mod classify;
 mod places;
+mod settle;
 mod shape;
 mod table;
 mod text;
@@ -22,6 +23,7 @@ use kata_core::store::{ImportCard, ImportCollection};
 pub use anki::{Index, Preview, build, build_with, preview};
 pub use choices::{Choices, RowChoice, TagChoice, TextAs};
 pub(crate) use classify::on_question;
+pub use settle::settle;
 pub use table::{Added, CardState, Cell, DeckRow, ROW_TAGS, RowTag, Table, TableCard, Tick};
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 

@@ -2,7 +2,11 @@
 //! Image occlusion notes as picture cards: the shapes a note keeps as text
 //! are the boxes Kata reads, so they come in as they are.
 
-use kata_render::Picture;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
+use std::num::NonZeroU16;
+
+use kata_render::{Picture, PictureBox};
 
 use super::maths::strip_tags;
 
@@ -58,6 +62,86 @@ impl Parts {
         };
         parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
+}
+
+/// `front`, asking too each question only `other`'s boxes do: a cover over
+/// the same part gives way to its question.
+pub(crate) fn with_questions(front: &str, other: &str) -> String {
+    let (into, from) = (Picture::read(front), Picture::read(other));
+    let more: Vec<(&PictureBox<'_>, Cow<'_, str>)> =
+        from.boxes.iter().filter_map(|b| Some((b, lacking(b, &into.boxes)?))).collect();
+    if more.is_empty() {
+        return front.to_owned();
+    }
+    let mut boxes: Vec<Cow<'_, str>> = into.boxes.iter().map(|b| Cow::Borrowed(b.text)).collect();
+    let mut given_way = HashSet::new();
+    for (shape, text) in more {
+        let covers = |(i, b): (usize, &PictureBox<'_>)| {
+            (b.numbers.is_empty()
+                && (&b.form, b.at, b.turn) == (&shape.form, shape.at, shape.turn)
+                && !given_way.contains(&i))
+            .then_some(i)
+        };
+        match into.boxes.iter().enumerate().find_map(covers) {
+            Some(i) => {
+                given_way.insert(i);
+                boxes[i] = text;
+            }
+            None => boxes.push(text),
+        }
+    }
+    let broken = into.broken.iter().map(|text| (*text).to_owned());
+    Parts {
+        question: into.question.clone(),
+        picture: into.image.as_ref().map_or_else(String::new, |image| image.line.to_owned()),
+        boxes: boxes.into_iter().map(Cow::into_owned).chain(broken).collect(),
+    }
+    .front()
+}
+
+/// Whether `held` asks something `given` doesn't.
+pub(crate) fn lacks(given: &Picture<'_>, held: &Picture<'_>) -> bool {
+    held.boxes.iter().any(|b| lacking(b, &given.boxes).is_some())
+}
+
+/// `shape` as written, asking only what none of `boxes` does; `None` when
+/// that is nothing.
+fn lacking<'t>(shape: &PictureBox<'t>, boxes: &[PictureBox<'_>]) -> Option<Cow<'t, str>> {
+    let asked = |n: &NonZeroU16| boxes.iter().any(|b| b.numbers.contains(n));
+    let more: Vec<u16> = shape.numbers.iter().filter(|n| !asked(n)).map(|n| n.get()).collect();
+    (!more.is_empty()).then(|| numbered(shape, &more))
+}
+
+/// `shape` as written, asking `numbers`: some of its own, or none.
+fn numbered<'t>(shape: &PictureBox<'t>, numbers: &[u16]) -> Cow<'t, str> {
+    match shape.text.split_once("::") {
+        Some((_, rest)) if numbers.len() != shape.numbers.len() => {
+            let numbers: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+            let numbers = if numbers.is_empty() { "0".into() } else { numbers.join(",") };
+            Cow::Owned(format!("{{{{c{numbers}::{rest}"))
+        }
+        _ => Cow::Borrowed(shape.text),
+    }
+}
+
+/// `shapes`, asking only `numbers`: any other covers still, where it did.
+pub(crate) fn asking_only(shapes: &str, numbers: &BTreeSet<u16>) -> String {
+    let read = Picture::read(shapes);
+    let kept = read.boxes.iter().filter_map(|b| {
+        let asked: Vec<u16> = b.numbers.iter().map(|n| n.get()).filter(|n| numbers.contains(n)).collect();
+        (!asked.is_empty() || b.numbers.is_empty() || b.covers).then(|| numbered(b, &asked))
+    });
+    kept.collect::<Vec<_>>().join("\n")
+}
+
+/// What stands between the words of a picture's parts.
+pub(crate) const BETWEEN: &str = "<br><br>";
+
+/// What several parts say, each different text once.
+pub(crate) fn each_once<'t>(texts: impl Iterator<Item = &'t str>) -> String {
+    let mut seen = HashSet::new();
+    let each: Vec<&str> = texts.map(str::trim).filter(|t| !t.is_empty() && seen.insert(*t)).collect();
+    each.join(BETWEEN)
 }
 
 /// The boxes in a note's shapes field, in order: none when one of them
