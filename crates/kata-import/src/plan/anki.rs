@@ -781,14 +781,21 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
             continue;
         }
         let options = ConvertOptions { media: &index.media, code_field: t.code[i], language_hint: hint };
-        let (markdown, field_changes) = match (package.source, from.text(package.source, from.said.text)) {
-            (SourceKind::Mochi, _) => crate::convert::mochi::to_markdown(html, &options),
-            (SourceKind::Anki, Some(TextAs::Markdown)) => markdown_as_written(html, &options, &mut inline),
-            (SourceKind::Anki, _) => to_markdown_after(html, &options, &mut inline),
-        };
-        changes.add(field_changes);
-        if !markdown.is_empty() {
-            parts[slot].push((field_names.get(i).map_or("", String::as_str), markdown));
+        let text = from.text(package.source, from.said.text);
+        let mut said = Vec::new();
+        for html in html.split(occlusion::BETWEEN) {
+            let (markdown, field_changes) = match (package.source, text) {
+                (SourceKind::Mochi, _) => crate::convert::mochi::to_markdown(html, &options),
+                (SourceKind::Anki, Some(TextAs::Markdown)) => {
+                    markdown_as_written(html, &options, &mut inline)
+                }
+                (SourceKind::Anki, _) => to_markdown_after(html, &options, &mut inline),
+            };
+            changes.add(field_changes);
+            said.extend((!markdown.is_empty()).then_some(markdown));
+        }
+        if !said.is_empty() {
+            parts[slot].push((field_names.get(i).map_or("", String::as_str), said.join("\n\n")));
         }
     }
     let [front, back, extra] = parts.map(|parts| join(&parts));

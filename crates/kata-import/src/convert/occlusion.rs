@@ -134,8 +134,9 @@ pub(crate) fn asking_only(shapes: &str, numbers: &BTreeSet<u16>) -> String {
     kept.collect::<Vec<_>>().join("\n")
 }
 
-/// What stands between the words of a picture's parts.
-pub(crate) const BETWEEN: &str = "<br><br>";
+/// What stands between the words of a picture's parts, as no note has it:
+/// each part's are read on their own, whatever the others say.
+pub(crate) const BETWEEN: &str = "<br><br><!-- the next part -->";
 
 /// What several parts say, each different text once.
 pub(crate) fn each_once<'t>(texts: impl Iterator<Item = &'t str>) -> String {

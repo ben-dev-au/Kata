@@ -786,17 +786,22 @@ fn code_put_right_comes_in_though_each_piece_is_here() {
 #[test]
 fn a_file_without_a_part_between_two_adds_no_words() {
     let cases = [
-        ("```<br>a", "Three"),
-        ("~~~ Note ~~~", "Three"),
-        ("<ul><li>a</li></ul>", "<ul><li>c</li></ul>"),
-        ("<ul><li><pre>a</pre></li></ul>", "<ul><li><pre>c</pre></li></ul>"),
-        ("<ul><li><pre>a</pre></li></ul>", "<pre>c<br><br>d</pre>"),
-        ("\\[x\\] where \\(a\\)\\(b\\) grows", "\\[c<br>d\\]"),
-        ("\\[x\\] where <code>$$</code> is it", "\\[c<br>d\\]"),
+        ("```<br>a", "Two", "Three"),
+        ("~~~ Note ~~~", "Two", "Three"),
+        ("<ul><li>a</li></ul>", "Two", "<ul><li>c</li></ul>"),
+        ("<ul><li><pre>a</pre></li></ul>", "Two", "<ul><li><pre>c</pre></li></ul>"),
+        ("<ul><li><pre>a</pre></li></ul>", "Two", "<pre>c<br><br>d</pre>"),
+        ("\\[x\\] where \\(a\\)\\(b\\) grows", "Two", "\\[c<br>d\\]"),
+        ("\\[x\\] where <code>$$</code> is it", "Two", "\\[c<br>d\\]"),
+        ("One", "Two", "<b> Three</b>"),
+        ("One", "Two", "&nbsp;&nbsp;Three"),
+        ("<div>One</div>", "<div>Two</div>", "<div>Three</div>"),
+        ("One<div>more</div>", "Two", "<div>Three</div>"),
+        ("<b>One", "Two", "Three"),
     ];
-    for (one, three) in cases {
+    for (one, two, three) in cases {
         let here = library();
-        here.import(&saying(10, [(1, one), (2, "Two"), (3, three), (4, "Four")]), Again::Update);
+        here.import(&saying(10, [(1, one), (2, two), (3, three), (4, "Four")]), Again::Update);
         let whole = here.card().extra;
         for (modified, words) in [(20, [(1, one), (3, three)]), (30, [(1, one), (4, "Four")])] {
             here.import(&saying(modified, words), Again::Update);
