@@ -827,3 +827,13 @@ fn words_joined_keep_what_a_list_or_code_holds() {
         assert_eq!(here.card().extra, format!("First\n\n{}", alone.card().extra));
     }
 }
+
+#[test]
+fn words_that_differ_only_in_their_tags_come_in_once() {
+    let here = library();
+    let parts = [(1, "One"), (2, "One<br>"), (3, "<div>One</div>"), (4, "<b>One</b>")];
+    for modified in [10, 20] {
+        here.import(&saying(modified, parts), Again::Update);
+        assert_eq!(here.card().extra, "One\n\n**One**");
+    }
+}

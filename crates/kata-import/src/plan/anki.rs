@@ -792,7 +792,10 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
                 (SourceKind::Anki, _) => to_markdown_after(html, &options, &mut inline),
             };
             changes.add(field_changes);
-            said.extend((!markdown.is_empty()).then_some(markdown));
+            // Two parts may say the same in other tags.
+            if !markdown.is_empty() && !said.contains(&markdown) {
+                said.push(markdown);
+            }
         }
         if !said.is_empty() {
             parts[slot].push((field_names.get(i).map_or("", String::as_str), said.join("\n\n")));
