@@ -164,6 +164,22 @@ fn an_import_keeps_answer_times() {
 }
 
 #[test]
+fn an_answer_from_the_future_comes_in_once_whatever_the_kind() {
+    let boxed = "Which?\n\n{{c1::image-occlusion:rect:left=.1:top=.1:width=.1:height=.1:oi=1}}";
+    for (kind, front) in [(CardKind::Picture, boxed), (CardKind::Cloze, "A {{c1::word}}")] {
+        let (mut lib, _) = device_at(T0);
+        let mut c = from_file(front, "g1", 1);
+        c.new.kind = kind;
+        let key = PromptKey::cloze(1).unwrap();
+        c.reviews = vec![ImportReview { key, ..answer(T0 + 120_000) }];
+        assert_eq!(first(&mut lib, vec![c.clone()]).reviews, 1);
+        for started_ms in [T0, T0 + 60_000, T0 + 180_000] {
+            assert_eq!(again(&mut lib, vec![c.clone()], started_ms).reviews, 0, "{kind:?}");
+        }
+    }
+}
+
+#[test]
 fn answers_from_the_future_move_to_the_start_in_order() {
     let (mut lib, _) = device_at(T0);
     let mut c = from_file("hola", "g1", 1);

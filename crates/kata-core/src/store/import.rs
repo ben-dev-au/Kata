@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
-use super::codec::{card_field_value, kind_from_text, list_from_json};
+use super::codec::{card_field_value, grade_from_rating, kind_from_text, list_from_json};
 use super::media::without_names;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
@@ -152,19 +152,46 @@ pub struct SourceState {
     /// Answers the card holds only as undone (every copy of that prompt
     /// and time undone, as by a rewind): importing again gives them back.
     pub undone: HashSet<(PromptKey, i64)>,
-    /// Every answer a picture card holds, by question and time; empty for
-    /// any other kind, whose mark says enough.
-    pub held: HashSet<(PromptKey, i64)>,
+    /// Every answer a picture card holds; none for any other kind, whose
+    /// mark says enough.
+    pub held: HeldAnswers,
 }
 
 impl SourceState {
     /// Whether an answer from the source is one to take: past the mark,
     /// held only as undone, or not held by a picture card.
     #[must_use]
-    pub fn takes(&self, key: PromptKey, at_ms: i64) -> bool {
-        at_ms > self.answers_to
-            || self.undone.contains(&(key, at_ms))
-            || self.kind == CardKind::Picture && !self.held.contains(&(key, at_ms))
+    pub fn takes(&self, answer: &ImportReview) -> bool {
+        answer.at_ms > self.answers_to
+            || self.undone.contains(&(answer.key, answer.at_ms))
+            || self.kind == CardKind::Picture && !self.held.holds(answer)
+    }
+}
+
+/// The answers a card holds, to tell a source's from them.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct HeldAnswers {
+    times: HashSet<(PromptKey, i64)>,
+    /// When each answer of a question, grade and length was first given.
+    first: HashMap<(PromptKey, Grade, u32), i64>,
+}
+
+impl HeldAnswers {
+    fn add(&mut self, held: &ImportReview) {
+        self.times.insert((held.key, held.at_ms));
+        let first = self.first.entry((held.key, held.grade, held.duration_ms)).or_insert(held.at_ms);
+        *first = held.at_ms.min(*first);
+    }
+
+    /// Whether `answer` is held, at its own time or, for one from the future
+    /// moved back to the import that brought it, an earlier one: then its
+    /// grade and length, to the millisecond, tell it.
+    fn holds(&self, answer: &ImportReview) -> bool {
+        self.times.contains(&(answer.key, answer.at_ms))
+            || self
+                .first
+                .get(&(answer.key, answer.grade, answer.duration_ms))
+                .is_some_and(|&at| at < answer.at_ms)
     }
 }
 
@@ -243,7 +270,7 @@ impl Library {
                     tags: Vec::new(),
                     asks: Vec::new(),
                     undone: HashSet::new(),
-                    held: HashSet::new(),
+                    held: HeldAnswers::default(),
                     path: Arc::clone(&nowhere),
                 },
                 r.get::<_, Option<Uuid>>(7)?,
@@ -363,9 +390,7 @@ impl Library {
                 if !seen.insert((r.key, r.at_ms)) {
                     continue;
                 }
-                if mark.is_some_and(|m| r.at_ms <= m)
-                    && held.as_ref().is_none_or(|h| h.contains(&(r.key, r.at_ms)))
-                {
+                if mark.is_some_and(|m| r.at_ms <= m) && held.as_ref().is_none_or(|h| h.holds(r)) {
                     // Taken before: given again only if every copy here is
                     // undone (a rewind past the import that brought it).
                     if undone.is_some_and(|u| u.contains(&(r.key, r.at_ms))) {
@@ -480,21 +505,23 @@ impl Library {
         Ok(held)
     }
 
-    /// Every answer a card holds, by question and time, undone ones too.
-    fn answers_held(&self, card: CardId) -> Result<HashSet<(PromptKey, i64)>> {
-        let mut stmt = self.conn.prepare_cached("SELECT key, at FROM reviews WHERE card = ?1")?;
-        let rows = stmt.query_map(params![card.as_uuid()], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
-        let mut held = HashSet::new();
-        for row in rows {
-            let (key, at) = row?;
-            held.extend(key.parse().ok().map(|key: PromptKey| (key, at)));
+    /// Every answer a card holds, undone ones too.
+    fn answers_held(&self, card: CardId) -> Result<HeldAnswers> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT key, grade, at, duration FROM reviews WHERE card = ?1")?;
+        let mut rows = stmt.query(params![card.as_uuid()])?;
+        let mut held = HeldAnswers::default();
+        while let Some(row) = rows.next()? {
+            let Ok(key) = row.get::<_, String>(0)?.parse() else { continue };
+            let grade = grade_from_rating(row.get(1)?)?;
+            held.add(&ImportReview { key, grade, at_ms: row.get(2)?, duration_ms: row.get(3)? });
         }
         Ok(held)
     }
 
     /// The answers a matched picture card holds, if `c` brings any at or
     /// before its `mark`; none for another kind, which goes by its mark.
-    fn held_past(&self, c: &ImportCard, mark: Option<i64>) -> Result<Option<HashSet<(PromptKey, i64)>>> {
+    fn held_past(&self, c: &ImportCard, mark: Option<i64>) -> Result<Option<HeldAnswers>> {
         let (Some(card), Some(mark)) = (c.matched, mark) else { return Ok(None) };
         if !c.reviews.iter().any(|r| r.at_ms <= mark) {
             return Ok(None);
@@ -669,8 +696,7 @@ impl Library {
                 let held = self.held_past(c, mark)?;
                 let changes = self.takes_fields(c, card, files)?
                     || c.reviews.iter().any(|r| {
-                        mark.is_none_or(|m| r.at_ms > m)
-                            || held.as_ref().is_some_and(|h| !h.contains(&(r.key, r.at_ms)))
+                        mark.is_none_or(|m| r.at_ms > m) || held.as_ref().is_some_and(|h| !h.holds(r))
                     })
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews

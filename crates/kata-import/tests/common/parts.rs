@@ -145,11 +145,10 @@ pub fn bytes_of(type_name: &str, parts: &[Part], media: &[(&str, Vec<u8>)], card
             for ord in 0..cards {
                 let card = i * 10 + ord;
                 c.execute("INSERT INTO cards VALUES (?1, ?2, 1, ?3, 2, 2)", [card, i, ord]).unwrap();
-                c.execute(
-                    "INSERT INTO revlog VALUES (?1, ?2, 3, 4000, 1)",
-                    [part.answered_ms.unwrap_or(1_700_000_100_000 + i) + ord * 1_000, card],
-                )
-                .unwrap();
+                let at = part.answered_ms.unwrap_or(1_700_000_100_000 + i) + ord * 1_000;
+                // No two take just as long.
+                let taken = 4_000 + at / 3_600_000 % 50_000;
+                c.execute("INSERT INTO revlog VALUES (?1, ?2, 3, ?3, 1)", [at, card, taken]).unwrap();
             }
         }
     });

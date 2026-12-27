@@ -597,22 +597,22 @@ impl<'a> Planner<'a> {
                 // The card keeps its own picture, question and version: all
                 // that comes with the questions is told with the answer.
                 let told = &fields.new.extra;
-                fields.changes.linked.retain(|name| told.contains(&encode_uri(name)));
-                fields.changes.missing.retain(|name| told.contains(&encode_uri(name)));
+                fields.changes.linked.retain(|name| shows(told, name));
+                fields.changes.missing.retain(|name| shows(told, name));
                 if !told.contains("inline:") {
                     fields.inline.clear();
                 }
                 source.version = state.version;
             }
             let mut answers = self.answers(cards, fields.new.kind, from.is_cloze());
-            answers.retain(|r| state.takes(r.key, r.at_ms));
+            answers.retain(|r| state.takes(r));
             keep_shown(&mut answers, &fields.new);
             (fields.new, fields.changes, fields.inline, answers)
         } else {
             let mut answers = self.answers(cards, state.kind, from.is_cloze());
             // An answer to what the card doesn't ask waits until it does.
             let is_asked = |r: &ImportReview| state.kind != CardKind::Picture || state.asks.contains(&r.key);
-            answers.retain(|r| state.takes(r.key, r.at_ms) && is_asked(r));
+            answers.retain(|r| state.takes(r) && is_asked(r));
             if answers.is_empty() {
                 return made;
             }
@@ -860,6 +860,12 @@ fn grade(g: u8) -> Option<Grade> {
 fn keep_shown(answers: &mut Vec<ImportReview>, card: &NewCard) {
     let keys: HashSet<PromptKey> = prompt_keys(card.kind, &card.front).into_iter().collect();
     answers.retain(|r| keys.contains(&r.key));
+}
+
+/// Whether `text` shows the picture `name`, as Markdown or as kept HTML.
+fn shows(text: &str, name: &str) -> bool {
+    let name = encode_uri(name);
+    ["](", "=\""].iter().any(|before| text.contains(&format!("{before}{name}")))
 }
 
 /// A side's fields: the first as it is, each after it under its name.

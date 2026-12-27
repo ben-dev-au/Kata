@@ -15,7 +15,7 @@ use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
-use kata_core::store::{ImportBatch, ImportCollection, Library, SourceState};
+use kata_core::store::{HeldAnswers, ImportBatch, ImportCollection, Library, SourceState};
 use kata_import::plan::{
     self, Added, Again, Choices, DeckRow, ImportPlan, RowChoice, Side, SkipWhy, TagChoice, TextAs, Tick,
 };
@@ -464,7 +464,7 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
         deleted,
         tags: Vec::new(),
         asks: Vec::new(),
-        held: HashSet::new(),
+        held: HeldAnswers::default(),
         undone: std::collections::HashSet::new(),
     };
     let (most, fewer) = (CollectionId::new(), CollectionId::new());
@@ -502,7 +502,7 @@ fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
         deleted: false,
         tags: Vec::new(),
         asks: Vec::new(),
-        held: HashSet::new(),
+        held: HeldAnswers::default(),
         undone: std::collections::HashSet::new(),
     };
     let again = plan::build_notes(&notes, &HashMap::from([(key, state)]), Again::Update);

@@ -14,10 +14,11 @@ use common::write;
 use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::PromptKey;
+use kata_core::model::CardKind;
 use kata_core::store::{CardDetail, Library};
 use kata_import::apply::{ImportSummary, apply, puts_back};
 use kata_import::plan::{self, Again, CardState, Choices, ImportPlan, SkipWhy};
-use kata_import::{Limits, PackageFiles, anki};
+use kata_import::{Limits, Package, PackageFiles, anki};
 use kata_render::Picture;
 
 const NOW: i64 = 1_803_945_600_000;
@@ -52,7 +53,7 @@ fn library() -> Here {
 }
 
 impl Here {
-    fn plan(&self, from: &Exported, again: Again) -> (ImportPlan, PackageFiles) {
+    fn read(&self, from: &Exported) -> (Package, PackageFiles) {
         let mut media: Vec<(String, Vec<u8>)> = ["a1-ao", "a1-oa"]
             .map(|set| {
                 let shapes: String = (1..=4).map(|n| rect(&format!("{set}-{n}"), n * 40)).collect();
@@ -69,10 +70,17 @@ impl Here {
         let path = write(self.dir.path(), "made-up.apkg", &bytes);
         let scratch = self.dir.path().join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
-        let package = anki::read(&path, &Limits::DEFAULT, &scratch).unwrap();
+        (anki::read(&path, &Limits::DEFAULT, &scratch).unwrap(), open(&path))
+    }
+
+    fn planned(&self, package: &Package, again: Again) -> ImportPlan {
         let known = self.lib.lock().unwrap().sources("anki:").unwrap();
-        let plan = plan::build(&package, &known, Choices::from(again), NOW);
-        (plan, open(&path))
+        plan::build(package, &known, Choices::from(again), NOW)
+    }
+
+    fn plan(&self, from: &Exported, again: Again) -> (ImportPlan, PackageFiles) {
+        let (package, files) = self.read(from);
+        (self.planned(&package, again), files)
     }
 
     fn import(&self, from: &Exported, again: Again) -> ImportSummary {
@@ -85,6 +93,13 @@ impl Here {
         let sources = lib.sources("anki:").unwrap();
         assert_eq!(sources.len(), 1, "one card for the picture");
         lib.card(sources.into_values().next().unwrap().card).unwrap().unwrap()
+    }
+
+    /// Deletes the card made from `source`.
+    fn delete(&self, source: &str) {
+        let mut lib = self.lib.lock().unwrap();
+        let card = lib.sources("anki:").unwrap()[source].card;
+        lib.delete(EntityRef::Card(card)).unwrap();
     }
 
     /// Each question the card asks, and how often it was answered.
@@ -109,6 +124,11 @@ fn asks(card: &CardDetail) -> Vec<(u16, u32)> {
         _ => 0,
     };
     card.prompts.iter().map(|(key, p)| (number(key), p.reps)).collect()
+}
+
+/// What each card asks, without its question.
+fn counts(cards: &[(String, Vec<(u16, u32)>)]) -> Vec<Vec<(u16, u32)>> {
+    cards.iter().map(|(_, asks)| asks.clone()).collect()
 }
 
 /// `part` shown with the question `header`.
@@ -298,11 +318,7 @@ fn a_deleted_cards_part_never_comes_back_on_another() {
     let here = library();
     let part = || headed("Y?", asked("a1-ao", 2, 10, 6));
     here.import(&exported([headed("X?", asked("a1-ao", 1, 10, 5)), part()]), Again::Update);
-    {
-        let mut lib = here.lib.lock().unwrap();
-        let card = lib.sources("anki:").unwrap()["anki:ioe:a1-ao-2"].card;
-        lib.delete(EntityRef::Card(card)).unwrap();
-    }
+    here.delete("anki:ioe:a1-ao-2");
     here.import(&exported([part()]), Again::Update);
     assert_eq!(here.questions(), [("X?".to_owned(), vec![(1, 1)])]);
 }
@@ -427,9 +443,147 @@ fn a_part_copied_with_other_words_stays_a_card_of_its_own() {
     assert_eq!((plan.again.as_ref().unwrap().changed, plan.cards.len()), (0, 0));
     let summary = here.import(&copied(20, 8), Again::Update);
     assert_eq!((summary.added, summary.answers), (0, 1));
-    let counts = |cards: &[(String, Vec<(u16, u32)>)]| -> Vec<Vec<(u16, u32)>> {
-        cards.iter().map(|(_, asks)| asks.clone()).collect()
-    };
     assert_eq!(counts(&cards), [vec![(1, 1), (2, 1)], vec![(1, 1)]]);
     assert_eq!(counts(&here.questions()), [vec![(1, 1), (2, 1)], vec![(1, 2)]]);
+}
+
+#[test]
+fn an_answer_moved_back_from_the_future_comes_in_once() {
+    let here = library();
+    let future = exported([asked("a1-ao", 1, 10, 2_000), asked("a1-ao", 2, 10, 5)]);
+    assert_eq!(here.import(&future, Again::Update).answers, 2);
+    for _ in 0..2 {
+        let (plan, _) = here.plan(&future, Again::Update);
+        assert_eq!((plan.again.as_ref().unwrap().new_answers, plan.cards.len()), (0, 0));
+        assert_eq!(here.import(&future, Again::ReadAgain).answers, 0);
+    }
+    assert_eq!(here.asks(), [(1, 1), (2, 1)]);
+}
+
+#[test]
+fn a_new_part_beside_a_deleted_cards_comes_in() {
+    let here = library();
+    let deleted = || headed("Y?", asked("a1-ao", 2, 10, 6));
+    here.import(&exported([headed("X?", asked("a1-ao", 1, 10, 5)), deleted()]), Again::Update);
+    here.delete("anki:ioe:a1-ao-2");
+    here.import(&exported([deleted(), headed("Y?", asked("a1-ao", 3, 10, 7))]), Again::Update);
+    assert_eq!(here.questions(), [("X?".to_owned(), vec![(1, 1), (3, 1)])]);
+}
+
+#[test]
+fn parts_of_two_note_types_each_bring_their_words() {
+    let here = library();
+    here.import(&exported([asked("a1-ao", 1, 10, 5), asked("a1-ao", 2, 10, 6)]), Again::Update);
+    let one = headed("X?", Part { remarks: "One", ..asked("a1-ao", 1, 20, 5) });
+    let two = headed("Y?", Part { remarks: "Two", ..asked("a1-ao", 2, 20, 6) });
+    let (mut package, _) = here.read(&exported([one, two]));
+    // The second part's type keeps its fields in another order.
+    let mut other = package.types[&package.notes[1].mid].clone();
+    let last = other.fields.len() - 1;
+    let remarks = other.fields.iter().position(|f| f == "Remarks").unwrap();
+    other.fields.swap(remarks, last);
+    package.notes[1].fields.swap(remarks, last);
+    package.notes[1].mid = -99;
+    package.types.insert(-99, other);
+    let plan = here.planned(&package, Again::Update);
+    assert_eq!(plan.cards.len(), 1);
+    assert_eq!(plan.cards[0].card.new.extra, "One\n\nTwo");
+}
+
+#[test]
+fn a_picture_the_card_keeps_is_never_listed_as_missing() {
+    let here = library();
+    here.import(&exported([asked("a1-ao", 1, 10, 5)]), Again::Update);
+    let remarks = "<img src=\"stem-cell.png\">";
+    let older = exported([Part { remarks, ..asked("a1-ao", 2, 5, 6) }]);
+    let (plan, _) = here.plan(&Exported { picture: false, ..older }, Again::Update);
+    let names: Vec<&str> = plan.media.not_kept.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["stem-cell.png"]);
+}
+
+#[test]
+fn a_part_copied_since_is_a_new_card_with_its_own_answers() {
+    let copies = [
+        headed("What does it do?", asked("a1-ao", 1, 20, 7)),
+        Part { remarks: "Another way", ..asked("a1-ao", 1, 20, 7) },
+    ];
+    for copy in copies {
+        for is_deleted in [false, true] {
+            let here = library();
+            let first = || [asked("a1-ao", 1, 10, 5), asked("a1-ao", 2, 10, 6)];
+            here.import(&exported(first()), Again::Update);
+            if is_deleted {
+                here.delete("anki:ioe:a1-ao");
+            }
+            let all = exported(first().into_iter().chain([copy.clone()]));
+            assert_eq!(here.import(&all, Again::Update).added, 1);
+            let mut cards = vec![vec![(1, 1), (2, 1)], vec![(1, 1)]];
+            if is_deleted {
+                cards.remove(0);
+            }
+            assert_eq!(counts(&here.questions()), cards);
+            let (plan, _) = here.plan(&all, Again::Update);
+            assert_eq!((plan.again.as_ref().unwrap().changed, plan.cards.len()), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn a_part_s_words_join_long_ones_kept_apart() {
+    let here = library();
+    let long: &'static str = Box::leak("word ".repeat(60_000).into_boxed_str());
+    here.import(&saying(10, [(1, long)]), Again::Update);
+    let shown = here.card().extra;
+    let second = saying(20, [(2, "Two")]);
+    for _ in 0..2 {
+        here.import(&second, Again::ReadAgain);
+        assert_eq!(here.card().extra, format!("{shown}\n\nTwo"));
+    }
+}
+
+#[test]
+fn a_part_never_brought_in_is_not_taken_for_a_deleted_one() {
+    let here = library();
+    here.import(&exported([headed("X?", asked("a1-ao", 1, 10, 5))]), Again::Update);
+    here.delete("anki:ioe:a1-ao");
+    let second = exported([headed("Y?", asked("a1-ao", 2, 10, 6))]);
+    assert_eq!(here.import(&second, Again::Update).added, 1);
+    assert_eq!(here.questions(), [("Y?".to_owned(), vec![(2, 1)])]);
+    let both = exported([headed("X?", asked("a1-ao", 1, 10, 5)), headed("Y?", asked("a1-ao", 2, 10, 6))]);
+    assert_eq!(here.import(&both, Again::Update).added, 0);
+    assert_eq!(here.questions(), [("Y?".to_owned(), vec![(2, 1)])]);
+}
+
+#[test]
+fn a_part_whose_card_is_another_kind_now_never_comes_in_twice() {
+    for is_deleted in [false, true] {
+        let here = library();
+        let second = || headed("Y?", asked("a1-ao", 2, 10, 6));
+        here.import(&exported([second()]), Again::Update);
+        let both = exported([headed("X?", asked("a1-ao", 1, 10, 5)), second()]);
+        here.import(&both, Again::Update);
+        {
+            let mut lib = here.lib.lock().unwrap();
+            let card = lib.sources("anki:").unwrap()["anki:ioe:a1-ao-1"].card;
+            lib.edit_card(card, vec![CardField::Kind(CardKind::Basic)]).unwrap();
+        }
+        if is_deleted {
+            here.delete("anki:ioe:a1-ao-1");
+        }
+        assert_eq!(here.import(&both, Again::Update).added, 0, "{is_deleted}");
+    }
+}
+
+#[test]
+fn words_beside_code_are_joined_each_once() {
+    let here = library();
+    let code = "<pre><code>a = 1<br><br>b = 2</code></pre>";
+    here.import(&saying(10, [(1, "One"), (2, "Two"), (3, code)]), Again::Update);
+    let extra = here.card().extra;
+    assert!(extra.contains("```"), "{extra}");
+    here.import(&saying(10, [(1, "One"), (3, code)]), Again::ReadAgain);
+    assert_eq!(here.card().extra, extra);
+    // A line of the code is no words of its own.
+    here.import(&saying(20, [(4, "b = 2")]), Again::Update);
+    assert_eq!(here.card().extra, format!("{extra}\n\nb = 2"));
 }

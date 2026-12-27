@@ -16,7 +16,7 @@ use kata_core::store::SourceState;
 use super::anki::source_id;
 use super::classify::on_question;
 use crate::convert::occlusion;
-use crate::package::{Note, Package};
+use crate::package::{Note, NoteType, Package};
 
 /// `package` with each joined picture's notes as the cards here have them:
 /// one note for each card, asking what that card does.
@@ -110,73 +110,128 @@ fn asked(keys: &[PromptKey]) -> BTreeSet<u16> {
 fn cards(package: &Package, set: &str, notes: &[usize], here: &mut [Here<'_>]) -> Cards {
     // Of two that ask the same, a card before a deleted one.
     here.sort_by_key(|h| (h.state.deleted, h.guid));
-    let asked_here: Vec<BTreeSet<u16>> = here.iter().map(|h| asked(&h.state.asks)).collect();
-    let mut first: BTreeMap<u16, usize> = BTreeMap::new();
-    for (at, numbers) in asked_here.iter().enumerate() {
-        for &number in numbers {
-            first.entry(number).or_insert(at);
-        }
-    }
-    let by_guid: HashMap<&str, usize> = here.iter().enumerate().map(|(at, h)| (h.guid, at)).collect();
-    // A part copied with other words is asked by two cards: each note's own
-    // comes first.
-    let asker = |guid: &str, number: u16| {
-        let own = by_guid.get(guid).filter(|&&at| asked_here[at].contains(&number));
-        own.or_else(|| first.get(&number)).copied()
-    };
-    let asks: Vec<BTreeSet<u16>> = notes.iter().map(|&at| numbers(&package.notes[at])).collect();
-    let mut spoken_for: HashSet<usize> = HashSet::new();
-    for (&at, asks) in notes.iter().zip(&asks) {
-        spoken_for.extend(asks.iter().filter_map(|&number| asker(&package.notes[at].guid, number)));
-    }
-    let mut taken: HashSet<String> = here
-        .iter()
-        .map(|h| h.guid)
-        .chain(notes.iter().map(|&at| package.notes[at].guid.as_str()))
-        .map(str::to_owned)
-        .collect();
+    let guids: Vec<&str> = notes.iter().map(|&at| package.notes[at].guid.as_str()).collect();
+    let mut asks: Vec<BTreeSet<u16>> = notes.iter().map(|&at| numbers(&package.notes[at])).collect();
+    let mut places = Places::new(here);
     let mut cards = Cards::new();
-    for (&at, asks) in notes.iter().zip(asks) {
-        let own = &package.notes[at].guid;
-        let mut pieces: BTreeMap<usize, BTreeSet<u16>> = BTreeMap::new();
-        let mut new = BTreeSet::new();
-        for number in asks {
-            match asker(own, number) {
-                Some(card) => pieces.entry(card).or_default().insert(number),
-                None => new.insert(number),
-            };
-        }
-        // What no card asks goes with most of the rest.
+    let mut pieces = places.claimed(&guids, &mut asks);
+    for ((&at, own), (pieces, left)) in notes.iter().zip(&guids).zip(pieces.iter_mut().zip(&mut asks)) {
+        // What no card asks goes with most of the rest, unless that card was
+        // deleted: it's no part of what was, but for the picture's own card.
+        let is_open = |card: usize| !here[card].state.deleted || here[card].guid == *own;
         let most = pieces
             .iter()
+            .filter(|(card, _)| is_open(**card))
             .max_by_key(|(card, numbers)| {
-                (!here[**card].state.deleted, numbers.len(), here[**card].guid == own, usize::MAX - **card)
+                (!here[**card].state.deleted, numbers.len(), here[**card].guid == *own, usize::MAX - **card)
             })
             .map(|(&card, _)| card);
         if let Some(card) = most {
-            pieces.entry(card).or_default().append(&mut new);
+            let more: Vec<u16> = left.iter().copied().filter(|&n| places.claim(card, n)).collect();
+            left.retain(|n| !more.contains(n));
+            pieces.entry(card).or_default().extend(more);
         }
-        for (card, numbers) in pieces {
-            cards.entry(here[card].guid.to_owned()).or_default().push(Piece { note: at, numbers });
+        for (&card, numbers) in pieces.iter() {
+            let piece = Piece { note: at, numbers: numbers.clone() };
+            cards.entry(here[card].guid.to_owned()).or_default().push(piece);
         }
-        if most.is_none() {
-            // The card here of its name is another note's.
-            let is_anothers = by_guid.get(own.as_str()).is_some_and(|card| spoken_for.contains(card));
-            let guid = if is_anothers { free(set, new.first().copied(), &mut taken) } else { own.clone() };
-            cards.entry(guid).or_default().push(Piece { note: at, numbers: new });
+    }
+    let mut used: HashSet<String> = guids.iter().map(|&guid| guid.to_owned()).collect();
+    for ((&at, own), (pieces, left)) in notes.iter().zip(&guids).zip(pieces.iter().zip(asks)) {
+        if left.is_empty() && !pieces.is_empty() {
+            continue;
         }
+        let guid = if places.is_free(own, &left) {
+            (*own).to_owned()
+        } else {
+            places.free(set, left.first().copied(), &mut used)
+        };
+        cards.entry(guid).or_default().push(Piece { note: at, numbers: left });
     }
     cards
 }
 
-/// A name no other card of the picture has, for the one whose lowest number
-/// is `lowest`.
-fn free(set: &str, lowest: Option<u16>, taken: &mut HashSet<String>) -> String {
-    let mut guid = format!("{}{set}-{}", occlusion::JOINED, lowest.unwrap_or(0));
-    while !taken.insert(guid.clone()) {
-        guid.push_str("-0");
+/// The cards here of one picture, and which note of the file has each of
+/// their questions. A part copied with other words is asked by two notes,
+/// and never by one card for both.
+struct Places<'h> {
+    here: &'h [Here<'h>],
+    by_guid: HashMap<&'h str, usize>,
+    asks: Vec<BTreeSet<u16>>,
+    claimed: HashSet<(usize, u16)>,
+}
+
+impl<'h> Places<'h> {
+    fn new(here: &'h [Here<'h>]) -> Places<'h> {
+        Places {
+            here,
+            by_guid: here.iter().enumerate().map(|(at, h)| (h.guid, at)).collect(),
+            asks: here.iter().map(|h| asked(&h.state.asks)).collect(),
+            claimed: HashSet::new(),
+        }
     }
-    guid
+
+    /// Whether question `number` of `card` was still to be had.
+    fn claim(&mut self, card: usize, number: u16) -> bool {
+        self.claimed.insert((card, number))
+    }
+
+    /// What each note, by its guid, asks of the cards that ask it already:
+    /// its own first, then any other. Takes those numbers out of `asks`.
+    fn claimed(&mut self, guids: &[&str], asks: &mut [BTreeSet<u16>]) -> Vec<BTreeMap<usize, BTreeSet<u16>>> {
+        let mut askers: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (card, numbers) in self.asks.iter().enumerate() {
+            for &number in numbers {
+                askers.entry(number).or_default().push(card);
+            }
+        }
+        let mut pieces: Vec<BTreeMap<usize, BTreeSet<u16>>> = vec![BTreeMap::new(); guids.len()];
+        for is_own in [true, false] {
+            for ((guid, asks), pieces) in guids.iter().zip(asks.iter_mut()).zip(&mut pieces) {
+                let own = self.by_guid.get(guid).copied();
+                asks.retain(|&number| {
+                    let all = askers.get(&number).map_or(&[][..], Vec::as_slice);
+                    let mut open = all.iter().copied().filter(|&card| !is_own || Some(card) == own);
+                    let card = open.find(|&card| self.claimed.insert((card, number)));
+                    if let Some(card) = card {
+                        pieces.entry(card).or_default().insert(number);
+                    }
+                    card.is_none()
+                });
+            }
+        }
+        pieces
+    }
+
+    /// Whether a note asking `numbers`, which no card here has for it, is
+    /// the card `guid` still: not one another note has, nor a deleted one
+    /// that never asked them.
+    fn is_free(&self, guid: &str, numbers: &BTreeSet<u16>) -> bool {
+        let Some(&card) = self.by_guid.get(guid) else { return true };
+        let state = self.here[card].state;
+        // A card of another kind now doesn't say what it asked.
+        if state.kind != CardKind::Picture {
+            return true;
+        }
+        let asks = &self.asks[card];
+        let is_anothers = asks.iter().any(|&number| self.claimed.contains(&(card, number)));
+        let is_no_part = state.deleted && !numbers.is_empty() && asks.is_disjoint(numbers);
+        !is_anothers && !is_no_part
+    }
+
+    /// A name no other card of the picture has, for the one whose lowest
+    /// number is `lowest`; or the card that had it, if that's of another
+    /// kind now.
+    fn free(&self, set: &str, lowest: Option<u16>, used: &mut HashSet<String>) -> String {
+        let is_picture = |guid: &str| {
+            self.by_guid.get(guid).is_some_and(|&card| self.here[card].state.kind == CardKind::Picture)
+        };
+        let mut guid = format!("{}{set}-{}", occlusion::JOINED, lowest.unwrap_or(0));
+        while is_picture(&guid) || !used.insert(guid.clone()) {
+            guid.push_str("-0");
+        }
+        guid
+    }
 }
 
 fn apply(package: &mut Package, changes: Vec<Cards>) {
@@ -241,6 +296,10 @@ fn merged(package: &Package, pieces: &[Piece]) -> (usize, Note) {
     let mut all = shapes(base);
     let t = package.types.get(&note.mid);
     let question = t.map_or_else(HashSet::new, on_question);
+    let place_of = |other: &Note, t: Option<&NoteType>, i: usize| {
+        let (name, theirs) = (t?.fields.get(i)?, package.types.get(&other.mid)?);
+        theirs.fields.iter().position(|field| field == name)
+    };
     let is_told =
         |i: usize| i > 1 && t.and_then(|t| t.fields.get(i)).is_some_and(|name| !question.contains(name));
     for piece in pieces.iter().filter(|p| p.note != base.note) {
@@ -248,14 +307,12 @@ fn merged(package: &Package, pieces: &[Piece]) -> (usize, Note) {
         let other = &package.notes[piece.note];
         note.modified_s = note.modified_s.max(other.modified_s);
         note.tags.extend(other.tags.iter().cloned());
-        if other.mid == note.mid {
-            for (i, (field, more)) in note.fields.iter_mut().zip(&other.fields).enumerate() {
-                if is_told(i) {
-                    *field = occlusion::each_once(
-                        [field.as_str(), more.as_str()].iter().flat_map(|f| f.split(occlusion::BETWEEN)),
-                    );
-                }
-            }
+        for (i, field) in note.fields.iter_mut().enumerate().filter(|(i, _)| is_told(*i)) {
+            // Another type may keep the field of this name elsewhere.
+            let more = if other.mid == note.mid { Some(i) } else { place_of(other, t, i) };
+            let more = more.and_then(|i| other.fields.get(i)).map_or("", String::as_str);
+            *field =
+                occlusion::each_once([field.as_str(), more].iter().flat_map(|f| f.split(occlusion::BETWEEN)));
         }
     }
     let mut seen = HashSet::new();

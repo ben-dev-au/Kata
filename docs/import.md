@@ -102,7 +102,7 @@ Anki and Mochi cards are matched by the file's own ids, kept on each imported ca
 
 A picture made with the older add-on may have its parts in several files, as each part was a note. In all four ways its card gains the parts it lacks, with their progress, tags and what they say with the answer, even from an older file, and never loses one the file doesn't have. If you've edited the card here since, only Replace adds them.
 
-A part stays on the card here that already asks it, however the file groups the parts. So if you give one part another header in Anki after importing, its card keeps one header, and a part whose card you deleted here doesn't come back on another.
+A part stays on the card here that already asks it, however the file groups the parts. So if you give one part another header in Anki after importing, its card keeps one header, and a part whose card you deleted here doesn't come back on another. A part you copied in Anki, with another header or other words, is a card of its own.
 
 In all four, progress and history stay. A matched card takes only the answers the file gained since the last import, and any of the file's answers it holds only as undone: after rewinding past an import, importing the file again brings its answers back (an answer you undid by hand comes back too, if it was one of the file's own). The plan counts them with the new answers. A card you deleted in Kata stays deleted unless you tick "Bring back", and a card the file no longer has is never deleted.
 

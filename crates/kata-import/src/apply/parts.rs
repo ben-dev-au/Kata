@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use kata_core::event::MAX_FIELD_BYTES;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::CardDetail;
 use kata_render::Picture;
@@ -66,8 +67,9 @@ pub(super) fn join_words(new: &mut NewCard, here: &CardDetail, words: Words) {
     if words == Words::Given {
         return;
     }
-    // Words kept apart were joined before, and can't be told from here.
-    new.extra = if holds_apart(&here.extra) { here.extra.clone() } else { both(&here.extra, &new.extra) };
+    // Words kept apart can't be read here, so long ones may be among them.
+    let is_long = holds_apart(&here.extra) && here.extra.len() + new.extra.len() + 2 > MAX_FIELD_BYTES;
+    new.extra = if is_long { here.extra.clone() } else { both(&here.extra, &new.extra) };
     let more: Vec<String> = new.tags.drain(..).filter(|tag| !here.tags.contains(tag)).collect();
     new.tags = here.tags.iter().cloned().chain(more).collect();
 }
@@ -75,15 +77,34 @@ pub(super) fn join_words(new: &mut NewCard, here: &CardDetail, words: Words) {
 /// The words here, then each paragraph of `given` they lack.
 fn both(here: &str, given: &str) -> String {
     let (here, given) = (here.trim(), given.trim());
-    // A blank line inside code, maths or HTML parts nothing.
-    let is_whole = ["```", "~~~", "$$", "<"].iter().any(|sign| given.contains(sign));
-    let paragraphs = |text| str::split(text, "\n\n").map(str::trim).filter(|p| !p.is_empty());
-    let had: HashSet<&str> = paragraphs(here).collect();
-    let is_here = |text: &str| format!("\n\n{here}\n\n").contains(&format!("\n\n{text}\n\n"));
-    let more: Vec<&str> = if is_whole {
-        Some(given).filter(|given| !is_here(given)).into_iter().collect()
-    } else {
-        paragraphs(given).filter(|p| !had.contains(p)).collect()
-    };
+    let mut had: HashSet<&str> = paragraphs(here).into_iter().collect();
+    let more = paragraphs(given).into_iter().filter(|p| had.insert(p));
     Some(here).filter(|here| !here.is_empty()).into_iter().chain(more).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The paragraphs of `text`. A blank line inside code or maths parts nothing.
+fn paragraphs(text: &str) -> Vec<&str> {
+    let mut all = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    let mut fence: Option<&str> = None;
+    let mut is_maths = false;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim();
+        if let Some(open) = fence {
+            // Closed by as many of its marks or more, and nothing else.
+            if bare.starts_with(open) && bare.trim_start_matches(&open[..1]).is_empty() {
+                fence = None;
+            }
+        } else if let Some(mark) = ["`", "~"].into_iter().find(|mark| bare.starts_with(&mark.repeat(3))) {
+            fence = Some(&bare[..bare.len() - bare.trim_start_matches(mark).len()]);
+        } else if bare.is_empty() && !is_maths {
+            all.push(&text[start..at]);
+            start = at + line.len();
+        } else if bare.matches("$$").count() % 2 == 1 {
+            is_maths = !is_maths;
+        }
+        at += line.len();
+    }
+    all.push(&text[start..]);
+    all.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
 }
