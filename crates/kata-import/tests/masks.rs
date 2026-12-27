@@ -103,6 +103,21 @@ fn a_view_box_sets_the_scale() {
     assert_eq!(Picture::read(&plan.cards[0].card.new.front).boxes[0].at, [10.0, 20.0, 20.0, 20.0]);
 }
 
+#[test]
+fn a_view_box_of_the_same_proportions_or_stretched_to_fit_is_read() {
+    let shown = [
+        "viewBox=\"0 0 100 50\"",
+        // A size in whole pixels is a little out.
+        "viewBox=\"0 0 100.3 50\"",
+        "viewBox=\"0 0 100 100\" preserveAspectRatio=\"none\"",
+    ];
+    for shown in shown {
+        let svg = file(&rect("a1-ao-1", 20)).replace("<svg ", &format!("<svg {shown} "));
+        let plan = planned(&package(&[part("a1-ao", 1)], &[("a1-ao-O.svg", svg)]));
+        assert_eq!(plan.cards.len(), 1, "{shown}: {:?}", plan.skipped);
+    }
+}
+
 fn sources(plan: &ImportPlan) -> Vec<&str> {
     plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect()
 }
@@ -164,6 +179,16 @@ fn a_picture_that_cannot_be_read_whole_is_left_out_and_listed() {
             "no size",
             one(),
             vec![("a1-ao-O.svg", file(&good).replace("width=\"200\" height=\"100\"", "width=\"100%\""))],
+        ),
+        (
+            "a drawing moved whole",
+            one(),
+            vec![("a1-ao-O.svg", file(&good).replace("<svg ", "<svg transform=\"translate(9 0)\" "))],
+        ),
+        (
+            "a drawing shown at other proportions",
+            one(),
+            vec![("a1-ao-O.svg", file(&good).replace("<svg ", "<svg viewBox=\"0 0 100 100\" "))],
         ),
         (
             "a mode Kata doesn't know",

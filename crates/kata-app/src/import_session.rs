@@ -373,7 +373,11 @@ impl Imports {
             }
             Source::Text(_) | Source::Notes(_) => HashMap::new(),
         };
-        read.settle(&known);
+        if read.settle(&known) {
+            // Its rows name notes by their place, which this one may not reach
+            // the end to replace.
+            *lock(&session.plan) = None;
+        }
         let names = library.with(|lib| collection_names(lib)).map_err(CommandError::from)?;
         let choices = options.choices(&names);
         let mut roles = Vec::new();
@@ -707,8 +711,119 @@ fn columns(source: &TextSource, roles: &[text::Role]) -> ColumnsView {
 #[cfg(test)]
 mod tests {
     use kata_core::clock::ManualClock;
+    use kata_core::event::SourceMark;
+    use kata_core::model::NewCard;
+    use kata_core::store::{ImportBatch, ImportCard, ImportCollection};
+    use kata_import::{Note, NoteType, Package, SourceCard, SourceKind, SourceState, Template};
 
     use super::*;
+
+    /// A library that can be read so many times, then never again.
+    struct Failing<'l>(&'l Mutex<Library>, AtomicU32);
+
+    impl LibraryAccess for Failing<'_> {
+        fn with<T>(&self, f: impl FnOnce(&mut Library) -> kata_core::Result<T>) -> kata_core::Result<T> {
+            let left = self.1.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            left.map_err(|_| kata_core::CoreError::InvalidInput("made up".into()))?;
+            self.0.with(f)
+        }
+    }
+
+    const BOXES: [&str; 2] = [
+        "{{c1::image-occlusion:rect:left=.1:top=.1:width=.1:height=.1}}",
+        "{{c2::image-occlusion:rect:left=.5:top=.1:width=.1:height=.1}}",
+    ];
+
+    /// Two notes joined from the parts of one picture, asked apart.
+    fn parts_of_a_picture() -> Package {
+        let note = |id: i64, guid: &str, header: &str| Note {
+            id,
+            guid: guid.into(),
+            mid: 8,
+            modified_s: 5,
+            fields: vec![
+                BOXES[usize::try_from(id - 1).unwrap()].into(),
+                "<img src=\"cell.png\">".into(),
+                header.into(),
+            ],
+            tags: Vec::new(),
+        };
+        let card = |note: i64| SourceCard {
+            id: note * 10,
+            note,
+            deck: 1,
+            ord: u32::try_from(note - 1).unwrap(),
+            state: SourceState::New,
+            suspended: false,
+        };
+        let front = "{{Header}}{{Image}}".to_owned();
+        Package {
+            source: SourceKind::Anki,
+            name: "made-up".into(),
+            decks: [(1, vec!["Cells".to_owned()])].into(),
+            types: [(
+                8,
+                NoteType {
+                    name: "Image Occlusion Enhanced".into(),
+                    fields: ["Shapes", "Image", "Header"].map(str::to_owned).to_vec(),
+                    templates: vec![Template { name: "1".into(), back: front.clone(), front }],
+                    css: String::new(),
+                    cloze: false,
+                },
+            )]
+            .into(),
+            notes: vec![note(1, "ioe:a1-ao", "X?"), note(2, "ioe:a1-ao-2", "Y?")],
+            cards: vec![card(1), card(2)],
+            reviews: Vec::new(),
+            media: std::collections::BTreeMap::new(),
+            skipped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_plan_that_fails_never_leaves_the_last_one_beside_a_file_it_was_not_made_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+        let library = Mutex::new(
+            Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(0))).unwrap(),
+        );
+        let id = imports.text(String::new()).unwrap();
+        let read = Reading::new(Source::Package(Box::new(parts_of_a_picture())));
+        *lock(&imports.session(id).unwrap().read) = Some(read);
+        let options = PlanOptions::default();
+        imports.plan(id, &options, &library).unwrap();
+        let cells = ["Cells".to_owned()];
+        assert_eq!(imports.cards(id, &cells, 0, 10, &library).unwrap().len(), 2);
+        // Another device's card asks both parts, so the file is read as one.
+        let card = ImportCard {
+            matched: None,
+            take_fields: true,
+            keep_edits: true,
+            deck: cells.to_vec(),
+            new: NewCard {
+                kind: CardKind::Picture,
+                front: format!("![](cell.png)\n\n{}\n{}", BOXES[0], BOXES[1]),
+                back: String::new(),
+                extra: String::new(),
+                tags: Vec::new(),
+            },
+            source: Some(SourceMark { id: "anki:ioe:a1-ao".into(), version: 1 }),
+            added: None,
+            suspended: false,
+            reviews: Vec::new(),
+        };
+        let batch = ImportBatch {
+            collection: ImportCollection::New("Made up".into()),
+            cards: vec![card],
+            started_ms: 0,
+        };
+        library.with(|lib| lib.import_batch(&batch)).unwrap();
+        imports.plan(id, &options, &Failing(&library, AtomicU32::new(1))).unwrap_err();
+        // The two rows it had are of notes that are one now.
+        imports.cards(id, &cells, 0, 10, &library).unwrap_err();
+        imports.plan(id, &options, &library).unwrap();
+        assert_eq!(imports.cards(id, &cells, 0, 10, &library).unwrap().len(), 1);
+    }
 
     #[test]
     fn an_import_let_go_to_make_room_never_starts() {

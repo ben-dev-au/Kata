@@ -520,6 +520,31 @@ fn parts_of_two_note_types_each_bring_their_words() {
 }
 
 #[test]
+fn words_in_a_field_only_one_note_type_has_come_in_too() {
+    let here = library();
+    here.import(&exported([asked("a1-ao", 1, 10, 5), asked("a1-ao", 2, 10, 6)]), Again::Update);
+    let one = headed("X?", Part { remarks: "One", ..asked("a1-ao", 1, 20, 5) });
+    let two = headed("Y?", Part { remarks: "Two", ..asked("a1-ao", 2, 20, 6) });
+    let (mut package, _) = here.read(&exported([one, two]));
+    // The second part's type calls its remarks something else, and has a
+    // field its cards never show.
+    let mut other = package.types[&package.notes[1].mid].clone();
+    let at = |name: &str| other.fields.iter().position(|f| f == name).unwrap();
+    let (remarks, unseen) = (at("Remarks"), at("Extra 2"));
+    other.fields[remarks] = "Mnemonic".into();
+    other.fields[unseen] = "Private".into();
+    for side in &mut other.templates {
+        side.back = side.back.replace("Remarks", "Mnemonic").replace("Extra 2", "Extra 1");
+    }
+    package.notes[1].fields[unseen] = "Never shown".into();
+    package.notes[1].mid = -99;
+    package.types.insert(-99, other);
+    let plan = here.planned(&package, Again::Update);
+    assert_eq!(plan.cards.len(), 1);
+    assert_eq!(plan.cards[0].card.new.extra, "One\n\nTwo");
+}
+
+#[test]
 fn a_picture_the_card_keeps_is_never_listed_as_missing() {
     let here = library();
     here.import(&exported([asked("a1-ao", 1, 10, 5)]), Again::Update);

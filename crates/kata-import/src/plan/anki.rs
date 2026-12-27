@@ -836,7 +836,8 @@ fn picture_front(
 ) -> Result<String, SkipWhy> {
     let field = |i: usize| note.fields.get(i).map_or("", String::as_str);
     let boxes = occlusion::boxes(field(at.boxes)).ok_or(SkipWhy::ImageOcclusion)?;
-    let (picture, picture_changes) = to_markdown_after(field(at.image), options, inline);
+    let image = field(at.image.ok_or(SkipWhy::ImageOcclusion)?);
+    let (picture, picture_changes) = to_markdown_after(image, options, inline);
     changes.add(picture_changes);
     if !occlusion::is_picture(&picture) {
         return Err(SkipWhy::ImageOcclusion);

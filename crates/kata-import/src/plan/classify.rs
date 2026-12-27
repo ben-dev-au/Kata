@@ -32,7 +32,8 @@ pub(crate) struct Classified {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PictureFields {
     pub boxes: usize,
-    pub image: usize,
+    /// None when no field shown with the question can hold it.
+    pub image: Option<usize>,
 }
 
 impl PictureFields {
@@ -42,13 +43,13 @@ impl PictureFields {
     /// the answer is never the one asked about.
     fn of<'n>(t: &NoteType, notes: &(impl Iterator<Item = &'n Note> + Clone)) -> PictureFields {
         if notes.clone().any(|n| n.guid.starts_with(occlusion::JOINED)) {
-            return PictureFields { boxes: 0, image: 1 };
+            return PictureFields { boxes: 0, image: Some(1) };
         }
         let shown = on_question(t);
+        let is_shown = |i: usize| shown.is_empty() || t.fields.get(i).is_some_and(|f| shown.contains(f));
         let most = |sign: fn(&str) -> bool, but: Option<usize>| {
             let mut best = (0, None);
-            let is_shown = |i: usize| but.is_none() || shown.is_empty() || shown.contains(&t.fields[i]);
-            for i in (0..t.fields.len()).filter(|&i| Some(i) != but && is_shown(i)) {
+            for i in (0..t.fields.len()).filter(|&i| Some(i) != but && (but.is_none() || is_shown(i))) {
                 let holds = |n: &&Note| n.fields.get(i).is_some_and(|f| sign(f));
                 let count = notes.clone().filter(holds).count();
                 if count > best.0 {
@@ -61,7 +62,7 @@ impl PictureFields {
         // One beside words is part of them, unless no field holds only one.
         let image = most(occlusion::is_one_image, Some(boxes))
             .or_else(|| most(|f| f.contains("<img"), Some(boxes)))
-            .unwrap_or(1);
+            .or_else(|| Some(1).filter(|&i| is_shown(i)));
         PictureFields { boxes, image }
     }
 }
@@ -93,6 +94,15 @@ fn card_kind(t: &NoteType, questions: &str) -> CardKind {
 pub(crate) fn on_question(t: &NoteType) -> HashSet<String> {
     let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
     fronts.filter(|r| !r.section).map(|r| r.field).collect()
+}
+
+/// The fields `t`'s cards show only with the answer, by place.
+pub(crate) fn only_on_answer(t: &NoteType) -> Vec<usize> {
+    let asked = on_question(t);
+    let backs = t.templates.iter().flat_map(|x| refs(&x.back));
+    let told: HashSet<String> = backs.filter(|r| !r.section).map(|r| r.field).collect();
+    let fields = t.fields.iter().enumerate();
+    fields.filter(|(_, f)| told.contains(*f) && !asked.contains(*f)).map(|(i, _)| i).collect()
 }
 
 /// Whether more than half of `notes` hold a shape: one with a shape among
@@ -140,7 +150,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         .map(|(i, f)| {
             let shown = on_question.contains(f) || on_answer.contains(f);
             match kind {
-                _ if picture.is_some_and(|p| i == p.boxes || i == p.image) => Side::Picture,
+                _ if picture.is_some_and(|p| i == p.boxes || Some(i) == p.image) => Side::Picture,
                 CardKind::Cloze | CardKind::Picture => {
                     let asks = match kind {
                         CardKind::Cloze => i == 0 || cloze_fields.contains(f),

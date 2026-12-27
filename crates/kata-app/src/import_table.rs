@@ -268,13 +268,17 @@ impl Reading {
         Reading { source, index }
     }
 
-    /// Settles a package by the cards here, `known`, before it's planned.
-    pub fn settle(&mut self, known: &HashMap<String, SourceState>) {
+    /// Settles a package by the cards here, `known`, before it's planned;
+    /// whether that changed it, so a plan made before isn't of it any more.
+    #[must_use]
+    pub fn settle(&mut self, known: &HashMap<String, SourceState>) -> bool {
         if let Source::Package(package) = &mut self.source
             && plan::settle(package, known)
         {
             self.index = Some(Index::new(package));
+            return true;
         }
+        false
     }
 
     /// A package's lookups, made anew only when settling changed it.

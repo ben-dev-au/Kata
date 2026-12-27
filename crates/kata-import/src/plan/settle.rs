@@ -15,7 +15,7 @@ use kata_core::prompts::prompt_keys;
 use kata_core::store::SourceState;
 
 use super::anki::source_id;
-use super::classify::on_question;
+use super::classify::{on_question, only_on_answer};
 use crate::convert::occlusion;
 use crate::package::{Note, NoteType, Package};
 
@@ -340,6 +340,11 @@ fn apply(package: &mut Package, changes: Vec<Cards>) {
     }
 }
 
+/// Fields' words as one's, each part's once.
+fn joined<'t>(fields: impl IntoIterator<Item = &'t str>) -> String {
+    occlusion::each_once(fields.into_iter().flat_map(|field| field.split(occlusion::BETWEEN)))
+}
+
 /// One note of `pieces`: the words of the one that asks most, with what the
 /// others tell with the answer; and that one's place.
 fn merged(package: &Package, pieces: &[Piece]) -> (usize, Note) {
@@ -367,8 +372,17 @@ fn merged(package: &Package, pieces: &[Piece]) -> (usize, Note) {
             // Another type may keep the field of this name elsewhere.
             let more = if other.mid == note.mid { Some(i) } else { place_of(other, t, i) };
             let more = more.and_then(|i| other.fields.get(i)).map_or("", String::as_str);
-            *field =
-                occlusion::each_once([field.as_str(), more].iter().flat_map(|f| f.split(occlusion::BETWEEN)));
+            *field = joined([field.as_str(), more]);
+        }
+        // Words in a field this type hasn't got go with the first it tells.
+        if other.mid != note.mid
+            && let (Some(t), Some(theirs)) = (t, package.types.get(&other.mid))
+            && let Some(field) =
+                only_on_answer(t).into_iter().find(|&i| i > 1).and_then(|i| note.fields.get_mut(i))
+        {
+            let more = only_on_answer(theirs).into_iter().filter(|&i| !t.fields.contains(&theirs.fields[i]));
+            let more = more.filter_map(|i| other.fields.get(i)).map(String::as_str);
+            *field = joined(std::iter::once(field.as_str()).chain(more));
         }
     }
     let mut seen = HashSet::new();

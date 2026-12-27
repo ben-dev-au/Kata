@@ -19,6 +19,10 @@ const MAX_DEPTH: usize = 100;
 /// How many corners an oval that is turned or slanted becomes.
 const CORNERS: u32 = 32;
 
+/// How far a drawing's size may be from its view box's shape: whole pixels
+/// round it.
+const SHAPE_SLIP: f64 = 0.01;
+
 /// One shape, as a box's text writes it: `rect:left=.1:…`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Mask {
@@ -108,11 +112,27 @@ impl Group {
 struct Frame(Affine);
 
 impl Frame {
+    /// None for a drawing moved whole, or shown with space beside it as its
+    /// size and its view box differ in shape: the add-on's lie over the
+    /// picture edge to edge.
     fn of(svg: &BytesStart<'_>) -> Option<Frame> {
+        if value(svg, "transform")?.is_some() {
+            return None;
+        }
         let [x, y, width, height] = match value(svg, "viewBox")? {
             Some(list) => numbers(&list)?.try_into().ok()?,
             None => [0.0, 0.0, length(svg, "width")??, length(svg, "height")??],
         };
+        let is_stretched =
+            value(svg, "preserveAspectRatio")?.is_some_and(|fit| fit.trim_start().starts_with("none"));
+        // One in parts of the page (`100%`) says nothing of its shape.
+        let size = (length(svg, "width").flatten(), length(svg, "height").flatten());
+        if let (Some(across), Some(down)) = size
+            && !is_stretched
+            && (across * height - down * width).abs() > SHAPE_SLIP * (down * width).abs()
+        {
+            return None;
+        }
         (width > 0.0 && height > 0.0)
             .then(|| Frame(Affine([1.0 / width, 0.0, 0.0, 1.0 / height, -x / width, -y / height])))
     }

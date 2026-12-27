@@ -192,6 +192,15 @@ fn a_picture_beside_the_words_never_takes_the_place_of_the_one_asked() {
 }
 
 #[test]
+fn a_picture_only_told_with_the_answer_is_never_the_one_asked() {
+    let mut package = package(&[[RECT, CELL, "Which part?", "", ""]]);
+    let template = &mut package.types.get_mut(&8).unwrap().templates[0];
+    template.front = "{{Cabecera}}{{cloze:Ocultación}}".into();
+    let plan = planned(&package, Again::Update);
+    assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]));
+}
+
+#[test]
 fn one_note_with_a_shape_never_makes_its_type_a_picture_s() {
     let typed = |cloze: bool, notes: &[[&str; 5]]| {
         let mut package = package(notes);
