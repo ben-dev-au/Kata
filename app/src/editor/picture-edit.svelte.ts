@@ -254,7 +254,9 @@ export class PictureEdit {
     for (const n of studied) {
       this.#studied.add(n);
     }
-    const mine = new Set([...this.#first, ...numbersOf(readPicture(opened))]);
+    // Saved as another type, the last copy says nothing of the numbers.
+    const saved = numbersOf(readPicture(opened));
+    const mine = saved.size > 0 ? saved : this.#first;
     const taken = new Set([...numbersOf(readPicture(theirs)), ...studied]);
     this.#next = Math.max(this.#next, ...[...taken].map((n) => n + 1));
     const moved = new Map<number, number>();
