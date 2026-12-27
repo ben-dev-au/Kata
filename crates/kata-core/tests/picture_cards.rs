@@ -10,7 +10,7 @@ use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
-use kata_core::store::{Ask, BrowseQuery, CardSort, Library, Scope, SortKey, StudyQuery};
+use kata_core::store::{Ask, BrowseQuery, CardMatch, CardSort, Library, Scope, SortKey, StudyQuery};
 
 const IMAGE: &str = "![A cell](media/0000000000000000000000000000000000000000000000000000000000000000.png)";
 
@@ -110,6 +110,14 @@ fn a_list_shows_the_question_and_never_a_name() {
     let long: Vec<String> = (1..=9).map(|n| boxed(n, &"Nucleus".repeat(40))).collect();
     lib.edit_card(id, vec![CardField::Front(long.join("\n"))]).unwrap();
     assert_eq!(rows(&lib)[0].front, "");
+    // Even when that is part way through its first box.
+    let corners = ".1,.1 .2,.1 .2,.2 ".repeat(150);
+    let ragged = format!(
+        "{{{{c1::image-occlusion:polygon:left=.1:top=.1:name=Nucleus:points={}}}}}",
+        corners.trim_end()
+    );
+    lib.edit_card(id, vec![CardField::Front(ragged)]).unwrap();
+    assert_eq!(rows(&lib)[0].front, "");
     let sorted = BrowseQuery {
         sort: Some(CardSort { key: SortKey::Question, reversed: false }),
         ..BrowseQuery::default()
@@ -140,6 +148,32 @@ fn search_finds_the_question_and_names_but_not_how_a_box_is_written() {
     // The same words on any other card are its own.
     lib.edit_card(id, vec![CardField::Kind(CardKind::Basic)]).unwrap();
     assert_eq!(found(&lib, "width"), 1);
+}
+
+#[test]
+fn search_finds_a_name_with_the_marks_a_box_is_written_with() {
+    let (mut lib, id) = library(&cell(&[(1, r"C\:N bond"), (2, r"set \{a\}"), (3, r"root\\stem")]));
+    let found = |lib: &Library, text: &str| {
+        let query = BrowseQuery { text: text.into(), ..BrowseQuery::default() };
+        lib.browse(&query, None, 10).unwrap().rows.len()
+    };
+    for text in ["C:N", "c:n bond", "{a}", r"root\stem", r"t\s which", ":N"] {
+        assert_eq!(found(&lib, text), 1, "{text:?}");
+    }
+    for text in [r"C\:N", "N:C", "left=.1:top"] {
+        assert_eq!(found(&lib, text), 0, "{text:?}");
+    }
+    // Any other card is found by what it holds, as typed.
+    lib.edit_card(id, vec![CardField::Kind(CardKind::Basic), CardField::Front("std::io".into())]).unwrap();
+    assert_eq!((found(&lib, "std::io"), found(&lib, "std:io")), (1, 0));
+}
+
+#[test]
+fn another_app_s_search_reads_a_picture_card_as_a_list_does() {
+    let (lib, _) = library(&cell(&[(1, r"C\:N bond")]));
+    let found = |text: &str| lib.match_cards(&CardMatch::Text(text.into())).unwrap().len();
+    assert_eq!((found("c:n"), found("which"), found("cell")), (1, 1, 1));
+    assert_eq!((found("rect"), found("image-occlusion"), found("width")), (0, 0, 0));
 }
 
 #[test]

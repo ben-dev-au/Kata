@@ -10,7 +10,7 @@ use rusqlite::types::Value;
 
 use super::Library;
 use super::fold::fold;
-use super::search::{BrowseRow, StoredRow, front_of_k, row_columns};
+use super::search::{BrowseRow, FRONT_TO_SEARCH, StoredRow, front_of_k, row_columns};
 use super::state::DUE_CARDS;
 use crate::error::{CoreError, Result};
 use crate::ids::{CardId, DeckId};
@@ -77,7 +77,7 @@ impl Sql {
             CardMatch::Not(inner) => format!("NOT ({})", self.of(inner)),
             CardMatch::Text(text) => {
                 let word = self.value(Value::Text(fold(text)));
-                format!("kata_has({word}, k.front, k.back, k.extra)")
+                format!("kata_has({word}, {FRONT_TO_SEARCH}, k.back, k.extra)")
             }
             CardMatch::Field(field, pattern) => {
                 // Both sides in lower case: `LIKE` itself ignores A to Z only.
