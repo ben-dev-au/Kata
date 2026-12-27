@@ -10,6 +10,7 @@ export type Kept = { ok: true; src: string } | { ok: false; why: string };
 
 const NOT_AN_IMAGE = "Only PNG, JPEG, GIF, WebP and SVG images can go in cards.";
 const TOO_LARGE = "That image is over 20 MB.";
+const NO_FIELD = "That image wasn't used, as the card changed while Kata was keeping it.";
 const FAILED = "Kata couldn't keep that image. Try again.";
 
 /** Keep `file` as a media file; what a card names it by, or why it can't go in a card. */
@@ -35,7 +36,9 @@ export type Place = (markdown: string) => void;
 export async function insertImages(core: CoreApi, view: EditorView, files: File[], refused: (why: string) => void, place?: Place): Promise<void> {
   for (const file of files) {
     const kept = await keepImage(core, file);
-    if (kept.ok) {
+    if (kept.ok && !place && !view.dom.isConnected) {
+      refused(NO_FIELD);
+    } else if (kept.ok) {
       (place ?? ((markdown) => commands.insert(view, markdown)))(`![](${kept.src})`);
     } else {
       refused(kept.why);

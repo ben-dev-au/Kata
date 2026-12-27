@@ -6,6 +6,7 @@
      keys, sized with Shift and taken out with Delete. -->
 <script lang="ts">
   import { tick } from "svelte";
+  import { useApp } from "../nav/context";
   import BoxShape from "../card/BoxShape.svelte";
   import { imageAddress } from "../card/media";
   import PictureFrame from "../card/PictureFrame.svelte";
@@ -39,6 +40,7 @@
   }
 
   const { edit, desk, live, hooks, startFocused, onfocus, onrefused, onpick, onfile, onsave }: Props = $props();
+  const { motion } = useApp();
   const STEP = 0.01;
   let root: HTMLElement;
   let shape = 1;
@@ -52,7 +54,7 @@
   const listed = $derived(edit.image !== null || edit.boxes.length > 0 || edit.broken.length > 0);
   const src = $derived(edit.image ? (imageAddress(edit.image.src) ?? null) : null);
 
-  const zooming = zoomGestures({ view: () => desk.view, look: (view) => desk.look(view), one: () => false });
+  const zooming = zoomGestures({ view: () => desk.view, look: (view) => desk.look(view), one: () => false, room: () => desk.room });
   // Made once: they read what they need as they are used.
   const drawing = (() =>
     boxGestures({
@@ -100,13 +102,47 @@
     edit.selected = edit.questions.find((q) => q.number === number)?.boxes[0]?.id ?? null;
   }
 
+  async function focusQuestion(number: number) {
+    await tick();
+    root.querySelector<HTMLElement>(`[data-question="${String(number)}"] [data-number]`)?.focus();
+  }
+
+  /** Wait for a question to join to `number`: on to one that can be, as the button pressed goes. */
+  function startJoining(number: number) {
+    joining = number;
+    const numbers = edit.questions.map((q) => q.number);
+    const next = numbers[numbers.indexOf(number) + 1] ?? numbers.find((n) => n !== number);
+    if (next !== undefined) {
+      void focusQuestion(next);
+    }
+  }
+
+  /** Back to the button that began it. */
+  async function stopJoining() {
+    const number = joining;
+    joining = null;
+    await tick();
+    root.querySelector<HTMLElement>(`[data-question="${String(number)}"] [data-join]`)?.focus();
+  }
+
+  function separate(number: number) {
+    edit.separate(number);
+    void focusQuestion(number);
+  }
+
   function join(first: number, other: number) {
     joining = null;
     const kept = edit.keptOf(first, other);
     const gone = kept === first ? other : first;
+    // Found again by a box, as a new card's questions close up into other numbers.
+    const boxes = new Set(edit.questions.find((q) => q.number === kept)?.boxes.map((b) => b.id));
     const act = () => {
       edit.join(kept, gone);
-      edit.selected = edit.questions.find((q) => q.number === kept)?.boxes[0]?.id ?? null;
+      const now = edit.questions.find((q) => q.boxes.some((b) => boxes.has(b.id)));
+      edit.selected = now?.boxes[0]?.id ?? null;
+      if (now) {
+        void focusQuestion(now.number);
+      }
     };
     if (edit.isStudied(gone)) {
       asking = { title: `Join questions ${String(kept)} and ${String(gone)}?`, body: `You've studied both. As one question they carry on from what you know of ${String(kept)}.`, label: "Join", act };
@@ -157,7 +193,7 @@
   }
 
   function put() {
-    void focusBox(edit.add(desk.draws, middleOf(desk.view)));
+    void focusBox(edit.add(desk.draws, middleOf(desk.view, desk.room)));
   }
 
   const ARROWS: Record<string, readonly [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -165,12 +201,6 @@
   function onkeydown(event: KeyboardEvent) {
     const target = event.target as HTMLElement;
     const command = event.metaKey || event.ctrlKey;
-    if (event.key === "Escape" && joining !== null) {
-      event.preventDefault();
-      event.stopPropagation();
-      joining = null;
-      return;
-    }
     // The question's own keys are the field's.
     if (target.closest(".cm-editor")) {
       return;
@@ -205,13 +235,31 @@
     }
   }
 
+  /** Escape while joining only stops that, wherever the focus is: it would leave the page. */
+  function escaped(event: KeyboardEvent) {
+    if (event.key === "Escape" && joining !== null && root.offsetParent !== null && !root.closest("[inert]")) {
+      event.preventDefault();
+      event.stopPropagation();
+      void stopJoining();
+    }
+  }
+
+  /** Reached by a key, a box out of sight is brought into it. */
+  function reached(event: FocusEvent & { currentTarget: HTMLElement }, { box }: EditBox) {
+    if (event.currentTarget.matches(":focus-visible")) {
+      desk.show(box, motion.reduced);
+    }
+  }
+
   const imageOf = (files: FileList | undefined | null) => (onpick ? [...(files ?? [])][0] : undefined);
 
   /** A picture pasted with the cursor nowhere, or anywhere here but in a field. */
   function pasted(event: ClipboardEvent) {
     const here = event.target === document.body || root.contains(event.target as Node);
     const file = imageOf(event.clipboardData?.files);
-    if (event.defaultPrevented || !file || !here || root.offsetParent === null) {
+    // A name takes the words copied with a picture, as from a spreadsheet.
+    const typing = event.target instanceof HTMLInputElement;
+    if (event.defaultPrevented || !file || !here || typing || root.offsetParent === null) {
       return;
     }
     event.preventDefault();
@@ -235,7 +283,7 @@
   }
 </script>
 
-<svelte:window onpaste={pasted} />
+<svelte:window onpaste={pasted} onkeydowncapture={escaped} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="picture-editor" class:dropping data-picture-editor bind:this={root} {onkeydown} ondragover={over} ondragleave={() => (dropping = false)} ondrop={dropped}>
@@ -254,6 +302,7 @@
           glides={desk.glides}
           draws
           onshape={(s) => (shape = s)}
+          onroom={(room) => (desk.room = room)}
           role="group"
           aria-labelledby="{id}-picture"
           {@attach zooming}
@@ -273,6 +322,7 @@
               aria-label={says(on)}
               aria-describedby="{id}-keys"
               onclick={() => choose(on)}
+              onfocus={(event) => reached(event, on)}
               style:left="{box.left * 100}%"
               style:top="{box.top * 100}%"
               style:width={box.form === "text" ? undefined : `${String(box.width * 100)}%`}
@@ -299,7 +349,7 @@
         </div>
         <p class="hint" aria-live="polite" data-picture-hint>
           {#if joining !== null}
-            Choose the question to join to {joining}. <button type="button" class="link" onclick={() => (joining = null)}>Cancel</button>
+            Choose the question to join to {joining}. <button type="button" class="link" onclick={() => void stopJoining()}>Cancel</button>
           {:else}
             Drag to cover a label. Drag a box to move it. <span class="fingers">Two fingers zoom and move the picture.</span>
           {/if}
@@ -318,7 +368,8 @@
         {edit}
         {joining}
         onchoose={chooseQuestion}
-        onjoin={(number) => (joining = number)}
+        onjoin={startJoining}
+        onseparate={separate}
         onremove={removeQuestion}
         onremovebox={removeBox}
         ontyping={(typing) => (desk.typing = typing)}

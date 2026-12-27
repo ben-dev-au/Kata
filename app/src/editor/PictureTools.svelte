@@ -22,10 +22,18 @@
   const dock = aboveKeyboard();
   let height = $state(0);
   const near = $derived(desk.view.z > 1);
+  const id = $props.id();
+
+  /** With Zoom in use, keys look around. */
+  function look(event: KeyboardEvent) {
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && desk.key(event.key, motion.reduced)) {
+      event.preventDefault();
+    }
+  }
 </script>
 
-{#snippet tool(icon: IconName, words: string, act: () => void, pressed?: boolean)}
-  <button type="button" aria-pressed={pressed} aria-disabled={icon === "undo" && !edit.canUndo ? "true" : undefined} onclick={act}><Icon name={icon} />{words}</button>
+{#snippet tool(icon: IconName, words: string, act: () => void, pressed?: boolean, onkeydown?: (event: KeyboardEvent) => void)}
+  <button type="button" aria-pressed={pressed} aria-disabled={icon === "undo" && !edit.canUndo ? "true" : undefined} aria-describedby={onkeydown && near ? `${id}-keys` : undefined} onclick={act} {onkeydown}><Icon name={icon} />{words}</button>
 {/snippet}
 
 {#if edit.image}
@@ -34,7 +42,8 @@
     {@render tool("box", "Box", () => (desk.draws = "rect"), desk.draws === "rect")}
     {@render tool("oval", "Oval", () => (desk.draws = "ellipse"), desk.draws === "ellipse")}
     {@render tool("undo", "Undo", () => edit.undo())}
-    {@render tool("zoom", near ? "Whole picture" : "Zoom in", () => desk.zoom(edit, motion.reduced))}
+    {@render tool("zoom", near ? "Whole picture" : "Zoom in", () => desk.zoom(edit, motion.reduced), undefined, look)}
+    <span class="unseen" id="{id}-keys">Arrow keys move the picture.</span>
     {#if onpick}<span class="change">{@render tool("picture", "Change picture", onpick)}</span>{/if}
   </div>
 {/if}
@@ -76,6 +85,14 @@
     color: var(--muted);
     opacity: 0.55;
     cursor: default;
+  }
+
+  .unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .room {

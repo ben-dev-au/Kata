@@ -81,3 +81,16 @@ it("gives a card's first picture a line of its own when it becomes a picture car
   expect(liftPicture("Where?\n![](media/a.png)")).toBe("Where?\n![](media/a.png)");
   expect(liftPicture("No picture")).toBe("No picture");
 });
+
+it.each([
+  "{{c1::image-occlusion:ellipse:left=.1:top=.1:rx=.00002:ry=.00003}}",
+  "{{c1::image-occlusion:rect:left=.1:top=.1:width=.00001:height=2.9}}",
+  "{{c1::image-occlusion:polygon:left=.1:top=.1:points=.1,.1 .10001,.1 .1,.10001}}",
+  "{{c0::image-occlusion:text:left=.1:top=.1:fs=2:scale=3:text=Big}}",
+])("a box read is still read once its name is changed: %s", (text) => {
+  const { boxes } = readPicture(text);
+  const again = readPicture(boxes.map((b) => boxText({ ...b, name: "New", text: null })).join("\n"));
+  expect(again.broken).toEqual([]);
+  expect(again.boxes[0]?.name).toBe("New");
+  expect(again.boxes[0]?.height).toBeCloseTo(boxes[0]?.height ?? 0, 3);
+});

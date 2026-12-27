@@ -17,7 +17,8 @@ const CODE = { autocorrect: "off", autocapitalize: "off", spellcheck: "false" };
  */
 export const roomForToolRow: Extension = EditorView.scrollMargins.of((view) => {
   const row = view.dom.ownerDocument.querySelector<HTMLElement>("[data-tool-row]");
-  if (!row) {
+  // Hidden on a wide screen, it is nowhere, which would measure as the very top.
+  if (!row || row.getClientRects().length === 0) {
     return null;
   }
   let scroller = view.dom.parentElement;

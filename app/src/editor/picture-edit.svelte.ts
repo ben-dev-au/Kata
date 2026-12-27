@@ -40,6 +40,11 @@ function numberIn(broken: string): number {
   return Math.max(0, ...(/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n <= 65_535));
 }
 
+/** Which boxes are asked with each: how the questions are grouped. */
+function together(boxes: readonly EditBox[]): Map<number, string> {
+  return new Map(boxes.map(({ id, box }) => [id, boxes.filter((b) => b.id === id || b.box.numbers.some((n) => box.numbers.includes(n))).map((b) => b.id).join(" ")]));
+}
+
 /** `boxes` with their questions numbered from one, in the same order, with no gaps. */
 function closedUp(boxes: readonly EditBox[]): readonly EditBox[] {
   const had = [...new Set(boxes.flatMap((b) => b.box.numbers))].sort((a, b) => a - b);
@@ -61,10 +66,12 @@ export class PictureEdit {
   #began: (Moment & { readonly next: number; readonly untouched: string | null }) | null = null;
   /** Above every number a question of this card has had. */
   #next: number;
-  readonly #studied: ReadonlySet<number>;
+  readonly #studied: Set<number>;
   readonly #fresh: boolean;
   readonly #onchange: () => void;
   #ids = 0;
+  /** Boxes named as part of a question of several: no name of their own. */
+  readonly #namedTogether = new Set<number>();
   /** What is to be covered, chosen while there was no box to say. */
   #coverNew = $state(true);
   /** The text it was opened from, while nothing has changed. */
@@ -186,10 +193,12 @@ export class PictureEdit {
       return;
     }
     this.#past = this.#past.slice(0, -1);
-    // A name isn't drawn: one typed since stays.
+    // A name isn't drawn: one typed since stays, but not one for boxes no longer asked together.
     const now = new Map(this.boxes.map((b) => [b.id, b.box.name]));
+    const [before, after] = [together(this.boxes), together(was.boxes)];
     const boxes = was.boxes.map((b) => {
-      const name = now.get(b.id) ?? b.box.name;
+      const parted = this.#namedTogether.has(b.id) && before.get(b.id) !== after.get(b.id);
+      const name = parted ? b.box.name : (now.get(b.id) ?? b.box.name);
       return name === b.box.name ? b : { id: b.id, box: { ...b.box, name, text: null } };
     });
     this.image = was.image;
@@ -226,15 +235,48 @@ export class PictureEdit {
     return this.isStudied(other) && !this.isStudied(first) ? other : first;
   }
 
-  /** Another picture, or its first: the boxes stay where they are. Undo brings back one it replaced. */
+  /**
+   * The card was changed elsewhere, to `theirs`, and this copy is kept over it.
+   * A number that one used or studied isn't free any more, so a box made here
+   * since `opened` under one takes another.
+   */
+  learn(theirs: string, studied: readonly number[], opened: string): void {
+    const numbersOf = (front: string) => {
+      const card = readPicture(front);
+      return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)]);
+    };
+    for (const n of studied) {
+      this.#studied.add(n);
+    }
+    const [mine, taken] = [numbersOf(opened), new Set([...numbersOf(theirs), ...studied])];
+    this.#next = Math.max(this.#next, ...[...taken].map((n) => n + 1));
+    const moved = new Map<number, number>();
+    for (const { number } of this.questions) {
+      if (taken.has(number) && !mine.has(number)) {
+        moved.set(number, this.#next);
+        this.#next += 1;
+      }
+    }
+    if (moved.size > 0) {
+      const boxes = this.boxes.map((b) => {
+        if (!b.box.numbers.some((n) => moved.has(n))) return b;
+        const numbers = b.box.numbers.map((n) => moved.get(n) ?? n).sort((x, y) => x - y);
+        return { id: b.id, box: { ...b.box, numbers, text: null } };
+      });
+      // What Undo holds goes by the old numbers.
+      this.#past = [];
+      this.#change(boxes);
+      this.#onchange();
+    }
+  }
+
+  /** Another picture, or its first: the boxes stay where they are. Undo brings back one it replaced. What the old one said of itself isn't true of it. */
   setImage(src: string): void {
-    const had = this.image;
     const change = () => {
-      const alt = /^!\[(.*)\]\(/.exec(had?.line ?? "")?.[1] ?? "";
-      this.image = { alt: had?.alt ?? "", src, line: `![${alt}](${src})` };
+      this.image = { alt: "", src, line: `![](${src})` };
       this.#untouched = null;
     };
-    if (had) {
+    if (this.image) {
       this.#once(change);
     } else {
       change();
@@ -258,6 +300,14 @@ export class PictureEdit {
   /** What question `number`'s part is called: said once, however many boxes it has. */
   name(number: number, name: string): void {
     const first = this.boxes.find((b) => b.box.numbers.includes(number));
+    const asked = this.boxes.filter((b) => b.box.numbers.includes(number));
+    for (const { id } of asked) {
+      if (asked.length > 1) {
+        this.#namedTogether.add(id);
+      } else {
+        this.#namedTogether.delete(id);
+      }
+    }
     this.#rename(first?.id, name, (b) => b.box.numbers.includes(number));
   }
 

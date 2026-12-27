@@ -6,9 +6,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CELL, near, pinch, serveCell, still, within } from "./picture-media";
 
 interface Fake {
+  addMedia(bytes: Uint8Array): Promise<string>;
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
-  cardForEdit(id: string): Promise<{ kind: string; front: string; back: string } | null>;
+  cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; seen: string } | null>;
+  editCard(id: string, seen: string, edit: { front: string }): Promise<unknown>;
   browse(query: { text: string; deck: string | null }, after: null, limit: number): Promise<{ rows: { id: string }[] }>;
   review(prompt: { card: string; key: string }, grade: string, mode: string, durationMs: number): Promise<unknown>;
 }
@@ -238,6 +240,188 @@ test("another_picture_goes_under_the_same_boxes", async ({ page }) => {
   await expect.poll(() => front(page)).not.toContain("0123456789abcdef0123456789abcdef");
   expect(await front(page)).toContain(box(1, 0.1, "Nucleus"));
   await expect(boxes(page)).toHaveCount(2);
+});
+
+/** The page's next kept picture waits until `go` is called on the window. */
+async function holdMedia(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { kataFake: Fake; go: () => void };
+    const keep = w.kataFake.addMedia.bind(w.kataFake);
+    const held = new Promise<void>((resolve) => (w.go = resolve));
+    w.kataFake.addMedia = async (bytes) => {
+      await held;
+      return keep(bytes);
+    };
+  });
+}
+const letGo = (page: Page) => page.evaluate(() => (window as unknown as { go: () => void }).go());
+const note = (page: Page) => top(page).locator("[data-editor-note]");
+const UNUSED = "That picture wasn't used, as the card changed while Kata was keeping it.";
+
+test("typing_in_a_field_in_view_leaves_the_page_where_it_is", async ({ page }) => {
+  test.skip(!test.info().project.name.startsWith("desktop"), "the phone's tools take room below the cursor");
+  await newPicture(page);
+  await top(page).locator("[data-field=front] .cm-content").click();
+  const before = await sheet(page).boundingBox();
+  await page.keyboard.type("Which part?");
+  // Two frames: the field scrolls itself into view on the next.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  expect((await sheet(page).boundingBox())?.y).toBe(before?.y);
+});
+
+test("a_card_with_one_box_in_two_questions_opens", async ({ page }) => {
+  await edit(page, STUDIED.replace("{{c1::", "{{c1,3::"), []);
+  await expect(top(page).locator("[data-question]")).toHaveCount(3);
+  await names(page).first().fill("Core");
+  await expect.poll(() => front(page)).toContain("{{c1,3::image-occlusion:rect:left=.1:top=.4:width=.1:height=.1:name=Core");
+});
+
+test("escape_while_joining_only_stops_joining", async ({ page }) => {
+  await newPicture(page);
+  await drag(page, [10, 10], [20, 20]);
+  await drag(page, [40, 40], [50, 50]);
+  const hint = top(page).locator("[data-picture-hint]");
+  const join = top(page).getByRole("button", { name: "Join with another" });
+  await join.focus();
+  await page.keyboard.press("Enter");
+  // On to what can be joined, for a keyboard to choose with Enter.
+  await expect(top(page).getByRole("button", { name: "Join question 1 to 2" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(hint).not.toContainText("Choose the question");
+  await expect(boxes(page)).toHaveCount(2);
+  await expect(join).toBeFocused();
+  // Nor when a press elsewhere has left the focus nowhere.
+  await join.click();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.press("Escape");
+  await expect(hint).not.toContainText("Choose the question");
+  await expect(boxes(page)).toHaveCount(2);
+  await join.click();
+  await top(page).getByRole("button", { name: "Join question 1 to 2" }).press("Enter");
+  await expect(top(page).locator("[data-question]")).toHaveCount(1);
+  await expect(top(page).locator("[data-question='1'] [data-number]")).toBeFocused();
+  await top(page).getByRole("button", { name: "Separate its boxes" }).press("Enter");
+  await expect(top(page).locator("[data-question]")).toHaveCount(2);
+  await expect(top(page).locator("[data-question='1'] [data-number]")).toBeFocused();
+});
+
+test("another_type_for_a_studied_card_asks_first", async ({ page }) => {
+  await edit(page, STUDIED, ["c1"]);
+  const type = top(page).getByLabel("Card type");
+  await type.selectOption("basic");
+  await expect(page.locator("[data-ask]")).toContainText("Change this card's type?");
+  await page.locator("[data-ask]").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator("[data-ask]")).toHaveCount(0);
+  await expect(type).toHaveValue("picture");
+  await expect(boxes(page)).toHaveCount(2);
+  await type.selectOption("basic");
+  await page.locator("[data-ask]").getByRole("button", { name: "Change type" }).click();
+  await expect(type).toHaveValue("basic");
+  await expect.poll(() => front(page)).not.toContain("image-occlusion");
+  // Not yet lost: they come back while the editor is open.
+  await type.selectOption("picture");
+  await expect(boxes(page)).toHaveCount(2);
+  await expect.poll(() => front(page)).toContain("{{c1::");
+});
+
+test("a_picture_kept_after_the_type_changed_leaves_the_card_alone", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await holdMedia(page);
+  await pick(page, "Change picture");
+  await top(page).getByLabel("Card type").selectOption("basic");
+  await letGo(page);
+  await expect(note(page)).toHaveText(UNUSED);
+  await expect.poll(() => front(page)).toBe(`Which?\n\n![](media/${"0123456789abcdef".repeat(4)}.svg)`);
+});
+
+test("a_picture_kept_late_never_replaces_what_a_new_card_says", async ({ page }) => {
+  await open(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await still(page);
+  await top(page).getByLabel("Card type").selectOption("picture");
+  await holdMedia(page);
+  await pick(page, "Choose a picture");
+  await top(page).getByLabel("Card type").selectOption("basic");
+  await top(page).locator("[data-field=front] .cm-content").fill("Capital of France?");
+  await top(page).locator("[data-field=back] .cm-content").fill("Paris");
+  await letGo(page);
+  await expect(note(page)).toHaveText(UNUSED);
+  await top(page).getByRole("button", { name: "Add card" }).click();
+  await expect(note(page)).toHaveText("Added to Plant cells.");
+  expect(await front(page)).toBe("Capital of France?");
+});
+
+/** The one card's front changed in another window, and its question `key` studied there. */
+async function changeElsewhere(page: Page, front: string, key: string): Promise<void> {
+  await page.evaluate(
+    async ({ front, key }) => {
+      const fake = (window as unknown as { kataFake: Fake }).kataFake;
+      const { rows } = await fake.browse({ text: "", deck: null }, null, 10);
+      const card = rows[0]?.id ?? "";
+      await fake.editCard(card, (await fake.cardForEdit(card))?.seen ?? "", { front });
+      await fake.review({ card, key }, "good", "flip", 1000);
+    },
+    { front, key },
+  );
+}
+
+test("a_box_added_after_keeping_mine_takes_no_question_studied_elsewhere", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await changeElsewhere(page, `${STUDIED}\n${box(3, 0.7, "Wall")}`, "c3");
+  await names(page).first().fill("Core");
+  await top(page).locator("[data-changed-elsewhere]").getByRole("button", { name: "Keep mine" }).click();
+  await expect.poll(() => front(page)).toContain("name=Core");
+  await drag(page, [70, 70], [80, 80]);
+  await expect.poll(() => front(page)).toMatch(/\{\{c1::[^\n]+\n\{\{c2::[^\n]+\n\{\{c4::[^\n]+$/);
+});
+
+test("a_picture_kept_late_never_goes_over_the_card_as_changed_elsewhere", async ({ page }) => {
+  const theirs = STUDIED.replace("Which?", "Theirs?");
+  await edit(page, STUDIED, []);
+  await changeElsewhere(page, theirs, "c1");
+  await names(page).first().fill("Core");
+  const asked = top(page).locator("[data-changed-elsewhere]");
+  await expect(asked).toBeVisible();
+  await holdMedia(page);
+  await pick(page, "Change picture");
+  await asked.getByRole("button", { name: "Use theirs" }).click();
+  await letGo(page);
+  await expect(note(page)).toHaveText(UNUSED);
+  await expect(top(page).locator("[data-field=front]")).toContainText("Theirs?");
+  expect(await front(page)).toBe(theirs);
+});
+
+test("text_pasted_into_a_name_leaves_the_picture", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  const name = names(page).first();
+  await name.focus();
+  const taken = await name.evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "Vacuole");
+    data.items.add(new File([new Uint8Array([1])], "cell.png", { type: "image/png" }));
+    const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(taken).toBe(false);
+  expect(await front(page)).toBe(STUDIED);
+});
+
+test("tabbing_to_a_box_out_of_sight_moves_the_picture_to_it", async ({ page }) => {
+  await edit(page, `${STUDIED}\n${box(3, 0.88, "Wall")}`, []);
+  await sheet(page).locator("img").waitFor();
+  const frame = top(page).locator("[data-picture]");
+  // In on the first box, so the last is far out of sight.
+  await boxes(page).first().focus();
+  await top(page).getByRole("button", { name: "Zoom in" }).filter({ visible: true }).click();
+  await boxes(page).nth(1).focus();
+  await page.keyboard.press("Tab");
+  await expect(boxes(page).nth(2)).toBeFocused();
+  await still(page);
+  expect(await frame.evaluate((el) => [el.scrollLeft, el.scrollTop])).toEqual([0, 0]);
+  const [left, , width] = await within(boxes(page).nth(2), frame);
+  expect(left).toBeGreaterThanOrEqual(0);
+  expect((left ?? 0) + (width ?? 0)).toBeLessThanOrEqual(100.5);
 });
 
 test("a_phone_s_tools_sit_at_the_bottom_and_give_way_to_the_keyboard", async ({ page }) => {

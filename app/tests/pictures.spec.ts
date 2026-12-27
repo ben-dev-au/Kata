@@ -118,6 +118,72 @@ test("a_picture_not_zoomed_drags_to_grade_as_any_card", async ({ page }) => {
   await expect(card(page)).not.toHaveAttribute("data-prompt", asked);
 });
 
+test("a_third_finger_on_a_pinched_picture_never_grades", async ({ page }) => {
+  await review(page);
+  await page.keyboard.press("Space");
+  await still(page);
+  const asked = (await card(page).getAttribute("data-prompt")) ?? "";
+  await card(page).locator("[data-picture]").evaluate((el) => {
+    const at = el.getBoundingClientRect();
+    const send = (type: string, id: number, dx: number) =>
+      el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: id === 11, clientX: at.left + at.width / 2 + dx, clientY: at.top + at.height / 2, bubbles: true, cancelable: true, buttons: 1 }));
+    send("pointerdown", 11, -40);
+    send("pointerdown", 12, 40);
+    send("pointerdown", 13, 0);
+    for (let dx = 30; dx <= 180; dx += 30) send("pointermove", 13, dx);
+    send("pointerup", 13, 180);
+    send("pointerup", 12, 40);
+    send("pointerup", 11, -40);
+  });
+  await still(page);
+  await expect(card(page)).toHaveAttribute("data-prompt", asked);
+  await expect(card(page)).not.toHaveClass(/lifted/);
+});
+
+test("a_zoomed_picture_is_looked_around_by_keyboard", async ({ page }) => {
+  await review(page);
+  await page.keyboard.press("Space");
+  await still(page);
+  const asked = (await card(page).getAttribute("data-prompt")) ?? "";
+  await page.getByRole("button", { name: "Zoom in" }).focus();
+  await page.keyboard.press("Enter");
+  const zoom = page.getByRole("button", { name: "Whole picture" });
+  await expect(zoom).toBeFocused();
+  await expect(zoom).toHaveAccessibleDescription("Arrow keys move the picture.");
+  await still(page);
+  const before = await sheet(page).boundingBox();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("+");
+  await still(page);
+  expect(await scale(page)).toBe(3);
+  expect((await sheet(page).boundingBox())?.x).toBeLessThan(before?.x ?? 0);
+  await expect(card(page)).toHaveAttribute("data-prompt", asked);
+});
+
+for (const [shape, width, height] of [["wide", 4000, 200], ["tall", 400, 1600]] as const) {
+  test(`a_very_${shape}_picture_has_room_to_be_read_once_zoomed`, async ({ page }) => {
+    await withCard(page);
+    await page.unroute("http://kata-media.localhost/**");
+    const body = `<svg xmlns="http://www.w3.org/2000/svg" width="${String(width)}" height="${String(height)}"><rect width="100%" height="100%" fill="#dde"/></svg>`;
+    await page.route("http://kata-media.localhost/**", (route) => route.fulfill({ status: 200, contentType: "image/svg+xml", body }));
+    await top(page).locator("[data-mode=review]").click();
+    const frame = card(page).locator("[data-picture]");
+    await expect(frame).toHaveClass(/sized/);
+    await still(page);
+    const whole = await frame.boundingBox();
+    expect((whole?.width ?? 0) / (whole?.height ?? 1)).toBeCloseTo(width / height, 0);
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await still(page);
+    const zoomed = await frame.boundingBox();
+    expect(Math.min(zoomed?.width ?? 0, zoomed?.height ?? 0)).toBeGreaterThan(120);
+    // The part asked is in it, where the boxes and the picture still agree.
+    const box = await within(sheet(page).locator("[data-look=asked]"), frame);
+    expect(box[0]).toBeGreaterThanOrEqual(-0.5);
+    expect((box[1] ?? 0) + (box[3] ?? 0)).toBeLessThanOrEqual(100.5);
+    near(await within(sheet(page).locator("[data-look=asked]"), sheet(page).locator("img")), [4.2, 27, 12.6, 5.6]);
+  });
+}
+
 test("a_new_card_starts_whole_again", async ({ page }) => {
   await review(page);
   await page.getByRole("button", { name: "Zoom in" }).click();

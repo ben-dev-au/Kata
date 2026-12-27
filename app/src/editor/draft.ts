@@ -161,9 +161,11 @@ export function afterAdding(sent: Readonly<Draft>, now: Readonly<Draft>): Draft 
   return next;
 }
 
-/** A picture card's front as `afterAdding` leaves it: its boxes go with the picture they were on. */
+/** A picture card's front as `afterAdding` leaves it: its boxes go with the picture they were on; any drawn on another since stay. */
 function pictureAfter(sent: string, now: string): string {
   const [was, is] = [readPicture(sent), readPicture(now)];
   const image = is.image?.src === was.image?.src ? null : is.image;
-  return writePicture({ question: typedInto(was.question, is.question), image, boxes: [], broken: [] });
+  const added = new Set(was.boxes.map((b) => b.text));
+  const boxes = image === null ? [] : is.boxes.filter((b) => !added.has(b.text));
+  return writePicture({ question: typedInto(was.question, is.question), image, boxes, broken: [] });
 }

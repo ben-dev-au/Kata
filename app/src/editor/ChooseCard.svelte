@@ -18,13 +18,19 @@
   const { library } = useApp();
   /** A picture card can't be made where no files are kept (the web demo); one that is one stays one. */
   const kinds = $derived(KINDS.filter((k) => k.kind !== "picture" || (!rows && (kind === "picture" || library.core.capabilities.files))));
+  /** What was chosen may be asked about first, or turned down: the list says what the card is. */
+  function chosen(list: HTMLSelectElement) {
+    onkind(list.value as CardKind);
+    list.value = kind;
+  }
+
   // In the core's order, as Home lists them.
   const decks = $derived(library.decks);
 </script>
 
 <label class="pick"
   ><span>Card type</span>
-  <select value={kind} onchange={(e) => onkind(e.currentTarget.value as CardKind)}>
+  <select value={kind} onchange={(e) => chosen(e.currentTarget)}>
     {#each kinds as k (k.kind)}<option value={k.kind}>{k.name}</option>{/each}
   </select></label
 >

@@ -215,11 +215,54 @@ describe("undo", () => {
     expect(edit.image?.src).toBe("media/a.png");
   });
 
+  it("gives joined boxes back the names they had, whatever was typed over them", () => {
+    const edit = new PictureEdit(front(box("1", "Nucleus"), box("2", "Vacuole"), box("3", "Wall")), []);
+    edit.join(1, 2);
+    edit.name(1, "Organelles");
+    edit.name(3, "Cell wall");
+    edit.undo();
+    expect(asked(edit).map(([, name]) => name)).toEqual(["Nucleus", "Vacuole", "Cell wall"]);
+  });
+
+  it("keeps a joined question's new name when something else is taken back", () => {
+    const edit = new PictureEdit(front(box("1", "A"), box("1", "B"), box("2")), []);
+    edit.remove(2);
+    edit.name(1, "Organelles");
+    edit.undo();
+    expect(asked(edit)).toEqual([[1, "Organelles", 2], [2, "", 1]]);
+  });
+
+  it("brings back a replaced picture with its words, which the new one doesn't take", () => {
+    const edit = new PictureEdit(front(box("1")).replace("![]", "![A plant cell]"), []);
+    edit.setImage("media/b.png");
+    expect(edit.image).toMatchObject({ alt: "", line: "![](media/b.png)" });
+    edit.undo();
+    expect(edit.image?.alt).toBe("A plant cell");
+  });
+
   it("has nothing to take back after a press that changed nothing", () => {
     const edit = new PictureEdit(front(box("1")), []);
     edit.begin();
     edit.settle();
     expect(edit.canUndo).toBe(false);
+  });
+});
+
+describe("the card changed elsewhere, and mine kept", () => {
+  it("gives a new box no number the other copy used or studied", () => {
+    const opened = front(box("1"), box("2"));
+    const edit = new PictureEdit(opened, []);
+    edit.learn(front(box("1"), box("2"), box("3")), [5], opened);
+    expect(edit.next).toBe(6);
+    expect(edit.isStudied(5)).toBe(true);
+  });
+
+  it("gives a box made here a number of its own when the other copy took its one", () => {
+    const opened = front(box("1"), box("2"));
+    const edit = new PictureEdit(opened, []);
+    edit.add("rect", area);
+    edit.learn(front(box("1"), box("2"), box("3")), [3], opened);
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2, 4]);
   });
 });
 

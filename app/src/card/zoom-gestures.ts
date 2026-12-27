@@ -2,7 +2,7 @@
 // Looking closer at a picture by hand: two fingers zoom and move it, and so
 // does a trackpad; one finger or the mouse moves it once it is zoomed, if
 // nothing else is done with one.
-import { moved, WHOLE, zoomed, type View } from "./zoom";
+import { frameAt, moved, NO_ROOM, pinched, WHOLE, zoomed, type Room, type View } from "./zoom";
 
 /** Sent up from a picture as two fingers take hold of it: whatever one finger had begun is off. */
 export const PINCH = "katapinch";
@@ -10,6 +10,8 @@ export const PINCH = "katapinch";
 export interface Zoomable {
   view: () => View;
   look: (view: View) => void;
+  /** How far the frame may grow; it doesn't when left out. */
+  room?: () => Room;
   /** Whether one finger moves the picture, when zoomed. */
   one: () => boolean;
 }
@@ -19,7 +21,7 @@ interface Point {
   y: number;
 }
 
-export function zoomGestures({ view, look, one }: Zoomable) {
+export function zoomGestures({ view, look, one, room = () => NO_ROOM }: Zoomable) {
   return (frame: HTMLElement) => {
     const down = new Map<number, Point>();
     /**
@@ -28,10 +30,15 @@ export function zoomGestures({ view, look, one }: Zoomable) {
      */
     let began = { x: 0, y: 0, apart: 0, view: WHOLE };
 
-    /** A point on the screen as parts of the frame. */
+    /** The picture's whole size on the screen, and where the frame is. */
+    const measured = () => {
+      const [at, size] = [frame.getBoundingClientRect(), frameAt(view().z, room())];
+      return { left: at.left, top: at.top, width: Math.max(1, at.width / size.x), height: Math.max(1, at.height / size.y) };
+    };
+    /** A point on the screen as parts of the picture's whole size, from the frame's corner. */
     const part = (x: number, y: number): Point => {
-      const at = frame.getBoundingClientRect();
-      return { x: (x - at.left) / Math.max(1, at.width), y: (y - at.top) / Math.max(1, at.height) };
+      const at = measured();
+      return { x: (x - at.left) / at.width, y: (y - at.top) / at.height };
     };
     /** The middle of the fingers, and how far apart they are. */
     function held() {
@@ -42,7 +49,12 @@ export function zoomGestures({ view, look, one }: Zoomable) {
     const hold = () => (began = { ...held(), view: view() });
 
     const press = (event: PointerEvent) => {
-      if (event.button > 0 || down.size === 2) {
+      if (event.button > 0) {
+        return;
+      }
+      // Two have hold of it: one more does nothing, to the picture or to the card.
+      if (down.size === 2) {
+        event.stopPropagation();
         return;
       }
       if (down.size === 0) {
@@ -78,8 +90,7 @@ export function zoomGestures({ view, look, one }: Zoomable) {
       }
       const now = held();
       const [from, to] = [part(began.x, began.y), part(now.x, now.y)];
-      const grown = pinching && began.apart > 0 ? zoomed(began.view, now.apart / began.apart, from.x, from.y) : began.view;
-      look(moved(grown, to.x - from.x, to.y - from.y));
+      look(pinched(began.view, pinching && began.apart > 0 ? now.apart / began.apart : 1, from, to, room()));
     };
 
     const lift = (event: PointerEvent) => {
@@ -100,8 +111,8 @@ export function zoomGestures({ view, look, one }: Zoomable) {
     const wheel = (event: WheelEvent) => {
       const now = view();
       const { x, y } = part(event.clientX, event.clientY);
-      const at = frame.getBoundingClientRect();
-      const next = event.ctrlKey ? zoomed(now, Math.exp(-event.deltaY / 100), x, y) : moved(now, -event.deltaX / Math.max(1, at.width), -event.deltaY / Math.max(1, at.height));
+      const at = measured();
+      const next = event.ctrlKey ? zoomed(now, Math.exp(-event.deltaY / 100), x, y, room()) : moved(now, -event.deltaX / at.width, -event.deltaY / at.height, room());
       const same = next.z === now.z && next.x === now.x && next.y === now.y;
       // At its edge the page scrolls on; a pinch never zooms the page itself.
       if (event.ctrlKey || !same) {
@@ -109,6 +120,8 @@ export function zoomGestures({ view, look, one }: Zoomable) {
       }
       if (!same) {
         look(next);
+        // A finger or button held down goes on from here.
+        hold();
       }
     };
 
