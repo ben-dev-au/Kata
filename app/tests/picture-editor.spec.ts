@@ -7,6 +7,7 @@ import { CELL, near, pinch, serveCell, still, within } from "./picture-media";
 
 interface Fake {
   addMedia(bytes: Uint8Array): Promise<string>;
+  addCards(deck: string, cards: unknown[]): Promise<string[]>;
   createDeck(name: string, collection: null): Promise<string>;
   addCard(deck: string, kind: string, front: string, back: string): string;
   cardForEdit(id: string): Promise<{ kind: string; front: string; back: string; seen: string } | null>;
@@ -421,6 +422,45 @@ test("a_picture_kept_late_never_replaces_one_chosen_after_it", async ({ page }) 
   await names(page).first().fill("Core");
   await expect.poll(() => front(page)).toContain("name=Core");
   expect(await front(page)).toContain(last);
+});
+
+test("a_box_drawn_while_a_card_is_added_starts_the_next", async ({ page }) => {
+  await open(page);
+  await top(page).getByRole("button", { name: "Add card", exact: true }).click();
+  await still(page);
+  await top(page).getByLabel("Card type").selectOption("picture");
+  await pick(page, "Choose a picture");
+  await drag(page, [10, 10], [20, 20]);
+  await drag(page, [30, 30], [40, 40]);
+  await page.evaluate(() => {
+    const w = window as unknown as { kataFake: Fake; go: () => void };
+    const add = w.kataFake.addCards.bind(w.kataFake);
+    const held = new Promise<void>((resolve) => (w.go = resolve));
+    w.kataFake.addCards = async (...args) => {
+      await held;
+      return add(...args);
+    };
+  });
+  await top(page).getByRole("button", { name: "Add card" }).click();
+  await top(page).getByRole("button", { name: "Remove question 1" }).click();
+  await drag(page, [60, 60], [80, 80]);
+  await letGo(page);
+  await expect(note(page)).toHaveText("Added to Plant cells.");
+  await expect(boxes(page)).toHaveCount(1);
+  near((await within(boxes(page).first(), top(page).locator("[data-picture-sheet]"))).slice(0, 2), [60, 60], 1.5);
+});
+
+test("a_preview_follows_the_card_s_text_when_theirs_is_used", async ({ page }) => {
+  await edit(page, STUDIED, []);
+  await changeElsewhere(page, STUDIED.replace("Which?", "Theirs?"), "c1");
+  await names(page).first().fill("Core");
+  const asked = top(page).locator("[data-changed-elsewhere]");
+  await expect(asked).toBeVisible();
+  await top(page).getByRole("button", { name: "Preview" }).click();
+  const shown = top(page).locator("[data-preview-front]");
+  await expect(shown).toContainText("Which?");
+  await asked.getByRole("button", { name: "Use theirs" }).click();
+  await expect(shown).toContainText("Theirs?");
 });
 
 test("a_preview_follows_the_card_s_type", async ({ page }) => {

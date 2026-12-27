@@ -110,6 +110,9 @@ it("finds a card's first picture in one pass", () => {
   expect(liftPicture("![a](not one) ![b](media/a.png)")).toBe("![a](not one)\n\n![b](media/a.png)");
   const escaped = "![a\\](x) ![b\\]c](media/a.png)";
   expect(liftPicture(`What? ${escaped}`)).toBe(`What?\n\n${escaped}`);
+  // Words over two lines are put on one, as the picture's own line is; a backslash that ends a line ends them.
+  expect(liftPicture("Q ![a\nb](media/a.png)")).toBe("Q\n\n![a b](media/a.png)");
+  expect(liftPicture("![todo\\\nSee ![A cell](media/a.png)")).toBe("![todo\\\nSee\n\n![A cell](media/a.png)");
   const start = performance.now();
   for (const piece of ["![", "![]", "![](", "![](a", "![\\]", "[](a)", "![]("]) {
     liftPicture(piece.repeat(Math.floor((64 * 1024) / piece.length)));

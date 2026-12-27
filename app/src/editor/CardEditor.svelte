@@ -331,13 +331,15 @@
     }
     adding = true;
     const sent = draft;
+    const sentPicture = pictured;
+    const drawn = pictured?.now;
     try {
       await core.addCards(deck, [inputOf(sent)]);
       // An image pasted while the card was written lands before the fields are drawn
       // again, so it starts the next card rather than going nowhere.
       await inFlight.settled();
       note = `Added to ${deckName}.`;
-      draft = afterAdding(sent, draft);
+      draft = afterAdding(sent, draft, sentPicture !== null && sentPicture === pictured && drawn ? sentPicture.since(drawn) : []);
       // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
       more = draft.extra !== "" || draft.tags.length > 0 || typedTag !== "";
       // Carry on where the typing went; Front when nothing was typed. In Tags, not drawn again, the cursor is there still.

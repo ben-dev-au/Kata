@@ -368,20 +368,28 @@ export function writePicture(card: PictureCard): string {
 /** The first image in `text` and where it starts, found in one pass however many begin. */
 function inlineImage(text: string): { at: number; image: string } | null {
   const address = /\]\([^\s()]+\)/y;
+  const lineEnds = /[\n\r\u2028\u2029]/;
   let at = text.indexOf("![");
   while (at >= 0) {
     let close = at + 2;
-    while (close < text.length && text[close] !== "]") {
-      close += text[close] === "\\" ? 2 : 1;
+    let isWhole = true;
+    while (isWhole && close < text.length && text[close] !== "]") {
+      if (text[close] !== "\\") {
+        close += 1;
+      } else if (lineEnds.test(text[close + 1] ?? "")) {
+        isWhole = false;
+      } else {
+        close += 2;
+      }
     }
     if (close >= text.length) {
       return null;
     }
     address.lastIndex = close;
-    if (address.test(text)) {
+    if (isWhole && address.test(text)) {
       return { at, image: text.slice(at, address.lastIndex) };
     }
-    // Any begun before this bracket end at it too.
+    // Any begun before this one stopped would stop here too.
     at = text.indexOf("![", close + 1);
   }
   return null;
@@ -397,5 +405,7 @@ export function liftPicture(front: string): string {
     return front;
   }
   const question = front.slice(0, inline.at) + front.slice(inline.at + inline.image.length);
-  return [question.trim(), inline.image].filter((part) => part !== "").join("\n\n");
+  // The picture is read from one line.
+  const image = inline.image.replace(/\s*[\n\r]\s*/g, " ");
+  return [question.trim(), image].filter((part) => part !== "").join("\n\n");
 }

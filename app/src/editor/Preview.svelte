@@ -41,12 +41,13 @@
   });
   const prompt = $derived(prompts[asked] ?? prompts[0]);
 
-  const kind = $derived(card.kind);
+  /** What there is to show: the same text in another card is nothing new. */
+  const said = $derived(JSON.stringify(card));
   let reads = 0;
 
-  // Only its type can change while it's previewed, which may take the boxes out of its text.
+  // It can still be given another type, or replaced by the copy from elsewhere or the next card.
   $effect(() => {
-    void kind;
+    void said;
     const read = ++reads;
     untrack(() => library.core.previewCard(card)).then(
       (found) => {

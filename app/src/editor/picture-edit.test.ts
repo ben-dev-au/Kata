@@ -40,6 +40,12 @@ describe("numbers", () => {
     expect(readPicture(edit.front)).toMatchObject({ image: { src: "media/b.png" }, boxes: [{ numbers: [3], left: 0.5, width: 0.2, name: "Cell nucleus" }] });
   });
 
+  it("gives every box of a new card's question its own", () => {
+    const edit = new PictureEdit(front(box("1"), box("1"), box("1")), [], { fresh: true });
+    edit.separate(1);
+    expect(asked(edit).map(([n, , boxes]) => [n, boxes])).toEqual([[1, 1], [2, 1], [3, 1]]);
+  });
+
   it("never writes one too high to be read", () => {
     const edit = new PictureEdit(front(box("3"), box("65535")), [1]);
     edit.add("rect", area);
@@ -367,4 +373,37 @@ it("lists a label apart from the questions", () => {
   const edit = new PictureEdit(front(box("1"), "{{c0::image-occlusion:text:left=.1:top=.1:text=Heart}}"), []);
   expect(asked(edit)).toEqual([[1, "", 1]]);
   expect(edit.loose.map((b) => b.box.name)).toEqual(["Heart"]);
+});
+
+describe("since a card was sent to be added", () => {
+  const lefts = (boxes: readonly { left: number }[]) => boxes.map((b) => b.left);
+  const sent = (...boxes: string[]) => {
+    const edit = new PictureEdit(front(...boxes), [], { fresh: true });
+    return { edit, then: edit.now };
+  };
+
+  it("a box drawn is new, though it takes a number the card had", () => {
+    const { edit, then } = sent(box("1"), box("2", "", ":oi=1", 0.3));
+    expect(edit.since(then)).toEqual([]);
+    edit.remove(1);
+    edit.add("rect", area);
+    expect(asked(edit).map(([n]) => n)).toEqual([1, 2]);
+    expect(lefts(edit.since(then))).toEqual([0.5]);
+  });
+
+  it("one of the card's isn't, moved, named or asked on its own", () => {
+    const { edit, then } = sent(box("1"), box("1", "", ":oi=1", 0.3));
+    edit.separate(1);
+    edit.place(edit.boxes[0]?.id ?? -1, area);
+    edit.name(2, "Wall");
+    expect(edit.since(then)).toEqual([]);
+  });
+
+  it("one moved or named on another picture is that picture's", () => {
+    const { edit, then } = sent(box("1"), box("2", "", ":oi=1", 0.3), box("3", "", ":oi=1", 0.4));
+    edit.setImage("media/b.png");
+    edit.remove(1);
+    edit.name(2, "Wall");
+    expect(lefts(edit.since(then))).toEqual([0.4]);
+  });
 });

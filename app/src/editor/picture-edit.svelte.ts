@@ -22,9 +22,13 @@ export interface Question {
 /** A place on the picture, in parts of its width and height. */
 export type Area = Pick<PictureBox, "left" | "top" | "width" | "height">;
 
-interface Moment {
+/** What was on the picture at one time. */
+interface Drawn {
   readonly boxes: readonly EditBox[];
   readonly image: PictureCard["image"];
+}
+
+interface Moment extends Drawn {
   readonly coverNew: boolean;
 }
 
@@ -57,6 +61,11 @@ function closedUp(boxes: readonly EditBox[]): readonly EditBox[] {
   const before = boxes.map((b) => b.box);
   const after = closeGaps(before);
   return after === before ? boxes : boxes.map(({ id, box }, i) => ({ id, box: after[i] ?? box }));
+}
+
+/** Whether two are in one place, under one name. */
+function sameThere(a: PictureBox, b: PictureBox): boolean {
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height && a.name === b.name;
 }
 
 export class PictureEdit {
@@ -144,9 +153,9 @@ export class PictureEdit {
     return free;
   }
 
-  /** `next`, which is then no other question's. */
+  /** A number for a new question, and no other's: `next`, once any gap is closed. */
   #take(): number {
-    const number = this.next;
+    const number = this.#tidies ? this.#next : this.next;
     this.#had.add(number);
     this.#next = Math.max(this.#next, number + 1);
     return number;
@@ -243,6 +252,21 @@ export class PictureEdit {
     const was = this.#past.at(-1);
     const kept = new Set(was?.boxes.flatMap((b) => b.box.numbers));
     return was ? this.questions.map((q) => q.number).filter((n) => this.isStudied(n) && !kept.has(n)) : [];
+  }
+
+  /** The boxes and their picture, to be told from what is there later. */
+  get now(): Drawn {
+    return { boxes: this.boxes, image: this.image };
+  }
+
+  /** The boxes made since `then`: on another picture, those placed or named for it too. */
+  since(then: Drawn): PictureBox[] {
+    const had = new Map(then.boxes.map((b) => [b.id, b.box]));
+    const isSame = this.image?.src === then.image?.src;
+    return this.boxes.filter(({ id, box }) => {
+      const was = had.get(id);
+      return was === undefined || (!isSame && !sameThere(was, box));
+    }).map((b) => b.box);
   }
 
   setQuestion(text: string): void {
