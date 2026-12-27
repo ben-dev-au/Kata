@@ -562,6 +562,10 @@ fn a_part_s_words_go_by_what_its_own_note_type_tells() {
     assert_eq!(told_by_two_types("More", |first, _| hide(first)), all);
     assert_eq!(told_by_two_types("More", |first, _| ask(first)), all);
     assert_eq!(told_by_two_types("More", |_, _| ()), "One\n\nTwo\n\n**Extra 2**\n\nMore");
+    // An answer to type in is asked for, never shown with the question.
+    let typed = |t: &mut NoteType| t.templates[0].front.push_str("{{type:Remarks}}");
+    assert_eq!(told_by_two_types("", |_, second| typed(second)), "One\n\nTwo");
+    assert_eq!(told_by_two_types("", |first, _| typed(first)), "One\n\nTwo");
     // Never told by its own type, though the other does.
     assert_eq!(told_by_two_types("Private", |_, second| hide(second)), "One\n\nTwo");
     assert_eq!(told_by_two_types("Asked", |_, second| ask(second)), "One\n\nTwo");

@@ -45,7 +45,7 @@ impl PictureFields {
         if notes.clone().any(|n| n.guid.starts_with(occlusion::JOINED)) {
             return PictureFields { boxes: 0, image: Some(1) };
         }
-        let shown = on_question(t);
+        let shown = on_front(t);
         let is_shown = |i: usize| shown.is_empty() || t.fields.get(i).is_some_and(|f| shown.contains(f));
         let most = |sign: fn(&str) -> bool, but: Option<usize>| {
             let mut best = (0, None);
@@ -90,10 +90,24 @@ fn card_kind(t: &NoteType, questions: &str) -> CardKind {
     }
 }
 
-/// The fields `t`'s cards show with the question, by name.
-pub(crate) fn on_question(t: &NoteType) -> HashSet<String> {
+/// The fields `t`'s cards name on the question's side, one to be typed in
+/// among them, by name; not one named only by a section (`{{#Add Reverse}}`),
+/// a switch.
+pub(crate) fn on_front(t: &NoteType) -> HashSet<String> {
     let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
     fronts.filter(|r| !r.section).map(|r| r.field).collect()
+}
+
+/// The fields `t`'s cards ask to be typed in, by name.
+fn typed_in(t: &NoteType) -> HashSet<String> {
+    let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
+    fronts.filter(|r| r.typed).map(|r| r.field).collect()
+}
+
+/// The fields `t`'s cards show with the question, by name: never one to be
+/// typed in, which is shown only with the answer.
+pub(crate) fn on_question(t: &NoteType) -> HashSet<String> {
+    on_front(t).difference(&typed_in(t)).cloned().collect()
 }
 
 /// The fields `t`'s cards show only with the answer, by place.
@@ -121,10 +135,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
     let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
     let (q, a) = (questions.join("\n"), answers.join("\n"));
-    let typed: HashSet<String> = refs(&q).filter(|r| r.typed).map(|r| r.field).collect();
-    // A field named only by a section (`{{#Add Reverse}}`) is a switch, never shown.
-    let on_question: HashSet<String> =
-        refs(&q).filter(|r| !r.section && !typed.contains(&r.field)).map(|r| r.field).collect();
+    let (typed, on_question) = (typed_in(t), on_question(t));
     let on_answer: HashSet<String> = refs(&a).filter(|r| !r.section).map(|r| r.field).collect();
     // What the first card asks from, and the second doesn't: a reversed
     // card's front. A hint of the back on the first card stays on the back.

@@ -138,6 +138,19 @@ fn words_told_with_the_answers_are_joined_each_once() {
 }
 
 #[test]
+fn parts_with_their_own_answers_to_type_in_are_cards_of_their_own() {
+    let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60)].concat();
+    let parts = [part("a1-ao", 1), Part { remarks: "Another word", ..part("a1-ao", 2) }];
+    let media = [(CELL, b"\x89PNG\r\n\x1a\nmade up".to_vec()), ("a1-ao-O.svg", file(&shapes).into_bytes())];
+    let question = ["Header", "Image", "Question Mask", "type:Remarks"];
+    let bytes = bytes_asking(&question, "Image Occlusion Enhanced", &parts, &media, 1);
+    let plan = planned(&read_bytes(&bytes, &Limits::DEFAULT).unwrap());
+    // Together, one part's answer would be shown beside another's.
+    let extras: Vec<&str> = plan.cards.iter().map(|c| c.card.new.extra.as_str()).collect();
+    assert_eq!(extras, ["From a **leaf**", "Another word"]);
+}
+
+#[test]
 fn a_part_with_another_question_is_a_card_of_its_own() {
     let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60), rect("a1-ao-3", 100)].concat();
     let parts = [part("a1-ao", 1), Part { header: "And this?", ..part("a1-ao", 2) }, part("a1-ao", 3)];
@@ -313,7 +326,7 @@ fn a_type_that_asks_with_only_its_mask_never_shows_the_picture() {
         (plan.cards.len(), plan.skipped)
     };
     assert_eq!(cards(&["Image", "Question Mask"]), (1, vec![]));
-    for question in [&["Question Mask"][..], &["Header", "Question Mask"]] {
+    for question in [&["Question Mask"][..], &["Header", "Question Mask"], &["type:Remarks"]] {
         assert_eq!(cards(question), (0, vec![(SkipWhy::ImageOcclusion, 1)]), "{question:?}");
     }
 }

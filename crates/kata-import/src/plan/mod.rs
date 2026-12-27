@@ -22,7 +22,7 @@ use kata_core::store::{ImportCard, ImportCollection};
 
 pub use anki::{Index, Preview, build, build_with, preview};
 pub use choices::{Choices, RowChoice, TagChoice, TextAs};
-pub(crate) use classify::on_question;
+pub(crate) use classify::on_front;
 pub use settle::settle;
 pub use table::{Added, CardState, Cell, DeckRow, ROW_TAGS, RowTag, Table, TableCard, Tick};
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};

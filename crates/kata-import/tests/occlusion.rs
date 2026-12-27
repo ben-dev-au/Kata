@@ -193,11 +193,12 @@ fn a_picture_beside_the_words_never_takes_the_place_of_the_one_asked() {
 
 #[test]
 fn a_picture_only_told_with_the_answer_is_never_the_one_asked() {
-    let mut package = package(&[[RECT, CELL, "Which part?", "", ""]]);
-    let template = &mut package.types.get_mut(&8).unwrap().templates[0];
-    template.front = "{{Cabecera}}{{cloze:Ocultación}}".into();
-    let plan = planned(&package, Again::Update);
-    assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]));
+    for front in ["{{Cabecera}}{{cloze:Ocultación}}", "{{type:cloze:Ocultación}}", "{{type:Cabecera}}"] {
+        let mut package = package(&[[RECT, CELL, "Which part?", "", ""]]);
+        package.types.get_mut(&8).unwrap().templates[0].front = front.into();
+        let plan = planned(&package, Again::Update);
+        assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]), "{front}");
+    }
 }
 
 #[test]

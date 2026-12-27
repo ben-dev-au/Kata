@@ -16,7 +16,7 @@ use crate::convert::escape::decode_uri_component;
 use crate::convert::occlusion;
 use crate::convert::strip_tags;
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
-use crate::plan::on_question;
+use crate::plan::on_front;
 
 /// The largest mask file read, and the most read of them all.
 const FILE_BYTES: u64 = 4 << 20;
@@ -85,7 +85,8 @@ struct Columns {
     own: BTreeSet<usize>,
     /// The picture; none when no note has one to itself.
     image: Option<usize>,
-    /// What is shown with the question, the picture among them.
+    /// What is on the question's side, the picture among them, and any answer
+    /// to type in: that is one part's own, so parts are told apart by it.
     question: BTreeSet<usize>,
     count: usize,
 }
@@ -224,7 +225,7 @@ impl Columns {
         let mask = (0..count).max_by_key(|&i| question_mask[i]).unwrap_or(0);
         // The masks lie over the picture, which the add-on keeps just before them.
         let nearness = |i: usize| if i < mask { (1, i) } else { (0, count - i) };
-        let shown = on_question(t);
+        let shown = on_front(t);
         let named = t.fields.iter().enumerate().filter(|(_, name)| shown.contains(*name)).map(|(i, _)| i);
         let shown: BTreeSet<usize> = named.collect();
         let mut question: BTreeSet<usize> = shown.difference(&own).copied().collect();
