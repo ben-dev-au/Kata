@@ -78,11 +78,12 @@ When the import is done, each collection the cards went to has a button to open 
 - A field over 256 KB is kept whole as a text file beside the card. The card shows its opening and a "Show all" link, which opens the whole text as plain text.
 - Review history: each Anki answer graded 1 to 4, with its own time and duration. Kata works out each card's schedule from its answers with its own FSRS; Anki's scheduling settings aren't carried over. Answers dated after the import starts move back to it, in order, and the summary says how many.
 - Anki's image occlusion notes, as picture cards: one card for each note, with its shapes, its header as the question, and each shape's progress on the box it becomes. Shapes joined in Anki stay joined, and "Hide All" or "Hide One" stays as it was. A picture card stays one: its kind can't be changed on the plan.
+- Notes from the older Image Occlusion Enhanced add-on, which makes one note for each part of a picture. They're joined into one picture card for each picture, each part's progress on its own box. A part whose other fields say something different becomes a card of its own. In "Hide All", a part with no card in the file still covers.
 - Suspended cards: a Kata card is suspended when all its Anki cards are. A card suspended on one side only comes in unsuspended and is listed.
 
 **Not kept, and listed in the summary:**
 
-- An image occlusion note whose picture or shapes can't all be read: brought in without them, it would drop a question silently.
+- An image occlusion note whose picture or shapes can't all be read (one from the add-on with labels typed on the picture, say): brought in without them, it would drop a question silently.
 - Sounds and video, and images over 20 MB.
 - Images a card shows but the file doesn't hold. A card already here keeps its own pictures and takes the file's words; if Kata can't tell which picture goes where in the new words (one beside a picture was swapped for another, say, even to mend its spelling; making one bold is fine), the card stays as it is, and is counted with what was left out.
 - A custom card template's layout and styling. Its fields come in; its look doesn't.

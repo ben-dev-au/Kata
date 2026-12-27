@@ -9,6 +9,10 @@ use super::maths::strip_tags;
 /// What makes a cloze a shape.
 pub(crate) const MARK: &str = "::image-occlusion:";
 
+/// What stands in for shapes that couldn't be read: a shape no reader
+/// takes, so the note is left out and listed as any other whose shapes can't be.
+pub(crate) const UNREAD: &str = "{{c1::image-occlusion:unread}}";
+
 /// The front of a picture card, in its parts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Parts {

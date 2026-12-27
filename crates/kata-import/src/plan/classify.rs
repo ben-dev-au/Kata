@@ -38,7 +38,7 @@ pub(crate) struct PictureFields {
 impl PictureFields {
     /// The fields most of `notes` keep them in, else the first and second:
     /// their names are in the source's language, so they say nothing.
-    fn of<'n>(fields: usize, notes: impl Iterator<Item = &'n Note> + Clone) -> PictureFields {
+    fn of<'n>(fields: usize, notes: &(impl Iterator<Item = &'n Note> + Clone)) -> PictureFields {
         let most = |sign: &str, but: Option<usize>| {
             let mut best = (0, None);
             for i in (0..fields).filter(|i| Some(*i) != but) {
@@ -101,7 +101,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         || t.css.contains("image-occlusion")
         || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains(occlusion::MARK)));
     let kind = if io { CardKind::Picture } else { card_kind(t, &q) };
-    let picture = io.then(|| PictureFields::of(t.fields.len(), notes.clone()));
+    let picture = io.then(|| PictureFields::of(t.fields.len(), &notes));
     let base = stock_name(&t.name);
     let stock = STOCK.iter().any(|(name, k)| *name == base && *k == kind);
 
@@ -113,17 +113,12 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
             let shown = on_question.contains(f) || on_answer.contains(f);
             match kind {
                 _ if picture.is_some_and(|p| i == p.boxes || i == p.image) => Side::Picture,
-                CardKind::Picture => {
-                    if on_question.contains(f) {
-                        Side::Front
-                    } else if shown {
-                        Side::Extra
-                    } else {
-                        Side::Out
-                    }
-                }
-                CardKind::Cloze => {
-                    if i == 0 || cloze_fields.contains(f) {
+                CardKind::Cloze | CardKind::Picture => {
+                    let asks = match kind {
+                        CardKind::Cloze => i == 0 || cloze_fields.contains(f),
+                        _ => on_question.contains(f),
+                    };
+                    if asks {
                         Side::Front
                     } else if shown {
                         Side::Extra

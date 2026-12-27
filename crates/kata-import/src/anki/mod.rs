@@ -3,7 +3,10 @@
 //! file format: a zip holding a SQLite collection (zstd-packed in modern
 //! packages), a list of media names, and the media in numbered entries.
 
+mod mask_file;
+mod masks;
 mod media;
+mod path;
 mod sqlite;
 
 use std::fs::File;
@@ -34,6 +37,7 @@ pub fn read(path: &Path, limits: &Limits, scratch: &Path) -> Result<Package, Imp
     let media = media::list(&mut files)?;
     let mut package = sqlite::read(&db, limits)?;
     package.media = media;
+    masks::join(&mut package, &mut files);
     package.name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     Ok(package)
 }
