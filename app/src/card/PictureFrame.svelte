@@ -21,17 +21,20 @@
     onshape?: (shape: number) => void;
     /** What goes over the picture, once there is one. */
     children: Snippet;
+    /** What goes under the picture, once there is one. */
+    under?: Snippet;
   }
 
-  const { src, alt, view, glides = false, plain = false, draws = false, onshape, children, ...rest }: Props = $props();
+  const { src, alt, view, glides = false, plain = false, draws = false, onshape, children, under, ...rest }: Props = $props();
   let shape = $state<number | null>(null);
   let widest = $state(0);
-  let missing = $state(false);
+  let failed = $state(false);
+  const missing = $derived(failed || src === null);
 
   function measure(event: Event) {
     const image = event.currentTarget as HTMLImageElement;
     const { naturalWidth: width, naturalHeight: height } = image;
-    missing = false;
+    failed = false;
     shape = width > 0 && height > 0 ? width / height : null;
     // A small photograph blurs when enlarged far; a drawing never does.
     widest = /\.svg$/.test(src ?? "") ? Infinity : width * 2;
@@ -47,6 +50,7 @@
   class="frame"
   class:sized={shape !== null}
   class:draws
+  hidden={missing}
   style:--shape={shape}
   style:--widest="{Math.min(widest, 9999)}px"
   data-picture
@@ -59,11 +63,11 @@
     style:transform="translate({view.x * 100}%, {view.y * 100}%) scale({view.z})"
     style:--z={view.z}
   >
-    <img {src} {alt} draggable="false" onload={measure} onerror={() => (missing = true)} />
+    <img {src} {alt} draggable="false" onload={measure} onerror={() => (failed = true)} />
     {#if !missing}{@render children()}{/if}
   </span>
 </svelte:element>
-{#if missing}<p class="missing">This picture isn't on this device.</p>{/if}
+{#if missing}<p class="missing">This picture isn't on this device.</p>{:else}{@render under?.()}{/if}
 
 <style>
   .frame {
@@ -78,6 +82,10 @@
     touch-action: pan-y;
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  .frame[hidden] {
+    display: none;
   }
 
   .sized {

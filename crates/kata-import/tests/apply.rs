@@ -70,16 +70,11 @@ fn the_modern_fixture_imports() {
     let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
     let mut files = PackageFiles::open(&fixture("sample-modern.apkg"), &Limits::DEFAULT).unwrap();
     let summary = run(&plan, Some(&mut files), &lib, None);
-    assert_eq!((summary.added, summary.updated, summary.stopped_at), (280, 0, None));
-    assert_eq!(cards_in(&lib), 280);
+    assert_eq!((summary.added, summary.updated, summary.stopped_at), (281, 0, None));
+    assert_eq!(cards_in(&lib), 281);
 
-    // Every graded answer on a kept card came in, counted from the package.
-    let io = package.types.iter().find(|(_, t)| t.name == "Image Occlusion").map(|(id, _)| *id).unwrap();
-    let kept: std::collections::HashSet<i64> =
-        package.notes.iter().filter(|n| n.mid != io).map(|n| n.id).collect();
-    let on_kept: std::collections::HashSet<i64> =
-        package.cards.iter().filter(|c| kept.contains(&c.note)).map(|c| c.id).collect();
-    let answers = package.reviews.iter().filter(|r| on_kept.contains(&r.card)).count();
+    // Every graded answer came in, counted from the package.
+    let answers = package.reviews.len();
     assert_eq!(summary.answers as usize, answers);
     let guard = lib.lock().unwrap();
     let reps: u32 = guard
@@ -90,7 +85,7 @@ fn the_modern_fixture_imports() {
         .sum();
     assert_eq!(reps as usize, answers, "the library folded every answer");
 
-    // The image is stored and linked; the sounds and the missing image are listed.
+    // The images are stored and linked; the sounds and the missing image are listed.
     let linked: Vec<String> = guard
         .sources("anki:")
         .unwrap()
@@ -99,8 +94,8 @@ fn the_modern_fixture_imports() {
         .flat_map(|c| [c.front, c.back, c.extra])
         .filter_map(|f| f.split("](media/").nth(1).map(|rest| rest[..rest.find(')').unwrap()].to_string()))
         .collect();
-    assert_eq!(linked.len(), 1, "{linked:?}");
-    assert!(guard.media_path(&linked[0]).is_some(), "the image is stored");
+    assert_eq!(linked.len(), 2, "{linked:?}");
+    assert!(linked.iter().all(|link| guard.media_path(link).is_some()), "the images are stored");
     let why = |w| summary.not_kept.iter().filter(|(_, x)| *x == w).count();
     assert_eq!((why(Why::Sound), why(Why::Missing)), (2, 1));
 }
@@ -186,7 +181,7 @@ fn importing_twice_with_add_new_only_changes_nothing() {
     let plan = plan::build(&package, &known(&lib), Again::AddNewOnly, NOW);
     let summary = run(&plan, Some(&mut files), &lib, None);
     assert_eq!((summary.added, summary.updated, summary.answers), (0, 0, 0));
-    assert_eq!(cards_in(&lib), 280);
+    assert_eq!(cards_in(&lib), 281);
 }
 
 #[test]

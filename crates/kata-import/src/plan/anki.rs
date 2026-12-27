@@ -14,17 +14,18 @@ use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
 use super::choices::{Choices, Said, TextAs};
-use super::classify::{Classified, classify};
+use super::classify::{Classified, PictureFields, classify};
 use super::places::{Here, Places};
 use super::shape::{Shape, join_two, prompt_for};
 use super::table::{CardState, Filling, Row};
 use super::{
     Again, AgainCounts, ImportPlan, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
-    SkipWhy, Skips, TypeKind, Why, count, deck_name, dedupe, field_tags, source_prefix,
+    SkipWhy, Skips, Why, count, deck_name, dedupe, field_tags, source_prefix,
 };
 use crate::convert::escape::escape;
 use crate::convert::{
-    Changes, ConvertOptions, language_from_deck, markdown_as_written, shows_something, to_markdown_after,
+    Changes, ConvertOptions, language_from_deck, markdown_as_written, occlusion, shows_something,
+    to_markdown_after,
 };
 use crate::package::{Note, Package, SourceCard, SourceKind, SourceReview, SourceState as Learned};
 
@@ -122,7 +123,10 @@ fn sides_of(index: &Index, choices: &Choices, mid: i64) -> Vec<Side> {
     let mut sides = index.types.get(&mid).map_or_else(Vec::new, |t| t.sides.clone());
     if let Some(chosen) = choices.fields.get(&mid.to_string()) {
         for (side, chosen) in sides.iter_mut().zip(chosen) {
-            *side = *chosen;
+            // A picture card's picture and boxes are that and nothing else.
+            if ![*side, *chosen].contains(&Side::Picture) {
+                *side = *chosen;
+            }
         }
     }
     sides
@@ -145,7 +149,6 @@ pub struct Preview {
 pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -> Result<Preview, SkipWhy> {
     let note = package.notes.get(at).ok_or(SkipWhy::NoCards)?;
     let t = index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
-    let TypeKind::Card(kind) = t.kind else { return Err(SkipWhy::ImageOcclusion) };
     let cards = index.cards(package, note.id);
     let path = deck_of(package, &cards);
     let mut said = choices.at(&path);
@@ -153,7 +156,7 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
         said = said.then(row);
     }
     let sides = sides_of(index, choices, note.mid);
-    let from = From { note, t, kind: made_kind(kind, &cards), sides: &sides, path: &path, said: &said };
+    let from = From { note, t, kind: made_kind(t.kind, &cards), sides: &sides, path: &path, said: &said };
     let mut fields = fields(package, index, &from)?;
     dedupe(&mut fields.changes.linked);
     Ok(Preview { new: fields.new, images: fields.changes.linked, inline: fields.inline })
@@ -260,7 +263,6 @@ impl<'a> Reader<'a> {
 
     fn read(&self, note: &'a Note) -> Result<Read<'a>, SkipWhy> {
         let t = self.index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
-        let TypeKind::Card(type_kind) = t.kind else { return Err(SkipWhy::ImageOcclusion) };
         let cards = self.index.cards(self.package, note.id);
         if cards.is_empty() {
             return Err(SkipWhy::NoCards);
@@ -275,8 +277,7 @@ impl<'a> Reader<'a> {
             Some(row) => deck.then(row),
             None => deck,
         };
-        let mut read =
-            Read { note, t, id, kind: made_kind(type_kind, &cards), cards, path, said, fields: None };
+        let mut read = Read { note, t, id, kind: made_kind(t.kind, &cards), cards, path, said, fields: None };
         if read.said.include && self.takes(note, &read.id) {
             read.fields = Some(fields(self.package, self.index, &self.from(&read)));
         }
@@ -644,6 +645,7 @@ fn likely_kind(from: &From) -> CardKind {
     };
     let has_cloze = || has(Side::Front, |field| !prompt_keys(CardKind::Cloze, field).is_empty());
     match from.said.kind {
+        _ if from.kind == CardKind::Picture => from.kind,
         Some(CardKind::Cloze) if !has_cloze() => from.kind,
         Some(CardKind::Reversed | CardKind::Typed)
             if !(has(Side::Back, shows_something) || from.is_cloze() && has_cloze()) =>
@@ -678,7 +680,7 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
             Side::Front => 0,
             Side::Back => 1,
             Side::Extra => 2,
-            Side::Tags | Side::Out => continue,
+            Side::Picture | Side::Tags | Side::Out => continue,
         };
         let html = note.fields.get(i).map_or("", String::as_str);
         if html.trim().is_empty() {
@@ -696,15 +698,46 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
         }
     }
     let [front, back, extra] = parts.map(|parts| join(&parts));
+    let front = match t.picture {
+        Some(at) => {
+            let options = ConvertOptions { media: &index.media, code_field: false, language_hint: None };
+            picture_front(note, at, front, &options, &mut changes, &mut inline)?
+        }
+        None => front,
+    };
     let Shape { kind, front, back, extra } = Shape { kind: *kind, front, back, extra }.asked(said.kind)?;
-    // What a note shows with a cloze's answer is one thing: its extra.
-    let (back, extra) =
-        if kind == CardKind::Cloze { (String::new(), join_two(back, extra)) } else { (back, extra) };
+    // What a note shows with a hidden part's answer is one thing: its extra.
+    let (back, extra) = if matches!(kind, CardKind::Cloze | CardKind::Picture) {
+        (String::new(), join_two(back, extra))
+    } else {
+        (back, extra)
+    };
     let mut file = note.tags.clone();
     file.extend(tag_fields(package, from));
     let mut tags = said.tags.offered(&file);
     tags.retain(|t| !said.tags.leaves_out(t));
     Ok(Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline })
+}
+
+/// An image occlusion note's front: its question, its picture and its
+/// shapes. One whose picture or shapes can't be read whole is left out, as
+/// the card would lack something the note asks.
+fn picture_front(
+    note: &Note,
+    at: PictureFields,
+    question: String,
+    options: &ConvertOptions,
+    changes: &mut Changes,
+    inline: &mut Vec<Vec<u8>>,
+) -> Result<String, SkipWhy> {
+    let field = |i: usize| note.fields.get(i).map_or("", String::as_str);
+    let boxes = occlusion::boxes(field(at.boxes)).ok_or(SkipWhy::ImageOcclusion)?;
+    let (picture, picture_changes) = to_markdown_after(field(at.image), options, inline);
+    changes.add(picture_changes);
+    if !occlusion::is_picture(&picture) {
+        return Err(SkipWhy::ImageOcclusion);
+    }
+    Ok(occlusion::Parts { question, picture, boxes }.front())
 }
 
 /// A note's source id: the kind's prefix and the source's own note id. An

@@ -383,7 +383,9 @@ impl<L: LibraryAccess> Store<'_, L> {
             let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
             card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
         }
-        if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES
+        // Cut short, a cloze or a picture card would ask less than it did.
+        let whole = matches!(card.new.kind, CardKind::Cloze | CardKind::Picture);
+        if whole && card.new.front.len() > MAX_FIELD_BYTES
             || [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MEDIA_BYTES)
         {
             return Ok(Ready::TooLarge);

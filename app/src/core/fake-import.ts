@@ -115,14 +115,16 @@ const TYPES: readonly SourceType[] = [
   { id: "1", name: "Basic", kind: "basic", stock: true, styled: false, notes: 0, fields: [{ name: "Front", side: "front" }, { name: "Back", side: "back" }] },
   { id: "2", name: "Anatomy diagram", kind: "basic", stock: false, styled: true, notes: 0, fields: [{ name: "Front", side: "front" }, { name: "Back", side: "back" }, { name: "Source", side: "out" }] },
   { id: "3", name: "Cloze", kind: "cloze", stock: true, styled: false, notes: 0, fields: [{ name: "Text", side: "front" }, { name: "Extra", side: "extra" }] },
-  { id: "4", name: "Image Occlusion", kind: "imageOcclusion", stock: true, styled: false, notes: 0, fields: [] },
+  { id: "4", name: "Image Occlusion", kind: "picture", stock: true, styled: false, notes: 0, fields: [{ name: "Occlusion", side: "picture" }, { name: "Image", side: "picture" }, { name: "Header", side: "front" }, { name: "Back Extra", side: "extra" }, { name: "Comments", side: "out" }] },
 ];
 
 /** Cards of the made-up package with a type of their own, by place; the rest are Basic. */
 const DIAGRAMS = new Set([5, 8, 11]);
 const CLOZE_AT = 4;
+const PICTURE_AT = 6;
+const PICTURE_BOXES = "{{c1::image-occlusion:rect:left=.1:top=.1:width=.3:height=.1:oi=1}}\n{{c2::image-occlusion:rect:left=.6:top=.1:width=.3:height=.1:oi=1}}";
 
-/** A made-up Anki deck's cards: `count` of them, one with a back too long for a field, and an image occlusion note, which can't come in. */
+/** A made-up Anki deck's cards: `count` of them, one with a back too long for a field, and an image occlusion note whose shapes can't be read. */
 function madeUpCards(count: number, deep: boolean): SourceCard[] {
   const cards = Array.from({ length: count }, (_, i): SourceCard => {
     // The third of them in Muscles, or, for a deep file, ten levels further in.
@@ -133,10 +135,11 @@ function madeUpCards(count: number, deep: boolean): SourceCard[] {
     const front = i === 0 ? "What are the heart's chambers?" : `Made-up question ${at}`;
     const card = { key: `anki:${at}`, path: ["Made-up anatomy", ...inside], tags: [...(i % 3 === 2 ? ["muscle"] : []), ...(i % 4 === 1 ? ["hard"] : [])], state: "new" as const };
     if (i === CLOZE_AT) return { ...card, type: "3", kind: "cloze", text: "plain", fields: ["The {{c1::femur}} is the longest bone.", ""] };
+    if (i === PICTURE_AT) return { ...card, type: "4", kind: "picture", text: "plain", fields: [PICTURE_BOXES, "![](made-up.png)", front, "", ""] };
     if (DIAGRAMS.has(i)) return { ...card, type: "2", kind: "basic", text: "markdown", fields: [front, back, `Made-up atlas, page ${at}`] };
     return { ...card, type: "1", kind: "basic", text: "plain", fields: [front, back] };
   });
-  return [...cards, { key: "anki:occlusion", path: ["Made-up anatomy"], type: "4", kind: "basic", fields: [], tags: [], text: "plain", state: "new", why: "imageOcclusion" }];
+  return [...cards, { key: "anki:occlusion", path: ["Made-up anatomy"], type: "4", kind: "picture", fields: [], tags: [], text: "plain", state: "new", why: "imageOcclusion" }];
 }
 
 const PACKAGE_NOT_KEPT: NotKept[] = [

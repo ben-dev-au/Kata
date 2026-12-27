@@ -51,6 +51,7 @@ mirror!(
     Front,
     Back,
     Extra,
+    Picture,
     Tags,
     Out
 );
@@ -287,7 +288,7 @@ impl Reading {
     /// What the row of `card` shows, whether it can come in or not.
     fn line(&self, roles: &[Role], choices: &Choices, card: &TableCard) -> String {
         if let Ok(made) = self.card(roles, choices, card) {
-            return plan::front_line(&made.new.front);
+            return plan::front_line(made.new.kind, &made.new.front);
         }
         let note = card.note;
         match &self.source {
@@ -296,7 +297,9 @@ impl Reading {
                 .rows
                 .get(note + usize::from(text.header))
                 .and_then(|row| row.iter().find(|c| !c.is_empty()).cloned()),
-            Source::Notes(notes) => notes.cards.get(note).map(|card| plan::front_line(&card.front)),
+            Source::Notes(notes) => {
+                notes.cards.get(note).map(|card| plan::front_line(CardKind::Cloze, &card.front))
+            }
         }
         .unwrap_or_default()
     }
@@ -330,7 +333,7 @@ impl Reading {
                 CardRowView {
                     key: card.key.clone(),
                     front: match card.kept().and_then(|id| kept.remove(&id)) {
-                        Some(here) => plan::front_line(&here.front),
+                        Some(here) => plan::front_line(here.kind, &here.front),
                         None => self.line(&planned.roles, &planned.choices, card),
                     },
                     kind: card.kind,

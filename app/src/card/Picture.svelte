@@ -98,10 +98,7 @@
   {/each}
 {/snippet}
 
-{#if plain}
-  <PictureFrame src={picture.src} alt={picture.alt} {view} plain>{@render boxes()}</PictureFrame>
-{:else}
-  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} {@attach gestures}>{@render boxes()}</PictureFrame>
+{#snippet tools()}
   <!-- Pressed with a pointer, they leave the focus where it was: Space goes on to show the answer. -->
   <div class="under" {@attach leaveFocus}>
     <button type="button" onclick={zoom}>{view.z > 1 ? "Whole picture" : "Zoom in"}</button>
@@ -109,6 +106,12 @@
       <button type="button" onclick={() => (others = !others)}>{others ? "Cover the others" : "Show the others"}</button>
     {/if}
   </div>
+{/snippet}
+
+{#if plain}
+  <PictureFrame src={picture.src} alt={picture.alt} {view} plain>{@render boxes()}</PictureFrame>
+{:else}
+  <PictureFrame src={picture.src} alt={picture.alt} {view} {glides} under={tools} {@attach gestures}>{@render boxes()}</PictureFrame>
 {/if}
 {#if ask === null && numbers.length > 0}
   <ol class="names" data-picture-names>

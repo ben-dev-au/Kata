@@ -10,6 +10,7 @@ pub(crate) mod escape;
 mod lines;
 mod maths;
 pub mod mochi;
+pub mod occlusion;
 mod typed;
 mod walk;
 mod written;

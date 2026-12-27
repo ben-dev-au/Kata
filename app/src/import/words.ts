@@ -78,7 +78,7 @@ export function skipWords(why: SkipWhy, count: number): string {
   const cards = plural(count, "card");
   switch (why) {
     case "imageOcclusion":
-      return `${plural(count, "image occlusion note")}: image occlusion can't be studied here yet, so ${count === 1 ? "it's" : "they're"} left out.`;
+      return `${plural(count, "image occlusion note")}: Kata can't read ${count === 1 ? "its picture or shapes, so it's" : "their pictures or shapes, so they're"} left out.`;
     case "tooLarge":
       return `${cards} too large to bring in, even cut short.`;
     case "noCards":
@@ -125,13 +125,14 @@ export const SIDE_WORDS: Readonly<Record<FieldSide, string>> = {
   front: "Front",
   back: "Back",
   extra: "Extra",
+  picture: "The picture",
   tags: "Tags",
   out: "Leave out",
 };
 
 /** Why a card can't come in, short enough for its row. */
 const SHORT_SKIP: Readonly<Record<SkipWhy, string>> = {
-  imageOcclusion: "Can't come in yet",
+  imageOcclusion: "Its shapes can't be read",
   tooLarge: "Too large",
   noCards: "Makes no card",
   badId: "No id to know it by",

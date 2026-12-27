@@ -24,7 +24,7 @@ pub use choices::{Choices, RowChoice, TagChoice, TextAs};
 pub use table::{Added, CardState, Cell, DeckRow, ROW_TAGS, RowTag, Table, TableCard, Tick};
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 
-use crate::convert::{Changes, strip_tags};
+use crate::convert::{Changes, occlusion, strip_tags};
 use crate::package::{Note, SourceKind};
 
 /// How a file that matches cards already here comes in (decision 85).
@@ -51,24 +51,18 @@ pub enum Side {
     Front,
     Back,
     Extra,
+    /// The picture of a picture card, or the boxes over it: not a choice.
+    Picture,
     /// Its words become the card's tags.
     Tags,
     /// Left out, and counted.
     Out,
 }
 
-/// What a source note type becomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TypeKind {
-    Card(CardKind),
-    /// Kata has no such card yet: its notes are skipped and listed (decision 91).
-    ImageOcclusion,
-}
-
 /// Why notes or rows were left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SkipWhy {
-    /// Image occlusion notes (decision 91).
+    /// An image occlusion note whose picture or shapes can't be read (decision 191).
     ImageOcclusion,
     /// A note over the reader's field limit.
     TooLarge,
@@ -119,7 +113,7 @@ pub struct PlannedType {
     /// What its fields' choices are kept by.
     pub id: String,
     pub name: String,
-    pub kind: TypeKind,
+    pub kind: CardKind,
     /// One of the source's own types, unchanged.
     pub stock: bool,
     /// Custom styling whose layout can't be kept.
@@ -247,17 +241,23 @@ impl Skips {
 const LINE_CHARS: usize = 160;
 
 /// The first line of a front written in Markdown, as plain words, for its
-/// card's row: each cloze blanked, as Kata's own lists show it.
+/// card's row: each cloze blanked and each box left out, as Kata's own
+/// lists show it.
 #[must_use]
-pub fn front_line(markdown: &str) -> String {
-    first_line(&kata_render::plain_text(&kata_render::blank_clozes(markdown, false)).text)
+pub fn front_line(kind: CardKind, markdown: &str) -> String {
+    let shown = match kind {
+        CardKind::Picture => kata_render::without_boxes(markdown, false),
+        _ => kata_render::blank_clozes(markdown, false),
+    };
+    first_line(&kata_render::plain_text(&shown).text)
 }
 
 /// The first line of the first field that holds any words, for the row of a
-/// note that can't be made into a card.
+/// note that can't be made into a card. Shapes over a picture aren't words.
 #[must_use]
 pub fn note_line(note: &Note) -> String {
-    note.fields.iter().map(|html| first_line(&strip_tags(html))).find(|l| !l.is_empty()).unwrap_or_default()
+    let fields = note.fields.iter().filter(|html| !html.contains(occlusion::MARK));
+    fields.map(|html| first_line(&strip_tags(html))).find(|l| !l.is_empty()).unwrap_or_default()
 }
 
 fn first_line(text: &str) -> String {

@@ -705,7 +705,8 @@ export type AgainChoice = "update" | "replace" | "readAgain" | "addNewOnly";
 export type ColumnRole = "front" | "back" | "extra" | "tags" | "skip";
 
 /** Where one of a source type's fields goes. */
-export type FieldSide = "front" | "back" | "extra" | "tags" | "out";
+/** Where a field goes. `picture` is a picture card's picture and boxes, which stay where they are. */
+export type FieldSide = "front" | "back" | "extra" | "picture" | "tags" | "out";
 
 /** How a card's fields are read: as the Markdown typed in them, or as they show. */
 export type TextAs = "markdown" | "plain";
@@ -850,7 +851,7 @@ export interface SourceType {
   /** What its fields' choices are sent by. */
   id: string;
   name: string;
-  kind: CardKind | "imageOcclusion";
+  kind: CardKind;
   stock: boolean;
   styled: boolean;
   notes: number;

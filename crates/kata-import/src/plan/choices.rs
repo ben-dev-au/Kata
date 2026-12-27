@@ -101,8 +101,9 @@ impl Said {
     /// These, with what the row inside them says.
     pub fn then(mut self, row: &RowChoice) -> Said {
         self.include = row.include.unwrap_or(self.include);
-        // A kind an import can't make is no choice at all.
-        self.kind = row.kind.filter(|k| *k != CardKind::MultipleChoice).or(self.kind);
+        // A kind no card can be made into by an import is no choice at all.
+        let made = |k: &CardKind| !matches!(k, CardKind::MultipleChoice | CardKind::Picture);
+        self.kind = row.kind.filter(made).or(self.kind);
         self.text = row.text.or(self.text);
         for (tag, choice) in &row.tags {
             match choice {

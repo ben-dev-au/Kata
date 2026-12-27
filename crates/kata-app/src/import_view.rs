@@ -6,9 +6,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kata_core::ids::CollectionId;
+use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
 use kata_import::apply::{ImportSummary, Progress, Stage};
-use kata_import::plan::{self, Again, Choices, ImportPlan, SkipWhy, TypeKind, Why};
+use kata_import::plan::{self, Again, Choices, ImportPlan, SkipWhy, Why};
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
 
@@ -189,8 +190,7 @@ pub struct TypeView {
     /// What its fields' choices are sent by.
     pub id: String,
     pub name: String,
-    /// A card kind, or `imageOcclusion` (left out, decision 91).
-    pub kind: String,
+    pub kind: CardKind,
     pub stock: bool,
     pub styled: bool,
     pub notes: u32,
@@ -397,15 +397,6 @@ impl From<SkipWhy> for SkipView {
     }
 }
 
-fn kind_name(kind: TypeKind) -> String {
-    match kind {
-        TypeKind::ImageOcclusion => "imageOcclusion".into(),
-        TypeKind::Card(kind) => {
-            serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
-        }
-    }
-}
-
 /// What the page is told of `plan`, made with `choices`. `name` names a
 /// collection already here.
 pub fn plan_view(
@@ -475,7 +466,7 @@ fn type_view(t: &plan::PlannedType) -> TypeView {
     TypeView {
         id: t.id.clone(),
         name: t.name.clone(),
-        kind: kind_name(t.kind),
+        kind: t.kind,
         stock: t.stock,
         styled: t.styled,
         notes: t.notes,

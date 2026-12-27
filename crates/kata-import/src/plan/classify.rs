@@ -6,34 +6,63 @@ use std::collections::HashSet;
 
 use kata_core::model::CardKind;
 
-use super::{Side, TypeKind};
-use crate::convert::{Signs, is_markdown_in_pre, markdown_signs};
+use super::Side;
+use crate::convert::{Signs, is_markdown_in_pre, markdown_signs, occlusion};
 use crate::package::{Note, NoteType};
 
 /// A note type, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Classified {
-    pub kind: TypeKind,
+    pub kind: CardKind,
     /// One of the source's own types, unchanged.
     pub stock: bool,
     /// A custom type with its own styling, whose layout can't be kept.
     pub styled: bool,
     /// Where each field goes, in the type's field order.
     pub sides: Vec<Side>,
+    /// A picture card's own two fields.
+    pub picture: Option<PictureFields>,
     /// Fields the templates show as code.
     pub code: Vec<bool>,
     /// Its fields hold Markdown, not only HTML.
     pub markdown: bool,
 }
 
+/// Where an image occlusion type keeps its shapes and its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureFields {
+    pub boxes: usize,
+    pub image: usize,
+}
+
+impl PictureFields {
+    /// The fields most of `notes` keep them in, else the first and second:
+    /// their names are in the source's language, so they say nothing.
+    fn of<'n>(fields: usize, notes: impl Iterator<Item = &'n Note> + Clone) -> PictureFields {
+        let most = |sign: &str, but: Option<usize>| {
+            let mut best = (0, None);
+            for i in (0..fields).filter(|i| Some(*i) != but) {
+                let holds = |n: &&Note| n.fields.get(i).is_some_and(|f| f.contains(sign));
+                let count = notes.clone().filter(holds).count();
+                if count > best.0 {
+                    best = (count, Some(i));
+                }
+            }
+            best.1
+        };
+        let boxes = most(occlusion::MARK, None).unwrap_or(0);
+        PictureFields { boxes, image: most("<img", Some(boxes)).unwrap_or(1) }
+    }
+}
+
 /// The source's own types, by name, and the kind each one is.
-const STOCK: [(&str, TypeKind); 6] = [
-    ("Basic", TypeKind::Card(CardKind::Basic)),
-    ("Basic (and reversed card)", TypeKind::Card(CardKind::Reversed)),
-    ("Basic (optional reversed card)", TypeKind::Card(CardKind::Reversed)),
-    ("Basic (type in the answer)", TypeKind::Card(CardKind::Typed)),
-    ("Cloze", TypeKind::Card(CardKind::Cloze)),
-    ("Image Occlusion", TypeKind::ImageOcclusion),
+const STOCK: [(&str, CardKind); 6] = [
+    ("Basic", CardKind::Basic),
+    ("Basic (and reversed card)", CardKind::Reversed),
+    ("Basic (optional reversed card)", CardKind::Reversed),
+    ("Basic (type in the answer)", CardKind::Typed),
+    ("Cloze", CardKind::Cloze),
+    ("Image Occlusion", CardKind::Picture),
 ];
 
 /// The kind of card a type makes; `questions` are its templates' fronts.
@@ -70,8 +99,9 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
 
     let io = t.name.to_lowercase().contains("image occlusion")
         || t.css.contains("image-occlusion")
-        || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains("image-occlusion:")));
-    let kind = if io { TypeKind::ImageOcclusion } else { TypeKind::Card(card_kind(t, &q)) };
+        || notes.clone().any(|n| n.fields.first().is_some_and(|f| f.contains(occlusion::MARK)));
+    let kind = if io { CardKind::Picture } else { card_kind(t, &q) };
+    let picture = io.then(|| PictureFields::of(t.fields.len(), notes.clone()));
     let base = stock_name(&t.name);
     let stock = STOCK.iter().any(|(name, k)| *name == base && *k == kind);
 
@@ -82,8 +112,17 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         .map(|(i, f)| {
             let shown = on_question.contains(f) || on_answer.contains(f);
             match kind {
-                TypeKind::ImageOcclusion => Side::Out,
-                TypeKind::Card(CardKind::Cloze) => {
+                _ if picture.is_some_and(|p| i == p.boxes || i == p.image) => Side::Picture,
+                CardKind::Picture => {
+                    if on_question.contains(f) {
+                        Side::Front
+                    } else if shown {
+                        Side::Extra
+                    } else {
+                        Side::Out
+                    }
+                }
+                CardKind::Cloze => {
                     if i == 0 || cloze_fields.contains(f) {
                         Side::Front
                     } else if shown {
@@ -92,7 +131,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
                         Side::Out
                     }
                 }
-                TypeKind::Card(CardKind::Reversed) => {
+                CardKind::Reversed => {
                     if first_question.contains(f) {
                         Side::Front
                     } else if shown || t.fields.len() == 2 {
@@ -101,7 +140,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
                         Side::Out
                     }
                 }
-                TypeKind::Card(_) => {
+                _ => {
                     if typed.contains(f) {
                         Side::Back
                     } else if on_question.contains(f) || shown && i == 0 {
@@ -116,7 +155,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         })
         .collect();
     // Templates that don't tell a reversed card's sides apart: by position.
-    if kind == TypeKind::Card(CardKind::Reversed) && t.fields.len() >= 2 && !sides.contains(&Side::Back) {
+    if kind == CardKind::Reversed && t.fields.len() >= 2 && !sides.contains(&Side::Back) {
         for (i, side) in sides.iter_mut().enumerate() {
             if i == 0 {
                 *side = Side::Front;
@@ -125,7 +164,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
             }
         }
     }
-    if kind != TypeKind::ImageOcclusion {
+    if picture.is_none() {
         if !sides.contains(&Side::Front)
             && let Some(first) = sides.first_mut()
         {
@@ -148,9 +187,10 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         }
     }
     // A damaged note may hold more fields than its type has.
-    let shown = |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags));
+    let shown =
+        |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags | Side::Picture));
     let markdown = said || mostly_markdown(notes, |i| shown(i) && !code[i]);
-    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, code, markdown }
+    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, picture, code, markdown }
 }
 
 /// Makes a field that says how hard a card is, or holds its tags, the card's
@@ -332,7 +372,7 @@ mod tests {
             vec![template("{{Prompt}}<pre><code>{{Code}}</code></pre>", "{{FrontSide}}<hr>{{Answer}}")],
         );
         let c = classify(&t, std::iter::empty());
-        assert_eq!(c.kind, TypeKind::Card(CardKind::Basic));
+        assert_eq!(c.kind, CardKind::Basic);
         assert!(!c.stock);
         assert_eq!(c.sides, [Side::Front, Side::Front, Side::Back, Side::Out]);
         assert_eq!(c.code, [false, true, false, false]);
@@ -346,7 +386,7 @@ mod tests {
             vec![template("{{Front}}\n{{type:Back}}", "{{Front}}<hr>{{Back}}")],
         );
         let c = classify(&t, std::iter::empty());
-        assert_eq!((c.kind, c.stock), (TypeKind::Card(CardKind::Typed), true));
+        assert_eq!((c.kind, c.stock), (CardKind::Typed, true));
         assert_eq!(c.sides, [Side::Front, Side::Back]);
     }
 
