@@ -526,6 +526,8 @@ test("the_catching_up_line_comes_after_the_counts_and_nothing_moves", async ({ p
   await expect(nice).toBeVisible();
   await page.waitForFunction(() => "kataLetGo" in window);
   const line = home(page).locator("[data-catching-up-line]");
+  // The page's own fonts are in: words that wrapped without them no longer do.
+  await page.evaluate(() => document.fonts.ready);
   // The counts are shown and the line isn't yet.
   expect((await line.allTextContents()).join("")).toBe("");
   const first = home(page).locator("[data-deck]").first();
