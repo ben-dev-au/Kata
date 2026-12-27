@@ -214,8 +214,11 @@ impl HeldAnswers {
                 moved.sort_unstable();
                 moved
             });
-            if moved.last().is_some_and(|&at| at < r.at_ms) {
+            // One held since stands for neither this nor any before it.
+            while moved.last().is_some_and(|&at| at >= r.at_ms) {
                 moved.pop();
+            }
+            if moved.pop().is_some() {
                 lacked.remove(&(r.key, r.at_ms));
             }
         }

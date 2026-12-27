@@ -13,8 +13,8 @@ use common::parts::{CELL, Part, bytes_of, file, part, rect};
 use common::write;
 use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, EntityRef};
-use kata_core::ids::PromptKey;
-use kata_core::model::CardKind;
+use kata_core::ids::{PromptKey, PromptRef};
+use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::store::{CardDetail, Library};
 use kata_import::apply::{ImportSummary, apply, puts_back};
 use kata_import::plan::{self, Again, CardState, Choices, ImportPlan, SkipWhy};
@@ -108,6 +108,13 @@ impl Here {
         let plan = self.planned(&package, Again::Update);
         let came = apply(&plan, Some(&mut files), &self.lib, &|_| {}, &AtomicBool::new(false)).unwrap();
         (plan.progress.answers, came.answers)
+    }
+
+    /// Answers a part in Kata on `day`.
+    fn study(&self, number: u16, day: i64, duration_ms: u32) {
+        let prompt = PromptRef { card: self.card().id, key: PromptKey::cloze(number).unwrap() };
+        let mut lib = self.lib.lock().unwrap();
+        lib.review_at(prompt, Grade::Good, StudyMode::Flip, duration_ms, FIRST + day * DAY).unwrap();
     }
 
     fn card(&self) -> CardDetail {
@@ -648,6 +655,23 @@ fn an_answer_past_the_last_taken_is_new_however_alike() {
 }
 
 #[test]
+fn an_answer_from_the_future_comes_in_once_beside_a_later_one_of_katas() {
+    let here = library();
+    let part = asked("a1-ao", 1, 10, 0);
+    let given = |days: &[i64]| {
+        let answers: Vec<(i64, u32)> = days.iter().map(|&day| (day, LONGEST)).collect();
+        here.answered(&[(part.clone(), &answers)])
+    };
+    // The import is on day 1,203, and this answer dated ahead of it.
+    assert_eq!(given(&[1_204]), (1, 1));
+    here.study(1, 1_206, LONGEST);
+    assert_eq!(given(&[1_204]), (0, 0));
+    assert_eq!(given(&[1_204, 1_207]), (1, 1));
+    assert_eq!(given(&[1_204, 1_207]), (0, 0));
+    assert_eq!(here.asks(), [(1, 3)]);
+}
+
+#[test]
 fn copies_keep_their_answers_however_the_file_groups_them() {
     let on = |header, number, modified| headed(header, asked("a1-ao", number, modified, 0));
     // The header of part 1 moves to the copy's; a new part shares the copy's.
@@ -709,6 +733,27 @@ fn words_after_maths_over_lines_come_in_once() {
         let extra = here.card().extra;
         for modified in [20, 21] {
             here.import(&saying(modified, [(1, one)]), Again::Update);
+            assert_eq!(here.card().extra, extra);
+        }
+    }
+}
+
+#[test]
+fn words_never_grow_however_their_maths_is_read() {
+    let ones = [
+        "\\[x\\] where \\(a\\)\\(b\\) grows<br><br>Leaf",
+        "\\[x\\] where <code>$$</code> is it<br><br>Leaf",
+        "\\[x<br>y\\] where \\(a\\)\\(b\\)<br><br>Leaf",
+    ];
+    for one in ones {
+        let here = library();
+        let two = "\\[c<br>d\\]<br><br>Stem";
+        here.import(&saying(10, [(1, one)]), Again::Update);
+        here.import(&saying(11, [(2, two)]), Again::Update);
+        let extra = here.card().extra;
+        for modified in [20, 30] {
+            here.import(&saying(modified, [(1, one)]), Again::Update);
+            here.import(&saying(modified + 1, [(2, two)]), Again::Update);
             assert_eq!(here.card().extra, extra);
         }
     }

@@ -74,12 +74,27 @@ pub(super) fn join_words(new: &mut NewCard, here: &CardDetail, words: Words) {
     new.tags = here.tags.iter().cloned().chain(more).collect();
 }
 
-/// The words here, then each paragraph of `given` they lack.
+/// The words here, then each paragraph of `given` they lack any of. What is
+/// here is told by its blank lines alone, whatever is around it, so words
+/// once joined are never joined again.
 fn both(here: &str, given: &str) -> String {
     let (here, given) = (here.trim(), given.trim());
-    let had: HashSet<&str> = paragraphs(here).into_iter().collect();
-    let more = paragraphs(given).into_iter().filter(|p| !had.contains(p));
+    let had: HashSet<&str> = blocks(here).collect();
+    let more = paragraphs(given).into_iter().filter(|p| blocks(p).any(|b| !had.contains(b)));
     Some(here).filter(|here| !here.is_empty()).into_iter().chain(more).collect::<Vec<_>>().join("\n\n")
+}
+
+/// What stands between the blank lines of `text`.
+fn blocks(text: &str) -> impl Iterator<Item = &str> {
+    let mut at = 0;
+    let ends = text.split_inclusive('\n').filter_map(move |line| {
+        at += line.len();
+        line.trim().is_empty().then_some(at)
+    });
+    let mut start = 0;
+    ends.chain([text.len()])
+        .map(move |end| text[std::mem::replace(&mut start, end)..end].trim())
+        .filter(|block| !block.is_empty())
 }
 
 /// The paragraphs of `text`. A blank line inside code or maths parts nothing.
@@ -127,7 +142,7 @@ fn fence_mark(line: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::paragraphs;
+    use super::{both, paragraphs};
 
     #[test]
     fn a_blank_line_parts_words_but_not_code_or_maths() {
@@ -143,6 +158,22 @@ mod tests {
         ];
         for (text, parts) in cases {
             assert_eq!(paragraphs(text), parts, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn words_joined_once_are_never_joined_again() {
+        let pieces = ["a", "", "$$", "$$x$$ where $a$$b$", "```", "``` b", "~~~", " \u{2028}", "\t"];
+        // Every text of up to three such lines, beside every other.
+        let line = |n: usize| pieces[n % pieces.len()];
+        let texts: Vec<String> =
+            (0..729).map(|n| format!("{}\n{}\n{}", line(n / 81), line(n / 9), line(n))).collect();
+        for here in texts.iter().step_by(7) {
+            for given in &texts {
+                let once = both(here, given);
+                assert_eq!(both(&once, given), once, "{here:?} and {given:?}");
+                assert_eq!(both(&once, here), once, "{here:?} and {given:?}");
+            }
         }
     }
 }
