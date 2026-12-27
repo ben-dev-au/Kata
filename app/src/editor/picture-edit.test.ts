@@ -399,6 +399,13 @@ describe("since a card was sent to be added", () => {
     expect(edit.since(then)).toEqual([]);
   });
 
+  it("a question changed for another picture is that picture's, with every box it asks", () => {
+    const { edit, then } = sent(box("1"), box("1", "", ":oi=1", 0.3), box("2", "", ":oi=1", 0.4));
+    edit.setImage("media/b.png");
+    edit.name(1, "Wall");
+    expect(lefts(edit.since(then))).toEqual([0.1, 0.3]);
+  });
+
   it("one moved or named on another picture is that picture's", () => {
     const { edit, then } = sent(box("1"), box("2", "", ":oi=1", 0.3), box("3", "", ":oi=1", 0.4));
     edit.setImage("media/b.png");
@@ -406,4 +413,25 @@ describe("since a card was sent to be added", () => {
     edit.name(2, "Wall");
     expect(lefts(edit.since(then))).toEqual([0.4]);
   });
+});
+
+it("is at rest once a press has ended, either way", async () => {
+  const edit = new PictureEdit(front(box("1")), []);
+  await edit.rested();
+  for (const end of [() => edit.settle(), () => edit.abandon()]) {
+    let isAtRest = false;
+    edit.begin();
+    edit.add("rect", area);
+    const rested = edit.rested().then(() => (isAtRest = true));
+    await Promise.resolve();
+    expect(isAtRest).toBe(false);
+    end();
+    await rested;
+  }
+});
+
+it("counts every number a box that can't be read was written with", () => {
+  const edit = new PictureEdit(front(box("65535"), "{{c1,2::image-occlusion:star:left=1}}"), []);
+  edit.add("rect", area);
+  expect(asked(edit).map(([n]) => n)).toEqual([3, 65535]);
 });

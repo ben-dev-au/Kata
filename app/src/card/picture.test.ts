@@ -117,5 +117,6 @@ it("finds a card's first picture in one pass", () => {
   for (const piece of ["![", "![]", "![](", "![](a", "![\\]", "[](a)", "![]("]) {
     liftPicture(piece.repeat(Math.floor((64 * 1024) / piece.length)));
   }
+  liftPicture(`Q ![x${" ".repeat(64 * 1024)}y](media/a.png)`);
   expect(performance.now() - start).toBeLessThan(500);
 });

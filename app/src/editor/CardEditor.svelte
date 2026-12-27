@@ -267,7 +267,9 @@
     const into = picture;
     const choice = ++choices;
     return inFlight.track(
-      keepImage(core, file).then((kept) => {
+      keepImage(core, file).then(async (kept) => {
+        // Not under a box being drawn, whose press may yet come to nothing.
+        await into?.rested();
         if (!kept.ok) {
           refuse(kept.why);
         } else if (choice < inUse) {
@@ -307,6 +309,14 @@
     }
   }
 
+  /** Once no image is being kept and no box is half drawn. */
+  async function atRest() {
+    do {
+      await inFlight.settled();
+      await pictured?.rested();
+    } while (inFlight.busy);
+  }
+
   async function add() {
     if (adding) {
       return;
@@ -315,10 +325,10 @@
     const taken = taking(draft.tags, typedTag);
     draft = { ...draft, tags: taken.tags };
     typedTag = taken.left;
-    // An image pasted just before Add goes in this card, not the next.
+    // An image pasted just before Add goes in this card, not the next, and so does a box being drawn.
     adding = true;
     const before = refused;
-    await inFlight.settled();
+    await atRest();
     adding = false;
     // One refused is said first.
     if (refused !== before) {
@@ -331,15 +341,14 @@
     }
     adding = true;
     const sent = draft;
-    const sentPicture = pictured;
-    const drawn = pictured?.now;
+    const sentDrawn = pictured?.now;
     try {
       await core.addCards(deck, [inputOf(sent)]);
       // An image pasted while the card was written lands before the fields are drawn
       // again, so it starts the next card rather than going nowhere.
-      await inFlight.settled();
+      await atRest();
       note = `Added to ${deckName}.`;
-      draft = afterAdding(sent, draft, sentPicture !== null && sentPicture === pictured && drawn ? sentPicture.since(drawn) : []);
+      draft = afterAdding(sent, draft, sentDrawn && pictured?.since(sentDrawn));
       // Closed again, unless Extra keeps what was typed after Add, or tags go on to the next card.
       more = draft.extra !== "" || draft.tags.length > 0 || typedTag !== "";
       // Carry on where the typing went; Front when nothing was typed. In Tags, not drawn again, the cursor is there still.

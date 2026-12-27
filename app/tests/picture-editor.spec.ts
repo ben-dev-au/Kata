@@ -424,14 +424,14 @@ test("a_picture_kept_late_never_replaces_one_chosen_after_it", async ({ page }) 
   expect(await front(page)).toContain(last);
 });
 
-test("a_box_drawn_while_a_card_is_added_starts_the_next", async ({ page }) => {
+/** A new picture card with its picture and a box, whose adding waits until `go` is called on the window. */
+async function newHeld(page: Page): Promise<void> {
   await open(page);
   await top(page).getByRole("button", { name: "Add card", exact: true }).click();
   await still(page);
   await top(page).getByLabel("Card type").selectOption("picture");
   await pick(page, "Choose a picture");
   await drag(page, [10, 10], [20, 20]);
-  await drag(page, [30, 30], [40, 40]);
   await page.evaluate(() => {
     const w = window as unknown as { kataFake: Fake; go: () => void };
     const add = w.kataFake.addCards.bind(w.kataFake);
@@ -441,6 +441,11 @@ test("a_box_drawn_while_a_card_is_added_starts_the_next", async ({ page }) => {
       return add(...args);
     };
   });
+}
+
+test("a_box_drawn_while_a_card_is_added_starts_the_next", async ({ page }) => {
+  await newHeld(page);
+  await drag(page, [30, 30], [40, 40]);
   await top(page).getByRole("button", { name: "Add card" }).click();
   await top(page).getByRole("button", { name: "Remove question 1" }).click();
   await drag(page, [60, 60], [80, 80]);
@@ -448,6 +453,33 @@ test("a_box_drawn_while_a_card_is_added_starts_the_next", async ({ page }) => {
   await expect(note(page)).toHaveText("Added to Plant cells.");
   await expect(boxes(page)).toHaveCount(1);
   near((await within(boxes(page).first(), top(page).locator("[data-picture-sheet]"))).slice(0, 2), [60, 60], 1.5);
+});
+
+test("a_card_waits_for_the_box_being_drawn", async ({ page }) => {
+  await newHeld(page);
+  const at = await sheet(page).boundingBox();
+  if (!at) throw new Error("no picture");
+  const to = (x: number, y: number) => page.mouse.move(at.x + at.width * x, at.y + at.height * y, { steps: 3 });
+  // Sent with the button still down: the box is in the card.
+  await to(0.3, 0.3);
+  await page.mouse.down();
+  await to(0.4, 0.4);
+  await boxes(page).first().focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await to(0.5, 0.5);
+  await page.mouse.up();
+  // Another begun before the card is in, and still being drawn when it is: the next card's, whole.
+  await to(0.6, 0.6);
+  await page.mouse.down();
+  await to(0.63, 0.6);
+  await letGo(page);
+  await expect.poll(() => front(page)).toContain("image-occlusion");
+  await to(0.8, 0.8);
+  await page.mouse.up();
+  await expect(note(page)).toHaveText("Added to Plant cells.");
+  expect((await front(page)).match(/image-occlusion/g)).toHaveLength(2);
+  await expect(boxes(page)).toHaveCount(1);
+  near(await within(boxes(page).first(), sheet(page)), [60, 60, 20, 20], 1.5);
 });
 
 test("a_preview_follows_the_card_s_text_when_theirs_is_used", async ({ page }) => {

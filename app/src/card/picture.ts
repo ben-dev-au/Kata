@@ -406,6 +406,7 @@ export function liftPicture(front: string): string {
   }
   const question = front.slice(0, inline.at) + front.slice(inline.at + inline.image.length);
   // The picture is read from one line.
-  const image = inline.image.replace(/\s*[\n\r]\s*/g, " ");
+  const lines = inline.image.split(/[\n\r]/).map((line) => line.trim());
+  const image = lines.filter((line) => line !== "").join(" ");
   return [question.trim(), image].filter((part) => part !== "").join("\n\n");
 }

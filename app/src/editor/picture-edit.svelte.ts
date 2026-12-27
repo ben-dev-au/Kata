@@ -41,14 +41,14 @@ interface Options {
 
 const MOST_UNDONE = 100;
 
-/** The highest number a broken box was written with. */
-function numberIn(broken: string): number {
-  return Math.max(0, ...(/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n <= MAX_NUMBER));
+/** The numbers a broken box was written with. */
+function numbersIn(broken: string): number[] {
+  return (/^\{\{c([\d,]*)/.exec(broken)?.[1] ?? "").split(",").map(Number).filter((n) => n > 0 && n <= MAX_NUMBER);
 }
 
 /** The numbers a card uses, a broken box's among them. */
 function numbersOf(card: PictureCard): Set<number> {
-  return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.map(numberIn)]);
+  return new Set([...card.boxes.flatMap((b) => b.numbers), ...card.broken.flatMap(numbersIn)]);
 }
 
 /** A question by the boxes it asks together, whatever its number. */
@@ -77,6 +77,8 @@ export class PictureEdit {
   #past = $state.raw<readonly Moment[]>([]);
   /** As it was when a press began, until it ends. */
   #began: (Moment & { readonly next: number; readonly untouched: string | null }) | null = null;
+  /** Those waiting for that press to end. */
+  #waiting: (() => void)[] = [];
   /** Above every number a question of this card has had. */
   #next: number;
   /** The numbers known to have been used, for when there are none above them. */
@@ -201,6 +203,18 @@ export class PictureEdit {
       this.#past = [...this.#past.slice(1 - MOST_UNDONE), { boxes: was.boxes, image: was.image, coverNew: was.coverNew }];
       this.#onchange();
     }
+    this.#rest();
+  }
+
+  /** Once no press is changing the boxes. */
+  rested(): Promise<void> {
+    return this.#began === null ? Promise.resolve() : new Promise((resolve) => this.#waiting.push(resolve));
+  }
+
+  #rest(): void {
+    for (const go of this.#waiting.splice(0)) {
+      go();
+    }
   }
 
   /** Put back what `begin` saw, as if the press never was. */
@@ -214,6 +228,7 @@ export class PictureEdit {
       this.#next = was.next;
       this.#untouched = was.untouched;
     }
+    this.#rest();
   }
 
   #once(change: () => void): void {
@@ -259,14 +274,16 @@ export class PictureEdit {
     return { boxes: this.boxes, image: this.image };
   }
 
-  /** The boxes made since `then`: on another picture, those placed or named for it too. */
+  /** The boxes made since `then`: on another picture, every box of a question placed or named for it too. */
   since(then: Drawn): PictureBox[] {
     const had = new Map(then.boxes.map((b) => [b.id, b.box]));
     const isSame = this.image?.src === then.image?.src;
-    return this.boxes.filter(({ id, box }) => {
+    const changed = this.boxes.filter(({ id, box }) => {
       const was = had.get(id);
-      return was === undefined || (!isSame && !sameThere(was, box));
-    }).map((b) => b.box);
+      return !isSame && was !== undefined && !sameThere(was, box);
+    });
+    const asked = new Set(changed.flatMap((b) => b.box.numbers));
+    return this.boxes.filter((b) => !had.has(b.id) || changed.includes(b) || b.box.numbers.some((n) => asked.has(n))).map((b) => b.box);
   }
 
   setQuestion(text: string): void {

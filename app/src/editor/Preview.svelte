@@ -42,7 +42,7 @@
   const prompt = $derived(prompts[asked] ?? prompts[0]);
 
   /** What there is to show: the same text in another card is nothing new. */
-  const said = $derived(JSON.stringify(card));
+  const said = $derived(JSON.stringify({ ...card, tags: [] }));
   let reads = 0;
 
   // It can still be given another type, or replaced by the copy from elsewhere or the next card.
