@@ -437,6 +437,23 @@ fn import_plans_and_applies_a_file() {
 }
 
 #[test]
+fn an_import_says_how_many_cards_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("verbs.tsv");
+    std::fs::write(&file, "hablar\tto speak\ncomer\t\nvivir\t\n").unwrap();
+    let mut lib = library();
+    for (added, how) in [(1, "update"), (0, "addNewOnly")] {
+        let Response::Imported(done) =
+            ok(&mut lib, &Caller::Cli, "import", json!({ "path": file, "how": how }))
+        else {
+            panic!()
+        };
+        // One that came in before isn't left out.
+        assert_eq!((done.added, done.skipped), (added, 2), "{how}");
+    }
+}
+
+#[test]
 fn browse_needs_the_window() {
     let mut lib = library();
     let refused = call(&mut lib, &Caller::Cli, "browse", json!({ "query": "cell" }));

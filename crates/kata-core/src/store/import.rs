@@ -194,6 +194,15 @@ impl HeldAnswers {
         self.times.contains(&(key, at_ms))
     }
 
+    /// How many of `answers`, all the source holds of the card, are held,
+    /// at their own time or moved back from the future; `mark` is the
+    /// source's own time for the last taken.
+    #[must_use]
+    pub fn held_of(&self, answers: &[ImportReview], mark: i64) -> usize {
+        let lacked = self.lacked(answers, mark);
+        answers.iter().filter(|r| !lacked.contains(&(r.key, r.at_ms))).count()
+    }
+
     /// Which of `answers`, all the source holds of the card, aren't held.
     /// One from the future was moved back to the import that brought it: an
     /// answer held at a time the source has none stands for the latest of

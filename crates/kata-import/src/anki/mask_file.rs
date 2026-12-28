@@ -59,7 +59,12 @@ pub(super) fn read(svg: &str) -> Option<Vec<Mask>> {
                             open.push(open.last()?.within(e)?);
                         }
                     }
-                    ("title" | "desc" | "metadata" | "defs" | "style", Some(_)) => {
+                    ("defs" | "style", Some(_)) => {
+                        if opens && moves(&reader.read_text(e.name()).ok()?) {
+                            return None;
+                        }
+                    }
+                    ("title" | "desc" | "metadata", Some(_)) => {
                         if opens {
                             reader.read_to_end(e.name()).ok()?;
                         }
@@ -90,6 +95,33 @@ pub(super) fn read(svg: &str) -> Option<Vec<Mask>> {
     ended.then_some(masks)
 }
 
+/// Whether `css` sets where a shape is or how large, which only the shape's
+/// own attributes are read for; the add-on's styles, if any, only paint.
+fn moves(css: &str) -> bool {
+    const PLACES: [&str; 14] = [
+        "x",
+        "y",
+        "width",
+        "height",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "d",
+        "translate",
+        "rotate",
+        "scale",
+        "zoom",
+    ];
+    let css = css.to_ascii_lowercase();
+    css.contains("@import")
+        || css.split(['{', '}', ';']).filter_map(|set| set.split_once(':')).any(|(name, _)| {
+            let name = name.trim_end().rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next();
+            name.is_some_and(|name| PLACES.contains(&name) || name.ends_with("transform"))
+        })
+}
+
 /// A group being read: the note it belongs to, and where it is moved to.
 struct Group {
     id: Option<NoteId>,
@@ -99,6 +131,9 @@ struct Group {
 impl Group {
     /// The element `e` inside this one: a name of its own wins.
     fn within(&self, e: &BytesStart<'_>) -> Option<Group> {
+        if value(e, "style")?.is_some_and(|css| moves(&css)) {
+            return None;
+        }
         let id = value(e, "id")?.and_then(|id| NoteId::read(&id)).or_else(|| self.id.clone());
         let place = match value(e, "transform")? {
             Some(list) => Affine::read(&list)?.then(&self.place),
@@ -116,7 +151,7 @@ impl Frame {
     /// size and its view box differ in shape: the add-on's lie over the
     /// picture edge to edge.
     fn of(svg: &BytesStart<'_>) -> Option<Frame> {
-        if value(svg, "transform")?.is_some() {
+        if value(svg, "transform")?.is_some() || value(svg, "style")?.is_some_and(|css| moves(&css)) {
             return None;
         }
         let [x, y, width, height] = match value(svg, "viewBox")? {

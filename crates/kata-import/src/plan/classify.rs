@@ -45,8 +45,8 @@ impl PictureFields {
         if notes.clone().any(|n| n.guid.starts_with(occlusion::JOINED)) {
             return PictureFields { boxes: 0, image: Some(1) };
         }
-        let shown = on_front(t);
-        let is_shown = |i: usize| shown.is_empty() || t.fields.get(i).is_some_and(|f| shown.contains(f));
+        let (is_bare, shown) = (on_front(t).is_empty(), on_question(t));
+        let is_shown = |i: usize| is_bare || t.fields.get(i).is_some_and(|f| shown.contains(f));
         let most = |sign: fn(&str) -> bool, but: Option<usize>| {
             let mut best = (0, None);
             for i in (0..t.fields.len()).filter(|&i| Some(i) != but && (but.is_none() || is_shown(i))) {

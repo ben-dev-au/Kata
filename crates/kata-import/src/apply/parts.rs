@@ -6,23 +6,26 @@
 use std::collections::{HashMap, HashSet};
 
 use kata_core::event::MAX_FIELD_BYTES;
+use kata_core::ids::CardId;
 use kata_core::model::{CardKind, NewCard};
-use kata_core::store::CardDetail;
+use kata_core::store::{CardDetail, Library};
 use kata_render::Picture;
 
+use super::fit::opening;
 use super::pictures::{holds_apart, is_stored};
-use super::{fields_mut, relink};
+use super::{KEPT_APART, fields_mut, relink};
 use crate::convert::occlusion::{lacks, with_questions};
 use crate::plan::Joins;
 
-/// Whether a picture card's picture is one the library keeps.
-pub(super) fn has_picture(card: &NewCard) -> bool {
-    Picture::read(&card.front).image.is_some_and(|image| is_stored(image.src))
+/// Whether the picture of a picture card with this front is one the library
+/// keeps.
+pub(super) fn has_picture(front: &str) -> bool {
+    Picture::read(front).image.is_some_and(|image| is_stored(image.src))
 }
 
 /// Gives `new`, as read from the file, the front and back of the card `here`
 /// becomes, and says whose words it has: they are joined once its pictures
-/// are told ([`join_words`]).
+/// are told ([`Here::join_words`]).
 pub(super) fn join(new: &mut NewCard, here: &CardDetail, joins: Joins) -> Words {
     if joins == Joins::Not || here.kind != CardKind::Picture || new.kind != CardKind::Picture {
         return Words::Given;
@@ -35,11 +38,10 @@ pub(super) fn join(new: &mut NewCard, here: &CardDetail, joins: Joins) -> Words 
         && is_stored(held.src)
     {
         let links = HashMap::from([(given.src.to_owned(), held.src.to_owned())]);
-        let front = new.front.replacen(given.line, held.line, 1);
+        new.front = new.front.replacen(given.line, held.line, 1);
         for field in fields_mut(new) {
             relink(field, &links, &HashSet::new());
         }
-        new.front = front;
     }
     if joins == Joins::Questions {
         new.front = with_questions(&here.front, &new.front);
@@ -62,22 +64,163 @@ pub(super) enum Words {
     Both,
 }
 
-/// Joins the words told with the answer, and the tags.
-pub(super) fn join_words(new: &mut NewCard, here: &CardDetail, words: Words) {
-    if words == Words::Given {
-        return;
-    }
-    // Words kept apart can't be read here, so long ones may be among them.
-    let is_long = holds_apart(&here.extra) && here.extra.len() + new.extra.len() + 2 > MAX_FIELD_BYTES;
-    new.extra = if is_long { here.extra.clone() } else { both(&here.extra, &new.extra) };
-    let more: Vec<String> = new.tags.drain(..).filter(|tag| !here.tags.contains(tag)).collect();
-    new.tags = here.tags.iter().cloned().chain(more).collect();
+/// A card here that a file has more of.
+pub(super) struct Here {
+    pub card: CardDetail,
+    /// Its words told with the answer, those kept in a text file among them;
+    /// none when it keeps none so, or the file can't be read here.
+    whole: Option<String>,
 }
 
-/// The words here, then each paragraph of `given` they lack. What is here is
-/// told by its blank lines alone, whatever is around it, so words once joined
-/// are never joined again.
+impl Here {
+    pub fn read(lib: &Library, id: CardId, joins: Joins) -> kata_core::Result<Option<Here>> {
+        let here = lib.card(id)?;
+        Ok(here.map(|card| {
+            let whole = if joins == Joins::Not { None } else { whole(lib, &card.extra) };
+            Here { card, whole }
+        }))
+    }
+
+    /// Every word told with the answer, as far as it can be read.
+    fn told(&self) -> &str {
+        self.whole.as_deref().unwrap_or(&self.card.extra)
+    }
+
+    /// Whether `new` is without a picture that this card shows, or would be
+    /// a picture card with none.
+    pub fn loses_picture(&self, new: &NewCard) -> bool {
+        let had_none = self.card.kind == CardKind::Picture && !has_picture(&self.card.front);
+        new.kind == CardKind::Picture && !has_picture(&new.front) && !had_none
+    }
+
+    /// The paragraphs of `given` to bring in when which of its pictures are
+    /// this card's can't be told: not one that is here but for its pictures.
+    pub fn untold(&self, given: &str) -> String {
+        let here: HashSet<String> = paragraphs(self.told()).into_iter().map(|p| Bare::of(p).words).collect();
+        let more = paragraphs(given).into_iter().filter(|p| {
+            let bare = Bare::of(p);
+            !bare.lacks_picture || !here.contains(&bare.words)
+        });
+        more.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// Joins the words told with the answer, and the tags.
+    pub fn join_words(&self, new: &mut NewCard, words: Words) {
+        if words == Words::Given {
+            return;
+        }
+        let here = &self.card;
+        // Words kept in a file are as they were written; others may name a
+        // picture that is found only now.
+        let shown =
+            if self.whole.is_some() { here.extra.clone() } else { with_found(&here.extra, &new.extra) };
+        let told = self.whole.as_deref().unwrap_or(&shown);
+        let more = lacking(told, &new.extra);
+        let extra = joined(&shown, &more);
+        let is_long = extra.len() > MAX_FIELD_BYTES && holds_apart(&here.extra);
+        new.extra = match &self.whole {
+            _ if !is_long => extra,
+            // All of it goes to a text file again.
+            Some(whole) => joined(whole, &more),
+            // What is kept apart can't be read here, so these may be in it.
+            None => shown,
+        };
+        let more: Vec<String> = new.tags.drain(..).filter(|tag| !here.tags.contains(tag)).collect();
+        new.tags = here.tags.iter().cloned().chain(more).collect();
+    }
+}
+
+/// `extra` with the text it keeps in a file in place of its opening; none
+/// when it keeps none, the file isn't here, or the opening was changed.
+fn whole(lib: &Library, extra: &str) -> Option<String> {
+    let (before, rest) = extra.split_once(KEPT_APART)?;
+    let (link, after) = rest.split_once(')')?;
+    let text = std::fs::read_to_string(lib.media_path(link.strip_prefix("media/")?)?).ok()?;
+    (before.trim() == opening(&text).trim()).then(|| text + after)
+}
+
+/// A paragraph without the addresses its links and pictures have.
+struct Bare {
+    words: String,
+    /// It names a picture the library doesn't keep.
+    lacks_picture: bool,
+}
+
+impl Bare {
+    fn of(paragraph: &str) -> Bare {
+        let mut bare = Bare { words: String::with_capacity(paragraph.len()), lacks_picture: false };
+        let mut rest = paragraph;
+        while let Some((at, open)) =
+            ["](", "src=\""].iter().filter_map(|open| Some((rest.find(open)?, *open))).min()
+        {
+            let (before, target) = rest.split_at(at + open.len());
+            bare.words.push_str(before);
+            let is_picture = open != "](" || before.rfind("![").is_some_and(|i| !before[i..at].contains(']'));
+            let (target, after) = target.split_at(if open == "](" {
+                address(target)
+            } else {
+                target.find('"').unwrap_or(target.len())
+            });
+            bare.lacks_picture |= is_picture && !target.contains("://") && !is_stored(target);
+            rest = after;
+        }
+        bare.words.push_str(rest);
+        bare
+    }
+}
+
+/// How long the address `text` starts with is: to the bracket that closes
+/// it, as a name may hold pairs of its own.
+fn address(text: &str) -> usize {
+    let mut depth = 0_usize;
+    let end = text.char_indices().find(|&(_, c)| match c {
+        '(' => {
+            depth += 1;
+            false
+        }
+        ')' if depth > 0 => {
+            depth -= 1;
+            false
+        }
+        c => c == ')' || c.is_whitespace(),
+    });
+    end.map_or(text.len(), |(at, _)| at)
+}
+
+/// The words `here`, each paragraph that names a picture Kata lacks as
+/// `given` has it, where that is the same but for its pictures.
+fn with_found(here: &str, given: &str) -> String {
+    let mut now = here.to_owned();
+    let found: HashMap<String, &str> = paragraphs(given)
+        .into_iter()
+        .map(|p| (Bare::of(p), p))
+        .filter(|(bare, _)| !bare.lacks_picture)
+        .map(|(bare, p)| (bare.words, p))
+        .collect();
+    for paragraph in paragraphs(here) {
+        let bare = Bare::of(paragraph);
+        if let Some(found) = found.get(&bare.words).filter(|_| bare.lacks_picture) {
+            now = now.replacen(paragraph, found, 1);
+        }
+    }
+    now
+}
+
+/// The words here, then each paragraph of `given` they lack.
+#[cfg(test)]
 fn both(here: &str, given: &str) -> String {
+    joined(here, &lacking(here, given))
+}
+
+fn joined(here: &str, more: &[&str]) -> String {
+    let here = Some(here.trim()).filter(|here| !here.is_empty());
+    here.into_iter().chain(more.iter().copied()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The paragraphs of `given` that `here` lacks. What is here is told by its
+/// blank lines alone, whatever is around it, so words once joined are never
+/// joined again.
+fn lacking<'g>(here: &str, given: &'g str) -> Vec<&'g str> {
     let (here, given) = (here.trim(), given.trim());
     let had: Vec<&str> = blocks(here).collect();
     let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -91,8 +234,7 @@ fn both(here: &str, given: &str) -> String {
         let rest: Vec<&str> = rest.collect();
         places.get(first).is_some_and(|places| places.iter().any(|&at| had[at + 1..].starts_with(&rest)))
     };
-    let more = paragraphs(given).into_iter().filter(|p| !is_here(p));
-    Some(here).filter(|here| !here.is_empty()).into_iter().chain(more).collect::<Vec<_>>().join("\n\n")
+    paragraphs(given).into_iter().filter(|p| !is_here(p)).collect()
 }
 
 /// What stands between the blank lines of `text`, each with its indent.

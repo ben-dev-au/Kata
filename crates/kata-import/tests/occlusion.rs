@@ -2,9 +2,14 @@
 //! Anki's own image occlusion notes as picture cards.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
+use kata_core::clock::ManualClock;
 use kata_core::ids::PromptKey;
 use kata_core::model::{CardKind, Grade};
+use kata_core::store::Library;
+use kata_import::apply::apply;
 use kata_import::plan::{self, Again, Choices, ImportPlan, RowChoice, Side, SkipWhy, TagChoice};
 use kata_import::{
     MediaEntry, Note, NoteType, Package, SourceCard, SourceKind, SourceReview, SourceState, Template,
@@ -193,7 +198,12 @@ fn a_picture_beside_the_words_never_takes_the_place_of_the_one_asked() {
 
 #[test]
 fn a_picture_only_told_with_the_answer_is_never_the_one_asked() {
-    for front in ["{{Cabecera}}{{cloze:Ocultación}}", "{{type:cloze:Ocultación}}", "{{type:Cabecera}}"] {
+    for front in [
+        "{{Cabecera}}{{cloze:Ocultación}}",
+        "{{type:cloze:Ocultación}}",
+        "{{type:Cabecera}}",
+        "{{cloze:Ocultación}}{{type:Imagen}}",
+    ] {
         let mut package = package(&[[RECT, CELL, "Which part?", "", ""]]);
         package.types.get_mut(&8).unwrap().templates[0].front = front.into();
         let plan = planned(&package, Again::Update);
@@ -223,4 +233,31 @@ fn one_note_with_a_shape_never_makes_its_type_a_picture_s() {
         typed(false, &[["one", "two", "", "", ""], ["three", "four", "", "", ""], [RECT, "how", "", "", ""]]);
     assert_eq!((plan.cards.len(), plan.skipped.len()), (3, 0));
     assert_eq!(plan.cards[2].card.new.kind, CardKind::Basic);
+}
+
+#[test]
+fn a_newer_note_whose_picture_cannot_be_kept_leaves_its_card_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(NOW))).unwrap();
+    let lib = Mutex::new(lib);
+    let import = |image: &str, question: &str, modified_s: i64| {
+        let mut package = package(&[[RECT, image, question, "", ""]]);
+        package.notes[0].modified_s = modified_s;
+        let known = lib.lock().unwrap().sources("anki:").unwrap();
+        let plan = plan::build(&package, &known, Choices::from(Again::Update), NOW);
+        apply(&plan, None, &lib, &|_| {}, &AtomicBool::new(false)).unwrap()
+    };
+    let front = || {
+        let lib = lib.lock().unwrap();
+        let card = lib.sources("anki:").unwrap().into_values().next().unwrap().card;
+        lib.card(card).unwrap().unwrap().front
+    };
+    let drawn =
+        "<img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/%3E\">";
+    assert_eq!(import(drawn, "Which part?", 5).added, 1);
+    let made = front();
+    assert!(made.contains("](media/"), "{made}");
+    let summary = import("<img src=\"data:image/svg+xml,%3Csvg%3E%3Crect%3E\">", "Which one?", 9);
+    assert_eq!((summary.updated, summary.skipped), (0, vec![(SkipWhy::Pictures, 1)]));
+    assert_eq!(front(), made);
 }

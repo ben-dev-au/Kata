@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
-use kata_core::store::SourceState;
+use kata_core::store::{ImportReview, SourceState};
 
-use super::anki::source_id;
+use super::anki::{grade, source_id};
 use super::classify::{on_question, only_on_answer};
 use crate::convert::occlusion;
-use crate::package::{Note, Package};
+use crate::package::{Note, Package, SourceCard};
 
 /// `package` with each joined picture's notes as the cards here have them:
 /// one note for each card, asking what that card does.
@@ -31,16 +31,41 @@ pub(super) fn settled<'p>(package: &'p Package, known: &HashMap<String, SourceSt
     Cow::Owned(package)
 }
 
-/// Settles a package kept to be planned again; whether that changed it.
-#[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
-pub fn settle(package: &mut Package, known: &HashMap<String, SourceState>) -> bool {
-    let pictures = changes(package, known);
-    let is_changed = !pictures.is_empty();
-    apply(package, pictures);
-    is_changed
+/// Settles a package kept to be planned again, each time from what its file
+/// says: notes made one for the cards as they were may be several since.
+#[derive(Debug, Default)]
+pub struct Settling {
+    /// The notes and cards as read; none while the package has them so.
+    as_read: Option<(Vec<Note>, Vec<SourceCard>)>,
+    changes: Vec<Cards>,
+}
+
+impl Settling {
+    /// Settles `package` by the cards here, `known`; whether that changed it.
+    #[allow(clippy::implicit_hasher, reason = "the app's lookups use the standard hasher")]
+    pub fn settle(&mut self, package: &mut Package, known: &HashMap<String, SourceState>) -> bool {
+        let settled = self.as_read.take().map(|as_read| swap(package, as_read));
+        let changes = changes(package, known);
+        if changes == self.changes {
+            self.as_read = settled.map(|settled| swap(package, settled));
+            return false;
+        }
+        if !changes.is_empty() {
+            self.as_read = Some((package.notes.clone(), package.cards.clone()));
+        }
+        apply(package, changes.clone());
+        self.changes = changes;
+        true
+    }
+}
+
+/// Gives `package` these notes and cards, for those it had.
+fn swap(package: &mut Package, with: (Vec<Note>, Vec<SourceCard>)) -> (Vec<Note>, Vec<SourceCard>) {
+    (std::mem::replace(&mut package.notes, with.0), std::mem::replace(&mut package.cards, with.1))
 }
 
 /// What one note asks of a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Piece {
     /// The note's place in the package.
     note: usize,
@@ -111,7 +136,7 @@ fn by_number(all: &[BTreeSet<u16>]) -> BTreeMap<u16, Vec<usize>> {
 }
 
 /// When the file's joined notes were answered, by their place in it.
-struct Answers(HashMap<(usize, u16), Vec<(PromptKey, i64)>>);
+struct Answers(HashMap<(usize, u16), Vec<ImportReview>>);
 
 impl Answers {
     fn of(package: &Package, notes: impl Iterator<Item = usize>) -> Answers {
@@ -122,19 +147,20 @@ impl Answers {
             .iter()
             .filter_map(|c| Some((c.id, (*notes.get(&c.note)?, number(c.ord)?))))
             .collect();
-        let mut answers: HashMap<(usize, u16), Vec<(PromptKey, i64)>> = HashMap::new();
+        let mut answers: HashMap<(usize, u16), Vec<ImportReview>> = HashMap::new();
         for r in &package.reviews {
             if let Some(&at) = cards.get(&r.card)
-                && let Some(key) = PromptKey::cloze(at.1)
+                && let (Some(key), Some(grade)) = (PromptKey::cloze(at.1), grade(r.grade))
             {
-                answers.entry(at).or_default().push((key, r.at_ms));
+                let answer = ImportReview { key, grade, at_ms: r.at_ms, duration_ms: r.duration_ms };
+                answers.entry(at).or_default().push(answer);
             }
         }
         Answers(answers)
     }
 
     /// Those to `number` of the note at `note`.
-    fn to(&self, note: usize, number: u16) -> &[(PromptKey, i64)] {
+    fn to(&self, note: usize, number: u16) -> &[ImportReview] {
         self.0.get(&(note, number)).map_or(&[], Vec::as_slice)
     }
 }
@@ -160,8 +186,12 @@ fn cards(package: &Package, answers: &Answers, set: &str, notes: &[usize], here:
     let mut places = Places::new(here);
     let mut cards = Cards::new();
     let alike = |note: usize, number: u16, card: usize| {
-        let held = &here[card].state.held;
-        answers.to(notes[note], number).iter().filter(|&&(key, at)| held.has(key, at)).count()
+        let SourceState { held, answers_to, .. } = here[card].state;
+        let given = answers.to(notes[note], number);
+        let at_its_time = given.iter().filter(|r| held.has(r.key, r.at_ms)).count();
+        // Those moved back from the future too, which only their grade and
+        // length tell.
+        (at_its_time, held.held_of(given, *answers_to))
     };
     let mut pieces = places.claimed(&guids, &mut asks, alike);
     for ((&at, own), (pieces, left)) in notes.iter().zip(&guids).zip(pieces.iter_mut().zip(&mut asks)) {
@@ -200,6 +230,10 @@ fn cards(package: &Package, answers: &Answers, set: &str, notes: &[usize], here:
     cards
 }
 
+/// How many pairs of a note and a card asking one part are looked at: 500
+/// copies of it here and in the file, past any picture made by hand.
+const MOST_PAIRS: usize = 250_000;
+
 /// The cards here of one picture, and which note of the file has each of
 /// their questions. A part copied with other words is asked by two notes,
 /// and never by one card for both.
@@ -229,27 +263,40 @@ impl<'h> Places<'h> {
     /// Takes those numbers out of `asks`. Where several notes or cards ask
     /// one, a card goes with the note whose answers it holds, as `alike`
     /// counts them: names follow how a file groups its parts, and change
-    /// with it. Then a note's own card comes first.
+    /// with it. Then a note's own card comes first, and it alone does past
+    /// [`MOST_PAIRS`].
     fn claimed(
         &mut self,
         guids: &[&str],
         asks: &mut [BTreeSet<u16>],
-        alike: impl Fn(usize, u16, usize) -> usize,
+        alike: impl Fn(usize, u16, usize) -> (usize, usize),
     ) -> Vec<BTreeMap<usize, BTreeSet<u16>>> {
         let (askers, askings) = (by_number(&self.asks), by_number(asks));
         let mut pieces: Vec<BTreeMap<usize, BTreeSet<u16>>> = vec![BTreeMap::new(); guids.len()];
         for (number, notes) in askings {
             let cards = askers.get(&number).map_or(&[][..], Vec::as_slice);
-            let mut pairs: Vec<_> = notes
-                .iter()
-                .flat_map(|&note| cards.iter().map(move |&card| (note, card)))
-                .map(|(note, card)| {
-                    let is_own = self.here[card].guid == guids[note];
-                    (Reverse((alike(note, number, card), is_own)), card, note)
-                })
-                .collect();
-            pairs.sort_unstable();
-            for (_, card, note) in pairs {
+            let own = |note: usize| {
+                self.by_guid.get(guids[note]).copied().filter(|card| cards.binary_search(card).is_ok())
+            };
+            let pairs: Vec<(usize, usize)> = if notes.len().saturating_mul(cards.len()) > MOST_PAIRS {
+                let owns: Vec<(usize, usize)> =
+                    notes.iter().filter_map(|&note| Some((note, own(note)?))).collect();
+                let taken: HashSet<usize> = owns.iter().map(|&(_, card)| card).collect();
+                let rest = notes.iter().copied().filter(|&note| own(note).is_none());
+                let free = cards.iter().copied().filter(|card| !taken.contains(card));
+                owns.iter().copied().chain(rest.zip(free)).collect()
+            } else {
+                let mut pairs: Vec<_> = notes
+                    .iter()
+                    .flat_map(|&note| cards.iter().map(move |&card| (note, card)))
+                    .map(|(note, card)| {
+                        (Reverse((alike(note, number, card), own(note) == Some(card))), card, note)
+                    })
+                    .collect();
+                pairs.sort_unstable();
+                pairs.into_iter().map(|(_, card, note)| (note, card)).collect()
+            };
+            for (note, card) in pairs {
                 if asks[note].contains(&number) && self.claim(card, number) {
                     asks[note].remove(&number);
                     pieces[note].entry(card).or_default().insert(number);

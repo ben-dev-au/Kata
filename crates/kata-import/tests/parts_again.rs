@@ -61,8 +61,8 @@ impl Here {
             })
             .to_vec();
         if from.picture {
-            for name in [CELL, "cell (1).png"] {
-                media.push((name.into(), b"\x89PNG\r\n\x1a\nmade up".to_vec()));
+            for (name, of) in [(CELL, "made up"), ("cell (1).png", "another")] {
+                media.push((name.into(), [b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()));
             }
         }
         let media: Vec<(&str, Vec<u8>)> = media.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
@@ -888,4 +888,120 @@ fn words_that_differ_only_in_their_tags_come_in_once() {
         here.import(&saying(modified, parts), Again::Update);
         assert_eq!(here.card().extra, "One\n\n**One**");
     }
+}
+
+#[test]
+fn a_picture_named_in_the_question_too_is_kept_in_both_places() {
+    let here = library();
+    let with = |modified, picture| {
+        let header = "Seen as <img src=\"cell.png\"> above";
+        Exported { picture, ..exported([headed(header, asked("a1-ao", 1, modified, 5))]) }
+    };
+    here.import(&with(10, true), Again::Update);
+    let front = here.card().front;
+    assert_eq!(front.matches("](media/").count(), 2, "{front}");
+    here.import(&with(20, false), Again::Update);
+    assert_eq!(here.card().front, front);
+}
+
+/// `extra`, or all of the text it keeps apart.
+fn whole(here: &Here, extra: &str) -> String {
+    let link = extra.split_once("[Show all](").and_then(|(_, rest)| rest.split_once(')')).unwrap().0;
+    let path = here.lib.lock().unwrap().media_path(link.strip_prefix("media/").unwrap()).unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn long_words_of_two_parts_are_both_kept() {
+    let here = library();
+    let [one, two]: [&'static str; 2] =
+        ["one ", "two "].map(|word| -> &'static str { Box::leak(word.repeat(70_000).into_boxed_str()) });
+    here.import(&saying(10, [(1, one)]), Again::Update);
+    here.import(&saying(20, [(2, two)]), Again::Update);
+    let extra = here.card().extra;
+    assert_eq!(extra.matches("[Show all]").count(), 1);
+    let all = whole(&here, &extra);
+    assert_eq!(all, format!("{}\n\n{}", one.trim(), two.trim()));
+    // Words past the opening are here too, so none come in twice.
+    for again in [saying(20, [(2, two)]), saying(30, [(1, one)]), saying(40, [(3, one)])] {
+        here.import(&again, Again::ReadAgain);
+        assert_eq!(here.card().extra, extra);
+    }
+    here.import(&saying(50, [(4, "Four")]), Again::Update);
+    assert_eq!(here.card().extra, format!("{extra}\n\nFour"));
+}
+
+#[test]
+fn words_come_in_though_a_picture_in_them_cannot_be_told() {
+    let here = library();
+    here.import(&saying(10, [(1, "Seen in <img src=\"cell.png\"> stems")]), Again::Update);
+    let extra = here.card().extra;
+    let words = "Made of <img src=\"cell (1).png\"> cells<br><br>More of it";
+    let second = |modified, picture| Exported { picture, ..saying(modified, [(2, words)]) };
+    here.import(&second(5, false), Again::Update);
+    assert_eq!(here.card().extra, format!("{extra}\n\nMade of ![](cell%20(1).png) cells\n\nMore of it"));
+    // The picture found, its words are still said once.
+    for _ in 0..2 {
+        here.import(&second(20, true), Again::ReadAgain);
+        let now = here.card().extra;
+        assert_eq!(now.matches("](media/").count(), 2, "{now}");
+        assert_eq!(now.matches("Made of").count(), 1, "{now}");
+        assert!(now.starts_with(&extra) && now.ends_with("More of it"), "{now}");
+    }
+}
+
+#[test]
+fn copies_keep_their_answers_from_the_future_too() {
+    let on = |header, number, modified| headed(header, asked("a1-ao", number, modified, 0));
+    let first: [(Part, &[(i64, u32)]); 3] = [
+        (on("X?", 1, 10), &[(2_001, 5_001)]),
+        (on("X?", 2, 10), &[(2_002, 5_002)]),
+        (on("Y?", 2, 10), &[(2_003, 5_003)]),
+    ];
+    let moved = [(on("Y?", 1, 20), first[0].1), first[1].clone(), first[2].clone()];
+    let here = library();
+    assert_eq!(here.answered(&first), (3, 3));
+    assert_eq!(here.answered(&moved), (0, 0));
+}
+
+#[test]
+fn a_file_kept_open_is_settled_each_time_from_what_it_says() {
+    let known = |files: &[Exported]| {
+        let here = library();
+        for file in files {
+            here.import(file, Again::Update);
+        }
+        here.lib.lock().unwrap().sources("anki:").unwrap()
+    };
+    let [x, y] = [headed("X?", asked("a1-ao", 1, 20, 5)), headed("Y?", asked("a1-ao", 2, 20, 6))];
+    let one = known(&[exported([asked("a1-ao", 1, 10, 5), asked("a1-ao", 2, 10, 6)])]);
+    let two = known(&[exported([x.clone(), y.clone()])]);
+    let (read, _) = library().read(&exported([x, y]));
+    let fresh = |known| {
+        let mut package = read.clone();
+        plan::Settling::default().settle(&mut package, known);
+        (package.notes, package.cards)
+    };
+    let (mut kept, mut settling) = (read.clone(), plan::Settling::default());
+    let none = HashMap::new();
+    for known in [&one, &two, &one, &none, &two] {
+        let was = (kept.notes.clone(), kept.cards.clone());
+        let is_changed = settling.settle(&mut kept, known);
+        let now = (kept.notes.clone(), kept.cards.clone());
+        assert_eq!(now, fresh(known));
+        assert_eq!(is_changed, now != was);
+        assert!(!settling.settle(&mut kept, known));
+    }
+    assert_ne!(fresh(&one), fresh(&two));
+}
+
+#[test]
+fn a_part_copied_past_any_real_file_still_matches_its_cards() {
+    let remarks = |n: u32| -> &'static str { Box::leak(format!("Way {n}").into_boxed_str()) };
+    let copies = (0..1_200).map(|n| Part { remarks: remarks(n), ..asked("a1-ao", 1, 10, i64::from(n)) });
+    let all = exported(copies);
+    let here = library();
+    assert_eq!(here.import(&all, Again::Update).added, 1_200);
+    let (plan, _) = here.plan(&all, Again::Update);
+    assert_eq!((plan.progress.answers, plan.cards.len()), (0, 0));
 }

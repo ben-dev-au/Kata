@@ -120,6 +120,15 @@ fn a_view_box_of_the_same_proportions_or_stretched_to_fit_is_read() {
     }
 }
 
+#[test]
+fn a_style_that_only_paints_is_read() {
+    let shape = rect("a1-ao-1", 20).replace("<rect ", "<rect style=\"fill:#fff; stroke-width: 2\" ");
+    let painted =
+        format!("<style>.mask {{ fill: red; opacity: .5 }}</style><g style=\"stroke:red\">{shape}</g>");
+    let plan = planned(&package(&[part("a1-ao", 1)], &[("a1-ao-O.svg", file(&painted))]));
+    assert_eq!((plan.cards.len(), plan.skipped), (1, vec![]));
+}
+
 fn sources(plan: &ImportPlan) -> Vec<&str> {
     plan.cards.iter().map(|c| c.card.source.as_ref().unwrap().id.as_str()).collect()
 }
@@ -204,6 +213,29 @@ fn a_picture_that_cannot_be_read_whole_is_left_out_and_listed() {
             "a drawing shown at other proportions",
             one(),
             vec![("a1-ao-O.svg", file(&good).replace("<svg ", "<svg viewBox=\"0 0 100 100\" "))],
+        ),
+        (
+            "a style that moves its shapes",
+            one(),
+            vec![(
+                "a1-ao-O.svg",
+                file(&format!("<style>rect {{ fill: red; TRANSFORM : translate(40px, 0px) }}</style>{good}")),
+            )],
+        ),
+        (
+            "a shape its own style moves",
+            one(),
+            vec![("a1-ao-O.svg", file(&good.replace("<rect ", "<rect style=\"fill:red;x:90px\" ")))],
+        ),
+        (
+            "a group its own style moves",
+            one(),
+            vec![("a1-ao-O.svg", file(&format!("<g style=\"translate: 9px\">{good}</g>")))],
+        ),
+        (
+            "a drawing its own style moves",
+            one(),
+            vec![("a1-ao-O.svg", file(&good).replace("<svg ", "<svg style=\"rotate:9deg\" "))],
         ),
         (
             "a mode Kata doesn't know",
@@ -326,7 +358,12 @@ fn a_type_that_asks_with_only_its_mask_never_shows_the_picture() {
         (plan.cards.len(), plan.skipped)
     };
     assert_eq!(cards(&["Image", "Question Mask"]), (1, vec![]));
-    for question in [&["Question Mask"][..], &["Header", "Question Mask"], &["type:Remarks"]] {
+    for question in [
+        &["Question Mask"][..],
+        &["Header", "Question Mask"],
+        &["type:Remarks"],
+        &["Header", "type:Image", "Question Mask"],
+    ] {
         assert_eq!(cards(question), (0, vec![(SkipWhy::ImageOcclusion, 1)]), "{question:?}");
     }
 }

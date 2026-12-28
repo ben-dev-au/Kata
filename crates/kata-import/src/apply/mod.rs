@@ -20,11 +20,9 @@ use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
 use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::media::stored_as;
-use kata_core::store::{
-    CardDetail, ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack,
-};
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
 
-use self::parts::Words;
+use self::parts::{Here, Words};
 use crate::convert::escape::encode_uri;
 use crate::plan::{ImportPlan, Joins, PlannedCard, SkipWhy, Why};
 use crate::{ImportError, PackageFiles};
@@ -82,8 +80,9 @@ pub struct ImportSummary {
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
     pub not_kept: Vec<(String, Why)>,
-    /// Cards left out while writing (a cloze too long to cut, or a field
-    /// too long even for a text file).
+    /// Cards left out, by the plan or while writing (a cloze too long to
+    /// cut, or a field too long even for a text file); not those left as an
+    /// import before made them, or deleted since.
     pub skipped: Vec<(SkipWhy, u32)>,
     /// Cards written when Stop was pressed; none when the import finished.
     pub stopped_at: Option<u32>,
@@ -107,6 +106,8 @@ pub fn apply<L: LibraryAccess>(
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
     let mut collections = plan.collections.clone();
+    let is_left_out = |why: SkipWhy| !matches!(why, SkipWhy::AlreadyHere | SkipWhy::DeletedHere);
+    summary.skipped = plan.skipped.iter().copied().filter(|&(why, _)| is_left_out(why)).collect();
     let (mut skipped, mut left, mut bare) = (0, 0, 0);
     let mut done = 0_u32;
     for (into, batch) in batches(plan) {
@@ -154,14 +155,14 @@ pub fn apply<L: LibraryAccess>(
         done += u32::try_from(batch.len()).unwrap_or(u32::MAX);
         progress(Progress { done, total, stage: Stage::Cards });
     }
-    if skipped > 0 {
-        summary.skipped.push((SkipWhy::TooLarge, skipped));
-    }
-    if bare > 0 {
-        summary.skipped.push((SkipWhy::ImageOcclusion, bare));
-    }
-    if left > 0 {
-        summary.skipped.push((SkipWhy::Pictures, left));
+    for (why, more) in
+        [(SkipWhy::TooLarge, skipped), (SkipWhy::ImageOcclusion, bare), (SkipWhy::Pictures, left)]
+    {
+        match summary.skipped.iter_mut().find(|(one, _)| *one == why) {
+            Some((_, count)) => *count += more,
+            None if more > 0 => summary.skipped.push((why, more)),
+            None => {}
+        }
     }
     Ok(summary)
 }
@@ -274,7 +275,7 @@ fn as_kept(
         relink(field, &links, &HashSet::new());
     }
     if let Some(id) = card.matched {
-        let here = lib.card(id)?;
+        let here = Here::read(lib, id, planned.joins)?;
         card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing);
     }
     shorten(&mut card.new);
@@ -318,7 +319,7 @@ fn as_stored<'p>(
     for field in fields_mut(&mut card.new) {
         relink(field, &links, &HashSet::new());
     }
-    if joins && let Some(here) = lib.card(id)? {
+    if joins && let Some(here) = Here::read(lib, id, planned.joins)? {
         become_one(&mut card.new, Some(&here), planned.joins, &[]);
     }
     shorten(&mut card.new);
@@ -327,16 +328,17 @@ fn as_stored<'p>(
 
 /// Makes `new` what the card `here` becomes, with the pictures here for those
 /// `missing` from the file. False when the card is best left as it is.
-fn become_one(new: &mut NewCard, here: Option<&CardDetail>, joins: Joins, missing: &[String]) -> bool {
-    let words = here.map_or(Words::Given, |here| parts::join(new, here, joins));
-    let mut told = missing.is_empty() || pictures::keep(new, here, missing);
-    if !told && joins == Joins::Questions {
-        // The questions come in still, without words whose pictures can't be told.
-        new.extra.clear();
+fn become_one(new: &mut NewCard, here: Option<&Here>, joins: Joins, missing: &[String]) -> bool {
+    let words = here.map_or(Words::Given, |here| parts::join(new, &here.card, joins));
+    let mut told = missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing);
+    if let Some(here) = here.filter(|_| !told && joins == Joins::Questions) {
+        // The questions come in still, and the words that aren't here.
+        new.extra = here.untold(&new.extra);
         told = true;
     }
     if let Some(here) = here.filter(|_| told) {
-        parts::join_words(new, here, words);
+        here.join_words(new, words);
+        told = !here.loses_picture(new);
     }
     told
 }
@@ -348,8 +350,11 @@ fn fields_mut(card: &mut NewCard) -> [&mut String; 3] {
 
 /// What a card shows of a field too long for it, kept whole at `link`.
 fn kept_apart(field: &str, link: &str) -> String {
-    format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string()
+    format!("{}\n\n{KEPT_APART}{link})", fit::opening(field)).trim_start().to_string()
 }
+
+/// Before the address of the text file a field's whole is kept in.
+const KEPT_APART: &str = "[Show all](";
 
 /// A card made ready to write, or why not.
 enum Ready {
@@ -417,12 +422,13 @@ impl<L: LibraryAccess> Store<'_, L> {
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
             relink(field, &links, &dropped);
         }
-        let joins = planned.joins != Joins::Not;
-        if let Some(id) = card.matched.filter(|_| card.take_fields && (joins || !missing.is_empty())) {
-            let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
+        let is_bare = card.new.kind == CardKind::Picture && !parts::has_picture(&card.new.front);
+        let is_joined = planned.joins != Joins::Not || !missing.is_empty() || is_bare;
+        if let Some(id) = card.matched.filter(|_| card.take_fields && is_joined) {
+            let here = self.library.with(|lib| Here::read(lib, id, planned.joins)).map_err(core_error)?;
             card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing);
         }
-        if card.matched.is_none() && card.new.kind == CardKind::Picture && !parts::has_picture(&card.new) {
+        if card.matched.is_none() && is_bare {
             return Ok(Ready::NoPicture);
         }
         // Cut short, a cloze or a picture card would ask less than it did.

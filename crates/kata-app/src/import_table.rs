@@ -11,7 +11,7 @@ use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
     self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
-    Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
+    Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
 };
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
@@ -257,6 +257,7 @@ pub struct CardAsView {
 pub(crate) struct Reading {
     pub source: Source,
     index: Option<Index>,
+    settling: Settling,
 }
 
 impl Reading {
@@ -265,7 +266,7 @@ impl Reading {
             Source::Package(package) => Some(Index::new(package)),
             Source::Text(_) | Source::Notes(_) => None,
         };
-        Reading { source, index }
+        Reading { source, index, settling: Settling::default() }
     }
 
     /// Settles a package by the cards here, `known`, before it's planned;
@@ -273,7 +274,7 @@ impl Reading {
     #[must_use]
     pub fn settle(&mut self, known: &HashMap<String, SourceState>) -> bool {
         if let Source::Package(package) = &mut self.source
-            && plan::settle(package, known)
+            && self.settling.settle(package, known)
         {
             self.index = Some(Index::new(package));
             return true;

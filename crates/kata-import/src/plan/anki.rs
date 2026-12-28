@@ -856,7 +856,7 @@ pub(super) fn source_id(kind: SourceKind, guid: &str) -> String {
     }
 }
 
-fn grade(g: u8) -> Option<Grade> {
+pub(super) fn grade(g: u8) -> Option<Grade> {
     match g {
         1 => Some(Grade::Again),
         2 => Some(Grade::Hard),

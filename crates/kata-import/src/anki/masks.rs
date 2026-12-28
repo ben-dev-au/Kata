@@ -16,7 +16,7 @@ use crate::convert::escape::decode_uri_component;
 use crate::convert::occlusion;
 use crate::convert::strip_tags;
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
-use crate::plan::on_front;
+use crate::plan::{on_front, on_question};
 
 /// The largest mask file read, and the most read of them all.
 const FILE_BYTES: u64 = 4 << 20;
@@ -225,12 +225,13 @@ impl Columns {
         let mask = (0..count).max_by_key(|&i| question_mask[i]).unwrap_or(0);
         // The masks lie over the picture, which the add-on keeps just before them.
         let nearness = |i: usize| if i < mask { (1, i) } else { (0, count - i) };
-        let shown = on_front(t);
-        let named = t.fields.iter().enumerate().filter(|(_, name)| shown.contains(*name)).map(|(i, _)| i);
-        let shown: BTreeSet<usize> = named.collect();
-        let mut question: BTreeSet<usize> = shown.difference(&own).copied().collect();
+        let places = |names: HashSet<String>| -> BTreeSet<usize> {
+            t.fields.iter().enumerate().filter(|(_, name)| names.contains(*name)).map(|(i, _)| i).collect()
+        };
+        let (front, shown) = (places(on_front(t)), places(on_question(t)));
+        let mut question: BTreeSet<usize> = front.difference(&own).copied().collect();
         // One only told with the answer is never the one asked about.
-        let is_shown = |i: &usize| !own.contains(i) && (shown.is_empty() || shown.contains(i));
+        let is_shown = |i: &usize| !own.contains(i) && (front.is_empty() || shown.contains(i));
         let image =
             (0..count).filter(|i| is_shown(i) && alone[*i] > 0).max_by_key(|&i| (alone[i], nearness(i)));
         question.extend(image);
