@@ -322,9 +322,10 @@ impl Library {
         self.import_next(batch, &mut FileDecks::default())
     }
 
-    /// As [`Library::import_batch`], for one of several batches to the same
-    /// collection: `decks` holds where the earlier ones put their cards.
-    /// After an error it is no longer good.
+    /// As [`Library::import_batch`], for one of an import's batches: `decks`
+    /// holds where the earlier ones put their cards. Call
+    /// [`FileDecks::next_collection`] before the first batch for another
+    /// collection. After an error `decks` is no longer good.
     ///
     /// # Errors
     /// As [`Library::import_batch`].

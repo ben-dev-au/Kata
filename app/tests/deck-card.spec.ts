@@ -187,7 +187,6 @@ test("new_is_the_same_blue_on_the_card_and_the_deck_page", async ({ page }) => {
   await expect(deckPage.locator(".key.new")).toHaveCSS("background-color", blue);
 });
 
-/** How far apart the middles of two boxes are, up and down. */
 /** Both boxes at one moment: Home redrawn between two measures moves what's under it. */
 async function boxes(a: Locator, b: Locator): Promise<[DOMRect, DOMRect]> {
   const other = await b.elementHandle();
@@ -196,6 +195,7 @@ async function boxes(a: Locator, b: Locator): Promise<[DOMRect, DOMRect]> {
   return [one, two];
 }
 
+/** How far apart the middles of two boxes are, up and down. */
 async function offMiddle(a: Locator, b: Locator): Promise<number> {
   const [one, two] = await boxes(a, b);
   return Math.abs(one.y + one.height / 2 - (two.y + two.height / 2));

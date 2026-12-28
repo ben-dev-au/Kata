@@ -351,6 +351,13 @@ fn existing(id: CollectionId, name: impl Fn(CollectionId) -> String) -> IntoView
 
 #[must_use]
 pub fn summary(done: &ImportSummary, total: u32, name: impl Fn(CollectionId) -> String) -> SummaryView {
+    let mut now_in: Vec<IntoView> = done
+        .now_in
+        .iter()
+        .map(|id| id.map_or(IntoView { name: None, id: None }, |id| existing(id, &name)))
+        .collect();
+    // No collection comes last, as on Home.
+    now_in.sort_by_key(|into| into.id.is_none());
     SummaryView {
         added: done.added,
         updated: done.updated,
@@ -360,11 +367,7 @@ pub fn summary(done: &ImportSummary, total: u32, name: impl Fn(CollectionId) -> 
             .iter()
             .map(|&(at, id)| WentIntoView { name: id.map(&name), id: id.map(|id| id.to_string()), at })
             .collect(),
-        now_in: done
-            .now_in
-            .iter()
-            .map(|id| id.map_or(IntoView { name: None, id: None }, |id| existing(id, &name)))
-            .collect(),
+        now_in,
         moved_from_future: done.moved_from_future,
         not_kept: not_kept(&done.not_kept),
         skipped: skipped(&done.skipped),
@@ -488,5 +491,19 @@ fn type_view(t: &plan::PlannedType) -> TypeView {
             .iter()
             .map(|(name, side)| FieldView { name: name.clone(), side: (*side).into() })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_collection_is_named_last_of_where_an_import_went() {
+        let uni = CollectionId::new();
+        let done = ImportSummary { now_in: [None, Some(uni)].into(), ..ImportSummary::default() };
+        let names: Vec<_> =
+            summary(&done, 0, |_| "Uni".into()).now_in.into_iter().map(|into| into.name).collect();
+        assert_eq!(names, [Some("Uni".into()), None]);
     }
 }
