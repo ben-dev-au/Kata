@@ -201,11 +201,13 @@ pub fn puts_back(
         back.append(&mut found);
     };
     let mut back = Vec::new();
-    // A card here that lacks a picture may be left as it is.
-    let (unsure, sure): (Vec<&PlannedCard>, Vec<&PlannedCard>) = plan
-        .cards
-        .iter()
-        .partition(|p| p.card.matched.is_some() && p.card.take_fields && !lacking(plan, p).is_empty());
+    // A card here that lacks a picture may be left as it is, and which words
+    // one joined has already hangs on what its pictures are stored as.
+    let is_unsure = |p: &&PlannedCard| {
+        let is_joined = p.joins != Joins::Not && !(p.images.is_empty() && p.inline.is_empty());
+        p.card.matched.is_some() && p.card.take_fields && (is_joined || !lacking(plan, p).is_empty())
+    };
+    let (unsure, sure): (Vec<&PlannedCard>, Vec<&PlannedCard>) = plan.cards.iter().partition(is_unsure);
     let mut by: BTreeMap<Option<usize>, Vec<Cow<'_, ImportCard>>> = BTreeMap::new();
     for planned in sure {
         by.entry(planned.into).or_default().push(as_stored(plan, planned, lib)?);
@@ -276,7 +278,7 @@ fn as_kept(
     }
     if let Some(id) = card.matched {
         let here = Here::read(lib, id, planned.joins)?;
-        card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing);
+        card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing, &links);
     }
     shorten(&mut card.new);
     Ok(card)
@@ -320,27 +322,33 @@ fn as_stored<'p>(
         relink(field, &links, &HashSet::new());
     }
     if joins && let Some(here) = Here::read(lib, id, planned.joins)? {
-        become_one(&mut card.new, Some(&here), planned.joins, &[]);
+        become_one(&mut card.new, Some(&here), planned.joins, &[], &links);
     }
     shorten(&mut card.new);
     Ok(Cow::Owned(card))
 }
 
 /// Makes `new` what the card `here` becomes, with the pictures here for those
-/// `missing` from the file. False when the card is best left as it is.
-fn become_one(new: &mut NewCard, here: Option<&Here>, joins: Joins, missing: &[String]) -> bool {
+/// `missing` from the file, and those the file has, by name in `links`, where
+/// the card names one it never held. False when the card is best left as it is.
+fn become_one(
+    new: &mut NewCard,
+    here: Option<&Here>,
+    joins: Joins,
+    missing: &[String],
+    links: &HashMap<String, String>,
+) -> bool {
     let words = here.map_or(Words::Given, |here| parts::join(new, &here.card, joins));
-    let mut told = missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing);
-    if let Some(here) = here.filter(|_| !told && joins == Joins::Questions) {
-        // The questions come in still, and the words that aren't here.
-        new.extra = here.untold(&new.extra);
-        told = true;
+    let told = missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing);
+    // The questions come in still, and the words that aren't here.
+    let gains_only = joins == Joins::Questions && words == Words::Both;
+    if !told && !gains_only {
+        return false;
     }
-    if let Some(here) = here.filter(|_| told) {
-        here.join_words(new, words);
-        told = !here.loses_picture(new);
-    }
-    told
+    here.is_none_or(|here| {
+        here.join_words(new, words, links);
+        !here.loses_picture(new)
+    })
 }
 
 /// The fields that hold text.
@@ -426,7 +434,7 @@ impl<L: LibraryAccess> Store<'_, L> {
         let is_joined = planned.joins != Joins::Not || !missing.is_empty() || is_bare;
         if let Some(id) = card.matched.filter(|_| card.take_fields && is_joined) {
             let here = self.library.with(|lib| Here::read(lib, id, planned.joins)).map_err(core_error)?;
-            card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing);
+            card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing, &links);
         }
         if card.matched.is_none() && is_bare {
             return Ok(Ready::NoPicture);

@@ -15,6 +15,7 @@ use kata_core::clock::ManualClock;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
+use kata_core::store::media::stored_as;
 use kata_core::store::{CardDetail, Library};
 use kata_import::apply::{ImportSummary, apply, puts_back};
 use kata_import::plan::{self, Again, CardState, Choices, ImportPlan, SkipWhy};
@@ -35,10 +36,12 @@ struct Exported {
     parts: Vec<Part>,
     /// Whether it holds the picture itself.
     picture: bool,
+    /// Those it names and doesn't hold.
+    lost: &'static [&'static str],
 }
 
 fn exported(parts: impl IntoIterator<Item = Part>) -> Exported {
-    Exported { parts: parts.into_iter().collect(), picture: true }
+    Exported { parts: parts.into_iter().collect(), picture: true, lost: &[] }
 }
 
 /// Part `number` of a picture, changed at `modified_s` and answered on `day`.
@@ -61,8 +64,12 @@ impl Here {
             })
             .to_vec();
         if from.picture {
-            for (name, of) in [(CELL, "made up"), ("cell (1).png", "another")] {
-                media.push((name.into(), [b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()));
+            for (name, of) in
+                [(CELL, "made up"), ("cell (1).png", "another"), ("a.png", "one"), ("b.png", "two")]
+            {
+                if !from.lost.contains(&name) {
+                    media.push((name.into(), [b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()));
+                }
             }
         }
         let media: Vec<(&str, Vec<u8>)> = media.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
@@ -1004,4 +1011,85 @@ fn a_part_copied_past_any_real_file_still_matches_its_cards() {
     assert_eq!(here.import(&all, Again::Update).added, 1_200);
     let (plan, _) = here.plan(&all, Again::Update);
     assert_eq!((plan.progress.answers, plan.cards.len()), (0, 0));
+}
+
+/// `extra` with the pictures of these tests by their names, `<a>` and `<b>`.
+fn named(extra: &str) -> String {
+    let link = |of: &str| stored_as(&[b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()).unwrap();
+    extra.replace(&format!("![]({})", link("one")), "<a>").replace(&format!("![]({})", link("two")), "<b>")
+}
+
+const A: &str = "<img src=\"a.png\">";
+const B: &str = "<img src=\"b.png\">";
+const STAIN: &str = "Stain <img src=\"a.png\"> under light";
+const ACROSS: &str = "Cut across <img src=\"a.png\"> here";
+const ALONG: &str = "Cut along <img src=\"a.png\"> there";
+
+#[test]
+fn a_picture_found_goes_only_where_its_own_name_is() {
+    let here = library();
+    let without = |lost, file| Exported { lost, ..file };
+    here.import(&without(&["a.png"], saying(10, [(1, STAIN), (2, A)])), Again::Update);
+    let lost = "Stain ![](a.png) under light\n\n![](a.png)";
+    assert_eq!(here.card().extra, lost);
+    here.import(&without(&["a.png"], saying(20, [(3, B)])), Again::Update);
+    assert_eq!(named(&here.card().extra), format!("{lost}\n\n<b>"));
+    here.import(&saying(30, [(1, STAIN)]), Again::Update);
+    assert_eq!(named(&here.card().extra), "Stain <a> under light\n\n<a>\n\n<b>");
+    // Two found at once, each where it is named.
+    let here = library();
+    here.import(&without(&["a.png", "b.png"], saying(10, [(1, A), (2, B)])), Again::Update);
+    here.import(&saying(20, [(2, B), (1, A), (3, "Three")]), Again::ReadAgain);
+    assert_eq!(named(&here.card().extra), "<a>\n\n<b>\n\nThree");
+}
+
+#[test]
+fn words_with_a_picture_are_said_once_whichever_files_hold_it() {
+    let here = library();
+    let bare = |file| Exported { picture: false, ..file };
+    here.import(&saying(10, [(1, ACROSS)]), Again::Update);
+    for (file, extra) in [
+        (bare(saying(10, [(1, ACROSS), (2, ALONG)])), "Cut across <a> here\n\nCut along ![](a.png) there"),
+        (
+            bare(saying(10, [(1, ACROSS), (2, ALONG), (3, "Three")])),
+            "Cut across <a> here\n\nCut along ![](a.png) there\n\nThree",
+        ),
+        (saying(20, [(1, ACROSS), (2, ALONG)]), "Cut across <a> here\n\nCut along <a> there\n\nThree"),
+    ] {
+        here.import(&file, Again::Update);
+        assert_eq!(named(&here.card().extra), extra);
+    }
+}
+
+#[test]
+fn a_picture_found_is_put_right_in_words_kept_apart() {
+    let here = library();
+    let long: &'static str =
+        Box::leak(format!("{}<br><br>{ACROSS}<br><br>End", "word ".repeat(60_000)).into_boxed_str());
+    here.import(&saying(10, [(2, "Two")]), Again::Update);
+    here.import(&Exported { lost: &["a.png"], ..saying(20, [(1, long)]) }, Again::Update);
+    assert!(whole(&here, &here.card().extra).contains("Cut across ![](a.png) here"));
+    for _ in 0..2 {
+        here.import(&saying(30, [(1, long)]), Again::ReadAgain);
+        let extra = here.card().extra;
+        assert!(extra.ends_with(')'), "{extra:.300}");
+        let all = named(&whole(&here, &extra));
+        assert!(all.ends_with("\n\nCut across <a> here\n\nEnd"), "{}", &all[all.len() - 200..]);
+    }
+}
+
+#[test]
+fn a_joined_card_that_gains_nothing_says_nothing_is_put_back() {
+    let here = library();
+    here.import(&saying(10, [(1, STAIN), (2, "Two")]), Again::Update);
+    let deck = here.card().deck;
+    here.lib.lock().unwrap().set_archived(EntityRef::Deck(deck), true).unwrap();
+    let back = |file: &Exported| {
+        let (plan, files) = here.plan(file, Again::ReadAgain);
+        puts_back(&plan, || Some(files), &mut HashMap::new(), &here.lib.lock().unwrap()).unwrap().len()
+    };
+    let (same, more) = (saying(10, [(1, STAIN)]), saying(10, [(1, ALONG)]));
+    assert_eq!((back(&same), back(&more)), (0, 1));
+    assert_eq!(here.import(&same, Again::ReadAgain).updated, 0);
+    assert_eq!(here.import(&more, Again::ReadAgain).updated, 1);
 }

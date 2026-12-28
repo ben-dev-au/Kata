@@ -45,7 +45,7 @@ impl PictureFields {
         if notes.clone().any(|n| n.guid.starts_with(occlusion::JOINED)) {
             return PictureFields { boxes: 0, image: Some(1) };
         }
-        let (is_bare, shown) = (on_front(t).is_empty(), on_question(t));
+        let (is_bare, shown) = (on_front(t).is_empty(), plainly_on_front(t));
         let is_shown = |i: usize| is_bare || t.fields.get(i).is_some_and(|f| shown.contains(f));
         let most = |sign: fn(&str) -> bool, but: Option<usize>| {
             let mut best = (0, None);
@@ -96,6 +96,13 @@ fn card_kind(t: &NoteType, questions: &str) -> CardKind {
 pub(crate) fn on_front(t: &NoteType) -> HashSet<String> {
     let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
     fronts.filter(|r| !r.section).map(|r| r.field).collect()
+}
+
+/// The fields `t`'s cards show the whole of with the question, by name,
+/// whether or not they also ask for it to be typed in.
+pub(crate) fn plainly_on_front(t: &NoteType) -> HashSet<String> {
+    let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
+    fronts.filter(|r| !r.section && !r.typed).map(|r| r.field).collect()
 }
 
 /// The fields `t`'s cards ask to be typed in, by name.

@@ -122,9 +122,11 @@ fn a_view_box_of_the_same_proportions_or_stretched_to_fit_is_read() {
 
 #[test]
 fn a_style_that_only_paints_is_read() {
-    let shape = rect("a1-ao-1", 20).replace("<rect ", "<rect style=\"fill:#fff; stroke-width: 2\" ");
-    let painted =
-        format!("<style>.mask {{ fill: red; opacity: .5 }}</style><g style=\"stroke:red\">{shape}</g>");
+    let shape = rect("a1-ao-1", 20)
+        .replace("<rect ", "<rect style=\"fill:#fff; stroke-width: 2; text-transform:none\" ");
+    let painted = format!(
+        "<style>/* width: 4px; @import */ .mask {{ fill: red; opacity: .5 }}</style><g style=\"stroke:red\">{shape}</g>"
+    );
     let plan = planned(&package(&[part("a1-ao", 1)], &[("a1-ao-O.svg", file(&painted))]));
     assert_eq!((plan.cards.len(), plan.skipped), (1, vec![]));
 }
@@ -358,6 +360,7 @@ fn a_type_that_asks_with_only_its_mask_never_shows_the_picture() {
         (plan.cards.len(), plan.skipped)
     };
     assert_eq!(cards(&["Image", "Question Mask"]), (1, vec![]));
+    assert_eq!(cards(&["Image", "type:Image", "Question Mask"]), (1, vec![]));
     for question in [
         &["Question Mask"][..],
         &["Header", "Question Mask"],

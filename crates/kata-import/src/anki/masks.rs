@@ -16,7 +16,7 @@ use crate::convert::escape::decode_uri_component;
 use crate::convert::occlusion;
 use crate::convert::strip_tags;
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
-use crate::plan::{on_front, on_question};
+use crate::plan::{on_front, plainly_on_front};
 
 /// The largest mask file read, and the most read of them all.
 const FILE_BYTES: u64 = 4 << 20;
@@ -228,7 +228,7 @@ impl Columns {
         let places = |names: HashSet<String>| -> BTreeSet<usize> {
             t.fields.iter().enumerate().filter(|(_, name)| names.contains(*name)).map(|(i, _)| i).collect()
         };
-        let (front, shown) = (places(on_front(t)), places(on_question(t)));
+        let (front, shown) = (places(on_front(t)), places(plainly_on_front(t)));
         let mut question: BTreeSet<usize> = front.difference(&own).copied().collect();
         // One only told with the answer is never the one asked about.
         let is_shown = |i: &usize| !own.contains(i) && (front.is_empty() || shown.contains(i));

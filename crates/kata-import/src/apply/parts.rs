@@ -81,11 +81,6 @@ impl Here {
         }))
     }
 
-    /// Every word told with the answer, as far as it can be read.
-    fn told(&self) -> &str {
-        self.whole.as_deref().unwrap_or(&self.card.extra)
-    }
-
     /// Whether `new` is without a picture that this card shows, or would be
     /// a picture card with none.
     pub fn loses_picture(&self, new: &NewCard) -> bool {
@@ -93,37 +88,28 @@ impl Here {
         new.kind == CardKind::Picture && !has_picture(&new.front) && !had_none
     }
 
-    /// The paragraphs of `given` to bring in when which of its pictures are
-    /// this card's can't be told: not one that is here but for its pictures.
-    pub fn untold(&self, given: &str) -> String {
-        let here: HashSet<String> = paragraphs(self.told()).into_iter().map(|p| Bare::of(p).words).collect();
-        let more = paragraphs(given).into_iter().filter(|p| {
-            let bare = Bare::of(p);
-            !bare.lacks_picture || !here.contains(&bare.words)
-        });
-        more.collect::<Vec<_>>().join("\n\n")
-    }
-
-    /// Joins the words told with the answer, and the tags.
-    pub fn join_words(&self, new: &mut NewCard, words: Words) {
+    /// Joins the words told with the answer, and the tags. A picture here
+    /// that Kata lacks is told by its name alone: it is the file's in `links`.
+    pub fn join_words(&self, new: &mut NewCard, words: Words, links: &HashMap<String, String>) {
         if words == Words::Given {
             return;
         }
         let here = &self.card;
-        // Words kept in a file are as they were written; others may name a
-        // picture that is found only now.
-        let shown =
-            if self.whole.is_some() { here.extra.clone() } else { with_found(&here.extra, &new.extra) };
-        let told = self.whole.as_deref().unwrap_or(&shown);
-        let more = lacking(told, &new.extra);
+        let put_right = |text: &str| {
+            let mut text = text.to_owned();
+            relink(&mut text, links, &HashSet::new());
+            text
+        };
+        let (shown, whole) = (put_right(&here.extra), self.whole.as_deref().map(put_right));
+        let more = unheld(whole.as_deref().unwrap_or(&shown), &new.extra);
         let extra = joined(&shown, &more);
         let is_long = extra.len() > MAX_FIELD_BYTES && holds_apart(&here.extra);
-        new.extra = match &self.whole {
-            _ if !is_long => extra,
+        new.extra = match &whole {
             // All of it goes to a text file again.
-            Some(whole) => joined(whole, &more),
+            Some(text) if is_long || whole != self.whole => joined(text, &more),
             // What is kept apart can't be read here, so these may be in it.
-            None => shown,
+            None if is_long => shown,
+            _ => extra,
         };
         let more: Vec<String> = new.tags.drain(..).filter(|tag| !here.tags.contains(tag)).collect();
         new.tags = here.tags.iter().cloned().chain(more).collect();
@@ -139,34 +125,69 @@ fn whole(lib: &Library, extra: &str) -> Option<String> {
     (before.trim() == opening(&text).trim()).then(|| text + after)
 }
 
-/// A paragraph without the addresses its links and pictures have.
+/// A paragraph's words, and what each picture in it is.
 struct Bare {
     words: String,
-    /// It names a picture the library doesn't keep.
-    lacks_picture: bool,
+    pictures: Vec<String>,
 }
 
 impl Bare {
     fn of(paragraph: &str) -> Bare {
-        let mut bare = Bare { words: String::with_capacity(paragraph.len()), lacks_picture: false };
-        let mut rest = paragraph;
-        while let Some((at, open)) =
-            ["](", "src=\""].iter().filter_map(|open| Some((rest.find(open)?, *open))).min()
-        {
-            let (before, target) = rest.split_at(at + open.len());
+        let mut bare = Bare { words: String::with_capacity(paragraph.len()), pictures: Vec::new() };
+        let (mut rest, mut label) = (paragraph, 0);
+        while let Some(at) = rest.find(['(', '"']) {
+            let (before, after) = rest.split_at(at + 1);
             bare.words.push_str(before);
-            let is_picture = open != "](" || before.rfind("![").is_some_and(|i| !before[i..at].contains(']'));
-            let (target, after) = target.split_at(if open == "](" {
-                address(target)
-            } else {
-                target.find('"').unwrap_or(target.len())
-            });
-            bare.lacks_picture |= is_picture && !target.contains("://") && !is_stored(target);
             rest = after;
+            let length = if bare.words.ends_with("](") {
+                let label = &bare.words[label..bare.words.len() - 2];
+                label.rfind("![").filter(|&at| !label[at..].contains(']')).map(|_| address(rest))
+            } else if bare.words.ends_with("src=\"") {
+                rest.find('"')
+            } else {
+                continue;
+            };
+            label = bare.words.len();
+            let (picture, after) = rest.split_at(length.unwrap_or(0));
+            if !picture.is_empty() {
+                bare.pictures.push(picture.to_owned());
+                rest = after;
+            }
         }
         bare.words.push_str(rest);
         bare
     }
+
+    /// Whether this may be `here`, whose words are the same: each picture is
+    /// the one there, or one the library lacks where it has some picture.
+    fn may_be(&self, here: &Bare) -> bool {
+        self.pictures.len() == here.pictures.len()
+            && self.pictures.iter().zip(&here.pictures).all(|(given, held)| {
+                given == held || (is_stored(held) && !is_stored(given) && !given.contains("://"))
+            })
+    }
+}
+
+/// The paragraphs of `given` that `here` lacks, but for those that may be one
+/// it has, each of which stands for one.
+fn unheld<'g>(here: &str, given: &'g str) -> Vec<&'g str> {
+    let mut more = lacking(here, given);
+    if !more.iter().any(|p| p.contains("](") || p.contains("src=\"")) {
+        return more;
+    }
+    let given: HashSet<&str> = paragraphs(given).into_iter().collect();
+    let mut held: HashMap<String, Vec<Bare>> = HashMap::new();
+    for bare in paragraphs(here).into_iter().filter(|p| !given.contains(p)).map(Bare::of) {
+        held.entry(bare.words.clone()).or_default().push(bare);
+    }
+    more.retain(|paragraph| {
+        let bare = Bare::of(paragraph);
+        let Some(alike) = held.get_mut(&bare.words) else { return true };
+        let Some(at) = alike.iter().position(|here| bare.may_be(here)) else { return true };
+        alike.remove(at);
+        false
+    });
+    more
 }
 
 /// How long the address `text` starts with is: to the bracket that closes
@@ -185,25 +206,6 @@ fn address(text: &str) -> usize {
         c => c == ')' || c.is_whitespace(),
     });
     end.map_or(text.len(), |(at, _)| at)
-}
-
-/// The words `here`, each paragraph that names a picture Kata lacks as
-/// `given` has it, where that is the same but for its pictures.
-fn with_found(here: &str, given: &str) -> String {
-    let mut now = here.to_owned();
-    let found: HashMap<String, &str> = paragraphs(given)
-        .into_iter()
-        .map(|p| (Bare::of(p), p))
-        .filter(|(bare, _)| !bare.lacks_picture)
-        .map(|(bare, p)| (bare.words, p))
-        .collect();
-    for paragraph in paragraphs(here) {
-        let bare = Bare::of(paragraph);
-        if let Some(found) = found.get(&bare.words).filter(|_| bare.lacks_picture) {
-            now = now.replacen(paragraph, found, 1);
-        }
-    }
-    now
 }
 
 /// The words here, then each paragraph of `given` they lack.
@@ -303,7 +305,30 @@ fn fence_mark(line: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{both, paragraphs};
+    use super::{both, paragraphs, unheld};
+
+    #[test]
+    fn words_that_may_be_here_but_for_a_lost_picture_are_not_said_again() {
+        let [a, b] = ["a", "b"].map(|c| format!("![](media/{}.png)", c.repeat(64)));
+        let cases = [
+            // One lost may be the one here, but not two of them.
+            (format!("x {a}"), "x ![](c.png)".to_owned(), vec![]),
+            (a.clone(), "![](c.png)\n\n![](d.png)".into(), vec!["![](d.png)"]),
+            (format!("{a}\n\n![](d.png)"), "![](d.png)\n\n![](c.png)".into(), vec![]),
+            (format!("{a}\n\n{b}"), format!("{a}\n\n![](c.png)"), vec![]),
+            // Another picture, other words or another link is something else.
+            (a.clone(), b.clone(), vec![b.as_str()]),
+            ("x ![](a.png)".into(), "x ![](b.png)".into(), vec!["x ![](b.png)"]),
+            ("x ![](a.png)".into(), format!("x {b}"), vec!["x B"]),
+            (format!("x {a}"), "y ![](c.png)".into(), vec!["y ![](c.png)"]),
+            ("[x](one)".into(), "[x](two)".into(), vec!["[x](two)"]),
+            (format!("[![]({}", &a[4..]), "[![](c.png)".into(), vec![]),
+        ];
+        for (here, given, more) in &cases {
+            let more: Vec<String> = more.iter().map(|p| p.replace('B', &b)).collect();
+            assert_eq!(unheld(here, given), more, "{here:?} {given:?}");
+        }
+    }
 
     #[test]
     fn a_blank_line_parts_words_but_not_code_or_a_list_item() {

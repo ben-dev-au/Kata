@@ -114,12 +114,25 @@ fn moves(css: &str) -> bool {
         "scale",
         "zoom",
     ];
-    let css = css.to_ascii_lowercase();
+    let css = uncommented(&css.to_ascii_lowercase());
     css.contains("@import")
         || css.split(['{', '}', ';']).filter_map(|set| set.split_once(':')).any(|(name, _)| {
             let name = name.trim_end().rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next();
-            name.is_some_and(|name| PLACES.contains(&name) || name.ends_with("transform"))
+            name.is_some_and(|name| {
+                PLACES.contains(&name) || (name.ends_with("transform") && name != "text-transform")
+            })
         })
+}
+
+/// `css` without its comments.
+fn uncommented(css: &str) -> String {
+    let mut parts = css.split("/*");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push(' ');
+        out.push_str(part.split_once("*/").map_or("", |(_, after)| after));
+    }
+    out
 }
 
 /// A group being read: the note it belongs to, and where it is moved to.
