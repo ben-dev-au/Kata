@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use super::envelope::Ctx;
 use super::ids::{card_ids, cards, number, numbers};
 use super::notes::{self, Decks, MODELS};
+use crate::checks::CardEdit;
 use crate::request::{Request, Response};
 
 /// AnkiConnect's version, which tools check.
@@ -189,10 +190,15 @@ fn update_fields(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
         return Err("updateNoteFields doesn't keep a `picture`; store the image with storeMediaFile and put <img src=\"its name\"> in the field.".into());
     }
     let id = note.get("id").and_then(Value::as_i64).ok_or("The note needs its `id`.")?;
+    let _turn = ctx.door.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let found = cards(ctx, &[id])?;
     let Some(card) = found.first() else { return Err(format!("Note was not found: {id}")) };
     let sent = note.get("fields").cloned().unwrap_or_else(|| json!({}));
     let edit = notes::edit(ctx, card, &sent)?;
+    if edit == CardEdit::default() {
+        // Sent back as they were read: nothing to change, nor to suggest.
+        return Ok(Value::Null);
+    }
     for card in &found {
         ctx.call(Request::EditCard { id: card.id.clone(), edit: edit.clone(), suggest: None })?;
     }

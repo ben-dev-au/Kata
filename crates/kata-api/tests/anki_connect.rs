@@ -8,13 +8,15 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::time::Duration;
 
 use kata_api::anki::Door;
 use kata_api::config::Config;
 use kata_api::server::{Limits, serve};
 use kata_api::{ApiError, Backend, Caller, Direct, Request, Response};
 use kata_core::clock::ManualClock;
+use kata_core::settings::Setting;
 use kata_core::store::Library;
 use serde_json::{Value, json};
 
@@ -63,9 +65,15 @@ struct Kata {
 }
 
 fn kata() -> Kata {
+    kata_set(|_| {})
+}
+
+/// A Kata whose library `set` had first.
+fn kata_set(set: impl FnOnce(&mut Library)) -> Kata {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("library.kata");
-    let library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    let mut library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    set(&mut library);
     let backend = Arc::new(Windowed { direct: Direct::new(library), browsed: Mutex::new(Vec::new()) });
     Kata { door: Door::default(), backend, dir, file }
 }
@@ -608,6 +616,64 @@ fn fields_sent_back_as_they_were_read_change_nothing() {
         let now = k.card(&id);
         assert_eq!((now.front, now.back, now.extra), (made.front, made.back, made.extra));
     }
+}
+
+#[test]
+fn fields_sent_back_unchanged_are_no_change_waiting_in_drafts() {
+    let made = kata_set(|lib| lib.set_setting(Setting::ToolCards, r#""drafts""#).unwrap());
+    made.ok("createDeck", json!({ "deck": "Cells" }));
+    let id = made.ok("addNote", json!({ "note": basic("Cells", "A <b>cell</b>", "Small") }));
+    let sent =
+        |front: &str| json!({ "note": { "id": id, "fields": { "Front": front, "Back": "<p>Small</p>" } } });
+    made.ok("updateNoteFields", sent("<p>A <strong>cell</strong></p>"));
+}
+
+/// Kata, letting another tool go ahead as soon as a card is first read, and
+/// waiting for it a moment.
+struct Between<'k> {
+    kata: &'k Kata,
+    go: Mutex<Option<mpsc::Sender<()>>>,
+    done: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Backend for Between<'_> {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        let reads = matches!(request, Request::CardsByApiId { .. });
+        let answer = self.kata.backend.call(caller, request);
+        if let Some(go) = self.go.lock().unwrap().take_if(|_| reads) {
+            go.send(()).unwrap();
+            // Unanswered when the other waits its turn.
+            let _ = self.done.lock().unwrap().recv_timeout(Duration::from_millis(300));
+        }
+        answer
+    }
+}
+
+#[test]
+fn two_tools_changing_a_note_at_once_both_get_their_change() {
+    let k = kata();
+    let id = k.ok("addNote", json!({ "note": occlusion(&k, SHAPES, r#"<img src="cell.png">"#) }));
+    let change = |fields: Value| {
+        json!({ "action": "updateNoteFields", "version": 6, "params": { "note": { "id": id, "fields": fields } } })
+            .to_string()
+    };
+    let one_box = SHAPES.split("<br>").next().unwrap();
+    let (first, second) = (change(json!({ "Header": "Name it" })), change(json!({ "Occlusion": one_box })));
+    let ((go, gone), (finish, done)) = (mpsc::channel(), mpsc::channel());
+    let between = Between { kata: &k, go: Mutex::new(Some(go)), done: Mutex::new(done) };
+    std::thread::scope(|threads| {
+        let k = &k;
+        threads.spawn(move || {
+            gone.recv().unwrap();
+            assert_eq!(k.raw(&second, Some(OBSIDIAN), true)["error"], Value::Null);
+            let _ = finish.send(());
+        });
+        let reply = k.door.answer(first.as_bytes(), Some(OBSIDIAN), true, KEY, &between);
+        assert!(String::from_utf8_lossy(&reply).contains("\"error\":null"));
+    });
+    let front = k.card(&id).front;
+    let picture = kata_render::Picture::read(&front);
+    assert_eq!((picture.question.as_str(), picture.boxes.len()), ("Name it", 1), "{front}");
 }
 
 #[test]
