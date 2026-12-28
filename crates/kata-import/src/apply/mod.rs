@@ -11,7 +11,7 @@ mod parts;
 mod pictures;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,11 +75,13 @@ pub struct ImportSummary {
     pub updated: u32,
     /// Answers that came in.
     pub answers: u32,
-    /// The collections new cards went to, each once, none for no collection,
-    /// with the place in the plan's list of the one they were for: one made may
-    /// have another name than it was asked by, and a deck moved during the
-    /// import takes its cards along.
+    /// The collections new cards were sent to, none for no collection, each
+    /// with its place in the plan's list, once: one made may have another name
+    /// than it was asked by.
     pub collections: Vec<(usize, Option<CollectionId>)>,
+    /// The collections the decks that took them are in as the import ends,
+    /// none for no collection: a deck moved meanwhile takes its cards along.
+    pub now_in: BTreeSet<Option<CollectionId>>,
     /// Answers dated after the import began, moved back to it.
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
@@ -116,11 +118,10 @@ pub fn apply<L: LibraryAccess>(
     summary.skipped = plan.skipped.iter().copied().filter(|&(why, _)| is_left_out(why)).collect();
     let (mut skipped, mut left, mut bare) = (0, 0, 0);
     let mut done = 0_u32;
-    // Where the last batches put their cards, for as long as they go to one collection.
     let (mut to, mut decks) = (None, FileDecks::default());
     for (into, batch) in batches(plan) {
         if to.replace(into) != Some(into) {
-            decks = FileDecks::default();
+            decks.next_collection();
         }
         if stop.load(Ordering::SeqCst) {
             summary.stopped_at = Some(done);
@@ -157,17 +158,11 @@ pub fn apply<L: LibraryAccess>(
         if !cards.is_empty() {
             let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
             let batch = ImportBatch { collection, cards, started_ms };
-            let (report, went) = library
-                .with(|lib| Ok((lib.import_next(&batch, &mut decks)?, lib.import_went_to(&decks)?)))
-                .map_err(core_error)?;
+            let report = library.with(|lib| lib.import_next(&batch, &mut decks)).map_err(core_error)?;
             if let Some(at) = into.filter(|_| report.collection.is_some() || report.added > 0) {
                 collections[at] = report.collection.into();
-                // Where its decks are now: they may have been moved since the last batch.
-                summary.collections.retain(|&(one, _)| one != at);
-                for to in went {
-                    if !summary.collections.iter().any(|&(_, one)| one == to) {
-                        summary.collections.push((at, to));
-                    }
+                if !summary.collections.contains(&(at, report.collection)) {
+                    summary.collections.push((at, report.collection));
                 }
             }
             summary.added += report.added;
@@ -178,6 +173,8 @@ pub fn apply<L: LibraryAccess>(
         done += u32::try_from(batch.len()).unwrap_or(u32::MAX);
         progress(Progress { done, total, stage: Stage::Cards });
     }
+    // The cards are in whether or not this can be read.
+    summary.now_in = library.with(|lib| lib.import_went_to(&decks)).unwrap_or_default();
     for (why, more) in
         [(SkipWhy::TooLarge, skipped), (SkipWhy::ImageOcclusion, bare), (SkipWhy::Pictures, left)]
     {

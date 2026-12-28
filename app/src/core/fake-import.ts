@@ -492,6 +492,8 @@ export class FakeImports {
       updated: found.written - added,
       answers: found.text === null && stoppedAt === null ? plan.progress.answers : 0,
       collections: [...found.collections.values()],
+      // Its decks aren't followed when they are moved during the import.
+      nowIn: [...found.collections.values()].map(({ id, name }) => ({ id, name })),
       movedFromFuture: 0,
       notKept: plan.media.notKept,
       skipped: plan.skipped,

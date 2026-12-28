@@ -908,3 +908,18 @@ fn a_deck_deleted_during_an_import_stays_deleted_and_the_rest_go_to_a_new_one() 
     assert_eq!(held(&lib), [("Spanish".to_owned(), 1)]);
     assert_ne!(deck_named(&lib, "Spanish"), first);
 }
+
+#[test]
+fn a_planned_deck_in_the_archive_comes_back_though_the_import_makes_a_collection() {
+    let (mut lib, _) = device_at(T0);
+    lib.import_batch(&new_in(&["Spanish"], &[], "g1")).unwrap();
+    let spanish = deck_named(&lib, "Spanish");
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    let batch = ImportBatch {
+        collection: ImportCollection::New("Languages".into()),
+        ..new_in(&["Spanish"], &[spanish], "g2")
+    };
+    lib.import_batch(&batch).unwrap();
+    assert_eq!(lib.archived().unwrap(), []);
+    assert_eq!(held(&lib), [("Spanish".to_owned(), 2)]);
+}

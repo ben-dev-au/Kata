@@ -22,6 +22,7 @@ const SUMMARY: ImportSummary = {
   updated: 0,
   answers: 12,
   collections: [{ id: "1", name: "Languages", at: 0 }, { id: "2", name: "Rust", at: 1 }],
+  nowIn: [{ id: "1", name: "Languages" }, { id: "2", name: "Rust" }],
   movedFromFuture: 4,
   notKept: TWICE,
   skipped: [

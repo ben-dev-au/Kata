@@ -182,8 +182,8 @@ pub struct IntoView {
 pub struct WentIntoView {
     pub name: Option<String>,
     pub id: Option<String>,
-    /// The place in the plan's list of the one its cards were for: it may
-    /// have had no id yet or another name there.
+    /// Its place in the plan's list, where it may have had no id yet or
+    /// another name.
     pub at: usize,
 }
 
@@ -320,8 +320,10 @@ pub struct SummaryView {
     pub added: u32,
     pub updated: u32,
     pub answers: u32,
-    /// Where new cards went.
+    /// Where new cards were sent.
     pub collections: Vec<WentIntoView>,
+    /// Where the decks that took them are as it ends.
+    pub now_in: Vec<IntoView>,
     pub moved_from_future: u32,
     pub not_kept: Vec<NotKept>,
     pub skipped: Vec<Count<SkipView>>,
@@ -357,6 +359,11 @@ pub fn summary(done: &ImportSummary, total: u32, name: impl Fn(CollectionId) -> 
             .collections
             .iter()
             .map(|&(at, id)| WentIntoView { name: id.map(&name), id: id.map(|id| id.to_string()), at })
+            .collect(),
+        now_in: done
+            .now_in
+            .iter()
+            .map(|id| id.map_or(IntoView { name: None, id: None }, |id| existing(id, &name)))
             .collect(),
         moved_from_future: done.moved_from_future,
         not_kept: not_kept(&done.not_kept),

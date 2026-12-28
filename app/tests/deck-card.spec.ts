@@ -79,15 +79,10 @@ test("the_learn_by_date_sits_at_the_bar_s_end", async ({ page }) => {
   const post = card.locator("[data-learn-by]");
   // The soonest still to come, not one already past.
   await expect(post).toHaveText("10 Feb");
-  const bar = await card.locator("[data-bar]").boundingBox();
-  const at = await post.boundingBox();
-  expect(bar).not.toBeNull();
-  expect(at).not.toBeNull();
-  if (bar && at) {
-    expect(at.x).toBeGreaterThanOrEqual(bar.x + bar.width);
-    expect(at.x - (bar.x + bar.width)).toBeLessThan(12);
-    expect(Math.abs(at.y + at.height / 2 - (bar.y + bar.height / 2))).toBeLessThan(6);
-  }
+  const [bar, at] = await boxes(card.locator("[data-bar]"), post);
+  expect(at.x).toBeGreaterThanOrEqual(bar.x + bar.width);
+  expect(at.x - (bar.x + bar.width)).toBeLessThan(12);
+  expect(Math.abs(at.y + at.height / 2 - (bar.y + bar.height / 2))).toBeLessThan(6);
 });
 
 test("the_ready_panel_shows_the_day_s_ring_and_its_key", async ({ page }) => {
@@ -193,9 +188,16 @@ test("new_is_the_same_blue_on_the_card_and_the_deck_page", async ({ page }) => {
 });
 
 /** How far apart the middles of two boxes are, up and down. */
+/** Both boxes at one moment: Home redrawn between two measures moves what's under it. */
+async function boxes(a: Locator, b: Locator): Promise<[DOMRect, DOMRect]> {
+  const other = await b.elementHandle();
+  const [one, two] = await a.evaluate((el, other) => [el, other].map((each) => each?.getBoundingClientRect().toJSON() as DOMRect | undefined), other);
+  if (!one?.width || !two?.width) throw new Error("not drawn");
+  return [one, two];
+}
+
 async function offMiddle(a: Locator, b: Locator): Promise<number> {
-  const [one, two] = [await a.boundingBox(), await b.boundingBox()];
-  if (!one || !two) throw new Error("not drawn");
+  const [one, two] = await boxes(a, b);
   return Math.abs(one.y + one.height / 2 - (two.y + two.height / 2));
 }
 
@@ -203,8 +205,6 @@ test("the_sort_key_sits_level_with_its_way_and_the_view_toggle", async ({ page }
   await page.goto("/");
   const key = home(page).locator("[data-sort-key]");
   await expect(key).toBeVisible();
-  // Its font arriving moves the bar between two measures.
-  await page.evaluate(() => document.fonts.ready);
   expect(await offMiddle(key, home(page).locator("[data-sort-way]"))).toBeLessThanOrEqual(1);
   expect(await offMiddle(key, home(page).locator("[data-layout=table]"))).toBeLessThanOrEqual(1);
 });

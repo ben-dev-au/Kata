@@ -759,11 +759,11 @@ export interface IntoCollection {
   id: string | null;
 }
 
-/** A collection an import's new cards went to, or none, with neither name nor id. */
+/** A collection an import's new cards were sent to, or none, with neither name nor id. */
 export interface WentInto {
   name: string | null;
   id: string | null;
-  /** The place in the plan's list of the one its cards were for: it may have had no id yet or another name there. */
+  /** Its place in the plan's list, where it may have had no id yet or another name. */
   at: number;
 }
 
@@ -897,8 +897,10 @@ export interface ImportSummary {
   added: number;
   updated: number;
   answers: number;
-  /** The collections new cards went to. */
+  /** The collections new cards were sent to. */
   collections: WentInto[];
+  /** The collections the decks that took them are in as it ends: a deck moved meanwhile takes its cards along. */
+  nowIn: IntoCollection[];
   movedFromFuture: number;
   notKept: NotKept[];
   skipped: { why: SkipWhy; count: number }[];

@@ -1183,7 +1183,8 @@ fn a_deck_moved_or_renamed_during_its_import_still_takes_the_rest() {
         lib.move_decks_to_new(&[only(lib)], "Uni").unwrap();
     });
     let uni = moved.lock().unwrap().collections().unwrap()[0].id;
-    assert_eq!(summary.collections, [(0, Some(uni))], "where they are, not where they were going");
+    assert_eq!(summary.collections, [(0, None)], "where they were sent");
+    assert_eq!(Vec::from_iter(summary.now_in), [Some(uni)], "where they are");
     assert_eq!(held_by_deck(&moved), [(name, 1_100)]);
     let renamed = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
     run_and(&plan, &mut files, &renamed, &|lib| {
@@ -1223,4 +1224,25 @@ fn of_two_decks_of_one_name_new_cards_join_the_one_with_most_of_the_file_s() {
     let (more, mut files) = package(dir.path(), &basic_package(&numbered(6)));
     run(&plan::build(&more, &known(&lib), Again::AddNewOnly, NOW), Some(&mut files), &lib, None);
     assert_eq!(lib.lock().unwrap().deck_counts(&[fewer]).unwrap().cards, 2);
+}
+
+#[test]
+fn a_deck_moved_while_another_collection_s_cards_come_in_is_named_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (package, mut files) = package(dir.path(), &basic_package(&numbered(1_100)));
+    let mut plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    plan.collections =
+        ["First", "Second"].map(|name| kata_core::store::ImportCollection::New(name.into())).to_vec();
+    for (i, planned) in plan.cards.iter_mut().enumerate() {
+        planned.into = Some(usize::from(i >= 500));
+    }
+    let summary = run_and(&plan, &mut files, &lib, &|lib| {
+        let first = lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+        lib.move_decks_to_new(&[first], "Uni").unwrap();
+    });
+    let lib = lib.lock().unwrap();
+    let id = |name: &str| lib.collections().unwrap().into_iter().find(|c| c.name == name).map(|c| c.id);
+    assert_eq!(summary.collections, [(0, id("First")), (1, id("Second"))], "each sent to once");
+    assert_eq!(summary.now_in, [id("Second"), id("Uni")].into());
 }

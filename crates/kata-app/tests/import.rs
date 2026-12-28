@@ -568,7 +568,9 @@ fn the_table_takes_what_the_page_sends_and_sends_its_rows() {
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
     let into: Vec<&str> = summary.collections.iter().filter_map(|c| c.name.as_deref()).collect();
     assert_eq!(into, ["Languages"]);
-    assert!(summary.collections[0].id.is_some(), "for its Open button");
+    let [now] = summary.now_in.as_slice() else { panic!("{summary:?}") };
+    assert_eq!(now.name.as_deref(), Some("Languages"));
+    assert_eq!(now.id, summary.collections[0].id, "for its Open button");
 }
 
 #[test]
@@ -655,6 +657,8 @@ fn a_deck_can_be_told_to_go_in_no_collection_and_never_joins_another_files() {
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
     let [went] = summary.collections.as_slice() else { panic!("{summary:?}") };
     assert_eq!((&went.name, &went.id, went.at), (&None, &None, 0), "in no collection");
+    let [now] = summary.now_in.as_slice() else { panic!("{summary:?}") };
+    assert_eq!((&now.name, &now.id), (&None, &None));
     let lib = library.lock().unwrap();
     assert_eq!(lib.collections().unwrap(), []);
     let decks = lib.decks(&Day::utc(NOW)).unwrap();

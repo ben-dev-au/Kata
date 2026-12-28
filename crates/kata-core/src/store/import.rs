@@ -129,8 +129,8 @@ impl Ways {
 /// A deck's path: the names on it, top first, and those decks.
 type Way = (Arc<[String]>, Arc<[DeckId]>);
 
-/// The decks an import's new cards go to, kept from one batch to the next of
-/// a collection: moving or renaming one meanwhile doesn't part its cards.
+/// The decks an import's new cards go to, kept from one batch to the next:
+/// moving or renaming one meanwhile doesn't part its cards.
 #[derive(Default, Debug)]
 pub struct FileDecks {
     /// Those found or made, by the last of the card's [`ImportCard::here`],
@@ -143,6 +143,13 @@ pub struct FileDecks {
 }
 
 impl FileDecks {
+    /// Starts on another collection: its decks are its own, even of the same
+    /// names. Those that took a card stay known.
+    pub fn next_collection(&mut self) {
+        self.at.clear();
+        self.made.clear();
+    }
+
     fn get(&self, card: &ImportCard, depth: usize) -> Option<DeckId> {
         self.at.get(&card.here.last().copied())?.get(&card.deck[..depth]).copied()
     }
@@ -701,8 +708,9 @@ impl Library {
         Ok(free_name(name, |candidate| taken.contains(candidate)))
     }
 
-    /// The deck at the card's path in `collection`, or in none: one already
-    /// here or made earlier in the import, or a new one (its parents first).
+    /// The deck a new card goes to: the one known furthest down its path,
+    /// wherever it is now, then those below it by name, or new ones. With none
+    /// known, the path starts at the top of `collection`, or in none.
     fn import_deck(
         &self,
         ops: &mut Vec<Op>,
@@ -808,8 +816,8 @@ impl Library {
         Ok(into)
     }
 
-    /// Leaves out the decks deleted since an earlier batch: its next cards
-    /// go to one of the name, or a new one.
+    /// Leaves out the decks deleted since an earlier batch, so no more cards
+    /// go to them.
     fn forget_deleted(&self, decks: &mut FileDecks) -> Result<()> {
         let mut gone = HashSet::new();
         for id in decks.at.values().flat_map(HashMap::values) {
@@ -882,18 +890,21 @@ impl Library {
                 if let Some(deck) = self.deck_of(card)? {
                     self.add_way(&mut ways, deck)?;
                 }
-            } else if let Some(into) = into
-                && paths.insert((&c.deck, &c.here))
-            {
+            } else if paths.insert((&c.deck, &c.here)) {
                 let (known, mut deepest) = self.import_deck_known(used, c)?;
-                for depth in known + 1..=c.deck.len() {
-                    let Some(deck) = self.import_deck_named(used, into, deepest, c, depth)? else { break };
-                    deepest = Some(deck);
+                // Below it, or with none, by name: a collection to be made has none yet.
+                if let Some(into) = into {
+                    for depth in known + 1..=c.deck.len() {
+                        let Some(deck) = self.import_deck_named(used, into, deepest, c, depth)? else {
+                            break;
+                        };
+                        deepest = Some(deck);
+                    }
                 }
-                match (deepest, into) {
-                    (Some(deck), _) => self.add_way(&mut ways, deck)?,
-                    (None, Some(into)) => ways.add_collection(into),
-                    (None, None) => {}
+                if let Some(deck) = deepest {
+                    self.add_way(&mut ways, deck)?;
+                } else if let Some(into) = into.flatten() {
+                    ways.add_collection(into);
                 }
             }
         }
