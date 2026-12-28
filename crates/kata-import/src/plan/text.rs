@@ -458,7 +458,7 @@ impl<'a> TextPlan<'a> {
 
     fn finish(self) -> ImportPlan {
         let TextPlan { source, deck, skips, mut content, mut cards, here, table, choices, .. } = self;
-        let mut places = Places::new([deck.as_slice()], choices, &here, &deck[0]);
+        let mut places = Places::new([deck.as_slice()], choices, &here);
         if let Some(place) = places.decks.get(&deck) {
             for planned in &mut cards {
                 planned.into = Some(place.into);

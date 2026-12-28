@@ -197,7 +197,7 @@ fn an_import_after_a_quit_mid_import_finishes() {
     assert_eq!(summary.stopped_at, None);
     let lib = library.lock().unwrap();
     assert_eq!(cards_in(&lib), 1_200);
-    assert_eq!(lib.collections().unwrap().len(), 1, "the rest joins the same collection");
+    assert_eq!(lib.decks(&Day::utc(NOW)).unwrap().len(), 1, "the rest joins the same deck");
 }
 
 /// Sends `bytes` as the screen does: begun under its own name, then in chunks.
@@ -215,18 +215,20 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_chosen_file_is_named_after_itself() {
+fn a_file_names_no_collection() {
     let dir = tempfile::tempdir().unwrap();
     let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
     let library = Mutex::new(open(dir.path()));
-    for (name, fixture_name, expected) in [
-        ("Made-up anatomy.apkg", "sample-modern.apkg", "Made-up anatomy"),
-        ("Made-up cells.mochi", "sample.mochi", "Made-up cells"),
-        ("Made-up words.xlsx", "french.xlsx", "Made-up words"),
+    for (name, fixture_name) in [
+        ("collection-2026-01-02.apkg", "sample-modern.apkg"),
+        ("Made-up cells.mochi", "sample.mochi"),
+        ("Made-up words.xlsx", "french.xlsx"),
     ] {
         let id = chosen(&imports, name, &fixture(fixture_name));
         let plan = imports.plan(id, &PlanOptions::default(), &library).unwrap();
-        assert_eq!(plan.collections[0].name, expected, "{name}");
+        let into = serde_json::to_value(&plan.collections).unwrap();
+        assert_eq!(into, serde_json::json!([{ "name": null, "id": null }]), "{name}");
+        assert_eq!(plan.rows[0].collection.value, Some(0), "{name}");
     }
 }
 
@@ -296,6 +298,8 @@ fn a_file_imported_again_names_its_archived_collection_and_says_it_comes_back() 
     import_whole(&imports, &library, "made-up terms.csv", &bytes);
     let collection = {
         let mut lib = library.lock().unwrap();
+        let deck = lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+        lib.move_decks_to_new(&[deck], "Terms").unwrap();
         let collection = lib.collections().unwrap().remove(0);
         lib.set_archived(kata_core::event::EntityRef::Collection(collection.id), true).unwrap();
         collection.name
@@ -303,7 +307,7 @@ fn a_file_imported_again_names_its_archived_collection_and_says_it_comes_back() 
     let grown = std::fs::read(csv(dir.path(), "made-up terms.csv", 4)).unwrap();
     let again = chosen(&imports, "made-up terms.csv", &grown);
     let plan = imports.plan(again, &PlanOptions::default(), library.as_ref()).unwrap();
-    assert_eq!(plan.collections[0].name, collection);
+    assert_eq!(plan.collections[0].name.as_ref(), Some(&collection));
     assert_eq!(plan.comes_back, [collection]);
     imports.start(again, plan.version, Arc::clone(&library)).unwrap();
     assert!(matches!(finished(&imports, again), RunView::Done { .. }));
@@ -547,7 +551,7 @@ fn the_table_takes_what_the_page_sends_and_sends_its_rows() {
         "cards": { key.clone(): { "kind": "reversed", "tags": { "words": "out" } } },
     }));
     let plan = imports.plan(id, &chosen, library.as_ref()).unwrap();
-    assert_eq!(plan.collections[0].name, "Languages");
+    assert_eq!(plan.collections[0].name.as_deref(), Some("Languages"));
     let row = &serde_json::to_value(&plan.rows).unwrap()[1];
     assert_eq!(row["kind"], serde_json::json!({ "value": "typed", "set": true, "differ": 1 }));
     assert_eq!(
@@ -562,9 +566,9 @@ fn the_table_takes_what_the_page_sends_and_sends_its_rows() {
 
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
-    let into: Vec<&str> = summary.collections.iter().map(|c| c.name.as_str()).collect();
+    let into: Vec<&str> = summary.collections.iter().filter_map(|c| c.name.as_deref()).collect();
     assert_eq!(into, ["Languages"]);
-    assert!(!summary.collections[0].id.is_empty(), "for its Open button");
+    assert!(summary.collections[0].id.is_some(), "for its Open button");
 }
 
 #[test]
@@ -581,7 +585,7 @@ fn a_collection_deleted_since_it_was_chosen_is_no_choice() {
     assert_eq!(plan.collections[0].id, Some(collection.to_string()));
     library.lock().unwrap().delete(kata_core::event::EntityRef::Collection(collection)).unwrap();
     let plan = imports.plan(id, &into, library.as_ref()).unwrap();
-    assert_eq!(plan.collections[0].id, None, "a new one instead");
+    assert_eq!((&plan.collections[0].name, &plan.collections[0].id), (&None, &None), "in none instead");
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     assert!(matches!(finished(&imports, id), RunView::Done { .. }));
 }
@@ -616,21 +620,46 @@ fn a_new_collection_is_shown_by_the_name_it_will_get() {
     let library = Arc::new(Mutex::new(open(dir.path())));
     library.lock().unwrap().create_collection("Medicine").unwrap();
     let id = chosen(&imports, "Medicine.csv", b"uno,one\ndos,two\n");
-    let names = |view: &kata_app::import_view::PlanView| -> Vec<String> {
+    let names = |view: &kata_app::import_view::PlanView| -> Vec<Option<String>> {
         view.collections.iter().map(|c| c.name.clone()).collect()
     };
-    let plan = imports.plan(id, &PlanOptions::default(), library.as_ref()).unwrap();
-    assert_eq!(names(&plan), ["Medicine 2"]);
     // Asked for by name all the same (an archived one the page doesn't list).
     let asked = options(serde_json::json!({
         "decks": [{ "path": [], "row": { "collection": { "name": "Medicine" } } }],
     }));
     let plan = imports.plan(id, &asked, library.as_ref()).unwrap();
-    assert_eq!(names(&plan), ["Medicine 2"]);
+    assert_eq!(names(&plan), [Some("Medicine 2".to_string())]);
     assert_eq!(plan.rows[0].collection.value, Some(0));
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
-    assert_eq!((summary.collections[0].name.as_str(), summary.collections[0].at), ("Medicine 2", 0));
+    assert_eq!((summary.collections[0].name.as_deref(), summary.collections[0].at), (Some("Medicine 2"), 0));
+}
+
+#[test]
+fn a_deck_can_be_told_to_go_in_no_collection_and_never_joins_another_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    import_whole(&imports, &library, "words.csv", b"uno,one\n");
+    // Another file of the same name, with none of the first's rows.
+    let id = chosen(&imports, "words.csv", b"dos,two\n");
+    let asked = options(serde_json::json!({
+        "decks": [
+            { "path": [], "row": { "collection": { "name": "All" } } },
+            { "path": ["words"], "row": { "collection": "nowhere" } },
+        ],
+    }));
+    let plan = imports.plan(id, &asked, library.as_ref()).unwrap();
+    assert_eq!((&plan.collections[0].name, plan.rows[1].collection.value), (&None, Some(0)));
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    let RunView::Done { summary } = finished(&imports, id) else { panic!("the import failed") };
+    let [went] = summary.collections.as_slice() else { panic!("{summary:?}") };
+    assert_eq!((&went.name, &went.id, went.at), (&None, &None, 0), "in no collection");
+    let lib = library.lock().unwrap();
+    assert_eq!(lib.collections().unwrap(), []);
+    let decks = lib.decks(&Day::utc(NOW)).unwrap();
+    let decks: Vec<_> = decks.iter().map(|d| (d.name.as_str(), d.total)).collect();
+    assert_eq!(decks, [("words", 1), ("words 2", 1)]);
 }
 
 #[test]

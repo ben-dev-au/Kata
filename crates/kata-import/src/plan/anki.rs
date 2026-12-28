@@ -674,7 +674,7 @@ impl<'a> Planner<'a> {
             mut cards,
             ..
         } = self;
-        let mut places = Places::new(table.decks(), choices, &here, &package.name);
+        let mut places = Places::new(table.decks(), choices, &here);
         for planned in cards.iter_mut().filter(|p| p.card.matched.is_none()) {
             if let Some(place) = places.decks.get(&planned.card.deck) {
                 planned.into = Some(place.into);

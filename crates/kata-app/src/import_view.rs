@@ -3,7 +3,7 @@
 //! import is going, and what it wrote. Never a path, and never the plan's
 //! cards but by a page of the table.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
@@ -104,7 +104,8 @@ pub struct DeckOptions {
 }
 
 impl PlanOptions {
-    /// These as the planner takes them; `here` as in [`RowOptions::choice`].
+    /// These as the planner takes them, all but the names taken here; `here`
+    /// as in [`RowOptions::choice`].
     #[must_use]
     pub fn choices(&self, here: &HashMap<CollectionId, String>) -> Choices {
         let row = |row: &RowOptions| row.choice(here);
@@ -118,7 +119,7 @@ impl PlanOptions {
                 .iter()
                 .map(|(id, sides)| (id.clone(), sides.iter().map(|&s| s.into()).collect()))
                 .collect(),
-            taken: here.values().cloned().collect(),
+            taken: HashSet::new(),
         }
     }
 }
@@ -168,17 +169,19 @@ pub struct CardAt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntoView {
-    pub name: String,
-    /// None for one the import makes.
+    /// None for no collection.
+    pub name: Option<String>,
+    /// None for one the import makes, and for no collection.
     pub id: Option<String>,
 }
 
-/// A collection an import's new cards went to.
+/// A collection an import's new cards went to, or none, with neither name
+/// nor id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WentIntoView {
-    pub name: String,
-    pub id: String,
+    pub name: Option<String>,
+    pub id: Option<String>,
     /// Its place in the plan's list, where it may have had no id yet or
     /// another name.
     pub at: usize,
@@ -317,7 +320,7 @@ pub struct SummaryView {
     pub added: u32,
     pub updated: u32,
     pub answers: u32,
-    /// The collections new cards went to.
+    /// Where new cards went.
     pub collections: Vec<WentIntoView>,
     pub moved_from_future: u32,
     pub not_kept: Vec<NotKept>,
@@ -341,7 +344,7 @@ pub fn running(progress: Progress) -> RunView {
 }
 
 fn existing(id: CollectionId, name: impl Fn(CollectionId) -> String) -> IntoView {
-    IntoView { name: name(id), id: Some(id.to_string()) }
+    IntoView { name: Some(name(id)), id: Some(id.to_string()) }
 }
 
 #[must_use]
@@ -353,7 +356,7 @@ pub fn summary(done: &ImportSummary, total: u32, name: impl Fn(CollectionId) -> 
         collections: done
             .collections
             .iter()
-            .map(|&(at, id)| WentIntoView { name: name(id), id: id.to_string(), at })
+            .map(|&(at, id)| WentIntoView { name: id.map(&name), id: id.map(|id| id.to_string()), at })
             .collect(),
         moved_from_future: done.moved_from_future,
         not_kept: not_kept(&done.not_kept),
@@ -416,10 +419,10 @@ pub fn plan_view(
         collections: plan
             .collections
             .iter()
-            .filter_map(|into| match into {
-                ImportCollection::New(name) => Some(IntoView { name: name.clone(), id: None }),
-                ImportCollection::Existing(id) => Some(existing(*id, &name)),
-                ImportCollection::Nowhere => None,
+            .map(|into| match into {
+                ImportCollection::New(name) => IntoView { name: Some(name.clone()), id: None },
+                ImportCollection::Existing(id) => existing(*id, &name),
+                ImportCollection::Nowhere => IntoView { name: None, id: None },
             })
             .collect(),
         cards: u32::try_from(plan.cards.len()).unwrap_or(u32::MAX),

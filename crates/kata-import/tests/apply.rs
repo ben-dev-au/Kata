@@ -16,7 +16,7 @@ use kata_core::day::Day;
 use kata_core::event::EntityRef;
 use kata_core::store::{Library, SourceState};
 use kata_import::apply::{ImportSummary, LibraryAccess, Progress, Stage, apply, puts_back};
-use kata_import::plan::{self, Again, ImportPlan, SkipWhy, Why};
+use kata_import::plan::{self, Again, Choices, ImportPlan, RowChoice, SkipWhy, Why};
 use kata_import::{Limits, PackageFiles, anki};
 
 /// 1 March 2027, after every answer in the fixtures.
@@ -112,6 +112,19 @@ fn a_stop_between_batches_leaves_whole_batches() {
     assert_eq!(summary.answers, 500, "each card came with its answer");
 }
 
+/// Everything in a file going to one new collection.
+fn into_one() -> Choices {
+    let row = RowChoice {
+        collection: Some(kata_core::store::ImportCollection::New("One".into())),
+        ..RowChoice::default()
+    };
+    Choices { decks: BTreeMap::from([(Vec::new(), row)]), ..Choices::default() }
+}
+
+fn decks_in(lib: &Mutex<Library>) -> usize {
+    lib.lock().unwrap().decks(&kata_core::day::Day::utc(NOW)).unwrap().len()
+}
+
 #[test]
 fn importing_again_after_a_stop_finishes() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,7 +137,7 @@ fn importing_again_after_a_stop_finishes() {
     assert_eq!((summary.added, summary.stopped_at), (700, None));
     assert_eq!(cards_in(&lib), 1_200, "no card twice");
     assert_eq!(known(&lib).len(), 1_200);
-    assert_eq!(lib.lock().unwrap().collections().unwrap().len(), 1, "the rest join the same collection");
+    assert_eq!(decks_in(&lib), 1, "the rest join the same deck");
 }
 
 /// The answers in the library that aren't undone.
@@ -189,7 +202,7 @@ fn progress_reaches_the_total() {
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
     let (package, mut files) = package(dir.path(), &basic_package(&numbered(1_200)));
-    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let plan = plan::build(&package, &HashMap::new(), into_one(), NOW);
     let seen = Mutex::new(Vec::new());
     let stop = AtomicBool::new(false);
     apply(&plan, Some(&mut files), &lib, &|p| seen.lock().unwrap().push(p), &stop).unwrap();
@@ -198,11 +211,8 @@ fn progress_reaches_the_total() {
     assert!(seen.iter().all(|p| p.total == 1_200));
     let cards: Vec<u32> = seen.iter().filter(|p| p.stage == Stage::Cards).map(|p| p.done).collect();
     assert_eq!(cards, [500, 1_000, 1_200]);
-    assert_eq!(
-        lib.lock().unwrap().collections().unwrap().len(),
-        1,
-        "later batches join the first's collection"
-    );
+    let lib = lib.lock().unwrap();
+    assert_eq!(lib.collections().unwrap().len(), 1, "later batches join the first's collection");
 }
 
 /// A library that records how many cards each hold of it wrote.
@@ -382,7 +392,7 @@ fn reading_again_says_it_restores_only_what_it_writes_to() {
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
     let (whole, mut files) = package(dir.path(), &pictured(true));
-    run(&plan::build(&whole, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    run(&plan::build(&whole, &HashMap::new(), into_one(), NOW), Some(&mut files), &lib, None);
     let collection = lib.lock().unwrap().collections().unwrap()[0].id;
     let archive = |lib: &Mutex<Library>| {
         lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
@@ -467,7 +477,7 @@ fn twice(
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
     let (package_one, mut files) = package(dir.path(), before);
-    run(&plan::build(&package_one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    run(&plan::build(&package_one, &HashMap::new(), into_one(), NOW), Some(&mut files), &lib, None);
     let was = first(&lib);
     let collection = lib.lock().unwrap().collections().unwrap()[0].id;
     lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();

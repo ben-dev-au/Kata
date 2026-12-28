@@ -73,9 +73,10 @@ pub struct ImportSummary {
     pub updated: u32,
     /// Answers that came in.
     pub answers: u32,
-    /// The collections new cards went to, each with its place in the plan's
-    /// list: one made may have another name than it was asked by.
-    pub collections: Vec<(usize, CollectionId)>,
+    /// The collections new cards went to, none for no collection, each with
+    /// its place in the plan's list: one made may have another name than it
+    /// was asked by.
+    pub collections: Vec<(usize, Option<CollectionId>)>,
     /// Answers dated after the import began, moved back to it.
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
@@ -141,10 +142,10 @@ pub fn apply<L: LibraryAccess>(
             let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
             let batch = ImportBatch { collection, cards, started_ms };
             let report = library.with(|lib| lib.import_batch(&batch)).map_err(core_error)?;
-            if let (Some(at), Some(made)) = (into, report.collection) {
-                collections[at] = ImportCollection::Existing(made);
-                if !summary.collections.contains(&(at, made)) {
-                    summary.collections.push((at, made));
+            if let Some(at) = into.filter(|_| report.collection.is_some() || report.added > 0) {
+                collections[at] = report.collection.into();
+                if !summary.collections.contains(&(at, report.collection)) {
+                    summary.collections.push((at, report.collection));
                 }
             }
             summary.added += report.added;

@@ -2,8 +2,8 @@
 //! Where each of the file's decks goes. A deck told its collection goes
 //! there: out of its parent, if its parent goes elsewhere. A deck told
 //! nothing goes where its cards already here are, else where its parent
-//! goes, else to the collection most of the file's cards are in, or a new
-//! one named after the file.
+//! goes, else to the collection most of the file's cards are in, or none.
+//! In none, it never joins a deck of its name holding only other cards.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -14,21 +14,24 @@ use kata_core::store::{ImportCollection, SourceState, free_name};
 
 use super::choices::Choices;
 
-/// A deck here: its collection, and its path inside it.
-type Spot = (CollectionId, Arc<[String]>);
+/// A deck here: its collection, if it's in one, and its path inside it.
+type Spot = (Option<CollectionId>, Arc<[String]>);
 
 /// Where the file's cards already here are.
 #[derive(Default)]
 pub(super) struct Here {
     /// By the file's deck: the decks its cards are in, with how many.
     decks: HashMap<Vec<String>, BTreeMap<Spot, u32>>,
-    collections: BTreeMap<CollectionId, u32>,
+    collections: BTreeMap<Option<CollectionId>, u32>,
 }
 
 impl Here {
     /// Notes where the card made from one in the file's deck `path` is.
     pub fn add(&mut self, path: &[String], state: &SourceState) {
-        let Some(collection) = state.collection.filter(|_| !state.deleted) else { return };
+        if state.deleted {
+            return;
+        }
+        let collection = state.collection;
         *self.collections.entry(collection).or_insert(0) += 1;
         if !state.path.is_empty() {
             let spot = (collection, Arc::clone(&state.path));
@@ -80,14 +83,8 @@ pub(super) struct Places {
 }
 
 impl Places {
-    /// Places every deck in `paths`, and those above each, for a file whose
-    /// own new collection would be called `name`, or the next name free.
-    pub fn new<'p>(
-        paths: impl IntoIterator<Item = &'p [String]>,
-        choices: &Choices,
-        here: &Here,
-        name: &str,
-    ) -> Places {
+    /// Places every deck in `paths`, and those above each.
+    pub fn new<'p>(paths: impl IntoIterator<Item = &'p [String]>, choices: &Choices, here: &Here) -> Places {
         let mut all: BTreeSet<(usize, &[String])> = BTreeSet::new();
         for path in paths {
             for depth in (1..=path.len()).rev() {
@@ -96,8 +93,7 @@ impl Places {
                 }
             }
         }
-        let usual = most(&here.collections)
-            .map_or_else(|| ImportCollection::New(choices.free(name)), ImportCollection::Existing);
+        let usual = ImportCollection::from(most(&here.collections).flatten());
         let spots = here.spots();
         let mut collections: Vec<ImportCollection> = Vec::new();
         let mut decks: BTreeMap<Vec<String>, Place> = BTreeMap::new();
@@ -105,24 +101,24 @@ impl Places {
         // coming out of its parent is told apart from it.
         let mut tops: HashSet<(usize, String)> = HashSet::new();
         // Those here holding cards from the file, each with the file's decks they are from.
-        let mut held: HashMap<(CollectionId, &str), Vec<&[String]>> = HashMap::new();
+        let mut held: HashMap<(Option<CollectionId>, &str), Vec<&[String]>> = HashMap::new();
         for (path, spots) in &here.decks {
             for (collection, at) in spots.keys() {
                 held.entry((*collection, at[0].as_str())).or_default().push(path);
             }
         }
-        let is_others = |id: CollectionId, name: &str, path: &[String]| {
+        let is_others = |id: Option<CollectionId>, name: &str, path: &[String]| {
             held.get(&(id, name)).is_some_and(|from| !from.iter().any(|from| from.starts_with(path)))
         };
         // Shallowest first, so a deck's parent is always placed before it.
         for (depth, path) in all {
             let chosen = choices.collection(path);
-            let known = spots.get(path).filter(|(collection, _)| {
-                chosen.is_none_or(|c| *c == ImportCollection::Existing(*collection))
-            });
+            let known = spots
+                .get(path)
+                .filter(|(collection, _)| chosen.is_none_or(|c| *c == ImportCollection::from(*collection)));
             let place = if let Some((collection, here)) = known {
                 Place {
-                    into: place_in(&mut collections, &ImportCollection::Existing(*collection)),
+                    into: place_in(&mut collections, &ImportCollection::from(*collection)),
                     path: here.to_vec(),
                 }
             } else {
@@ -141,7 +137,13 @@ impl Places {
                     None => {
                         let taken = |name: &str| {
                             tops.contains(&(into, name.to_string()))
-                                || matches!(collections[into], ImportCollection::Existing(id) if is_others(id, name, path))
+                                || match collections[into] {
+                                    ImportCollection::Existing(id) => is_others(Some(id), name, path),
+                                    ImportCollection::Nowhere => {
+                                        is_others(None, name, path) || choices.taken.contains(name)
+                                    }
+                                    ImportCollection::New(_) => false,
+                                }
                         };
                         Place { into, path: vec![free_name(&last, taken)] }
                     }
@@ -183,29 +185,33 @@ mod tests {
         ImportCollection::New(name.into())
     }
 
+    /// A card here, in the deck `at`.
+    fn state(collection: Option<CollectionId>, at: &str) -> SourceState {
+        SourceState {
+            card: CardId::new(),
+            kind: CardKind::Basic,
+            collection,
+            path: path(at).into(),
+            version: 0,
+            answers_to: 0,
+            edited_since: false,
+            deleted: false,
+            tags: Vec::new(),
+            asks: Vec::new(),
+            held: HeldAnswers::default(),
+            undone: HashSet::new(),
+        }
+    }
+
     fn here(cards: &[(&str, CollectionId, &str)]) -> Here {
         let mut here = Here::default();
         for (file, collection, at) in cards {
-            let state = SourceState {
-                card: CardId::new(),
-                kind: CardKind::Basic,
-                collection: Some(*collection),
-                path: path(at).into(),
-                version: 0,
-                answers_to: 0,
-                edited_since: false,
-                deleted: false,
-                tags: Vec::new(),
-                asks: Vec::new(),
-                held: HeldAnswers::default(),
-                undone: HashSet::new(),
-            };
-            here.add(&path(file), &state);
+            here.add(&path(file), &state(Some(*collection), at));
         }
         here
     }
 
-    /// Each deck as `collection: path`, for a file named `file`.
+    /// Each deck as `collection: path`.
     fn placed(decks: &[&str], chosen: &[(&str, ImportCollection)], here: &Here) -> Vec<String> {
         let paths: Vec<Vec<String>> = decks.iter().map(|d| path(d)).collect();
         let mut choices = Choices::default();
@@ -213,7 +219,7 @@ mod tests {
             let row = RowChoice { collection: Some(collection.clone()), ..RowChoice::default() };
             choices.decks.insert(path(deck), row);
         }
-        let places = Places::new(paths.iter().map(Vec::as_slice), &choices, here, "file");
+        let places = Places::new(paths.iter().map(Vec::as_slice), &choices, here);
         paths
             .iter()
             .map(|p| {
@@ -229,15 +235,15 @@ mod tests {
     }
 
     #[test]
-    fn a_new_file_goes_to_one_collection_with_its_levels() {
+    fn a_new_file_goes_to_no_collection_with_its_levels() {
         let got = placed(&["A", "A/B/C"], &[], &Here::default());
-        assert_eq!(got, ["file: A", "file: A/B/C"]);
+        assert_eq!(got, ["nowhere: A", "nowhere: A/B/C"]);
     }
 
     #[test]
     fn a_top_deck_keeps_its_own_deck_in_its_own_collection() {
         let got = placed(&["A", "A/B", "D"], &[("A", new("A"))], &Here::default());
-        assert_eq!(got, ["A: A", "A: A/B", "file: D"]);
+        assert_eq!(got, ["A: A", "A: A/B", "nowhere: D"]);
     }
 
     #[test]
@@ -316,6 +322,47 @@ mod tests {
         // The same collection, chosen: still the deck its cards are in.
         let same = [("", ImportCollection::Existing(one))];
         assert_eq!(placed(&["A/B"], &same, &here), [format!("{one}: Renamed/B")]);
+    }
+
+    #[test]
+    fn new_cards_join_decks_here_in_no_collection() {
+        let one = CollectionId::new();
+        let mut here = here(&[("A", one, "A")]);
+        let mut moved = state(None, "Mine");
+        for _ in 0..2 {
+            here.add(&path("B"), &moved);
+        }
+        let got = placed(&["A", "B", "B/New", "Other"], &[], &here);
+        assert_eq!(
+            got,
+            [
+                format!("{one}: A"),
+                "nowhere: Mine".into(),
+                "nowhere: Mine/New".into(),
+                "nowhere: Other".into()
+            ]
+        );
+        // Told to go in none, it leaves the collection it is in.
+        assert_eq!(placed(&["A"], &[("A", ImportCollection::Nowhere)], &here), ["nowhere: A"]);
+        // One deleted here says nothing.
+        moved.deleted = true;
+        let mut gone = Here::default();
+        gone.add(&path("B"), &moved);
+        assert_eq!(placed(&["B"], &[], &gone), ["nowhere: B"]);
+    }
+
+    #[test]
+    fn a_deck_in_no_collection_stays_apart_from_one_here_of_its_name() {
+        let taken = Choices { taken: ["A".to_string()].into(), ..Choices::default() };
+        let paths = [path("A"), path("A/B")];
+        let at = |here: &Here| {
+            let places = Places::new(paths.iter().map(Vec::as_slice), &taken, here);
+            paths.each_ref().map(|p| places.decks[p].path.join("/"))
+        };
+        assert_eq!(at(&Here::default()), ["A 2", "A 2/B"]);
+        let mut own = Here::default();
+        own.add(&path("A"), &state(None, "A"));
+        assert_eq!(at(&own), ["A", "A/B"], "the file's own cards are in it");
     }
 
     #[test]

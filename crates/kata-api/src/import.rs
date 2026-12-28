@@ -10,7 +10,7 @@ use kata_core::model::CardKind;
 use kata_core::store::Library;
 use kata_import::apply::{self, LibraryAccess};
 use kata_import::file::{self, Format, NOT_A_FORMAT, Source};
-use kata_import::plan::{self, Again};
+use kata_import::plan::{self, Again, Choices};
 use kata_import::{Limits, PackageFiles, text};
 
 use crate::request::{ApiError, ImportHow, ImportedView, Response};
@@ -63,17 +63,25 @@ pub fn import_with<L: LibraryAccess>(access: &L, path: &Path, how: ImportHow) ->
         ImportHow::ReadAgain => Again::ReadAgain,
         ImportHow::AddNewOnly => Again::AddNewOnly,
     };
+    let taken = access.with(|lib| lib.loose_decks_in_use())?;
+    let choices = Choices { taken, ..Choices::from(again) };
     let plan = match &source {
         Source::Package(package) => {
             let prefix = plan::source_prefix(package.source);
             let (known, now) = access.with(|lib| Ok((lib.sources(prefix)?, lib.now_ms())))?;
-            plan::build(package, &known, again, now)
+            plan::build(package, &known, choices, now)
         }
         Source::Text(source) => {
             let roles = text::guess_roles(&source.rows, source.header);
-            plan::build_text(source, &roles, CardKind::Basic, &file::known_rows(access, &source.name)?, again)
+            plan::build_text(
+                source,
+                &roles,
+                CardKind::Basic,
+                &file::known_rows(access, &source.name)?,
+                choices,
+            )
         }
-        Source::Notes(source) => plan::build_notes(source, &file::known_rows(access, &source.name)?, again),
+        Source::Notes(source) => plan::build_notes(source, &file::known_rows(access, &source.name)?, choices),
     };
     let mut files = match format {
         Format::Anki => Some(PackageFiles::open(path, &limits).map_err(|e| unreadable(&e))?),
