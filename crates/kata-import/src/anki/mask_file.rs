@@ -114,7 +114,7 @@ fn moves(css: &str) -> bool {
         "scale",
         "zoom",
     ];
-    let css = uncommented(&css.to_ascii_lowercase());
+    let css = uncommented(&unremarked(&css.to_ascii_lowercase()));
     css.contains("@import")
         || css.split(['{', '}', ';']).filter_map(|set| set.split_once(':')).any(|(name, _)| {
             let name = name.trim_end().rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next();
@@ -122,6 +122,17 @@ fn moves(css: &str) -> bool {
                 PLACES.contains(&name) || (name.ends_with("transform") && name != "text-transform")
             })
         })
+}
+
+/// `css` without the file's own remarks, which come out before it is read.
+fn unremarked(css: &str) -> String {
+    let mut parts = css.split("<!--");
+    let first = parts.next().unwrap_or_default().to_owned();
+    // Marked as text only, it has none.
+    if first.contains("<![cdata[") {
+        return css.to_owned();
+    }
+    parts.fold(first, |out, part| out + " " + part.split_once("-->").map_or("", |(_, after)| after))
 }
 
 /// `css` without its comments and what it has in quotes, neither of which

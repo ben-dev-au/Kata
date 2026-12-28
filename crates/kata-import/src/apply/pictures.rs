@@ -27,13 +27,12 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
     let missing: HashMap<String, String> =
         missing.iter().map(|name| (encode_uri(name), String::new())).collect();
     let to = [&new.front, &new.back, &new.extra].map(|field| Field::read(field, &missing));
-    let all = [&here.front, &here.back, &here.extra].map(|field| Field::read(field, &missing));
-    // One the card here names too was never held, so there's none to keep.
-    let never: HashSet<&str> =
-        all.iter().flat_map(|f| &f.slots).map(|s| s.target.as_str()).filter(|t| !is_stored(t)).collect();
     let extra = if apart { "" } else { here.extra.as_str() };
     let shown = [here.front.as_str(), here.back.as_str(), extra];
     let from = shown.map(|field| Field::read(field, &missing));
+    // One the card here names too was never held, so there's none to keep.
+    let never: HashSet<&str> =
+        from.iter().flat_map(|f| &f.slots).map(|s| s.target.as_str()).filter(|t| !is_stored(t)).collect();
     let given: HashSet<&str> = to.iter().flat_map(|f| &f.slots).map(|s| s.target.as_str()).collect();
     let mut pairs = Pairs {
         wanted: given.iter().copied().filter(|t| !is_stored(t) && !never.contains(t)).collect(),

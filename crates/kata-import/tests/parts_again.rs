@@ -1198,3 +1198,25 @@ fn words_full_of_open_brackets_are_joined_at_once() {
     here.import(&saying(20, [(2, many("c"))]), Again::Update);
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_question_keeps_its_picture_though_the_answer_names_it_too() {
+    const ASKS: &str = "Which part? <img src=\"b.png\">";
+    for first in [Again::Update, Again::AddNewOnly] {
+        let here = library();
+        here.import(&exported([headed(ASKS, asked("a1-ao", 1, 10, 5))]), Again::Update);
+        let named_twice = |modified| Exported {
+            picture: false,
+            ..exported([Part {
+                remarks: "Seen in <img src=\"b.png\"> now",
+                ..headed(ASKS, asked("a1-ao", 2, modified, 6))
+            }])
+        };
+        here.import(&named_twice(20), first);
+        for again in [Again::ReadAgain, Again::Update, Again::Replace] {
+            here.import(&named_twice(30), again);
+            let front = named(&here.card().front);
+            assert!(front.starts_with("Which part? <b>\n"), "{first:?} {again:?}: {front}");
+        }
+    }
+}

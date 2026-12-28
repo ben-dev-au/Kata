@@ -121,6 +121,27 @@ fn a_view_box_of_the_same_proportions_or_stretched_to_fit_is_read() {
 }
 
 #[test]
+fn a_picture_whose_styles_move_its_shapes_is_left_out_and_listed() {
+    let good = rect("a1-ao-1", 20);
+    let styled = |css: &str| file(&format!("<style>{css}</style>{good}"));
+    let drawings = [
+        styled("rect { fill: red; TRANSFORM : translate(40px, 0px) }"),
+        styled("/*/*/ rect { x: 5px }"),
+        styled("text { content: '/*' } rect { x: 5px }"),
+        styled("text { font-family: 'Arial' } rect { x/* */: 5px }"),
+        styled("<!-- don't --> rect { x: 5px }"),
+        // Set by a shape, its group or the drawing itself.
+        file(&good.replace("<rect ", "<rect style=\"fill:red;x:90px\" ")),
+        file(&format!("<g style=\"translate: 9px\">{good}</g>")),
+        file(&good).replace("<svg ", "<svg style=\"rotate:9deg\" "),
+    ];
+    for drawing in drawings {
+        let plan = planned(&package(&[part("a1-ao", 1)], &[("a1-ao-O.svg", drawing.clone())]));
+        assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::ImageOcclusion, 1)]), "{drawing}");
+    }
+}
+
+#[test]
 fn a_style_that_only_paints_is_read() {
     let shape = rect("a1-ao-1", 20)
         .replace("<rect ", "<rect style=\"fill:#fff; stroke-width: 2; text-transform:none\" ");
@@ -215,50 +236,6 @@ fn a_picture_that_cannot_be_read_whole_is_left_out_and_listed() {
             "a drawing shown at other proportions",
             one(),
             vec![("a1-ao-O.svg", file(&good).replace("<svg ", "<svg viewBox=\"0 0 100 100\" "))],
-        ),
-        (
-            "a style that moves its shapes",
-            one(),
-            vec![(
-                "a1-ao-O.svg",
-                file(&format!("<style>rect {{ fill: red; TRANSFORM : translate(40px, 0px) }}</style>{good}")),
-            )],
-        ),
-        (
-            "a style that moves its shapes after an odd comment",
-            one(),
-            vec![("a1-ao-O.svg", file(&format!("<style>/*/*/ rect {{ x: 5px }}</style>{good}")))],
-        ),
-        (
-            "a style that moves its shapes after a mark in quotes",
-            one(),
-            vec![(
-                "a1-ao-O.svg",
-                file(&format!("<style>text {{ content: '/*' }} rect {{ x: 5px }}</style>{good}")),
-            )],
-        ),
-        (
-            "a style that moves its shapes with a comment and quotes in it",
-            one(),
-            vec![(
-                "a1-ao-O.svg",
-                file(&format!("<style>text {{ font-family: 'Arial' }} rect {{ x/* */: 5px }}</style>{good}")),
-            )],
-        ),
-        (
-            "a shape its own style moves",
-            one(),
-            vec![("a1-ao-O.svg", file(&good.replace("<rect ", "<rect style=\"fill:red;x:90px\" ")))],
-        ),
-        (
-            "a group its own style moves",
-            one(),
-            vec![("a1-ao-O.svg", file(&format!("<g style=\"translate: 9px\">{good}</g>")))],
-        ),
-        (
-            "a drawing its own style moves",
-            one(),
-            vec![("a1-ao-O.svg", file(&good).replace("<svg ", "<svg style=\"rotate:9deg\" "))],
         ),
         (
             "a mode Kata doesn't know",
