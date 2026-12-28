@@ -522,38 +522,46 @@ test("an_empty_collection_is_deleted_without_a_question_about_decks", async ({ p
 });
 
 test("a_collection_s_heading_breaks_no_word_and_keeps_its_count_whole", async ({ page }) => {
-  for (const width of [390, 1130, 1280]) {
+  // At twice the text size, only names that fit beside the arrow are held to it.
+  for (const [width, size] of [[390, "100%"], [390, "200%"], [1130, "100%"], [1280, "100%"]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(home(page).locator("[data-section-head]").first()).toBeVisible();
+    await setTextSize(page, size);
     await page.evaluate(async () => {
       const fake = (window as unknown as { kataFake: Fake & { createCollection(name: string): Promise<string> } }).kataFake;
-      const id = await fake.createCollection("Cardiovascular pharmacology");
-      await fake.createDeck("Heart", id);
+      for (const name of ["Cardiovascular pharmacology", "Otorhinolaryngology", "Law of the sea"]) await fake.createDeck("Notes", await fake.createCollection(name));
       window.dispatchEvent(new Event("focus"));
     });
     await expect(home(page).locator("[data-section-head]", { hasText: "Cardiovascular" })).toBeVisible();
-    for (const choosing of [false, true]) {
+    for (const choosing of size === "200%" ? [false] : [false, true]) {
       if (choosing) {
         await home(page).locator("[data-select]").click();
         await expect(home(page).locator("[data-choose-all]").first()).toBeVisible();
       }
       const seen = await home(page).locator("[data-section-head]").evaluateAll((heads) => {
-        const lines = (el: Element | null) => {
+        const lines = (el: Element | null, from = 0, to = el?.textContent?.length ?? 0) => {
+          const text = document.createTreeWalker(el ?? document.body, NodeFilter.SHOW_TEXT).nextNode() ?? document.body;
           const range = document.createRange();
-          range.selectNodeContents(el ?? document.body);
+          range.setStart(text, from);
+          range.setEnd(text, to);
           return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
         };
         return heads.map((head) => {
           const name = head.querySelector("[data-open-collection] > span[dir]");
           const count = head.querySelector("[data-section-status]");
-          return { name: name?.textContent ?? "", words: (name?.textContent ?? "").split(" ").length, lines: lines(name), count: lines(count), over: Math.max(...[...head.children].map((c) => c.getBoundingClientRect().right)) - head.getBoundingClientRect().right };
+          const words = [...(name?.textContent ?? "").matchAll(/\S+/g)].map((word) => ({ word: word[0], lines: lines(name, word.index, word.index + word[0].length) }));
+          return { name: name?.textContent ?? "", words, lines: lines(name), count: lines(count), over: Math.max(...[...head.children].map((c) => c.getBoundingClientRect().right)) - head.getBoundingClientRect().right };
         });
       });
       expect(seen.map((s) => s.name)).toContain("Programming");
       for (const { name, words, lines, count, over } of seen) {
-        const at = `${name} at ${String(width)}${choosing ? ", choosing" : ""}`;
-        expect(lines, at).toBeLessThanOrEqual(words);
+        const at = `${name} at ${String(width)} and ${size}${choosing ? ", choosing" : ""}`;
+        // With its tick, this one is wider than the narrowest column.
+        const fits = size === "100%" ? !(choosing && name === "Otorhinolaryngology") : ["Languages", "Medicine"].includes(name);
+        if (fits) for (const word of words) expect(word.lines, `${word.word} in ${at}`).toBe(1);
+        // The count makes way before a name that fits a line of its own is wrapped.
+        if (name === "Law of the sea" && size === "100%") expect(lines, at).toBe(1);
         expect(count, `the count of ${at}`).toBe(1);
         expect(over, `${at} runs over`).toBeLessThanOrEqual(0.5);
       }
@@ -565,11 +573,20 @@ test("a_collection_named_in_one_endless_word_stays_in_its_heading", async ({ pag
   await page.goto("/");
   await expect(home(page).locator("[data-section-head]").first()).toBeVisible();
   await page.evaluate(async () => {
-    await (window as unknown as { kataFake: { createCollection(name: string): Promise<string> } }).kataFake.createCollection("W".repeat(60));
+    const fake = (window as unknown as { kataFake: Fake & { createCollection(name: string): Promise<string> } }).kataFake;
+    await fake.createDeck("Notes", await fake.createCollection("W".repeat(60)));
     window.dispatchEvent(new Event("focus"));
   });
   const head = home(page).locator("[data-section-head]", { hasText: "WWWW" });
   await expect(head).toBeVisible();
+  await home(page).locator("[data-select]").click();
+  await expect(head.locator("[data-choose-all]")).toBeVisible();
+  const words = await head.locator("[data-open-collection] > span[dir]").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().right - (el.closest("[data-section-head]")?.getBoundingClientRect().right ?? 0);
+  });
+  expect(words).toBeLessThanOrEqual(0.5);
   const seen = await head.evaluate((el) => ({ over: Math.max(...[...el.querySelectorAll("*")].map((c) => c.getBoundingClientRect().right)) - el.getBoundingClientRect().right, beside: (el.querySelector("h3")?.getBoundingClientRect().top ?? 0) - (el.querySelector("[data-fold]")?.getBoundingClientRect().bottom ?? 0) }));
   expect(seen.over).toBeLessThanOrEqual(0.5);
   // Its arrow stays on its line.

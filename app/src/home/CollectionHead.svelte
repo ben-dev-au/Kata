@@ -26,7 +26,7 @@
   const { id, name, status, folder, folded, onfold, onopen, chosen = null, onchoose }: Props = $props();
 </script>
 
-<div class="head" data-section-head>
+<div class="head" class:ticks={chosen !== null} data-section-head>
   <button class="fold" data-fold aria-expanded={!folded} aria-label="{name}: decks" onclick={onfold}><Icon name="chevron" /></button>
   {#if chosen !== null}
     <label class="all"><input use:ticked={{ tick: chosen, waiting: false }} class="tick-box" type="checkbox" aria-label="Every deck in {name}" data-choose-all={id} onchange={(e) => onchoose?.(e.currentTarget.checked)} /></label>
@@ -39,13 +39,19 @@
 
 <style>
   .head {
-    container-type: inline-size;
+    /* What stands before the name: the arrow and its gap, */
+    --before: 1.875rem;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
     margin: var(--space-part) 0 var(--space-head);
     box-shadow: inset 0 -1px 0 var(--rule);
+  }
+
+  /* and the tick and its own. */
+  .ticks {
+    --before: 4.375rem;
   }
 
   button {
@@ -89,11 +95,13 @@
     cursor: pointer;
   }
 
-  /* Never narrower than its longest word, so what it holds takes a line of
-     its own before a word is broken. */
+  /* As wide as its name, up to the line it shares with the arrow: when what
+     it holds doesn't fit beside it, that takes the next line, and the name
+     wraps only when it has a line to itself. */
   h3 {
-    flex: 1 1 0;
-    min-width: min-content;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: calc(100% - var(--before));
     margin: 0;
     font-size: 1.0625rem;
     font-weight: 700;
@@ -103,8 +111,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    /* A word too long for any line is broken, with room for the arrow and the tick. */
-    max-width: calc(100cqw - 4.5rem);
+    max-width: 100%;
     padding: 0.25rem 0;
     font-weight: inherit;
     text-align: start;
