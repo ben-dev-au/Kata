@@ -195,6 +195,13 @@ test("a_new_card_starts_whole_again", async ({ page }) => {
   await expect(sheet(page).locator("[data-look=asked]")).toHaveCount(2);
 });
 
+test("a_box_that_cannot_be_read_is_said_on_the_cards_page", async ({ page }) => {
+  await withCard(page, `${FRONT}\n{{c7::image-occlusion:star:left=.1}}`);
+  await top(page).locator("[data-card-list] [data-card]").first().click();
+  await expect(top(page).locator("[data-broken-boxes]")).toContainText("A box can't be read, so it asks nothing.");
+  await expect(top(page).locator("[data-broken-boxes]")).toContainText("image-occlusion:star");
+});
+
 test("a_list_names_the_card_by_its_question", async ({ page }) => {
   await withCard(page);
   await expect(top(page).locator("[data-card] [data-front]")).toHaveText("What is this part?");

@@ -120,7 +120,11 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const side = (wanted: FieldSide) => source.fields.filter((text, i) => sides[i] === wanted && text !== "").join("\n\n");
   const input: CardInput = { kind: source.kind, front: side("front"), back: side("back"), extra: side("extra"), choices: [] };
   const hasCloze = input.front.search(CLOZE) >= 0;
-  if (said.kind === "cloze" ? hasCloze : said.kind !== undefined) {
+  if (source.kind === "picture") {
+    // The picture under its question, then the boxes over it; it stays a picture card whatever is asked.
+    const [boxes = "", picture = ""] = source.fields.filter((_, i) => sides[i] === "picture");
+    input.front = [input.front, picture, boxes].filter((text) => text !== "").join("\n\n");
+  } else if (said.kind === "cloze" ? hasCloze : said.kind !== undefined) {
     if (hasCloze && said.kind !== "cloze") {
       input.extra = [input.back, input.extra].filter((text) => text !== "").join("\n\n");
       input.back = said.kind === "typed" ? hidden(input.front) : input.front.replace(CLOZE, "$1");

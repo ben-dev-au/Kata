@@ -30,6 +30,10 @@ impl Shape {
         if self.front.is_empty() {
             return Err(SkipWhy::EmptyFront);
         }
+        // Without its boxes over its picture, it would ask nothing.
+        if self.kind == CardKind::Picture {
+            return Ok(self);
+        }
         let has_cloze = !prompt_keys(CardKind::Cloze, &self.front).is_empty();
         match (self.kind, asked) {
             (CardKind::Cloze, None | Some(CardKind::Cloze)) if !has_cloze => Err(SkipWhy::NoCloze),
@@ -61,7 +65,7 @@ impl Shape {
 /// go to the front.
 pub(super) fn prompt_for(kind: CardKind, ord: u32, first: u32, cloze: bool) -> Option<PromptKey> {
     match (kind, ord) {
-        (CardKind::Cloze, n) => n
+        (CardKind::Cloze | CardKind::Picture, n) => n
             .checked_add(1)
             .and_then(|n| u16::try_from(n).ok())
             .and_then(NonZeroU16::new)

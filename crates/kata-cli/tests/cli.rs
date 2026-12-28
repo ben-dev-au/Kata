@@ -167,6 +167,26 @@ fn with_kata_open_and_the_api_off_nothing_changes() {
 }
 
 #[test]
+fn a_sheet_of_picture_cards_stays_one() {
+    let dir = seeded();
+    let folder = dir.path();
+    let picture = format!("![A_leaf*](media/{}.png)", "a".repeat(64));
+    let shape = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:name=a_b*:oi=1}}";
+    let front = format!("Which **part**?\n\n{picture}\n\n{shape}");
+    let sheet = folder.join("cells.csv");
+    std::fs::write(&sheet, format!("front,back\n\"{front}\",\n")).unwrap();
+    ok(folder, &["add", "Biology", "--file", sheet.to_str().unwrap(), "--kind", "picture"]);
+    let found = json(folder, &["find", "Which"]);
+    let id = found["cards"][0]["id"].as_str().unwrap().to_owned();
+    let card = json(folder, &["card", &id]);
+    assert_eq!((card["kind"].as_str(), card["front"].as_str()), (Some("picture"), Some(front.as_str())));
+    // One with no box Kata can read is refused, not made another kind.
+    std::fs::write(&sheet, format!("front,back\n\"{picture} {{{{c1::words}}}}\",Back\n")).unwrap();
+    let out = kata(folder, &["add", "Biology", "--file", sheet.to_str().unwrap(), "--kind", "picture"], None);
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
 fn json_output_parses() {
     let dir = seeded();
     let folder = dir.path();

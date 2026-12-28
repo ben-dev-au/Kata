@@ -229,6 +229,11 @@ function takeBoxes(line: string, take: (numbers: string, content: string | null,
   return out + line.slice(at);
 }
 
+/** What a card says of `count` boxes it can't read. */
+export function brokenSays(count: number): string {
+  return count === 1 ? "A box can't be read, so it asks nothing." : `${String(count)} boxes can't be read, so they ask nothing.`;
+}
+
 /** `text` without its boxes, broken ones too, and the lines they leave empty: what a list may show. */
 export function withoutBoxes(text: string): string {
   const kept: string[] = [];

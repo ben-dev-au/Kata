@@ -20,8 +20,8 @@ export const ACCEPT = ".apkg,.colpkg,.mochi,.csv,.tsv,.txt,.xlsx,.md";
 export function againCounts(plan: ImportPlan, choice: AgainChoice): { add: number; update: number; read: number } {
   const again = plan.again;
   if (again === null) return { add: plan.cards, update: 0, read: 0 };
-  const update = choice === "update" ? again.toUpdate : choice === "replace" ? again.toReplace : 0;
-  return { add: again.added, update, read: choice === "readAgain" ? again.toRead : 0 };
+  const updates: Readonly<Record<AgainChoice, number>> = { update: again.toUpdate, replace: again.toReplace, readAgain: 0, addNewOnly: again.toAddTo };
+  return { add: again.added, update: updates[choice], read: choice === "readAgain" ? again.toRead : 0 };
 }
 
 /** The Import button's words; `null` when there is nothing to import. */
@@ -69,7 +69,10 @@ export const AGAIN_WAYS: readonly { choice: AgainChoice; label: string; says: (p
   {
     choice: "addNewOnly",
     label: "Add new only",
-    says: () => "Only new cards come in. Cards already here stay as they are.",
+    says: (plan) =>
+      (plan.again?.toAddTo ?? 0) > 0
+        ? "Only new cards come in, and new parts of a picture join its card. Everything else already here stays as it is."
+        : "Only new cards come in. Cards already here stay as they are.",
   },
 ];
 
@@ -78,7 +81,7 @@ export function skipWords(why: SkipWhy, count: number): string {
   const cards = plural(count, "card");
   switch (why) {
     case "imageOcclusion":
-      return `${plural(count, "image occlusion note")}: image occlusion can't be studied here yet, so ${count === 1 ? "it's" : "they're"} left out.`;
+      return `${plural(count, "image occlusion note")}: Kata can't read ${count === 1 ? "its picture or shapes, so it's" : "their pictures or shapes, so they're"} left out.`;
     case "tooLarge":
       return `${cards} too large to bring in, even cut short.`;
     case "noCards":
@@ -125,13 +128,14 @@ export const SIDE_WORDS: Readonly<Record<FieldSide, string>> = {
   front: "Front",
   back: "Back",
   extra: "Extra",
+  picture: "The picture",
   tags: "Tags",
   out: "Leave out",
 };
 
 /** Why a card can't come in, short enough for its row. */
 const SHORT_SKIP: Readonly<Record<SkipWhy, string>> = {
-  imageOcclusion: "Can't come in yet",
+  imageOcclusion: "Its shapes can't be read",
   tooLarge: "Too large",
   noCards: "Makes no card",
   badId: "No id to know it by",

@@ -3,6 +3,7 @@
      Edit to change it, and Suspend to stop it being asked. -->
 <script lang="ts">
   import CardHtml from "../card/CardHtml.svelte";
+  import { brokenSays } from "../card/picture";
   import { isGone, type CardView } from "../core/api";
   import StateMark from "../list/StateMark.svelte";
   import { STATE_NAMES } from "../list/states";
@@ -83,6 +84,12 @@
   {/if}
   <section class="side" data-side="front" aria-label="Front">
     <CardHtml html={view.frontHtml} />
+    {#if view.brokenBoxes.length > 0}
+      <div class="broken" data-broken-boxes>
+        <p>{brokenSays(view.brokenBoxes.length)} Edit the card to mend it.</p>
+        {#each view.brokenBoxes as text, i (i)}<code>{text}</code>{/each}
+      </div>
+    {/if}
   </section>
   <section class="side" data-side="back" aria-label="Back">
     <CardHtml html={view.backHtml} />
@@ -119,6 +126,20 @@
     background: var(--surface);
     box-shadow: var(--shadow);
     color: var(--ink);
+  }
+
+  .broken {
+    margin-top: 1rem;
+    font-size: 0.875rem;
+  }
+
+  .broken p {
+    margin: 0 0 0.375rem;
+  }
+
+  .broken code {
+    display: block;
+    overflow-wrap: anywhere;
   }
 
   .problem {

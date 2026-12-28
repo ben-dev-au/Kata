@@ -3,6 +3,7 @@
      The one chosen can be joined to another, or its boxes separated. Then
      what asks nothing: labels, plain covers, and boxes that can't be read. -->
 <script lang="ts">
+  import { brokenSays } from "../card/picture";
   import Icon from "../nav/Icon.svelte";
   import type { EditBox, PictureEdit } from "./picture-edit.svelte";
 
@@ -102,7 +103,7 @@
   {/if}
   {#if edit.broken.length > 0}
     <div class="broken" data-broken-boxes>
-      <p>{edit.broken.length === 1 ? "A box can't be read, so it asks nothing:" : `${String(edit.broken.length)} boxes can't be read, so they ask nothing:`}</p>
+      <p>{brokenSays(edit.broken.length)}</p>
       {#each edit.broken as text, i (i)}<code>{text}</code>{/each}
       <button type="button" class="act" onclick={() => edit.dropBroken()}>{edit.broken.length === 1 ? "Take it out" : "Take them out"}</button>
     </div>

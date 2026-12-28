@@ -7,6 +7,7 @@
 //! leaves whole batches only.
 
 mod fit;
+mod parts;
 mod pictures;
 
 use std::borrow::Cow;
@@ -21,8 +22,9 @@ use kata_core::model::{CardKind, NewCard};
 use kata_core::store::media::stored_as;
 use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
 
+use self::parts::{Here, Words};
 use crate::convert::escape::encode_uri;
-use crate::plan::{ImportPlan, PlannedCard, SkipWhy, Why};
+use crate::plan::{ImportPlan, Joins, PlannedCard, SkipWhy, Why};
 use crate::{ImportError, PackageFiles};
 
 /// Cards written in one batch, with their images and answers.
@@ -78,8 +80,9 @@ pub struct ImportSummary {
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
     pub not_kept: Vec<(String, Why)>,
-    /// Cards left out while writing (a cloze too long to cut, or a field
-    /// too long even for a text file).
+    /// Cards left out, by the plan or while writing (a cloze too long to
+    /// cut, or a field too long even for a text file); not those left as an
+    /// import before made them, or deleted since.
     pub skipped: Vec<(SkipWhy, u32)>,
     /// Cards written when Stop was pressed; none when the import finished.
     pub stopped_at: Option<u32>,
@@ -103,7 +106,9 @@ pub fn apply<L: LibraryAccess>(
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
     let mut collections = plan.collections.clone();
-    let (mut skipped, mut left) = (0, 0);
+    let is_left_out = |why: SkipWhy| !matches!(why, SkipWhy::AlreadyHere | SkipWhy::DeletedHere);
+    summary.skipped = plan.skipped.iter().copied().filter(|&(why, _)| is_left_out(why)).collect();
+    let (mut skipped, mut left, mut bare) = (0, 0, 0);
     let mut done = 0_u32;
     for (into, batch) in batches(plan) {
         if stop.load(Ordering::SeqCst) {
@@ -120,6 +125,7 @@ pub fn apply<L: LibraryAccess>(
                     cards.push(*card);
                 }
                 Ready::TooLarge => skipped += 1,
+                Ready::NoPicture => bare += 1,
                 Ready::Stopped => {
                     stopped = true;
                     break;
@@ -149,11 +155,14 @@ pub fn apply<L: LibraryAccess>(
         done += u32::try_from(batch.len()).unwrap_or(u32::MAX);
         progress(Progress { done, total, stage: Stage::Cards });
     }
-    if skipped > 0 {
-        summary.skipped.push((SkipWhy::TooLarge, skipped));
-    }
-    if left > 0 {
-        summary.skipped.push((SkipWhy::Pictures, left));
+    for (why, more) in
+        [(SkipWhy::TooLarge, skipped), (SkipWhy::ImageOcclusion, bare), (SkipWhy::Pictures, left)]
+    {
+        match summary.skipped.iter_mut().find(|(one, _)| *one == why) {
+            Some((_, count)) => *count += more,
+            None if more > 0 => summary.skipped.push((why, more)),
+            None => {}
+        }
     }
     Ok(summary)
 }
@@ -192,20 +201,25 @@ pub fn puts_back(
         back.append(&mut found);
     };
     let mut back = Vec::new();
-    // A card here that lacks a picture may be left as it is.
-    let (unsure, sure): (Vec<&PlannedCard>, Vec<&PlannedCard>) = plan
-        .cards
-        .iter()
-        .partition(|p| p.card.matched.is_some() && p.card.take_fields && !lacking(plan, p).is_empty());
+    // A card here that lacks a picture may be left as it is, and which words
+    // one joined has already hangs on what its pictures are stored as.
+    let is_unsure = |p: &&PlannedCard| {
+        let is_joined = p.joins != Joins::Not && !(p.images.is_empty() && p.inline.is_empty());
+        p.card.matched.is_some() && p.card.take_fields && (is_joined || !lacking(plan, p).is_empty())
+    };
+    let (unsure, sure): (Vec<&PlannedCard>, Vec<&PlannedCard>) = plan.cards.iter().partition(is_unsure);
     let mut by: BTreeMap<Option<usize>, Vec<Cow<'_, ImportCard>>> = BTreeMap::new();
     for planned in sure {
-        by.entry(planned.into).or_default().push(as_stored(plan, planned));
+        by.entry(planned.into).or_default().push(as_stored(plan, planned, lib)?);
     }
     for (into, cards) in by {
         let collection = into.map_or(ImportCollection::Nowhere, |at| plan.collections[at].clone());
         add(&mut back, lib.import_puts_back(&collection, cards.iter().map(AsRef::as_ref))?);
     }
-    let at_most: Vec<Cow<'_, ImportCard>> = unsure.iter().map(|planned| as_stored(plan, planned)).collect();
+    let at_most = unsure
+        .iter()
+        .map(|planned| as_stored(plan, planned, lib))
+        .collect::<kata_core::Result<Vec<Cow<'_, ImportCard>>>>()?;
     let nowhere = ImportCollection::Nowhere;
     let mut most = back.clone();
     add(&mut most, lib.import_puts_back(&nowhere, at_most.iter().map(AsRef::as_ref))?);
@@ -263,7 +277,8 @@ fn as_kept(
         relink(field, &links, &HashSet::new());
     }
     if let Some(id) = card.matched {
-        card.take_fields = pictures::keep(&mut card.new, lib.card(id)?.as_ref(), &missing);
+        let here = Here::read(lib, id, planned.joins)?;
+        card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing, &links);
     }
     shorten(&mut card.new);
     Ok(card)
@@ -286,13 +301,18 @@ fn stand_in(n: usize, ext: &str) -> String {
 
 /// A card already here as it would be written, with names standing in for
 /// the files not stored yet.
-fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportCard> {
+fn as_stored<'p>(
+    plan: &ImportPlan,
+    planned: &'p PlannedCard,
+    lib: &Library,
+) -> kata_core::Result<Cow<'p, ImportCard>> {
     let card = &planned.card;
     let long = [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MAX_FIELD_BYTES);
     let pictures = !planned.images.is_empty() || !planned.inline.is_empty();
-    if card.matched.is_none() || !card.take_fields || !(pictures || long) {
-        return Cow::Borrowed(card);
-    }
+    let joins = planned.joins != Joins::Not;
+    let Some(id) = card.matched.filter(|_| card.take_fields && (pictures || long || joins)) else {
+        return Ok(Cow::Borrowed(card));
+    };
     let kept = planned.images.iter().filter(|name| plan.media.entries.contains_key(*name));
     let inline = (0..planned.inline.len()).map(|i| format!("inline:{i}"));
     let names = kept.map(|name| encode_uri(name)).chain(inline).enumerate();
@@ -301,8 +321,37 @@ fn as_stored<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Cow<'p, ImportC
     for field in fields_mut(&mut card.new) {
         relink(field, &links, &HashSet::new());
     }
+    if joins && let Some(here) = Here::read(lib, id, planned.joins)? {
+        become_one(&mut card.new, Some(&here), planned.joins, &[], &links);
+    }
     shorten(&mut card.new);
-    Cow::Owned(card)
+    Ok(Cow::Owned(card))
+}
+
+/// Makes `new` what the card `here` becomes, with the pictures here for those
+/// `missing` from the file, and those the file has, by name in `links`, where
+/// the card names one it never held. False when the card is best left as it is.
+fn become_one(
+    new: &mut NewCard,
+    here: Option<&Here>,
+    joins: Joins,
+    missing: &[String],
+    links: &HashMap<String, String>,
+) -> bool {
+    let words = here.map_or(Words::Given, |here| parts::join(new, &here.card, joins));
+    // Among the words of other parts, those by a picture don't say which it
+    // is: they are joined as they are, and only the rest is told here.
+    let apart = (words == Words::Both).then(|| std::mem::take(&mut new.extra));
+    let told =
+        missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing, apart.is_some());
+    new.extra = apart.unwrap_or_else(|| std::mem::take(&mut new.extra));
+    if !told {
+        return false;
+    }
+    here.is_none_or(|here| {
+        here.join_words(new, words, links);
+        !here.loses_picture(new)
+    })
 }
 
 /// The fields that hold text.
@@ -312,8 +361,11 @@ fn fields_mut(card: &mut NewCard) -> [&mut String; 3] {
 
 /// What a card shows of a field too long for it, kept whole at `link`.
 fn kept_apart(field: &str, link: &str) -> String {
-    format!("{}\n\n[Show all]({link})", fit::opening(field)).trim_start().to_string()
+    format!("{}\n\n{KEPT_APART}{link})", fit::opening(field)).trim_start().to_string()
 }
+
+/// Before the address of the text file a field's whole is kept in.
+const KEPT_APART: &str = "[Show all](";
 
 /// A card made ready to write, or why not.
 enum Ready {
@@ -324,6 +376,8 @@ enum Ready {
     /// A cloze whose text can't be cut without losing a cloze, or a field
     /// past what a text file holds.
     TooLarge,
+    /// A new picture card whose picture couldn't be stored.
+    NoPicture,
     Stopped,
 }
 
@@ -379,11 +433,18 @@ impl<L: LibraryAccess> Store<'_, L> {
         for field in [&mut card.new.front, &mut card.new.back, &mut card.new.extra] {
             relink(field, &links, &dropped);
         }
-        if let Some(id) = card.matched.filter(|_| card.take_fields && !missing.is_empty()) {
-            let here = self.library.with(|lib| lib.card(id)).map_err(core_error)?;
-            card.take_fields = pictures::keep(&mut card.new, here.as_ref(), &missing);
+        let is_bare = card.new.kind == CardKind::Picture && !parts::has_picture(&card.new.front);
+        let is_joined = planned.joins != Joins::Not || !missing.is_empty() || is_bare;
+        if let Some(id) = card.matched.filter(|_| card.take_fields && is_joined) {
+            let here = self.library.with(|lib| Here::read(lib, id, planned.joins)).map_err(core_error)?;
+            card.take_fields = become_one(&mut card.new, here.as_ref(), planned.joins, &missing, &links);
         }
-        if card.new.kind == CardKind::Cloze && card.new.front.len() > MAX_FIELD_BYTES
+        if card.matched.is_none() && is_bare {
+            return Ok(Ready::NoPicture);
+        }
+        // Cut short, a cloze or a picture card would ask less than it did.
+        let whole = matches!(card.new.kind, CardKind::Cloze | CardKind::Picture);
+        if whole && card.new.front.len() > MAX_FIELD_BYTES
             || [&card.new.front, &card.new.back, &card.new.extra].iter().any(|f| f.len() > MEDIA_BYTES)
         {
             return Ok(Ready::TooLarge);

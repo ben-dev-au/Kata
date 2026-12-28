@@ -222,6 +222,8 @@ export interface CardView {
   /** Never asked until it is brought back. */
   suspended: boolean;
   tags: string[];
+  /** A picture card's boxes that can't be read, as written: they ask nothing. */
+  brokenBoxes: string[];
 }
 
 /** How a session asks: Flip schedules; the practice modes ask by typing, picking or pairing; Cram asks everything. */
@@ -705,7 +707,8 @@ export type AgainChoice = "update" | "replace" | "readAgain" | "addNewOnly";
 export type ColumnRole = "front" | "back" | "extra" | "tags" | "skip";
 
 /** Where one of a source type's fields goes. */
-export type FieldSide = "front" | "back" | "extra" | "tags" | "out";
+/** Where a field goes. `picture` is a picture card's picture and boxes, which stay where they are. */
+export type FieldSide = "front" | "back" | "extra" | "picture" | "tags" | "out";
 
 /** How a card's fields are read: as the Markdown typed in them, or as they show. */
 export type TextAs = "markdown" | "plain";
@@ -850,7 +853,7 @@ export interface SourceType {
   /** What its fields' choices are sent by. */
   id: string;
   name: string;
-  kind: CardKind | "imageOcclusion";
+  kind: CardKind;
   stock: boolean;
   styled: boolean;
   notes: number;
@@ -878,8 +881,8 @@ export interface ImportPlan {
   content: { removed: number; readAsText: number };
   progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; answers: number };
   media: { images: number; sounds: number; keptBytes: number; notKept: NotKept[] };
-  /** Only when the file matches cards already here: what each way in would change. */
-  again: { same: number; changed: number; toRead: number; toUpdate: number; toReplace: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
+  /** Only when the file matches cards already here: what each way in would change. `toAddTo` counts the pictures' cards that gain questions where only new cards come in. */
+  again: { same: number; changed: number; toRead: number; toUpdate: number; toReplace: number; toAddTo: number; added: number; newAnswers: number; editedInKata: number; deletedInKata: number } | null;
   /** The way in this plan was built for. */
   chosen: AgainChoice;
   /** The archived collection and decks the import adds to or updates, top first; importing restores them. */

@@ -15,10 +15,9 @@ use kata_core::day::Day;
 use kata_core::event::{CardField, EntityRef};
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
-use kata_core::store::{ImportBatch, ImportCollection, Library, SourceState};
+use kata_core::store::{HeldAnswers, ImportBatch, ImportCollection, Library, SourceState};
 use kata_import::plan::{
     self, Added, Again, Choices, DeckRow, ImportPlan, RowChoice, Side, SkipWhy, TagChoice, TextAs, Tick,
-    TypeKind,
 };
 use kata_import::{Limits, Package, notes, text};
 
@@ -78,40 +77,46 @@ fn the_modern_fixture_plans() {
     let package = read("sample-modern.apkg");
     let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
     assert_eq!(*only(&plan), ImportCollection::New("sample-modern".into()));
-    // The image occlusion note is skipped and listed; the other 280 come in.
-    assert_eq!(skipped(&plan, SkipWhy::ImageOcclusion), 1);
-    assert_eq!(plan.cards.len(), 280);
-    // A deck for each source deck holding a kept card, named by its path.
-    let io = package.types.iter().find(|(_, t)| t.name == "Image Occlusion").map(|(id, _)| *id).unwrap();
+    // Its 281 notes all come in, the image occlusion one as a picture card.
+    assert_eq!(skipped(&plan, SkipWhy::ImageOcclusion), 0);
+    assert_eq!(plan.cards.len(), 281);
+    let pictures: Vec<_> = plan.cards.iter().filter(|c| c.card.new.kind == CardKind::Picture).collect();
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pictures[0].images, ["heart-diagram.png"]);
+    assert!(
+        pictures[0]
+            .card
+            .new
+            .front
+            .starts_with("Heart: name the labelled parts\n\n![](heart-diagram.png)\n\n{{c1::")
+    );
+    // A deck for each source deck holding a card, named by its path.
     let mut want = BTreeSet::new();
-    for note in package.notes.iter().filter(|n| n.mid != io) {
+    for note in &package.notes {
         let first = package.cards.iter().filter(|c| c.note == note.id).min_by_key(|c| c.ord).unwrap();
         want.insert(package.decks[&first.deck].join(" › "));
     }
     let got: BTreeSet<String> = plan.decks.iter().map(|d| d.name.clone()).collect();
     assert_eq!(got, want);
     assert!(got.contains("Programming › Python"), "{got:?}");
-    assert_eq!(plan.decks.iter().map(|d| d.cards).sum::<u32>(), 280);
+    assert_eq!(plan.decks.iter().map(|d| d.cards).sum::<u32>(), 281);
     // The custom type is listed with its unused field left out.
     let code = plan.types.iter().find(|t| t.name == "Code card").unwrap();
     assert!(!code.stock);
-    assert_eq!(code.kind, TypeKind::Card(CardKind::Basic));
+    assert_eq!(code.kind, CardKind::Basic);
     assert!(code.fields.contains(&("Source".to_string(), Side::Out)), "{:?}", code.fields);
     let cloze = plan.types.iter().find(|t| t.name == "Cloze").unwrap();
     assert!(cloze.stock);
     assert_eq!(cloze.fields, [("Text".to_string(), Side::Front), ("Back Extra".to_string(), Side::Extra)]);
-    // Every graded answer on a kept card is planned.
-    let kept: HashSet<i64> = package.notes.iter().filter(|n| n.mid != io).map(|n| n.id).collect();
-    let on_kept: HashSet<i64> =
-        package.cards.iter().filter(|c| kept.contains(&c.note)).map(|c| c.id).collect();
-    let answers = package.reviews.iter().filter(|r| on_kept.contains(&r.card)).count();
+    // Every graded answer is planned.
+    let answers = package.reviews.len();
     assert_eq!(plan.progress.answers as usize, answers);
     assert_eq!(plan.cards.iter().map(|c| c.card.reviews.len()).sum::<usize>(), answers);
     assert!(plan.again.is_none());
     // A card is suspended when every one of its source cards is, and listed when some are.
     let mut all = 0;
     let mut some = 0;
-    for note in package.notes.iter().filter(|n| n.mid != io) {
+    for note in &package.notes {
         let cards: Vec<_> = package.cards.iter().filter(|c| c.note == note.id).collect();
         let n = cards.iter().filter(|c| c.suspended).count();
         if n == cards.len() {
@@ -126,17 +131,17 @@ fn the_modern_fixture_plans() {
     // Two fields on one side: the second under its name.
     let code_card = plan.cards.iter().find(|c| c.card.new.front.contains("**Code**")).map(|c| &c.card.new);
     assert!(code_card.is_some_and(|c| c.front.contains("```")), "{code_card:?}");
-    // One image is kept (the other is on the skipped occlusion note); the
-    // two sounds and a missing image are listed.
-    assert_eq!((plan.media.images, plan.media.sounds), (1, 2));
+    // Both images are kept; the two sounds and a missing image are listed.
+    assert_eq!((plan.media.images, plan.media.sounds), (2, 2));
     let not_kept = |why| {
         plan.media.not_kept.iter().filter(|(_, w)| *w == why).map(|(n, _)| n.as_str()).collect::<Vec<_>>()
     };
     assert_eq!(not_kept(plan::Why::Sound).len(), 2);
     assert_eq!(not_kept(plan::Why::Missing), ["missing-diagram.png"]);
-    assert_eq!(plan.cards.iter().map(|c| c.images.len()).sum::<usize>(), 1);
-    let entry = &package.media["paste-cell-wall.png"].entry;
-    assert_eq!(plan.media.entries.iter().collect::<Vec<_>>(), [(&"paste-cell-wall.png".to_string(), entry)]);
+    assert_eq!(plan.cards.iter().map(|c| c.images.len()).sum::<usize>(), 2);
+    let entries = ["heart-diagram.png", "paste-cell-wall.png"]
+        .map(|name| (name.to_string(), package.media[name].entry.clone()));
+    assert_eq!(plan.media.entries, entries.into());
     // Answered long before the import, many prompts are due.
     // The source id is the note's guid.
     assert!(plan.cards.iter().all(|c| c.card.source.as_ref().is_some_and(|s| s.id.starts_with("anki:"))));
@@ -189,7 +194,7 @@ fn importing_the_updated_file_under_update() {
     let again = plan.again.as_ref().expect("the file matches cards here");
     assert_eq!((again.changed, again.added), (8, 12));
     assert_eq!(again.new_answers, 0, "the matched cards took every answer the first time");
-    assert_eq!(again.same, 280 - 8);
+    assert_eq!(again.same, 281 - 8);
     assert_eq!(again.edited_in_kata, [edited]);
     assert_eq!(again.deleted_in_kata, 0);
     // The edited card isn't written; the other seven changed cards and the 12 new ones are.
@@ -207,7 +212,7 @@ fn importing_the_updated_file_under_update() {
     import(&mut lib, &plan);
     assert_eq!(lib.card(edited).unwrap().unwrap().back, "my own answer");
     assert_ne!(sides(&lib), before, "the file's change came in");
-    assert_eq!(live_cards(&lib), 292);
+    assert_eq!(live_cards(&lib), 293);
     assert_eq!(lib.collections().unwrap().len(), 1, "new cards join the same collection");
 }
 
@@ -266,7 +271,7 @@ fn reading_every_card_again_mends_them_and_keeps_edits() {
 
     let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
     let again = plan.again.as_ref().unwrap();
-    assert_eq!((again.to_read, again.edited_in_kata.as_slice()), (279, [edited].as_slice()));
+    assert_eq!((again.to_read, again.edited_in_kata.as_slice()), (280, [edited].as_slice()));
     assert!(plan.cards.iter().all(|c| c.card.matched != Some(edited) && c.card.reviews.is_empty()));
     import(&mut lib, &plan);
     let now = contents(&lib);
@@ -282,7 +287,7 @@ fn an_older_file_read_again_takes_nothing_back() {
     import(&mut lib, &plan::build(&updated, &HashMap::new(), Again::Update, NOW));
     let before = contents(&lib);
     let plan = plan::build(&modern, &known(&lib), Again::ReadAgain, NOW);
-    assert_eq!(plan.again.as_ref().unwrap().to_read, 280 - 8);
+    assert_eq!(plan.again.as_ref().unwrap().to_read, 281 - 8);
     import(&mut lib, &plan);
     assert_eq!(contents(&lib), before);
 }
@@ -295,7 +300,7 @@ fn under_add_new_only_just_the_12_come_in() {
     assert!(plan.cards.iter().all(|c| c.card.matched.is_none()));
     assert_eq!(plan.again.as_ref().unwrap().added, 12);
     import(&mut lib, &plan);
-    assert_eq!(live_cards(&lib), 292);
+    assert_eq!(live_cards(&lib), 293);
     // Importing it again with Add new only changes nothing.
     let plan = plan::build(&updated, &known(&lib), Again::AddNewOnly, NOW);
     assert_eq!(plan.cards.len(), 0);
@@ -306,13 +311,13 @@ fn no_card_is_ever_deleted() {
     let mut lib = library();
     let updated = read("sample-updated.apkg");
     import(&mut lib, &plan::build(&updated, &HashMap::new(), Again::Update, NOW));
-    assert_eq!(live_cards(&lib), 292);
+    assert_eq!(live_cards(&lib), 293);
     // The older file lacks 12 of those notes; under every choice they stay.
     let modern = read("sample-modern.apkg");
     for again in [Again::Update, Again::Replace, Again::AddNewOnly] {
         let plan = plan::build(&modern, &known(&lib), again, NOW);
         import(&mut lib, &plan);
-        assert_eq!(live_cards(&lib), 292);
+        assert_eq!(live_cards(&lib), 293);
     }
 }
 
@@ -388,7 +393,7 @@ fn a_card_deleted_in_kata_is_listed_not_brought_back() {
     let plan = plan::build(&updated, &known(&lib), Again::Replace, NOW);
     import(&mut lib, &plan);
     assert!(lib.card(gone).unwrap().is_none());
-    assert_eq!(live_cards(&lib), 291);
+    assert_eq!(live_cards(&lib), 292);
 }
 
 #[test]
@@ -458,6 +463,8 @@ fn rows_already_here_are_known_by_their_key_however_their_cards_read() {
         edited_since: false,
         deleted,
         tags: Vec::new(),
+        asks: Vec::new(),
+        held: HeldAnswers::default(),
         undone: std::collections::HashSet::new(),
     };
     let (most, fewer) = (CollectionId::new(), CollectionId::new());
@@ -494,6 +501,8 @@ fn pasted_rows_and_notes_are_keyed_by_what_they_hold() {
         edited_since: false,
         deleted: false,
         tags: Vec::new(),
+        asks: Vec::new(),
+        held: HeldAnswers::default(),
         undone: std::collections::HashSet::new(),
     };
     let again = plan::build_notes(&notes, &HashMap::from([(key, state)]), Again::Update);

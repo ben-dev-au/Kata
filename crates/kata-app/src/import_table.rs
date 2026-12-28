@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
-use kata_core::store::{CardDetail, ImportCollection, free_name};
+use kata_core::store::{CardDetail, ImportCollection, SourceState, free_name};
 use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
     self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
-    Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
+    Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
 };
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,7 @@ mirror!(
     Front,
     Back,
     Extra,
+    Picture,
     Tags,
     Out
 );
@@ -256,6 +257,7 @@ pub struct CardAsView {
 pub(crate) struct Reading {
     pub source: Source,
     index: Option<Index>,
+    settling: Settling,
 }
 
 impl Reading {
@@ -264,10 +266,23 @@ impl Reading {
             Source::Package(package) => Some(Index::new(package)),
             Source::Text(_) | Source::Notes(_) => None,
         };
-        Reading { source, index }
+        Reading { source, index, settling: Settling::default() }
     }
 
-    /// A package's lookups, made once.
+    /// Settles a package by the cards here, `known`, before it's planned;
+    /// whether that changed it, so a plan made before isn't of it any more.
+    #[must_use]
+    pub fn settle(&mut self, known: &HashMap<String, SourceState>) -> bool {
+        if let Source::Package(package) = &mut self.source
+            && self.settling.settle(package, known)
+        {
+            self.index = Some(Index::new(package));
+            return true;
+        }
+        false
+    }
+
+    /// A package's lookups, made anew only when settling changed it.
     pub fn index(&self) -> Option<&Index> {
         self.index.as_ref()
     }
@@ -287,7 +302,7 @@ impl Reading {
     /// What the row of `card` shows, whether it can come in or not.
     fn line(&self, roles: &[Role], choices: &Choices, card: &TableCard) -> String {
         if let Ok(made) = self.card(roles, choices, card) {
-            return plan::front_line(&made.new.front);
+            return plan::front_line(made.new.kind, &made.new.front);
         }
         let note = card.note;
         match &self.source {
@@ -296,7 +311,9 @@ impl Reading {
                 .rows
                 .get(note + usize::from(text.header))
                 .and_then(|row| row.iter().find(|c| !c.is_empty()).cloned()),
-            Source::Notes(notes) => notes.cards.get(note).map(|card| plan::front_line(&card.front)),
+            Source::Notes(notes) => {
+                notes.cards.get(note).map(|card| plan::front_line(CardKind::Cloze, &card.front))
+            }
         }
         .unwrap_or_default()
     }
@@ -330,7 +347,7 @@ impl Reading {
                 CardRowView {
                     key: card.key.clone(),
                     front: match card.kept().and_then(|id| kept.remove(&id)) {
-                        Some(here) => plan::front_line(&here.front),
+                        Some(here) => plan::front_line(here.kind, &here.front),
                         None => self.line(&planned.roles, &planned.choices, card),
                     },
                     kind: card.kind,

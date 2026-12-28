@@ -135,6 +135,22 @@ test("a_card_shows_how_it_will_look", async ({ page }) => {
   await expect(top(page).locator("[data-card-look]")).toHaveCount(0);
 });
 
+test("an_image_occlusion_note_comes_in_as_a_picture_card_and_stays_one", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  // Its row, in the top deck, open from the start.
+  const card = top(page).locator("[data-card-row]").filter({ hasText: "Made-up question 7" });
+  await expect(card.locator("[data-cell=kind]")).toHaveText("Picture");
+  await expect(card.locator("[data-cell=kind]")).toBeDisabled();
+  await setBy(page, row(page, ""), "kind", "typed");
+  await expect(card.locator("[data-cell=kind]")).toHaveText("Picture");
+  await card.locator("[data-look]").click();
+  await expect(top(page).locator("[data-card-look]")).toContainText("Made-up question 7");
+  await expect(top(page).locator("[data-look-images]")).toContainText("once it's imported");
+  // The picture is still in the file, so there is nothing to zoom.
+  await expect(top(page).getByRole("button", { name: "Zoom in" })).toHaveCount(0);
+});
+
 test("a_phone_shows_there_are_more_columns_and_steps_through_them", async ({ page }) => {
   await openImport(page);
   await choose(page, "made-up anatomy.apkg");

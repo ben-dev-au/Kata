@@ -184,7 +184,7 @@
 {#snippet cardRow(card: CardRow, deck: Deck, behind: boolean)}
   {@const ref = { path: deck.row.path, card: card.key }}
   {@const id = rowId(ref)}
-  {@const name = card.front === "" ? "A card with nothing on the front" : card.front}
+  {@const name = card.front !== "" ? card.front : card.kind === "picture" ? "Picture" : "A card with nothing on the front"}
   {@const skipped = card.state === "skipped"}
   {@const off = !card.included || skipped}
   {@const stays = off || !card.takes}
@@ -197,7 +197,7 @@
     <div class="cell number" role="cell"></div>
     <div class="cell state" role="cell" data-card-state>{stateWords(card, plan)}</div>
     {#snippet kind()}<span class="words">{kindOf(card.kind).name}</span>{/snippet}
-    {@render cell(ref, "kind", name, card, !card.included || !card.takes || card.why === "imageOcclusion", own.kind !== undefined, kindOf(card.kind).name, kind)}
+    {@render cell(ref, "kind", name, card, !card.included || !card.takes || card.kind === "picture", own.kind !== undefined, kindOf(card.kind).name, kind)}
     {#if card.text !== null}
       {@const words = TEXT_WORDS[card.text]}
       {#snippet reads()}<span class="words">{words}</span>{/snippet}

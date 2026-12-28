@@ -13,6 +13,8 @@
   import { IMPORT_KINDS, plural, SIDE_WORDS } from "./words";
 
   const { flow, plan, menu, done }: { flow: ImportFlow; plan: ImportPlan; menu: OpenMenu; done: () => void } = $props();
+  /** What a field can be: a picture card's picture and boxes always are that, and no other field is. */
+  const SIDES = Object.entries(SIDE_WORDS).filter(([side]) => side !== "picture");
   const row = $derived(menu.card === null ? rowAt(plan.rows, menu.ref.path) : undefined);
   const now = $derived(menu.card?.kind ?? row?.kind.value ?? null);
   const asked = $derived(setOn(flow.choices, menu.ref).kind ?? setAbove(flow.choices, menu.ref, "kind")?.value);
@@ -21,26 +23,34 @@
 
 {#snippet fields(type: SourceType)}
   {#each type.fields as field, i (i)}
-    <label class="field">
-      <span dir="auto">{field.name}</span>
-      <select value={field.side} data-field={field.name} onchange={(e) => void flow.field(type.id, i, e.currentTarget.value as FieldSide)}>
-        {#each Object.entries(SIDE_WORDS) as [side, words] (side)}<option value={side}>{words}</option>{/each}
-      </select>
-    </label>
+    {#if field.side === "picture"}
+      <p class="field" data-field={field.name}><span dir="auto">{field.name}</span><span>{SIDE_WORDS.picture}</span></p>
+    {:else}
+      <label class="field">
+        <span dir="auto">{field.name}</span>
+        <select value={field.side} data-field={field.name} onchange={(e) => void flow.field(type.id, i, e.currentTarget.value as FieldSide)}>
+          {#each SIDES as [side, words] (side)}<option value={side}>{words}</option>{/each}
+        </select>
+      </label>
+    {/if}
   {/each}
 {/snippet}
 
-{#each IMPORT_KINDS as kind (kind)}
-  <Option
-    name={kind}
-    words={kindOf(kind).name}
-    on={now === kind}
-    onpick={() => {
-      void flow.choose((choices) => set(choices, menu.ref, "kind", kind));
-      done();
-    }}
-  />
-{/each}
+{#if now === "picture"}
+  <p class="note">A picture card stays one: its boxes ask about its picture.</p>
+{:else}
+  {#each IMPORT_KINDS as kind (kind)}
+    <Option
+      name={kind}
+      words={kindOf(kind).name}
+      on={now === kind}
+      onpick={() => {
+        void flow.choose((choices) => set(choices, menu.ref, "kind", kind));
+        done();
+      }}
+    />
+  {/each}
+{/if}
 <Follow {flow} row={menu.ref} column="kind" words={(kind) => kindOf(kind).name} otherwise="Back to how it was in {plan.source}" {done} />
 {#if now === "cloze" || asked === "cloze"}<p class="note">Only a card with a cloze in it can be Cloze. Others keep their own type.</p>{/if}
 {#if types.length > 0}
@@ -75,6 +85,10 @@
     gap: 0.5rem;
     min-height: 2.5rem;
     padding: 0 0.625rem;
+  }
+
+  p.field {
+    margin: 0;
   }
 
   .field span {

@@ -8,13 +8,15 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::time::Duration;
 
 use kata_api::anki::Door;
 use kata_api::config::Config;
 use kata_api::server::{Limits, serve};
 use kata_api::{ApiError, Backend, Caller, Direct, Request, Response};
 use kata_core::clock::ManualClock;
+use kata_core::settings::Setting;
 use kata_core::store::Library;
 use serde_json::{Value, json};
 
@@ -63,9 +65,15 @@ struct Kata {
 }
 
 fn kata() -> Kata {
+    kata_set(|_| {})
+}
+
+/// A Kata whose library `set` had first.
+fn kata_set(set: impl FnOnce(&mut Library)) -> Kata {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("library.kata");
-    let library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    let mut library = Library::open(&file, Box::new(ManualClock::new(T0))).unwrap();
+    set(&mut library);
     let backend = Arc::new(Windowed { direct: Direct::new(library), browsed: Mutex::new(Vec::new()) });
     Kata { door: Door::default(), backend, dir, file }
 }
@@ -147,7 +155,10 @@ fn yomitan_version_2_gets_bare_results() {
     k.ok("createDeck", json!({ "deck": "Japanese" }));
     assert_eq!(k.yomitan("version", json!({})), json!(6));
     assert_eq!(k.yomitan("deckNames", json!({})), json!(["Japanese"]));
-    assert_eq!(k.yomitan("modelNames", json!({})), json!(["Basic", "Basic (and reversed card)", "Cloze"]));
+    assert_eq!(
+        k.yomitan("modelNames", json!({})),
+        json!(["Basic", "Basic (and reversed card)", "Cloze", "Image Occlusion"])
+    );
     assert_eq!(k.yomitan("modelFieldNames", json!({ "modelName": "Cloze" })), json!(["Text", "Back Extra"]));
     // A failure still comes in an envelope, which is how Yomitan tells it apart.
     assert_eq!(
@@ -535,6 +546,160 @@ fn a_note_type_kata_lacks_is_refused_by_name() {
         k.error("addNote", json!({ "note": basic("Nowhere", "a", "b") })),
         "deck was not found: Nowhere"
     );
+}
+
+const SHAPES: &str = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1:oi=1}}<br>\
+    {{c2::image-occlusion:ellipse:left=.6:top=.2:rx=.1:ry=.05:oi=1}}";
+
+/// An image occlusion note, its picture sent first.
+fn occlusion(k: &Kata, shapes: &str, image: &str) -> Value {
+    k.ok("createDeck", json!({ "deck": "Cells" }));
+    k.ok("storeMediaFile", json!({ "filename": "cell.png", "data": kata_api::base64::encode(PNG) }));
+    json!({
+        "deckName": "Cells", "modelName": "Image Occlusion", "tags": [],
+        "fields": { "Occlusion": shapes, "Image": image, "Header": "What is <b>this</b>?", "Back Extra": "<i>A cell</i>", "Comments": "c" }
+    })
+}
+
+#[test]
+fn an_image_occlusion_note_is_a_picture_card_both_ways() {
+    let k = kata();
+    assert_eq!(
+        k.ok("modelFieldNames", json!({ "modelName": "Image Occlusion" })),
+        json!(["Occlusion", "Image", "Header", "Back Extra", "Comments"])
+    );
+    let note = occlusion(&k, SHAPES, r#"<img src="cell.png" alt="A &quot;leaf&quot; &amp; stem">"#);
+    let id = k.ok("addNote", json!({ "note": note }));
+    let made = k.card(&id);
+    assert_eq!(made.kind, kata_core::model::CardKind::Picture);
+    let picture = kata_render::Picture::read(&made.front);
+    assert_eq!(
+        (picture.question.as_str(), picture.boxes.len(), picture.broken.len()),
+        ("What is **this**?", 2, 0)
+    );
+    assert!(picture.image.unwrap().src.starts_with("media/"), "{}", made.front);
+    assert_eq!(made.extra, "*A cell*");
+
+    let info = k.ok("notesInfo", json!({ "notes": [id] }));
+    assert_eq!(info[0]["modelName"], "Image Occlusion");
+    let value = |field: &str| info[0]["fields"][field]["value"].as_str().unwrap().to_owned();
+    assert_eq!(value("Header"), "<p>What is <strong>this</strong>?</p>");
+    assert_eq!(value("Occlusion"), SHAPES);
+    assert!(value("Image").ends_with(r#" alt="A &quot;leaf&quot; &amp; stem">"#), "{}", value("Image"));
+    // Sent back as they were read, they change nothing.
+    let same = json!({ "Occlusion": value("Occlusion"), "Image": value("Image"), "Header": value("Header") });
+    k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": same } }));
+    assert_eq!(k.card(&id).front, made.front);
+    // One field changed leaves the rest.
+    k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": { "Header": "Name it" } } }));
+    assert_eq!(k.card(&id).front, made.front.replace("What is **this**?", "Name it"));
+}
+
+#[test]
+fn fields_sent_back_as_they_were_read_change_nothing() {
+    let k = kata();
+    let mut picture = occlusion(&k, SHAPES, r#"<img src="cell.png" alt="2*3 [x]">"#);
+    picture["fields"]["Header"] = json!(r"Name \(a_1\)");
+    let notes = [picture, basic("Cells", r"What is \(a_1\)?", r"\(b_2\) <b>or</b>")];
+    for note in notes {
+        let id = k.ok("addNote", json!({ "note": note }));
+        let made = k.card(&id);
+        assert!(made.front.contains("$a_1$"), "{}", made.front);
+        let info = k.ok("notesInfo", json!({ "notes": [id] }));
+        let fields: serde_json::Map<String, Value> = info[0]["fields"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, field)| (name.clone(), field["value"].clone()))
+            .collect();
+        k.ok("updateNoteFields", json!({ "note": { "id": id, "fields": fields } }));
+        let now = k.card(&id);
+        assert_eq!((now.front, now.back, now.extra), (made.front, made.back, made.extra));
+    }
+}
+
+#[test]
+fn fields_sent_back_unchanged_are_no_change_waiting_in_drafts() {
+    let made = kata_set(|lib| lib.set_setting(Setting::ToolCards, r#""drafts""#).unwrap());
+    made.ok("createDeck", json!({ "deck": "Cells" }));
+    let id = made.ok("addNote", json!({ "note": basic("Cells", "A <b>cell</b>", "Small") }));
+    let sent =
+        |front: &str| json!({ "note": { "id": id, "fields": { "Front": front, "Back": "<p>Small</p>" } } });
+    made.ok("updateNoteFields", sent("<p>A <strong>cell</strong></p>"));
+}
+
+/// Kata, letting another tool go ahead as soon as a card is first read, and
+/// waiting for it a moment.
+struct Between<'k> {
+    kata: &'k Kata,
+    go: Mutex<Option<mpsc::Sender<()>>>,
+    done: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Backend for Between<'_> {
+    fn call(&self, caller: &Caller, request: Request) -> Result<Response, ApiError> {
+        let reads = matches!(request, Request::CardsByApiId { .. });
+        let answer = self.kata.backend.call(caller, request);
+        if let Some(go) = self.go.lock().unwrap().take_if(|_| reads) {
+            go.send(()).unwrap();
+            // Unanswered when the other waits its turn.
+            let _ = self.done.lock().unwrap().recv_timeout(Duration::from_millis(300));
+        }
+        answer
+    }
+}
+
+#[test]
+fn two_tools_changing_a_note_at_once_both_get_their_change() {
+    let k = kata();
+    let id = k.ok("addNote", json!({ "note": occlusion(&k, SHAPES, r#"<img src="cell.png">"#) }));
+    let change = |fields: Value| {
+        json!({ "action": "updateNoteFields", "version": 6, "params": { "note": { "id": id, "fields": fields } } })
+            .to_string()
+    };
+    let one_box = SHAPES.split("<br>").next().unwrap();
+    let (first, second) = (change(json!({ "Header": "Name it" })), change(json!({ "Occlusion": one_box })));
+    let ((go, gone), (finish, done)) = (mpsc::channel(), mpsc::channel());
+    let between = Between { kata: &k, go: Mutex::new(Some(go)), done: Mutex::new(done) };
+    std::thread::scope(|threads| {
+        let k = &k;
+        threads.spawn(move || {
+            gone.recv().unwrap();
+            assert_eq!(k.raw(&second, Some(OBSIDIAN), true)["error"], Value::Null);
+            let _ = finish.send(());
+        });
+        let reply = k.door.answer(first.as_bytes(), Some(OBSIDIAN), true, KEY, &between);
+        assert!(String::from_utf8_lossy(&reply).contains("\"error\":null"));
+    });
+    let front = k.card(&id).front;
+    let picture = kata_render::Picture::read(&front);
+    assert_eq!((picture.question.as_str(), picture.boxes.len()), ("Name it", 1), "{front}");
+}
+
+#[test]
+fn an_image_occlusion_note_kata_cannot_read_is_refused() {
+    let k = kata();
+    let image = r#"<img src="cell.png">"#;
+    let star = "{{c1::image-occlusion:star:left=.1}}";
+    for (shapes, image, says) in [
+        ("", image, "cannot create note because it is empty"),
+        (star, image, "the Occlusion field"),
+        (SHAPES, "", "the Image field"),
+        (SHAPES, "words", "the Image field"),
+        // Never sent, and its name can't be written in a card.
+        (SHAPES, r#"<img src="other (1).png">"#, "its picture alone on a line"),
+    ] {
+        let note = occlusion(&k, shapes, image);
+        assert_eq!(k.ok("canAddNotes", json!({ "notes": [note] })), json!([false]), "{shapes} {image}");
+        let error = k.error("addNote", json!({ "note": note }));
+        assert!(error.contains(says), "{shapes} {image}: {error}");
+    }
+    let id = k.ok("addNote", json!({ "note": occlusion(&k, SHAPES, image) }));
+    let before = k.card(&id).front;
+    for fields in [json!({ "Occlusion": star }), json!({ "Image": "" })] {
+        k.error("updateNoteFields", json!({ "note": { "id": id, "fields": fields } }));
+    }
+    assert_eq!(k.card(&id).front, before);
 }
 
 #[test]

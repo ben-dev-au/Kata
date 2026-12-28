@@ -164,6 +164,24 @@ fn an_import_keeps_answer_times() {
 }
 
 #[test]
+fn an_answer_from_the_future_comes_in_once_whatever_the_kind() {
+    let boxed = "Which?\n\n{{c1::image-occlusion:rect:left=.1:top=.1:width=.1:height=.1:oi=1}}";
+    for (kind, front) in [(CardKind::Picture, boxed), (CardKind::Cloze, "A {{c1::word}}")] {
+        let (mut lib, _) = device_at(T0);
+        let mut c = from_file(front, "g1", 1);
+        c.new.kind = kind;
+        let key = PromptKey::cloze(1).unwrap();
+        c.reviews = vec![ImportReview { key, ..answer(T0 + 120_000) }];
+        assert_eq!(first(&mut lib, vec![c.clone()]).reviews, 1);
+        for started_ms in [T0, T0 + 60_000, T0 + 180_000] {
+            assert_eq!(source(&lib, "g1").to_take(&c.reviews), [], "{kind:?}");
+            let taken = ImportCard { reviews: Vec::new(), ..c.clone() };
+            assert_eq!(again(&mut lib, vec![taken], started_ms).reviews, 0, "{kind:?}");
+        }
+    }
+}
+
+#[test]
 fn answers_from_the_future_move_to_the_start_in_order() {
     let (mut lib, _) = device_at(T0);
     let mut c = from_file("hola", "g1", 1);
@@ -717,4 +735,26 @@ fn a_card_keeping_its_edit_leaves_its_archived_deck_alone() {
     let report = lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 + 2 * HOUR_MS }).unwrap();
     assert_eq!(report.updated, 0);
     assert_eq!(archived_names(&lib), ["Spanish"]);
+}
+
+#[test]
+fn a_question_the_card_gains_brings_answers_from_before_its_mark() {
+    let boxed = |n: u16| format!("{{{{c{n}::image-occlusion:rect:left=.{n}:top=.1:width=.1:height=.1}}}}");
+    let picture = |numbers: &[u16], answers: &[(u16, i64)], version| {
+        let front: Vec<String> = numbers.iter().map(|n| boxed(*n)).collect();
+        let reviews =
+            answers.iter().map(|&(n, at)| ImportReview { key: PromptKey::cloze(n).unwrap(), ..answer(at) });
+        let mut c = from_file(&front.join("\n"), "g1", version);
+        (c.new.kind, c.reviews) = (CardKind::Picture, reviews.collect());
+        c
+    };
+    let (mut lib, _) = device_at(T0);
+    first(&mut lib, vec![picture(&[1], &[(1, T0 - DAY_MS)], 1)]);
+    assert_eq!(source(&lib, "g1").asks, [PromptKey::cloze(1).unwrap()]);
+    // Answered before the mark: the one it holds isn't given twice.
+    let more = picture(&[1, 2], &[(1, T0 - DAY_MS), (2, T0 - 3 * DAY_MS), (2, T0 - 2 * DAY_MS)], 2);
+    assert_eq!(again(&mut lib, vec![more.clone()], T0).reviews, 2);
+    assert_eq!(answer_times(&lib), [T0 - 3 * DAY_MS, T0 - 2 * DAY_MS, T0 - DAY_MS]);
+    assert_eq!(source(&lib, "g1").answers_to, T0 - DAY_MS, "the mark stays the later");
+    assert_eq!(again(&mut lib, vec![more], T0).reviews, 0);
 }

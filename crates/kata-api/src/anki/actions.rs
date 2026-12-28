@@ -166,7 +166,7 @@ fn notes_info(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
                             .iter()
                             .enumerate()
                             .map(|(order, (name, html))| {
-                                ((*name).to_owned(), json!({ "value": html.trim_end(), "order": order }))
+                                ((*name).to_owned(), json!({ "value": html, "order": order }))
                             })
                             .collect();
                         json!({
@@ -190,22 +190,14 @@ fn update_fields(ctx: &Ctx<'_>, params: &Value) -> Result<Value, String> {
         return Err("updateNoteFields doesn't keep a `picture`; store the image with storeMediaFile and put <img src=\"its name\"> in the field.".into());
     }
     let id = note.get("id").and_then(Value::as_i64).ok_or("The note needs its `id`.")?;
+    let _turn = ctx.door.changing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let found = cards(ctx, &[id])?;
     let Some(card) = found.first() else { return Err(format!("Note was not found: {id}")) };
     let sent = note.get("fields").cloned().unwrap_or_else(|| json!({}));
-    let (_, [(first, _), (second, _)]) = notes::shown_as(card);
-    let mut edit = CardEdit::default();
-    let html = |name: &str| sent.get(name).and_then(Value::as_str);
-    if let Some(html) = html(first) {
-        edit.front = Some(notes::markdown(ctx, html, &card.deck_path)?);
-    }
-    if let Some(html) = html(second) {
-        let markdown = notes::markdown(ctx, html, &card.deck_path)?;
-        if first == "Text" {
-            edit.extra = Some(markdown);
-        } else {
-            edit.back = Some(markdown);
-        }
+    let edit = notes::edit(ctx, card, &sent)?;
+    if edit == CardEdit::default() {
+        // Sent back as they were read: nothing to change, nor to suggest.
+        return Ok(Value::Null);
     }
     for card in &found {
         ctx.call(Request::EditCard { id: card.id.clone(), edit: edit.clone(), suggest: None })?;

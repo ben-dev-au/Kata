@@ -20,7 +20,9 @@ use super::choices::{Choices, Said, TextAs};
 use super::places::{Here, Places};
 use super::shape::Shape;
 use super::table::{CardState, Filling, Row};
-use super::{ImportPlan, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, count, dedupe};
+use super::{
+    ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, count, dedupe,
+};
 use crate::convert::escape::escape;
 use crate::convert::{Changes, ConvertOptions, markdown_as_written, to_markdown_after};
 use crate::notes::{NoteCard, NoteKind, NotesSource};
@@ -140,13 +142,18 @@ fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: 
     let mut sides: [Vec<String>; 3] = Default::default();
     let read_as = said.text.unwrap_or(TextAs::Plain);
     let mut read = Read { text: Some(read_as), ..Read::default() };
+    // A picture card's boxes and picture are written as Kata keeps them.
+    let is_picture = kind == CardKind::Picture;
+    let as_text = |read: &mut Read, cell: &str| {
+        if is_picture { cell.trim().to_owned() } else { read.cell(text.html, cell) }
+    };
     for (i, cell) in body(text)[at].iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
         match roles.get(i).copied().unwrap_or(Role::Skip) {
-            Role::Front => sides[0].push(read.cell(text.html, cell)),
-            Role::Back => sides[1].push(read.cell(text.html, cell)),
+            Role::Front => sides[0].push(as_text(&mut read, cell)),
+            Role::Back => sides[1].push(as_text(&mut read, cell)),
             Role::Extra => {
                 let name = header.and_then(|h| h.get(i)).map_or("", String::as_str);
-                let markdown = read.cell(text.html, cell);
+                let markdown = as_text(&mut read, cell);
                 sides[2].push(if name.is_empty() {
                     markdown
                 } else {
@@ -162,7 +169,7 @@ fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: 
         }
     }
     let [front, back, extra] = sides.map(|parts| parts.join("\n\n"));
-    let kind = if has_cloze(&front) { CardKind::Cloze } else { kind };
+    let kind = if !is_picture && has_cloze(&front) { CardKind::Cloze } else { kind };
     read.shape = Some(Shape { kind, front, back, extra });
     read
 }
@@ -276,7 +283,7 @@ impl Read {
     /// The card it makes, as `said`.
     fn card(self, said: &Said) -> Result<NewCard, SkipWhy> {
         let shape = self.shape.ok_or(SkipWhy::EmptyFront)?.asked(said.kind)?;
-        if shape.back.is_empty() && shape.kind != CardKind::Cloze {
+        if shape.back.is_empty() && !matches!(shape.kind, CardKind::Cloze | CardKind::Picture) {
             return Err(SkipWhy::EmptyBack);
         }
         let mut tags = said.tags.offered(&self.tags);
@@ -439,7 +446,14 @@ impl<'a> TextPlan<'a> {
             suspended: false,
             reviews: Vec::new(),
         };
-        self.cards.push(PlannedCard { card, into: None, images: Vec::new(), missing: Vec::new(), inline });
+        self.cards.push(PlannedCard {
+            card,
+            joins: Joins::Not,
+            into: None,
+            images: Vec::new(),
+            missing: Vec::new(),
+            inline,
+        });
     }
 
     fn finish(self) -> ImportPlan {

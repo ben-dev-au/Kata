@@ -6,6 +6,8 @@
 // Made-up packages are small; zip headers hold 16- and 32-bit sizes.
 #![allow(clippy::cast_possible_truncation)]
 
+pub mod parts;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 

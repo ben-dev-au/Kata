@@ -3,6 +3,7 @@
 Flashcards for code and Markdown, with spaced repetition.
 
 - **Cards in Markdown:** highlighted code, maths, images and clozes.
+- **Picture cards:** cover the parts of a picture, and name them from memory.
 - **Five ways to study:** flip, type the answer, multiple choice, match, or cram.
 - **Smart timing:** FSRS picks the day to show each card again.
 - **Import:** from Anki, Mochi, Obsidian, spreadsheets and [more](docs/import.md).

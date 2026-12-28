@@ -10,12 +10,13 @@ use uuid::Uuid;
 
 use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
-use super::codec::{card_field_value, kind_from_text, list_from_json};
+use super::codec::{card_field_value, grade_from_rating, kind_from_text, list_from_json};
 use super::media::without_names;
 use crate::error::{CoreError, Result};
 use crate::event::{CardField, CollectionField, DeckField, EntityRef, Op, Review, SourceMark};
 use crate::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use crate::model::{CardKind, Grade, NewCard, StudyMode};
+use crate::prompts::prompt_keys;
 
 /// Undone answers a card, beyond which [`Library::undone_held`] asks card
 /// by card rather than reading every undone answer.
@@ -92,6 +93,7 @@ pub struct ImportCard {
     pub added: Option<i64>,
     /// For a new card only.
     pub suspended: bool,
+    /// For a matched picture card, only those to take ([`SourceState::to_take`]).
     pub reviews: Vec<ImportReview>,
 }
 
@@ -146,9 +148,91 @@ pub struct SourceState {
     pub edited_since: bool,
     pub deleted: bool,
     pub tags: Vec<String>,
+    /// The questions a picture card asks, in order; empty for any other kind.
+    pub asks: Vec<PromptKey>,
     /// Answers the card holds only as undone (every copy of that prompt
     /// and time undone, as by a rewind): importing again gives them back.
     pub undone: HashSet<(PromptKey, i64)>,
+    /// Every answer a picture card holds; none for any other kind, whose
+    /// mark says enough.
+    pub held: HeldAnswers,
+}
+
+impl SourceState {
+    /// Those of `answers`, all the source holds of the card, to take: past
+    /// the mark, held only as undone, or not held by a picture card.
+    #[must_use]
+    pub fn to_take(&self, answers: &[ImportReview]) -> Vec<ImportReview> {
+        let is_picture = self.kind == CardKind::Picture;
+        let lacked = if is_picture { self.held.lacked(answers, self.answers_to) } else { HashSet::new() };
+        let is_new = |r: &&ImportReview| {
+            let at = (r.key, r.at_ms);
+            self.undone.contains(&at)
+                || if is_picture { lacked.contains(&at) } else { r.at_ms > self.answers_to }
+        };
+        answers.iter().filter(is_new).copied().collect()
+    }
+}
+
+/// The answers a card holds, to tell a source's from them.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct HeldAnswers {
+    times: HashSet<(PromptKey, i64)>,
+    /// When each answer of a question, grade and length was given.
+    alike: HashMap<(PromptKey, Grade, u32), Vec<i64>>,
+}
+
+impl HeldAnswers {
+    fn add(&mut self, held: &ImportReview) {
+        self.times.insert((held.key, held.at_ms));
+        self.alike.entry((held.key, held.grade, held.duration_ms)).or_default().push(held.at_ms);
+    }
+
+    /// Whether an answer to `key` given at `at_ms` is held at that time.
+    #[must_use]
+    pub fn has(&self, key: PromptKey, at_ms: i64) -> bool {
+        self.times.contains(&(key, at_ms))
+    }
+
+    /// How many of `answers`, all the source holds of the card, are held,
+    /// at their own time or moved back from the future; `mark` is the
+    /// source's own time for the last taken.
+    #[must_use]
+    pub fn held_of(&self, answers: &[ImportReview], mark: i64) -> usize {
+        let lacked = self.lacked(answers, mark);
+        answers.iter().filter(|r| !lacked.contains(&(r.key, r.at_ms))).count()
+    }
+
+    /// Which of `answers`, all the source holds of the card, aren't held.
+    /// One from the future was moved back to the import that brought it: an
+    /// answer held at a time the source has none stands for the latest of
+    /// its grade and length after it. Only up to `mark`, the source's own
+    /// time for the last taken: any past it never came in.
+    fn lacked(&self, answers: &[ImportReview], mark: i64) -> HashSet<(PromptKey, i64)> {
+        let given: HashSet<(PromptKey, i64)> = answers.iter().map(|r| (r.key, r.at_ms)).collect();
+        let mut lacked: HashSet<(PromptKey, i64)> = given.difference(&self.times).copied().collect();
+        let mut latest_first: Vec<&ImportReview> =
+            answers.iter().filter(|r| r.at_ms <= mark && lacked.contains(&(r.key, r.at_ms))).collect();
+        latest_first.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+        let mut moved: HashMap<(PromptKey, Grade, u32), Vec<i64>> = HashMap::new();
+        for r in latest_first {
+            let alike = (r.key, r.grade, r.duration_ms);
+            let moved = moved.entry(alike).or_insert_with(|| {
+                let held = self.alike.get(&alike).into_iter().flatten().copied();
+                let mut moved: Vec<i64> = held.filter(|&at| !given.contains(&(r.key, at))).collect();
+                moved.sort_unstable();
+                moved
+            });
+            // One held since stands for neither this nor any before it.
+            while moved.last().is_some_and(|&at| at >= r.at_ms) {
+                moved.pop();
+            }
+            if moved.pop().is_some() {
+                lacked.remove(&(r.key, r.at_ms));
+            }
+        }
+        lacked
+    }
 }
 
 impl Library {
@@ -159,8 +243,10 @@ impl Library {
     /// `keep_edits`, it has no edit since), and one that is deleted is never
     /// written. Answers given twice, or at or before a card's mark, are
     /// skipped, except one the card holds only as undone, which is given
-    /// again (a rewind past the import that brought it); the rest keep their own times, except those
-    /// after `started_ms`, which move back to it in order.
+    /// again (a rewind past the import that brought it), and any a picture
+    /// card doesn't hold: its questions may come from several files, each
+    /// answered up to its own time. The rest keep their own times, except
+    /// those after `started_ms`, which move back to it in order.
     ///
     /// # Errors
     /// `InvalidInput` for a source id that is empty or over 200 bytes, a
@@ -199,7 +285,8 @@ impl Library {
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags
+            "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags,
+                    CASE c.kind WHEN 'picture' THEN c.front END
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
@@ -221,17 +308,21 @@ impl Library {
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
                     tags: Vec::new(),
+                    asks: Vec::new(),
                     undone: HashSet::new(),
+                    held: HeldAnswers::default(),
                     path: Arc::clone(&nowhere),
                 },
                 r.get::<_, Option<Uuid>>(7)?,
                 r.get::<_, Option<String>>(8)?,
                 r.get::<_, Option<String>>(9)?,
+                r.get::<_, Option<String>>(10)?,
             ))
         })?;
         for row in rows {
-            let (source, mut state, deck, kind, tags) = row?;
+            let (source, mut state, deck, kind, tags, picture) = row?;
             state.kind = kind.as_deref().map_or(Ok(CardKind::Basic), kind_from_text)?;
+            state.asks = picture.map_or_else(Vec::new, |front| prompt_keys(CardKind::Picture, &front));
             state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
             if let Some(deck) = deck {
                 state.path = if let Some(path) = paths.get(&deck) {
@@ -241,6 +332,9 @@ impl Library {
                     paths.insert(deck, Arc::clone(&path));
                     path
                 };
+            }
+            if state.kind == CardKind::Picture && state.answers_to > 0 {
+                state.held = self.answers_held(state.card)?;
             }
             found.entry(source).or_insert(state);
         }
@@ -329,13 +423,14 @@ impl Library {
                 (CardId::new(), None, fields)
             };
             let undone = undone.get(&id);
+            let held = self.held_past(c, mark)?;
             let mut seen = HashSet::new();
             let mut latest = mark;
             for r in &c.reviews {
                 if !seen.insert((r.key, r.at_ms)) {
                     continue;
                 }
-                if mark.is_some_and(|m| r.at_ms <= m) {
+                if mark.is_some_and(|m| r.at_ms <= m) && held.as_ref().is_none_or(|h| h.has(r.key, r.at_ms)) {
                     // Taken before: given again only if every copy here is
                     // undone (a rewind past the import that brought it).
                     if undone.is_some_and(|u| u.contains(&(r.key, r.at_ms))) {
@@ -448,6 +543,35 @@ impl Library {
             }
         }
         Ok(held)
+    }
+
+    /// Every answer a card holds, undone ones too.
+    fn answers_held(&self, card: CardId) -> Result<HeldAnswers> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT key, grade, at, duration FROM reviews WHERE card = ?1")?;
+        let mut rows = stmt.query(params![card.as_uuid()])?;
+        let mut held = HeldAnswers::default();
+        while let Some(row) = rows.next()? {
+            let Ok(key) = row.get::<_, String>(0)?.parse() else { continue };
+            let grade = grade_from_rating(row.get(1)?)?;
+            held.add(&ImportReview { key, grade, at_ms: row.get(2)?, duration_ms: row.get(3)? });
+        }
+        Ok(held)
+    }
+
+    /// The answers a matched picture card holds, if `c` brings any at or
+    /// before its `mark`; none for another kind, which goes by its mark.
+    fn held_past(&self, c: &ImportCard, mark: Option<i64>) -> Result<Option<HeldAnswers>> {
+        let (Some(card), Some(mark)) = (c.matched, mark) else { return Ok(None) };
+        if !c.reviews.iter().any(|r| r.at_ms <= mark) {
+            return Ok(None);
+        }
+        let kind: Option<String> = self
+            .conn
+            .prepare_cached("SELECT kind FROM cards WHERE id = ?1")?
+            .query_row(params![card.as_uuid()], |r| r.get(0))?;
+        let is_picture = kind.as_deref().map(kind_from_text).transpose()? == Some(CardKind::Picture);
+        is_picture.then(|| self.answers_held(card)).transpose()
     }
 
     /// Whether a matched card is live, and its source answer mark.
@@ -571,8 +695,8 @@ impl Library {
     /// `collection` adds to or updates, collections first, then decks top
     /// first, each once. A new card restores `collection` and each archived
     /// deck on its path; a matched card the file changes (its fields,
-    /// answers past its mark, or answers it holds only as undone, which come
-    /// back) restores its own collection and each archived
+    /// answers past its mark, those a picture card doesn't hold, or answers it
+    /// holds only as undone, which come back) restores its own collection and each archived
     /// deck holding it, wherever it is. A matched card with nothing new,
     /// or keeping its own edit, restores nothing. The import puts each back.
     ///
@@ -609,8 +733,12 @@ impl Library {
         for c in cards {
             if let Some(card) = c.matched {
                 let (live, mark) = self.matched_state(card)?;
+                let held = self.held_past(c, mark)?;
                 let changes = self.takes_fields(c, card, files)?
-                    || c.reviews.iter().any(|r| mark.is_none_or(|m| r.at_ms > m))
+                    || c.reviews.iter().any(|r| {
+                        mark.is_none_or(|m| r.at_ms > m)
+                            || held.as_ref().is_some_and(|h| !h.has(r.key, r.at_ms))
+                    })
                     || undone.get(&card).is_some_and(|u| {
                         c.reviews
                             .iter()

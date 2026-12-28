@@ -8,7 +8,7 @@ use kata_api::{
     ApiError, Backend, Caller, CardLine, DeckLine, Direct, FieldName, Request, Response, base64, run,
 };
 use kata_core::clock::ManualClock;
-use kata_core::event::{DraftNote, EntityRef};
+use kata_core::event::{CardField, DraftNote, EntityRef};
 use kata_core::ids::{CardId, api_id};
 use kata_core::settings::Setting;
 use kata_core::store::Library;
@@ -342,6 +342,66 @@ fn add_media_keeps_an_image_and_refuses_other_bytes() {
 }
 
 #[test]
+fn a_picture_card_that_could_not_be_studied_is_refused_with_the_reason() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Cells" }));
+    let shape = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1}}";
+    let good = format!("Which?\n\n![](media/a.png)\n\n{shape}");
+    let broken = format!("{good}\n{{{{c2::image-occlusion:star:left=.1}}}}");
+    let bad = [
+        (shape.to_owned(), "its picture alone on a line"),
+        ("![](media/a.png)".to_owned(), "a box for each part"),
+        (
+            "![](media/a.png)\n\n{{c0::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1}}".to_owned(),
+            "a box for each part",
+        ),
+        (broken, "can't read this box: `{{c2::image-occlusion:star"),
+    ];
+    let one = |front: &str| json!({ "deck": "Cells", "cards": [{ "kind": "picture", "front": front, "back": "" }] });
+    let id = ids(ok(&mut lib, &Caller::Cli, "addCards", one(&good))).remove(0);
+    for caller in [Caller::Cli, assistant()] {
+        for (front, says) in &bad {
+            let refused = message(&call(&mut lib, &caller, "addCards", one(front)).unwrap_err());
+            assert!(refused.contains(says), "{front}: {refused}");
+            let refused = message(
+                &call(&mut lib, &caller, "editCard", json!({ "id": id, "edit": { "front": front } }))
+                    .unwrap_err(),
+            );
+            assert!(refused.contains(says), "{front}: {refused}");
+        }
+    }
+    // A plain card can't become one without a picture; one already here takes other changes.
+    let plain = add(&mut lib, &Caller::Cli, "Cells", &["Q"]).remove(0);
+    call(&mut lib, &Caller::Cli, "editCard", json!({ "id": plain, "edit": { "kind": "picture" } }))
+        .unwrap_err();
+    ok(&mut lib, &Caller::Cli, "editCard", json!({ "id": id, "edit": { "extra": "More" } }));
+}
+
+#[test]
+fn a_picture_card_with_a_broken_box_takes_a_change_that_breaks_no_more() {
+    let mut lib = library();
+    ok(&mut lib, &Caller::Cli, "createDeck", json!({ "path": "Cells" }));
+    let shape = "{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.1}}";
+    let star = |n: u8| format!("{{{{c{n}::image-occlusion:star:left=.1}}}}");
+    let good = format!("Wich?\n\n![](media/a.png)\n\n{shape}");
+    let cards = json!({ "deck": "Cells", "cards": [{ "kind": "picture", "front": good, "back": "" }] });
+    let id = ids(ok(&mut lib, &Caller::Cli, "addCards", cards)).remove(0);
+    // Broken by hand in Kata, which takes what is typed and says so.
+    let front = format!("{good}\n{}", star(2));
+    lib.edit_card(id.parse().unwrap(), vec![CardField::Front(front.clone())]).unwrap();
+    let mut edit = |front: &str| {
+        call(&mut lib, &Caller::Cli, "editCard", json!({ "id": id, "edit": { "front": front } }))
+    };
+    let refused = message(&edit(&format!("{front}\n{}", star(3))).unwrap_err());
+    assert!(refused.contains("{{c3::image-occlusion:star"), "{refused}");
+    let refused = message(&edit(&front.replace("![](media/a.png)", "")).unwrap_err());
+    assert!(refused.contains("its picture alone"), "{refused}");
+    edit(&front.replace("Wich", "Which")).unwrap();
+    edit(&good).unwrap();
+    edit(&front).unwrap_err();
+}
+
+#[test]
 fn a_drawing_too_large_once_written_anew_is_refused_for_its_size() {
     let dir = tempfile::tempdir().unwrap();
     let mut lib = Library::open(&dir.path().join("library.kata"), Box::new(ManualClock::new(T0))).unwrap();
@@ -374,6 +434,23 @@ fn import_plans_and_applies_a_file() {
     assert_eq!(again.added, 0, "the same rows come in once");
     let refused = call(&mut lib, &Caller::Cli, "import", json!({ "path": dir.path().join("notes.pdf") }));
     assert!(message(&refused.unwrap_err()).contains("can't read this kind of file"));
+}
+
+#[test]
+fn an_import_says_how_many_cards_it_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("verbs.tsv");
+    std::fs::write(&file, "hablar\tto speak\ncomer\t\nvivir\t\n").unwrap();
+    let mut lib = library();
+    for (added, how) in [(1, "update"), (0, "addNewOnly")] {
+        let Response::Imported(done) =
+            ok(&mut lib, &Caller::Cli, "import", json!({ "path": file, "how": how }))
+        else {
+            panic!()
+        };
+        // One that came in before isn't left out.
+        assert_eq!((done.added, done.skipped), (added, 2), "{how}");
+    }
 }
 
 #[test]

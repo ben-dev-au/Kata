@@ -170,6 +170,7 @@ mod tests {
 
     use kata_core::ids::CardId;
     use kata_core::model::CardKind;
+    use kata_core::store::HeldAnswers;
 
     use super::*;
     use crate::plan::choices::RowChoice;
@@ -195,6 +196,8 @@ mod tests {
                 edited_since: false,
                 deleted: false,
                 tags: Vec::new(),
+                asks: Vec::new(),
+                held: HeldAnswers::default(),
                 undone: HashSet::new(),
             };
             here.add(&path(file), &state);

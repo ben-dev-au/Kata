@@ -20,14 +20,16 @@ use super::{Bracketed, Rewrite, fields_mut, name_of, relink, rewrite};
 use crate::convert::escape::encode_uri;
 
 /// Points the pictures `new` names and the file lacks at those the card
-/// `here` shows. False when Kata can't tell which is which: the card is
-/// best left as it is.
-pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[String]) -> bool {
+/// `here` shows, those told with the answer left out if they are `apart`.
+/// False when Kata can't tell which is which: the card is best left as it is.
+pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[String], apart: bool) -> bool {
     let Some(here) = here else { return true };
     let missing: HashMap<String, String> =
         missing.iter().map(|name| (encode_uri(name), String::new())).collect();
     let to = [&new.front, &new.back, &new.extra].map(|field| Field::read(field, &missing));
-    let from = [&here.front, &here.back, &here.extra].map(|field| Field::read(field, &missing));
+    let extra = if apart { "" } else { here.extra.as_str() };
+    let shown = [here.front.as_str(), here.back.as_str(), extra];
+    let from = shown.map(|field| Field::read(field, &missing));
     // One the card here names too was never held, so there's none to keep.
     let never: HashSet<&str> =
         from.iter().flat_map(|f| &f.slots).map(|s| s.target.as_str()).filter(|t| !is_stored(t)).collect();
@@ -44,11 +46,11 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
         torn: false,
     };
     // A field kept apart may hold more of them than the card shows.
-    let apart = [&here.front, &here.back, &here.extra].iter().any(|field| holds_apart(field));
-    if pairs.wanted.is_empty() || (pairs.spare.is_empty() && !apart) {
+    let in_file = shown.iter().any(|field| holds_apart(field));
+    if pairs.wanted.is_empty() || (pairs.spare.is_empty() && !in_file) {
         return true;
     }
-    if apart {
+    if in_file {
         return false;
     }
     for (to, from) in to.iter().zip(&from).filter(|(to, from)| to.words == from.words) {
@@ -99,12 +101,12 @@ pub(super) fn keep(new: &mut NewCard, here: Option<&CardDetail>, missing: &[Stri
     true
 }
 
-fn is_stored(target: &str) -> bool {
+pub(super) fn is_stored(target: &str) -> bool {
     target.strip_prefix("media/").is_some_and(is_image_name)
 }
 
 /// Whether `field` links the text file its whole is kept in.
-fn holds_apart(field: &str) -> bool {
+pub(super) fn holds_apart(field: &str) -> bool {
     field.contains("](media/") && {
         let mut apart = false;
         rewrite(field, "](", ')', None, |_, target| {

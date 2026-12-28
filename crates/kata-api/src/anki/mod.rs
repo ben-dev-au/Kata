@@ -54,6 +54,9 @@ pub struct Door {
     /// are written: two tools adding the same front at once add it once,
     /// as Anki, answering one request at a time, would.
     pub(super) adding: Mutex<()>,
+    /// One change of a note's fields at a time: a picture card's are parts
+    /// of one front, so two tools each changing one would undo the other's.
+    pub(super) changing: Mutex<()>,
 }
 
 impl Door {
