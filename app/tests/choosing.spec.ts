@@ -923,10 +923,12 @@ test("done_past_the_last_deck_keeps_what_follows_where_it_is", async ({ page }) 
       if (pane) pane.scrollTop += el.getBoundingClientRect().top - y;
     }, y);
   // The Cards heading the first thing in sight; the cards themselves, with the heading gone by; Progress, likewise.
-  for (const [what, y] of [
-    [cards, 30],
-    [row, -40],
-    [top(page).locator("[data-progress] .panel"), 5],
+  for (const [what, y, grows] of [
+    [cards, 30, 0],
+    [row, -40, 0],
+    [top(page).locator("[data-progress] .panel"), 5, 0],
+    // The last deck half under the row over the list, whose own heading stays with the screen; the deck itself grows a little.
+    [top(page).locator(".inside .item").last(), 5, 14],
   ] as const) {
     if (!(await top(page).locator("[data-chosen-bar]").isVisible())) await top(page).locator("[data-select]").click();
     await scrollTo(what, y);
@@ -935,7 +937,7 @@ test("done_past_the_last_deck_keeps_what_follows_where_it_is", async ({ page }) 
     await page.keyboard.press("Escape");
     await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
     await settled(page);
-    expect(Math.abs((await at(what)) - before), String(y)).toBeLessThan(2);
+    expect(Math.abs((await at(what)) - before), String(y)).toBeLessThan(grows + 2);
   }
 });
 
