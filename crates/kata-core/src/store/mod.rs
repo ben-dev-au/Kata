@@ -61,8 +61,8 @@ pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::fold::lower_text;
 pub use self::import::{
-    BatchReport, HeldAnswers, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES,
-    PutBack, SourceState, free_name,
+    BatchReport, FileDecks, HeldAnswers, ImportBatch, ImportCard, ImportCollection, ImportReview,
+    MAX_SOURCE_ID_BYTES, PutBack, SourceState, free_name,
 };
 pub use self::matching::{CardMatch, MatchField};
 pub use self::media::{ImageKind, MEDIA_BYTES};

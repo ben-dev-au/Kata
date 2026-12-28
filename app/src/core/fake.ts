@@ -1261,6 +1261,8 @@ export class FakeCore implements CoreApi {
         deck.collection = null;
         taken.members.push(deck.id);
       }
+      // Those deleted before it name it too.
+      for (const deck of this.#bin.flatMap((b) => (b === taken ? [] : b.decks))) if (deck.collection === found) taken.members.push(deck.id);
       return { decks: taken.decks.length, cards: taken.cards.length };
     });
   }

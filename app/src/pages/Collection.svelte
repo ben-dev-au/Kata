@@ -8,6 +8,7 @@
   import { buildTree, sortTree } from "../home/tree";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { covered } from "../nav/covered";
   import { NO_COLLECTION } from "../nav/page-names";
   import PageHead from "./PageHead.svelte";
   import NameDialog from "../names/NameDialog.svelte";
@@ -15,7 +16,7 @@
   import Icon from "../nav/Icon.svelte";
 
   const { params, entryKey }: { params: Params; entryKey: number } = $props();
-  const { router, library, home, motion } = useApp();
+  const { router, library, review, home, motion } = useApp();
   const id = $derived(params["id"] ?? "none");
   const name = $derived(id === "none" ? NO_COLLECTION : (library.collection(id)?.name ?? "Collection"));
   const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
@@ -85,7 +86,7 @@
         return null;
       });
       // Asked over another page, it would be there unseen.
-      if (mine !== asks || router.current.key !== entryKey) return;
+      if (mine !== asks || router.current.key !== entryKey || covered(review)) return;
       countFailed = counted === null;
       if (counted === null) return;
       holds = counted;

@@ -814,7 +814,7 @@ mod tests {
             take_fields: true,
             keep_edits: true,
             deck: cells.to_vec(),
-            beside: None,
+            here: Vec::new(),
             new: NewCard {
                 kind: CardKind::Picture,
                 front: format!("![](cell.png)\n\n{}\n{}", BOXES[0], BOXES[1]),

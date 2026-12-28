@@ -20,7 +20,9 @@ use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
 use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::media::stored_as;
-use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack, free_name};
+use kata_core::store::{
+    FileDecks, ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack, free_name,
+};
 
 use self::parts::{Here, Words};
 use crate::convert::escape::encode_uri;
@@ -113,7 +115,12 @@ pub fn apply<L: LibraryAccess>(
     summary.skipped = plan.skipped.iter().copied().filter(|&(why, _)| is_left_out(why)).collect();
     let (mut skipped, mut left, mut bare) = (0, 0, 0);
     let mut done = 0_u32;
+    // Where the last batches put their cards, for as long as they go to one collection.
+    let (mut to, mut decks) = (None, FileDecks::default());
     for (into, batch) in batches(plan) {
+        if to.replace(into) != Some(into) {
+            decks = FileDecks::default();
+        }
         if stop.load(Ordering::SeqCst) {
             summary.stopped_at = Some(done);
             break;
@@ -149,7 +156,7 @@ pub fn apply<L: LibraryAccess>(
         if !cards.is_empty() {
             let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
             let batch = ImportBatch { collection, cards, started_ms };
-            let report = library.with(|lib| lib.import_batch(&batch)).map_err(core_error)?;
+            let report = library.with(|lib| lib.import_next(&batch, &mut decks)).map_err(core_error)?;
             if let Some(at) = into.filter(|_| report.collection.is_some() || report.added > 0) {
                 collections[at] = report.collection.into();
                 if !summary.collections.contains(&(at, report.collection)) {
@@ -180,7 +187,7 @@ pub fn apply<L: LibraryAccess>(
 /// file's cards were there as the plan was made.
 fn made_new<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Option<&'p str> {
     let is_nowhere = planned.into.is_none_or(|at| plan.collections[at] == ImportCollection::Nowhere);
-    let is_new = planned.card.matched.is_none() && planned.card.beside.is_none();
+    let is_new = planned.card.matched.is_none() && planned.card.here.is_empty();
     planned.card.deck.first().filter(|_| is_nowhere && is_new).map(String::as_str)
 }
 

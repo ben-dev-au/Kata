@@ -272,7 +272,7 @@ impl Story {
                     take_fields: true,
                     keep_edits: false,
                     deck: vec![deck.clone()],
-                    beside: None,
+                    here: Vec::new(),
                     new: NewCard {
                         kind: CardKind::Basic,
                         front: format!("Q{n}"),

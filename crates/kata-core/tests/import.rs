@@ -75,7 +75,7 @@ fn from_file(front: &str, guid: &str, version: i64) -> ImportCard {
         take_fields: true,
         keep_edits: false,
         deck: vec!["Spanish".into()],
-        beside: None,
+        here: Vec::new(),
         new: card(CardKind::Basic, front),
         source: Some(SourceMark { id: format!("anki:{guid}"), version }),
         added: None,

@@ -320,6 +320,21 @@ test("a_count_that_comes_once_the_page_is_left_asks_nothing", async ({ page }) =
   await expect(top(page)).toHaveAttribute("data-page", "deck");
   await countNow(page);
   await expect(page.locator("dialog[open]")).toHaveCount(0);
+  // Nor on a deck's page, with a review begun over it since: its count is still held.
+  await top(page).locator("[data-delete-deck]").click();
+  await page.evaluate(() => (document.querySelector("[data-page=deck] [data-mode=review]") as HTMLElement).click());
+  await expect(page.locator("[data-review]")).toBeVisible();
+  await countNow(page);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+});
+
+test("focus_stays_in_the_bar_when_every_chosen_deck_is_gone", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await deletedElsewhere(page, "One due");
+  await home(page).locator("[data-delete-chosen]").press("Enter");
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveText("Those decks have been deleted, perhaps on another device.");
+  await expect(words(page)).toBeFocused();
 });
 
 test("a_question_that_can_t_be_counted_again_closes", async ({ page }) => {

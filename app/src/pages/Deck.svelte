@@ -16,6 +16,7 @@
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { covered } from "../nav/covered";
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
@@ -84,7 +85,7 @@
         return null;
       });
       // Asked over another page, it would be there unseen.
-      if (mine !== asks || router.current.key !== entryKey) return;
+      if (mine !== asks || router.current.key !== entryKey || covered(review)) return;
       countFailed = counted === null;
       if (counted === null) return;
       deleting = counted;

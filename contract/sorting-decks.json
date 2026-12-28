@@ -60,6 +60,16 @@
     { "restoreCard": 0 },
     { "decks": { "A": { "collection": null, "total": 1 } } },
     { "restoreCollection": "Uni" },
-    { "decks": { "A": { "collection": "Uni" } } }
+    { "decks": { "A": { "collection": "Uni" } } },
+    { "add": { "deck": "B", "kind": "basic", "count": 1 } },
+    { "moveDecks": { "decks": ["B"], "collection": "Uni" } },
+    { "delete": 4 },
+    { "deleteDecks": { "names": ["B"], "decks": 1, "cards": 0 } },
+    { "wait": 60000 },
+    { "deleteCollection": { "collection": "Uni", "keepDecks": true, "decks": 0, "cards": 0 } },
+    { "restoreCard": 4 },
+    { "decks": { "B": { "collection": null, "total": 1 } } },
+    { "restoreCollection": "Uni" },
+    { "decks": { "B": { "collection": "Uni" } } }
   ]
 }

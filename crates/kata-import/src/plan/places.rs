@@ -9,29 +9,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use kata_core::MAX_DECK_LEVELS;
-use kata_core::ids::{CardId, CollectionId};
+use kata_core::ids::{CollectionId, DeckId};
 use kata_core::store::{ImportCollection, SourceState, free_name};
 
 use super::choices::Choices;
 
 /// A deck here: its collection, if it's in one, and its path inside it.
-type Spot = (Option<CollectionId>, Arc<[String]>);
-
-/// One of the file's decks with cards in a deck here, and one of those cards.
-type Origin<'p> = (&'p [String], CardId);
-
-/// The file's cards in one deck here: how many, and one of them.
-#[derive(Clone, Copy)]
-struct Held {
-    cards: u32,
-    one: CardId,
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Spot {
+    collection: Option<CollectionId>,
+    path: Arc<[String]>,
+    /// The decks on that path: another may have the same names.
+    decks: Arc<[DeckId]>,
 }
 
 /// Where the file's cards already here are.
 #[derive(Default)]
 pub(super) struct Here {
-    /// By the file's deck: the decks its cards are in.
-    decks: HashMap<Vec<String>, BTreeMap<Spot, Held>>,
+    /// By the file's deck: the decks its cards are in, with how many.
+    decks: HashMap<Vec<String>, BTreeMap<Spot, u32>>,
     collections: BTreeMap<Option<CollectionId>, u32>,
 }
 
@@ -44,43 +40,81 @@ impl Here {
         let collection = state.collection;
         *self.collections.entry(collection).or_insert(0) += 1;
         if !state.path.is_empty() {
-            let spot = (collection, Arc::clone(&state.path));
-            let spots = self.decks.entry(path.to_vec()).or_default();
-            spots.entry(spot).or_insert(Held { cards: 0, one: state.card }).cards += 1;
+            let (path_here, decks) = (Arc::clone(&state.path), Arc::clone(&state.decks));
+            let spot = Spot { collection, path: path_here, decks };
+            *self.decks.entry(path.to_vec()).or_default().entry(spot).or_insert(0) += 1;
         }
     }
 
     /// The deck here each of the file's decks is: the one most of its cards
     /// are in, or, for one with none of its own, the one holding the decks
     /// inside it under their own names.
-    fn spots(&self) -> HashMap<Vec<String>, (Spot, CardId)> {
-        let mut inside: HashMap<&[String], BTreeMap<Spot, Held>> = HashMap::new();
+    fn spots(&self) -> HashMap<Vec<String>, Spot> {
+        let mut inside: HashMap<&[String], BTreeMap<Spot, u32>> = HashMap::new();
         for (path, spots) in &self.decks {
             for depth in 1..path.len() {
                 let rest = &path[depth..];
-                for ((collection, here), held) in spots {
+                for (Spot { collection, path: here, decks }, n) in spots {
                     let Some(above) = here.strip_suffix(rest).filter(|above| !above.is_empty()) else {
                         continue;
                     };
-                    let spot = (*collection, Arc::from(above));
-                    let above = inside.entry(&path[..depth]).or_default();
-                    above.entry(spot).or_insert(Held { cards: 0, ..*held }).cards += held.cards;
+                    let decks = Arc::from(&decks[..above.len()]);
+                    let spot = Spot { collection: *collection, path: Arc::from(above), decks };
+                    *inside.entry(&path[..depth]).or_default().entry(spot).or_insert(0) += n;
                 }
             }
         }
-        let fullest = |spots: &BTreeMap<Spot, Held>| {
-            most(spots, |held| held.cards).map(|(spot, held)| (spot.clone(), held.one))
-        };
-        let mut found: HashMap<Vec<String>, (Spot, CardId)> =
-            inside.iter().filter_map(|(path, spots)| Some((path.to_vec(), fullest(spots)?))).collect();
-        found.extend(self.decks.iter().filter_map(|(path, spots)| Some((path.clone(), fullest(spots)?))));
+        let mut found: HashMap<Vec<String>, Spot> =
+            inside.iter().filter_map(|(path, spots)| Some((path.to_vec(), most(spots)?))).collect();
+        found.extend(self.decks.iter().filter_map(|(path, spots)| Some((path.clone(), most(spots)?))));
         found
     }
 }
 
-/// The one counted most, by `count`; of equals, the lowest.
-fn most<K: Ord, V>(counts: &BTreeMap<K, V>, count: impl Fn(&V) -> u32) -> Option<(&K, &V)> {
-    counts.iter().max_by_key(|&(k, v)| (count(v), std::cmp::Reverse(k)))
+/// The one counted most; of equals, the lowest.
+fn most<K: Ord + Clone>(counts: &BTreeMap<K, u32>) -> Option<K> {
+    counts.iter().max_by_key(|(k, n)| (**n, std::cmp::Reverse(*k))).map(|(k, _)| k.clone())
+}
+
+/// One of the file's decks with cards in a top deck here, or inside it: that
+/// top deck, and how many.
+type Origin<'h> = (&'h [String], DeckId, u32);
+
+/// The top decks here that hold cards from the file, by collection and name.
+struct Held<'h>(HashMap<(Option<CollectionId>, &'h str), Vec<Origin<'h>>>);
+
+impl<'h> Held<'h> {
+    fn new(here: &'h Here) -> Self {
+        let mut held: HashMap<_, Vec<Origin>> = HashMap::new();
+        for (path, spots) in &here.decks {
+            for (spot, n) in spots {
+                let of_name = held.entry((spot.collection, spot.path[0].as_str())).or_default();
+                of_name.push((path, spot.decks[0], *n));
+            }
+        }
+        Held(held)
+    }
+
+    fn at<'a>(&'a self, into: &ImportCollection, name: &'a str) -> Option<&'a Vec<Origin<'a>>> {
+        match into {
+            ImportCollection::Existing(id) => self.0.get(&(Some(*id), name)),
+            ImportCollection::Nowhere => self.0.get(&(None, name)),
+            ImportCollection::New(_) => None,
+        }
+    }
+
+    fn has(&self, into: &ImportCollection, name: &str) -> bool {
+        self.at(into, name).is_some()
+    }
+
+    /// The one of that name with most from the file's deck at `path` and those inside it.
+    fn own(&self, into: &ImportCollection, name: &str, path: &[String]) -> Option<DeckId> {
+        let mut counts: BTreeMap<DeckId, u32> = BTreeMap::new();
+        for (_, deck, n) in self.at(into, name)?.iter().filter(|(from, ..)| from.starts_with(path)) {
+            *counts.entry(*deck).or_insert(0) += n;
+        }
+        most(&counts)
+    }
 }
 
 /// Where a deck goes.
@@ -90,8 +124,8 @@ pub(super) struct Place {
     pub into: usize,
     /// Its path inside that collection.
     pub path: Vec<String>,
-    /// A card of the file's in a deck here on that path, or inside one.
-    pub beside: Option<CardId>,
+    /// The first of the decks on it, as they are here, top first.
+    pub here: Vec<DeckId>,
 }
 
 pub(super) struct Places {
@@ -110,39 +144,33 @@ impl Places {
                 }
             }
         }
-        let usual = ImportCollection::from(most(&here.collections, |n| *n).and_then(|(id, _)| *id));
+        let usual = ImportCollection::from(most(&here.collections).flatten());
         let spots = here.spots();
         let mut collections: Vec<ImportCollection> = Vec::new();
         let mut decks: BTreeMap<Vec<String>, Place> = BTreeMap::new();
         // Top decks taken by one of the file's, so another of the same name
         // coming out of its parent is told apart from it.
         let mut tops: HashSet<(usize, String)> = HashSet::new();
-        // Those here holding cards from the file, each with the file's decks they are from.
-        let mut held: HashMap<(Option<CollectionId>, &str), Vec<Origin<'_>>> = HashMap::new();
-        for (path, spots) in &here.decks {
-            for ((collection, at), cards) in spots {
-                held.entry((*collection, at[0].as_str())).or_default().push((path, cards.one));
+        let held = Held::new(here);
+        // Whether one of that name here holds other cards, and none from `path`.
+        let is_others = |into: &ImportCollection, name: &str, path: &[String]| {
+            if held.has(into, name) {
+                held.own(into, name, path).is_none()
+            } else {
+                *into == ImportCollection::Nowhere && choices.taken.contains(name)
             }
-        }
-        // A card in the one of that name, from the file's deck at `path` or one inside it.
-        let own = |id: Option<CollectionId>, name: &str, path: &[String]| {
-            let from = held.get(&(id, name))?;
-            from.iter().filter(|(from, _)| from.starts_with(path)).map(|(_, card)| *card).min()
-        };
-        let is_others = |id: Option<CollectionId>, name: &str, path: &[String]| {
-            held.contains_key(&(id, name)) && own(id, name, path).is_none()
         };
         // Shallowest first, so a deck's parent is always placed before it.
         for (depth, path) in all {
             let chosen = choices.collection(path);
-            let known = spots.get(path).filter(|((collection, _), _)| {
-                chosen.is_none_or(|c| *c == ImportCollection::from(*collection))
-            });
-            let place = if let Some(((collection, here), one)) = known {
+            let known = spots
+                .get(path)
+                .filter(|spot| chosen.is_none_or(|c| *c == ImportCollection::from(spot.collection)));
+            let place = if let Some(spot) = known {
                 Place {
-                    into: place_in(&mut collections, &ImportCollection::from(*collection)),
-                    path: here.to_vec(),
-                    beside: Some(*one),
+                    into: place_in(&mut collections, &ImportCollection::from(spot.collection)),
+                    path: spot.path.to_vec(),
+                    here: spot.decks.to_vec(),
                 }
             } else {
                 let above = decks.get(&path[..depth - 1]);
@@ -151,33 +179,25 @@ impl Places {
                     (None, Some(above)) => above.into,
                     (None, None) => place_in(&mut collections, &usual),
                 };
-                let last = path[depth - 1].clone();
+                let wanted = &collections[into];
+                let last = &path[depth - 1];
                 match above.filter(|above| above.into == into) {
                     Some(above) if above.path.len() < MAX_DECK_LEVELS => {
-                        let path = above.path.iter().cloned().chain([last]).collect();
-                        Place { into, path, beside: above.beside }
+                        let path = above.path.iter().chain([last]).cloned().collect();
+                        Place { into, path, here: above.here.clone() }
                     }
-                    Some(above) => Place { into, path: path.to_vec(), beside: above.beside },
+                    // Too deep there: by the file's own path, from the top.
+                    Some(_) => {
+                        let top = free_name(&path[0], |name| is_others(wanted, name, &path[..1]));
+                        let here = held.own(wanted, &top, &path[..1]).into_iter().collect();
+                        Place { into, path: [&[top], &path[1..]].concat(), here }
+                    }
                     None => {
-                        let taken = |name: &str| {
-                            tops.contains(&(into, name.to_string()))
-                                || match collections[into] {
-                                    ImportCollection::Existing(id) => is_others(Some(id), name, path),
-                                    ImportCollection::Nowhere => {
-                                        is_others(None, name, path)
-                                            || (choices.taken.contains(name)
-                                                && !held.contains_key(&(None, name)))
-                                    }
-                                    ImportCollection::New(_) => false,
-                                }
-                        };
-                        let name = free_name(&last, taken);
-                        let beside = match collections[into] {
-                            ImportCollection::Existing(id) => own(Some(id), &name, path),
-                            ImportCollection::Nowhere => own(None, &name, path),
-                            ImportCollection::New(_) => None,
-                        };
-                        Place { into, path: vec![name], beside }
+                        let top = free_name(last, |name| {
+                            tops.contains(&(into, name.to_string())) || is_others(wanted, name, path)
+                        });
+                        let here = held.own(wanted, &top, path).into_iter().collect();
+                        Place { into, path: vec![top], here }
                     }
                 }
             };
@@ -217,6 +237,19 @@ mod tests {
         ImportCollection::New(name.into())
     }
 
+    /// The decks on the way to `at`: the same each time for one collection and path.
+    fn decks(collection: Option<CollectionId>, at: &str) -> Vec<DeckId> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let at = path(at);
+        let id = |depth| {
+            let mut hasher = DefaultHasher::new();
+            (collection, &at[..depth]).hash(&mut hasher);
+            let name = format!("00000000-0000-4000-8000-{:012x}", hasher.finish() >> 16);
+            name.parse().unwrap()
+        };
+        (1..=at.len()).map(id).collect()
+    }
+
     /// A card here, in the deck `at`.
     fn state(collection: Option<CollectionId>, at: &str) -> SourceState {
         SourceState {
@@ -224,6 +257,7 @@ mod tests {
             kind: CardKind::Basic,
             collection,
             path: path(at).into(),
+            decks: decks(collection, at).into(),
             version: 0,
             answers_to: 0,
             edited_since: false,
@@ -399,14 +433,9 @@ mod tests {
         let mut renamed = Here::default();
         renamed.add(&path("A/C"), &state(None, "A/Renamed"));
         assert_eq!(at(&renamed), ["A", "A/B"]);
-        // Each place names a card there, as decks here may share a name.
-        let beside = |here: &Here| {
-            let paths = [path("A"), path("A/B"), path("New")];
-            let places = Places::new(paths.iter().map(Vec::as_slice), &Choices::default(), here);
-            paths.map(|p| places.decks[&p].beside)
-        };
-        let one = renamed.decks[&path("A/C")].values().next().unwrap().one;
-        assert_eq!(beside(&renamed), [Some(one), Some(one), None]);
+        // Each place says which deck here it is, as others may share its name.
+        let places = Places::new(paths.iter().map(Vec::as_slice), &taken, &renamed);
+        assert_eq!(paths.map(|p| places.decks[&p].here.clone()), [decks(None, "A"), decks(None, "A")]);
     }
 
     #[test]
@@ -415,5 +444,25 @@ mod tests {
         let deep = vec!["x"; MAX_DECK_LEVELS].join("/");
         let here = here(&[("A", one, &deep)]);
         assert_eq!(placed(&["A/B"], &[], &here), [format!("{one}: A/B")]);
+        // In none, apart from one here of its name.
+        let mut loose = Here::default();
+        loose.add(&path("A"), &state(None, &deep));
+        let taken = Choices { taken: ["A".to_string()].into(), ..Choices::default() };
+        let places = Places::new([path("A/B"), path("A/C")].iter().map(Vec::as_slice), &taken, &loose);
+        assert_eq!(["A/B", "A/C"].map(|p| places.decks[&path(p)].path.join("/")), ["A 2/B", "A 2/C"]);
+    }
+
+    #[test]
+    fn of_two_decks_here_of_one_name_the_file_s_is_the_one_with_most_of_its_cards() {
+        let mut here = Here::default();
+        let mut one = state(None, "A/B");
+        here.add(&path("A/B"), &one);
+        one.decks = [DeckId::new(), DeckId::new()].into();
+        for _ in 0..2 {
+            here.add(&path("A/C"), &SourceState { path: path("A/C").into(), ..one.clone() });
+        }
+        let new = [path("A/D")];
+        let places = Places::new(new.iter().map(Vec::as_slice), &Choices::default(), &here);
+        assert_eq!(places.decks[&new[0]].here, [one.decks[0]]);
     }
 }

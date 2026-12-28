@@ -2,6 +2,7 @@
 //! Importing: a batch of cards from a file, with their answers, written in
 //! one go, and the marks that let the same file come in again.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -92,9 +93,10 @@ pub struct ImportCard {
     pub keep_edits: bool,
     /// The deck path, top first, for a new card. A matched card stays put.
     pub deck: Vec<String>,
-    /// A card here from the same file, in the deck a new card goes to or
-    /// one on its path: tells it from another deck of its name.
-    pub beside: Option<CardId>,
+    /// The first of the decks on that path, top first, as they were found
+    /// here: a new card goes to these whatever they are called or wherever
+    /// they are by then. Those after them are found by name, or made.
+    pub here: Vec<DeckId>,
     pub new: NewCard,
     /// Where it came from; none for text, which has no ids to match by.
     pub source: Option<SourceMark>,
@@ -106,13 +108,46 @@ pub struct ImportCard {
     pub reviews: Vec<ImportReview>,
 }
 
-/// The decks a batch's new cards go to.
+/// The collections and decks an import's cards go through, each once,
+/// decks after those they are in.
 #[derive(Default)]
-struct FileDecks<'b> {
-    /// Those found or made, by the path that led there and the card beside.
-    at: HashMap<(&'b [String], Option<CardId>), DeckId>,
-    /// Those made, by the deck they are in and their name.
-    made: HashMap<(Option<DeckId>, &'b str), DeckId>,
+struct Ways {
+    collections: Vec<EntityRef>,
+    decks: Vec<EntityRef>,
+    seen: HashSet<EntityRef>,
+}
+
+impl Ways {
+    fn add_collection(&mut self, id: CollectionId) {
+        let what = EntityRef::Collection(id);
+        if self.seen.insert(what) {
+            self.collections.push(what);
+        }
+    }
+}
+
+/// A deck's path: the names on it, top first, and those decks.
+type Way = (Arc<[String]>, Arc<[DeckId]>);
+
+/// The decks an import's new cards go to, kept from one batch to the next of
+/// a collection: moving or renaming one meanwhile doesn't part its cards.
+#[derive(Default, Debug)]
+pub struct FileDecks {
+    /// Those found or made, by the last of the card's [`ImportCard::here`],
+    /// then the path from the top.
+    at: HashMap<Option<DeckId>, HashMap<Vec<String>, DeckId>>,
+    /// Those made, by the deck they were made in and their name.
+    made: HashMap<(Option<DeckId>, String), DeckId>,
+}
+
+impl FileDecks {
+    fn get(&self, card: &ImportCard, depth: usize) -> Option<DeckId> {
+        self.at.get(&card.here.last().copied())?.get(&card.deck[..depth]).copied()
+    }
+
+    fn put(&mut self, card: &ImportCard, depth: usize, deck: DeckId) {
+        self.at.entry(card.here.last().copied()).or_default().insert(card.deck[..depth].to_vec(), deck);
+    }
 }
 
 /// One answer from a file, at the source's own time.
@@ -158,6 +193,8 @@ pub struct SourceState {
     pub collection: Option<CollectionId>,
     /// The card's deck, as its path from its top deck; empty if it has none.
     pub path: Arc<[String]>,
+    /// The decks on that path themselves, top first.
+    pub decks: Arc<[DeckId]>,
     /// The source's version the card last took.
     pub version: i64,
     /// The latest source answer time the card has taken (0 for none).
@@ -271,6 +308,16 @@ impl Library {
     /// new card with no deck, or a deck path over [`crate::MAX_DECK_LEVELS`]; `NotFound` for a matched card or collection
     /// that doesn't exist; `FieldTooLarge` past 256 KB.
     pub fn import_batch(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
+        self.import_next(batch, &mut FileDecks::default())
+    }
+
+    /// As [`Library::import_batch`], for one of several batches to the same
+    /// collection: `decks` holds where the earlier ones put their cards.
+    /// After an error it is no longer good.
+    ///
+    /// # Errors
+    /// As [`Library::import_batch`].
+    pub fn import_next(&mut self, batch: &ImportBatch, decks: &mut FileDecks) -> Result<BatchReport> {
         for c in &batch.cards {
             if c.source.as_ref().is_some_and(|s| s.id.is_empty() || s.id.len() > MAX_SOURCE_ID_BYTES) {
                 return Err(CoreError::InvalidInput(format!(
@@ -287,7 +334,7 @@ impl Library {
                 )));
             }
         }
-        self.in_write(|lib| lib.import_within(batch))
+        self.in_write(|lib| lib.import_within(batch, decks))
     }
 
     /// Every card whose source id starts with `prefix`, deleted ones
@@ -309,8 +356,7 @@ impl Library {
             edited_since_sql("c.id")
         ))?;
         let mut found: HashMap<String, SourceState> = HashMap::new();
-        let mut paths: HashMap<Uuid, Arc<[String]>> = HashMap::new();
-        let nowhere: Arc<[String]> = Arc::from([]);
+        let mut ways: HashMap<Uuid, Way> = HashMap::new();
         let rows = stmt.query_map(params![prefix, format!("{prefix}\u{10FFFF}")], |r| {
             Ok((
                 r.get::<_, String>(2)?,
@@ -326,7 +372,8 @@ impl Library {
                     asks: Vec::new(),
                     undone: HashSet::new(),
                     held: HeldAnswers::default(),
-                    path: Arc::clone(&nowhere),
+                    path: Arc::default(),
+                    decks: Arc::default(),
                 },
                 r.get::<_, Option<Uuid>>(7)?,
                 r.get::<_, Option<String>>(8)?,
@@ -340,13 +387,11 @@ impl Library {
             state.asks = picture.map_or_else(Vec::new, |front| prompt_keys(CardKind::Picture, &front));
             state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
             if let Some(deck) = deck {
-                state.path = if let Some(path) = paths.get(&deck) {
-                    Arc::clone(path)
-                } else {
-                    let path: Arc<[String]> = self.path_of(DeckId::from_uuid(deck))?.into();
-                    paths.insert(deck, Arc::clone(&path));
-                    path
+                let (path, decks) = match ways.entry(deck) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => new.insert(self.way_to(DeckId::from_uuid(deck))?),
                 };
+                (state.path, state.decks) = (Arc::clone(path), Arc::clone(decks));
             }
             if state.kind == CardKind::Picture && state.answers_to > 0 {
                 state.held = self.answers_held(state.card)?;
@@ -381,8 +426,9 @@ impl Library {
         Ok(found)
     }
 
-    fn import_within(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
+    fn import_within(&mut self, batch: &ImportBatch, decks: &mut FileDecks) -> Result<BatchReport> {
         let mut ops = Vec::new();
+        self.forget_deleted(decks)?;
         let collection = match &batch.collection {
             ImportCollection::Existing(id) => {
                 self.require_live(Table::Collections, id.as_uuid(), "collection")?;
@@ -397,7 +443,7 @@ impl Library {
             }
         };
         // What the file adds to or updates comes back from Archived, as the plan said.
-        for back in self.puts_back(&batch.collection, &batch.cards, Files::Stored)? {
+        for back in self.puts_back(&batch.collection, &batch.cards, Files::Stored, decks)? {
             ops.push(match back.what {
                 EntityRef::Collection(id) => {
                     Op::SetCollection { id, fields: vec![CollectionField::Archived(false)] }
@@ -407,7 +453,6 @@ impl Library {
             });
         }
         let mut report = BatchReport { collection, added: 0, updated: 0, reviews: 0, moved_from_future: 0 };
-        let mut decks = FileDecks::default();
         // Every answer the batch takes, with its card, sorted by the
         // source's own time below so those moved back keep their order.
         let mut answers: Vec<(CardId, ImportReview, bool)> = Vec::new();
@@ -426,7 +471,7 @@ impl Library {
                 }
                 (id, mark, fields)
             } else {
-                let deck = self.import_deck(&mut ops, &mut decks, collection, c)?;
+                let deck = self.import_deck(&mut ops, decks, collection, c)?;
                 let mut fields = vec![CardField::Deck(deck)];
                 fields.extend(content(&c.new));
                 fields.extend([CardField::Suspended(c.suspended), CardField::Choices(Vec::new())]);
@@ -652,71 +697,87 @@ impl Library {
         Ok(free_name(name, |candidate| taken.contains(candidate)))
     }
 
-    /// The deck at the card's path in `collection`, or in none: a live one
-    /// already there, one made earlier in this batch, or a new one (its
-    /// parents first).
-    fn import_deck<'b>(
+    /// The deck at the card's path in `collection`, or in none: one already
+    /// here or made earlier in the import, or a new one (its parents first).
+    fn import_deck(
         &self,
         ops: &mut Vec<Op>,
-        decks: &mut FileDecks<'b>,
+        decks: &mut FileDecks,
         collection: Option<CollectionId>,
-        card: &'b ImportCard,
+        card: &ImportCard,
     ) -> Result<DeckId> {
         let mut parent: Option<DeckId> = None;
         for (depth, name) in (1..).zip(&card.deck) {
-            let at = (&card.deck[..depth], card.beside);
-            let id = if let Some(&id) = decks.at.get(&at) {
-                id
-            } else if let Some(id) = self.import_deck_named(collection, parent, name, card.beside)? {
+            let id = if let Some(id) = decks.get(card, depth) {
                 id
             } else {
-                *decks.made.entry((parent, name)).or_insert_with(|| {
+                let found = self.import_deck_here(decks, collection, parent, card, depth)?;
+                let id = found.unwrap_or_else(|| {
                     let id = DeckId::new();
                     let mut fields = vec![DeckField::Name(name.clone()), DeckField::Collection(collection)];
                     fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
                     ops.push(Op::SetDeck { id, fields });
+                    decks.made.insert((parent, name.clone()), id);
                     id
-                })
+                });
+                decks.put(card, depth, id);
+                id
             };
-            decks.at.insert(at, id);
             parent = Some(id);
         }
         parent.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))
     }
 
-    /// The live deck an import puts a card in at `name` under `parent`: of
-    /// several, the one holding the card `beside` it, itself or further in.
-    fn import_deck_named(
+    /// The deck a new card's path leads to at `depth`, under `parent`: one
+    /// the import has used, the one its plan found, or one of that name.
+    fn import_deck_here(
         &self,
+        decks: &FileDecks,
         collection: Option<CollectionId>,
         parent: Option<DeckId>,
-        name: &str,
-        beside: Option<CardId>,
+        card: &ImportCard,
+        depth: usize,
     ) -> Result<Option<DeckId>> {
+        if let Some(id) = decks.get(card, depth) {
+            return Ok(Some(id));
+        }
+        if let Some(&id) = card.here.get(depth - 1)
+            && self.live(Table::Decks, id.as_uuid())?
+        {
+            return Ok(Some(id));
+        }
+        let name = &card.deck[depth - 1];
+        if let Some(&id) = decks.made.get(&(parent, name.clone())) {
+            return Ok(Some(id));
+        }
         // A deck whose collection was deleted is in none.
-        let found: Vec<DeckId> = self
+        let found: Option<Uuid> = self
             .conn
             .prepare_cached(&format!(
                 "SELECT d.id FROM decks d
                       LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
                  WHERE col.id IS ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
-                 ORDER BY d.id"
+                 ORDER BY d.id LIMIT 1"
             ))?
-            .query_map(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
-                Ok(DeckId::from_uuid(r.get(0)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        if let (Some(card), true) = (beside, found.len() > 1) {
-            let mut at = self.place_of(card)?.map(|(deck, _)| deck);
-            for _ in 0..crate::MAX_DECK_LEVELS {
-                let Some(deck) = at else { break };
-                if found.contains(&deck) {
-                    return Ok(Some(deck));
-                }
-                at = self.parent_of(deck)?;
+            .query_row(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(found.map(DeckId::from_uuid))
+    }
+
+    /// Leaves out the decks deleted since an earlier batch: its next cards
+    /// go to one of the name, or a new one.
+    fn forget_deleted(&self, decks: &mut FileDecks) -> Result<()> {
+        let mut gone = HashSet::new();
+        for id in decks.at.values().flat_map(HashMap::values) {
+            if !self.live(Table::Decks, id.as_uuid())? {
+                gone.insert(*id);
             }
         }
-        Ok(found.first().copied())
+        decks.at.values_mut().for_each(|at| at.retain(|_, id| !gone.contains(id)));
+        decks.made.retain(|_, id| !gone.contains(id));
+        Ok(())
     }
 
     /// The archived collections and decks importing `cards` into
@@ -738,7 +799,7 @@ impl Library {
         collection: &ImportCollection,
         cards: impl IntoIterator<Item = &'a ImportCard>,
     ) -> Result<Vec<PutBack>> {
-        self.puts_back(collection, cards, Files::Planned)
+        self.puts_back(collection, cards, Files::Planned, &FileDecks::default())
     }
 
     fn puts_back<'a>(
@@ -746,6 +807,7 @@ impl Library {
         collection: &ImportCollection,
         cards: impl IntoIterator<Item = &'a ImportCard>,
         files: Files,
+        used: &FileDecks,
     ) -> Result<Vec<PutBack>> {
         // A new collection holds nothing archived, nor do the decks made in it.
         let into = match *collection {
@@ -753,9 +815,7 @@ impl Library {
             ImportCollection::Nowhere => Some(None),
             ImportCollection::New(_) => None,
         };
-        let mut collections = Vec::new();
-        let mut decks = Vec::new();
-        let mut seen = HashSet::new();
+        let mut ways = Ways::default();
         let mut paths = HashSet::new();
         let cards: Vec<&ImportCard> = cards.into_iter().collect();
         let undone = self.undone_held(cards.iter().copied())?;
@@ -776,38 +836,26 @@ impl Library {
                 if !(live && changes) {
                     continue;
                 }
-                let Some((deck, home)) = self.place_of(card)? else { continue };
-                if let Some(home) = home.filter(|&h| seen.insert(EntityRef::Collection(h))) {
-                    collections.push(EntityRef::Collection(home));
+                if let Some(deck) = self.deck_of(card)? {
+                    self.add_way(&mut ways, deck)?;
                 }
-                // Up from its deck, stopping at one already walked: those above it are counted.
-                let mut chain = Vec::new();
-                let mut at = Some(deck);
-                while let Some(d) =
-                    at.filter(|&d| chain.len() <= crate::MAX_DECK_LEVELS && seen.insert(EntityRef::Deck(d)))
-                {
-                    chain.push(EntityRef::Deck(d));
-                    at = self.parent_of(d)?;
+            } else if let Some(into) = into
+                && paths.insert((&c.deck, &c.here))
+            {
+                let mut deepest = None;
+                for depth in 1..=c.deck.len() {
+                    let Some(deck) = self.import_deck_here(used, into, deepest, c, depth)? else { break };
+                    deepest = Some(deck);
                 }
-                decks.extend(chain.into_iter().rev());
-            } else if let Some(into) = into {
-                if let Some(into) = into.map(EntityRef::Collection).filter(|&c| seen.insert(c)) {
-                    collections.push(into);
-                }
-                if paths.insert((&c.deck, c.beside)) {
-                    let mut parent = None;
-                    for name in &c.deck {
-                        let Some(deck) = self.import_deck_named(into, parent, name, c.beside)? else { break };
-                        if seen.insert(EntityRef::Deck(deck)) {
-                            decks.push(EntityRef::Deck(deck));
-                        }
-                        parent = Some(deck);
-                    }
+                match (deepest, into) {
+                    (Some(deck), _) => self.add_way(&mut ways, deck)?,
+                    (None, Some(into)) => ways.add_collection(into),
+                    (None, None) => {}
                 }
             }
         }
         let mut found = Vec::new();
-        for what in collections.into_iter().chain(decks) {
+        for what in ways.collections.into_iter().chain(ways.decks) {
             if self.is_archived(what)? {
                 found.push(PutBack { what, name: self.name_of(what)? });
             }
@@ -815,28 +863,56 @@ impl Library {
         Ok(found)
     }
 
-    /// The deck holding `card` and that deck's collection.
-    fn place_of(&self, card: CardId) -> Result<Option<(DeckId, Option<CollectionId>)>> {
-        let place: Option<(Uuid, Option<Uuid>)> = self
-            .conn
-            .prepare_cached(
-                "SELECT d.id, d.tree_collection FROM cards c JOIN decks d ON d.id = c.deck WHERE c.id = ?1",
-            )?
-            .query_row(params![card.as_uuid()], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        Ok(place.map(|(deck, home)| (DeckId::from_uuid(deck), home.map(CollectionId::from_uuid))))
+    /// Adds `deck`, those it is in and their collection to `ways`.
+    fn add_way(&self, ways: &mut Ways, deck: DeckId) -> Result<()> {
+        if let Some(home) = self.home_of(deck)? {
+            ways.add_collection(home);
+        }
+        // Up from the deck, stopping at one already walked: those above it are counted.
+        let mut chain = Vec::new();
+        let mut at = Some(deck);
+        while let Some(d) =
+            at.filter(|&d| chain.len() <= crate::MAX_DECK_LEVELS && ways.seen.insert(EntityRef::Deck(d)))
+        {
+            chain.push(EntityRef::Deck(d));
+            at = self.parent_of(d)?;
+        }
+        ways.decks.extend(chain.into_iter().rev());
+        Ok(())
     }
 
-    /// A deck's name and those above it, top first.
-    fn path_of(&self, deck: DeckId) -> Result<Vec<String>> {
-        let mut path = Vec::new();
+    fn deck_of(&self, card: CardId) -> Result<Option<DeckId>> {
+        let deck: Option<Option<Uuid>> = self
+            .conn
+            .prepare_cached("SELECT deck FROM cards WHERE id = ?1")?
+            .query_row(params![card.as_uuid()], |r| r.get(0))
+            .optional()?;
+        Ok(deck.flatten().map(DeckId::from_uuid))
+    }
+
+    /// The collection a deck is in.
+    fn home_of(&self, deck: DeckId) -> Result<Option<CollectionId>> {
+        let home: Option<Option<Uuid>> = self
+            .conn
+            .prepare_cached("SELECT tree_collection FROM decks WHERE id = ?1")?
+            .query_row(params![deck.as_uuid()], |r| r.get(0))
+            .optional()?;
+        Ok(home.flatten().map(CollectionId::from_uuid))
+    }
+
+    /// The names of a deck and those above it, top first, and those decks.
+    fn way_to(&self, deck: DeckId) -> Result<Way> {
+        let mut names = Vec::new();
+        let mut decks = Vec::new();
         let mut at = Some(deck);
-        while let Some(deck) = at.filter(|_| path.len() < crate::MAX_DECK_LEVELS) {
-            path.push(self.name_of(EntityRef::Deck(deck))?);
+        while let Some(deck) = at.filter(|_| decks.len() < crate::MAX_DECK_LEVELS) {
+            names.push(self.name_of(EntityRef::Deck(deck))?);
+            decks.push(deck);
             at = self.parent_of(deck)?;
         }
-        path.reverse();
-        Ok(path)
+        names.reverse();
+        decks.reverse();
+        Ok((names.into(), decks.into()))
     }
 
     fn parent_of(&self, deck: DeckId) -> Result<Option<DeckId>> {

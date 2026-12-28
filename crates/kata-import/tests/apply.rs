@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::{basic_package, basic_package_answered, fixture, numbered, read, write};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
-use kata_core::event::EntityRef;
+use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
 use kata_core::store::{Library, SourceState};
 use kata_import::apply::{ImportSummary, LibraryAccess, Progress, Stage, apply, puts_back};
 use kata_import::plan::{self, Again, Choices, ImportPlan, RowChoice, SkipWhy, Why};
@@ -1067,7 +1067,7 @@ fn answers_for_a_side_left_out_for_want_of_a_picture_come_back_with_it() {
         take_fields: false,
         keep_edits: true,
         deck: Vec::new(),
-        beside: None,
+        here: Vec::new(),
         new: NewCard {
             kind: kata_core::model::CardKind::Reversed,
             front: "a".into(),
@@ -1128,14 +1128,14 @@ fn new_cards_join_the_file_s_own_deck_beside_another_of_its_name() {
     let lib = library(dir.path());
     // Made first, so it is the first found by name, and from another file.
     let mine = by_hand(&lib, "Mine");
-    let other = kata_core::event::SourceMark { id: "anki:other".into(), version: 1 };
+    let other = SourceMark { id: "anki:other".into(), version: 1 };
     let made = lib.lock().unwrap().add_card(mine, one_card("theirs")).unwrap();
-    lib.lock().unwrap().edit_card(made, vec![kata_core::event::CardField::Source(other)]).unwrap();
+    lib.lock().unwrap().edit_card(made, vec![CardField::Source(other)]).unwrap();
     let (one, mut files) = package(dir.path(), &basic_package(&numbered(1)));
     let plan = plan::build(&one, &HashMap::new(), Again::Update, NOW);
     let name = plan.cards[0].card.deck[0].clone();
     run(&plan, Some(&mut files), &lib, None);
-    lib.lock().unwrap().set_deck(mine, vec![kata_core::event::DeckField::Name(name.clone())]).unwrap();
+    lib.lock().unwrap().set_deck(mine, vec![DeckField::Name(name.clone())]).unwrap();
     let (more, mut files) = package(dir.path(), &basic_package(&numbered(3)));
     let taken = lib.lock().unwrap().loose_decks_in_use().unwrap();
     let choices = Choices { taken, ..Choices::from(Again::AddNewOnly) };
@@ -1154,4 +1154,66 @@ fn a_deck_made_here_since_the_plan_keeps_to_its_own_cards() {
     by_hand(&lib, &name);
     run(&plan, Some(&mut files), &lib, None);
     assert_eq!(held_by_deck(&lib), [(name.clone(), 1), (format!("{name} 2"), 600)]);
+}
+
+/// Runs `plan`, and `then` once its first 500 cards are in.
+fn run_and(plan: &ImportPlan, files: &mut PackageFiles, lib: &Mutex<Library>, then: &dyn Fn(&mut Library)) {
+    let progress = |p: Progress| {
+        if p.stage == Stage::Cards && p.done == 500 {
+            then(&mut lib.lock().unwrap());
+        }
+    };
+    apply(plan, Some(files), lib, &progress, &AtomicBool::new(false)).unwrap();
+}
+
+#[test]
+fn a_deck_moved_or_renamed_during_its_import_still_takes_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (package, mut files) = package(dir.path(), &basic_package(&numbered(1_100)));
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    let only = |lib: &Library| lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+    let moved = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
+    run_and(&plan, &mut files, &moved, &|lib| {
+        lib.move_decks_to_new(&[only(lib)], "Uni").unwrap();
+    });
+    assert_eq!(held_by_deck(&moved), [(name, 1_100)]);
+    let renamed = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
+    run_and(&plan, &mut files, &renamed, &|lib| {
+        lib.set_deck(only(lib), vec![DeckField::Name("Mine".into())]).unwrap();
+    });
+    assert_eq!(held_by_deck(&renamed), [("Mine".to_owned(), 1_100)]);
+}
+
+#[test]
+fn a_deck_renamed_since_the_plan_takes_its_new_cards_not_one_of_its_old_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (one, mut files) = package(dir.path(), &basic_package(&numbered(1)));
+    run(&plan::build(&one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let own = lib.lock().unwrap().decks(&Day::utc(NOW)).unwrap()[0].clone();
+    let (more, mut files) = package(dir.path(), &basic_package(&numbered(3)));
+    let plan = plan::build(&more, &known(&lib), Again::AddNewOnly, NOW);
+    lib.lock().unwrap().set_deck(own.id, vec![DeckField::Name("Renamed".into())]).unwrap();
+    by_hand(&lib, &own.name);
+    run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(held_by_deck(&lib), [(own.name, 1), ("Renamed".to_owned(), 3)]);
+}
+
+#[test]
+fn of_two_decks_of_one_name_new_cards_join_the_one_with_most_of_the_file_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let fewer = by_hand(&lib, "Mine");
+    let (some, mut files) = package(dir.path(), &basic_package(&numbered(3)));
+    let plan = plan::build(&some, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    run(&plan, Some(&mut files), &lib, None);
+    // The file's first card, made before its others.
+    let first = known(&lib).values().map(|state| state.card).min().unwrap();
+    lib.lock().unwrap().edit_card(first, vec![CardField::Deck(fewer)]).unwrap();
+    lib.lock().unwrap().set_deck(fewer, vec![DeckField::Name(name)]).unwrap();
+    let (more, mut files) = package(dir.path(), &basic_package(&numbered(6)));
+    run(&plan::build(&more, &known(&lib), Again::AddNewOnly, NOW), Some(&mut files), &lib, None);
+    assert_eq!(lib.lock().unwrap().deck_counts(&[fewer]).unwrap().cards, 2);
 }

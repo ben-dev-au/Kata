@@ -9,10 +9,11 @@
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
   import MoveDialog from "../names/MoveDialog.svelte";
   import { pageIfAny, useApp } from "../nav/context";
+  import { covered } from "../nav/covered";
   import type { Choosing } from "./choosing.svelte";
 
   const { choosing }: { choosing: Choosing } = $props();
-  const { library } = useApp();
+  const { library, review } = useApp();
   const page = pageIfAny();
   const ALL_GONE = "Those decks have been deleted, perhaps on another device.";
   const GONE = "One of those decks has been deleted, perhaps on another device. What's left is still chosen.";
@@ -45,7 +46,12 @@
     done = "";
     choosing.refuse("");
     // Asked over another page, it would be there unseen.
-    if (what === "delete" && !(await count(() => mine === asks && page?.top !== false))) return;
+    if (what === "delete" && !(await count(() => mine === asks && page?.top !== false && !covered(review)))) {
+      await tick();
+      // With none chosen now, the button pressed can't hold the focus.
+      if (choosing.chosen.length === 0 && (document.activeElement === from || document.activeElement === document.body)) words?.focus({ preventScroll: true });
+      return;
+    }
     asked = choosing.chosen;
     asking = what;
   }
