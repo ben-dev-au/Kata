@@ -46,6 +46,8 @@
   // svelte-ignore state_referenced_locally
   provideApp({ router, library, motion, review, browse, study, editor, home, workload, cardLists });
 
+  /** Decks are being chosen on the page shown, and what to do with them stands where the tabs do. */
+  const choosing = $derived(home.choosing && router.current.page === "home");
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);
   /** One rem in px, measured, so a change of text size is seen at once. */
@@ -203,7 +205,7 @@
       <ZoneNotice {library} />
     </div>
   </main>
-  {#if !wide}<Tabs />{/if}
+  {#if !wide && !choosing}<Tabs />{/if}
 </div>
 {#if review.isOpen}<Review />{/if}
 

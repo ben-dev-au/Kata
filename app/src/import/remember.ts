@@ -3,7 +3,7 @@
 // starts from there instead of undoing it.
 import type { ImportPlan, IntoChoice, IntoCollection, RowChoice, WentInto } from "../core/api";
 import { readSetting, writeSetting } from "../settings/stored";
-import { intoNamed, isAny, isNumbered, namedCollections, NONE, rowAt, rowId, type Choices, type RowRef } from "./choices";
+import { intoNamed, isAny, isNumbered, namedCollections, newName, NONE, rowAt, rowId, type Choices, type RowRef } from "./choices";
 
 const KEY = "kata.import.choices";
 /** Files kept, the latest first. */
@@ -29,7 +29,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const isWords = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string");
 
 function isInto(value: unknown): boolean {
-  return value === undefined || (isObject(value) && (typeof value["id"] === "string" || typeof value["name"] === "string"));
+  return value === undefined || value === "nowhere" || (isObject(value) && (typeof value["id"] === "string" || typeof value["name"] === "string"));
 }
 
 function isRow(value: unknown): boolean {
@@ -58,7 +58,7 @@ function keep(kept: readonly Kept[], storage?: Storage): void {
 
 /** The id of the collection `row` sends to, where it is by id. */
 function idOf({ collection }: RowChoice): string | null {
-  return collection !== undefined && "id" in collection ? collection.id : null;
+  return typeof collection === "object" && "id" in collection ? collection.id : null;
 }
 
 /** Keeps `choices` for the file `plan` read, whose import has started, in place of any kept before. Pasted text has no name to keep them by. */
@@ -85,14 +85,15 @@ export function letGo(file: string, storage?: Storage): void {
 
 /** The place in the plan's list of the collection a deck was sent `into`. A new one may have a number there, its name taken. */
 function placeOf(into: IntoChoice, { collections }: ImportPlan, named: ReadonlySet<string>): number {
+  if (into === "nowhere") return collections.findIndex((c) => c.name === null);
   if ("id" in into) return collections.findIndex((c) => c.id === into.id);
-  const made = (is: (name: string) => boolean) => collections.findIndex((c) => c.id === null && is(c.name));
+  const made = (is: (name: string) => boolean) => collections.findIndex((c) => c.id === null && c.name !== null && is(c.name));
   const own = made((name) => name === into.name);
   return own >= 0 ? own : made((name) => isNumbered(name, into.name) && !named.has(name));
 }
 
 /** Whether the deck at `path` has no card here though its file is in: none was here before, and none was brought in or none of those could be, `ids` being where the others went. */
-function isStillOut(path: readonly string[], { rows }: ImportPlan, ids: ReadonlyMap<number, string>): boolean {
+function isStillOut(path: readonly string[], { rows }: ImportPlan, ids: ReadonlyMap<number, string | null>): boolean {
   const deck = rowAt(rows, path);
   if (deck === undefined || deck.fresh !== deck.total) return false;
   const inside = rows.filter((row) => path.every((name, i) => row.path[i] === name));
@@ -109,8 +110,11 @@ export function cameIn(plan: ImportPlan, went: readonly WentInto[], whole: boole
     const rows = k.rows.flatMap((r) => {
       const { collection, ...rest } = r.row;
       if (collection === undefined) return [r];
-      const id = ids.get(placeOf(collection, plan, named));
-      if (!whole) return [id === undefined || "id" in collection ? r : { ...r, row: { ...rest, collection: { id } }, made: collection.name }];
+      if (!whole) {
+        const made = newName(collection);
+        const id = ids.get(placeOf(collection, plan, named)) ?? null;
+        return [id === null || made === null ? r : { ...r, row: { ...rest, collection: { id } }, made }];
+      }
       if (isStillOut(r.path, plan, ids)) return [r];
       return Object.keys(rest).length > 0 ? [{ path: r.path, card: r.card, row: rest }] : [];
     });
@@ -122,7 +126,7 @@ export function cameIn(plan: ImportPlan, went: readonly WentInto[], whole: boole
 
 /** The collection a kept row sends its deck to, of those `here`; by name, of those `free`. */
 function sentTo({ row: { collection }, made }: Kept["rows"][number], here: readonly IntoCollection[], free: readonly IntoCollection[]): IntoChoice | undefined {
-  if (collection === undefined) return undefined;
+  if (collection === undefined || collection === "nowhere") return collection;
   if ("name" in collection) return intoNamed(collection.name, free);
   // Made by an import that was stopped, and deleted since: it's made again.
   return made === undefined || here.some((c) => c.id === collection.id) ? collection : intoNamed(made, free);

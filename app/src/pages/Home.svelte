@@ -7,6 +7,8 @@
   import CollectionHead from "../home/CollectionHead.svelte";
   import Joining from "../home/Joining.svelte";
   import { dayText } from "../home/card";
+  import ChosenBar from "../home/ChosenBar.svelte";
+  import { Choosing } from "../home/choosing.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
   import ReadyBar from "../home/ReadyBar.svelte";
   import SortControl from "../home/SortControl.svelte";
@@ -15,7 +17,7 @@
   import { buildTree, sortTree, type TreeNode } from "../home/tree";
   import ViewToggle from "../home/ViewToggle.svelte";
   import NameDialog from "../names/NameDialog.svelte";
-  import { useApp } from "../nav/context";
+  import { pageIfAny, useApp } from "../nav/context";
   import { NO_COLLECTION } from "../nav/page-names";
   import { focusIfLost, pageTitle } from "../nav/stray-focus";
 
@@ -28,6 +30,7 @@
   }
 
   const { router, library, home, motion } = useApp();
+  const page = pageIfAny();
   /** The day the learn-by dates are read against, and the time the next review is told from. */
   const learnDay = $derived(library.date === null ? new Date().toISOString().slice(0, 10) : dayText(library.date));
   const now = $derived.by(() => {
@@ -45,6 +48,33 @@
     const loose = library.decksIn(null);
     return loose.length > 0 ? [...list, group("none", NO_COLLECTION, loose)] : list;
   });
+
+  /** Decks being chosen, to move, archive or delete together (decision 194). */
+  const choosing = new Choosing(() => tree);
+  const choosers = $derived(choosing.on ? choosing : null);
+  let selectButton = $state<HTMLButtonElement>();
+
+  $effect(() => {
+    home.choosing = choosing.on;
+    return () => (home.choosing = false);
+  });
+
+  // The last deck gone, there is nothing left to choose.
+  $effect(() => {
+    if (choosing.on && library.decks.length === 0) stopChoosing();
+  });
+
+  function stopChoosing() {
+    choosing.stop();
+    // The same button is Select again; with no decks it's gone, and the title is next.
+    void tick().then(() => (selectButton ?? pageTitle())?.focus({ preventScroll: true }));
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || !choosing.on || page?.top === false || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    stopChoosing();
+  }
 
   /** Whether the table has a learn-by date to show; a top deck's is the soonest of any inside it. */
   const dated = $derived(tree.some((node) => node.totals.learnBy !== null));
@@ -161,6 +191,8 @@
   }
 </script>
 
+<svelte:window {onkeydown} />
+
 {#snippet newMenu()}
   <NewMenu canImport={library.core.capabilities.files} onchoose={choose} />
 {/snippet}
@@ -176,9 +208,12 @@
 <CatchingUp {today} days={catchingUp} />
 
 {#if groups.length > 0}
-  <div class="viewbar">
+  <div class="viewbar" class:choosing={choosing.on}>
     <h2 id="decks">{library.collections.length > 0 ? "Collections" : "Decks"}</h2>
-    {#if library.decks.length > 1}
+    {#if choosing.on || library.decks.length > 1}
+      <button class="select" class:done={choosing.on} bind:this={selectButton} data-select onclick={() => (choosing.on ? stopChoosing() : choosing.start())}>{choosing.on ? "Done" : "Select"}</button>
+    {/if}
+    {#if library.decks.length > 1 && !choosing.on}
       <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
       <ViewToggle layout={home.layout} onchange={(layout) => (home.layout = layout)} />
     {/if}
@@ -199,6 +234,8 @@
           {folded}
           onfold={() => home.fold(group.key)}
           onopen={(from) => router.push("collection", { id: group.key }, from)}
+          chosen={choosers !== null && group.tops.length > 0 ? choosers.among(group.tops) : null}
+          onchoose={(on) => choosing.choose(group.tops.map((node) => node.deck.id), on)}
         />
       {/if}
       {#if folded}
@@ -216,6 +253,7 @@
           onopen={(id, from) => router.push("deck", { id }, from)}
           {dated}
           {now}
+          choosing={choosers}
         />
       {:else}
         <StackTree
@@ -227,11 +265,14 @@
           onopen={(id, from) => router.push("deck", { id }, from)}
           reduced={motion.reduced}
           revealed={home.revealed}
+          choosing={choosers}
         />
       {/if}
     </section>
   {/each}
 </div>
+
+{#if choosing.on}<ChosenBar {choosing} />{/if}
 
 {#if making}
   <NameDialog
@@ -287,6 +328,56 @@
 
   :global(.wide) h2 {
     flex: 1 0 auto;
+  }
+
+  /* On a phone it stands on the heading's line, and the sort bar under it. */
+  :global(.app:not(.wide)) h2 {
+    flex: 1 0 calc(100% - 6rem);
+  }
+
+  /* As the sort bar beside it is; a taller target than it looks. */
+  .select {
+    position: relative;
+    flex: none;
+    min-height: 2.125rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    font-weight: 500;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+
+  .select::after {
+    content: "";
+    position: absolute;
+    inset: -0.3125rem 0;
+  }
+
+  .select.done {
+    background: var(--action);
+    color: var(--action-ink);
+    font-weight: 600;
+  }
+
+  /* Done stays in reach however far down the decks go: at the screen's edge,
+     past the room the page keeps above, and as wide as the page, so no pile
+     shows beside it. */
+  .viewbar.choosing {
+    position: sticky;
+    top: -1.25rem;
+    z-index: 3;
+    margin-inline: -1.125rem;
+    padding: 0.5rem 1.125rem;
+    background: var(--bg);
+  }
+
+  :global(.wide) .viewbar.choosing {
+    top: -2.125rem;
+    margin-inline: -2.75rem;
+    padding-inline: 2.75rem;
   }
 
   .plain {

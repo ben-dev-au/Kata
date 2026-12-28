@@ -200,10 +200,10 @@ test("arrowing_through_collections_moves_the_deck_once", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
   await page.evaluate(() => {
-    const fake = (window as unknown as { kataFake: { moveDeck(id: string, parent: string | null, c: string | null): Promise<void>; moves?: number } }).kataFake;
-    const real = fake.moveDeck.bind(fake);
+    const fake = (window as unknown as { kataFake: { moveDecks(ids: string[], parent: string | null, c: string | null): Promise<void>; moves?: number } }).kataFake;
+    const real = fake.moveDecks.bind(fake);
     fake.moves = 0;
-    fake.moveDeck = (id, parent, c) => {
+    fake.moveDecks = (id, parent, c) => {
       fake.moves = (fake.moves ?? 0) + 1;
       return real(id, parent, c);
     };
@@ -223,7 +223,7 @@ type Deleting = {
   deckNamed(n: string): string;
   deleteDeck(id: string): void;
   collections(): Promise<{ id: string; name: string }[]>;
-  deleteCollection(id: string): void;
+  deleteCollection(id: string, keepDecks: boolean): Promise<unknown>;
 };
 
 test("moving_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
@@ -233,7 +233,7 @@ test("moving_into_a_collection_deleted_elsewhere_says_so", async ({ page }) => {
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Deleting }).kataFake;
     const programming = (await fake.collections()).find((c) => c.name === "Programming");
-    fake.deleteCollection(programming?.id ?? "");
+    fake.deleteCollection(programming?.id ?? "", true);
   });
   await top(page).getByRole("radio", { name: "Programming" }).check();
   await expect(top(page).getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
@@ -450,13 +450,13 @@ test("a_search_keeps_to_the_cards_chosen", async ({ page }) => {
   await page.goto("/?library=resting");
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   await page.evaluate(async () => {
-    type Maker = { createDeck(n: string, c: null): Promise<string>; moveDeck(id: string, parent: string, c: null): Promise<void>; addCard(d: string, k: string, f: string, b: string): string };
+    type Maker = { createDeck(n: string, c: null): Promise<string>; moveDecks(ids: string[], parent: string, c: null): Promise<void>; addCard(d: string, k: string, f: string, b: string): string };
     const fake = (window as unknown as { kataFake: Maker }).kataFake;
     const [shell, outer, inner] = [await fake.createDeck("Shell", null), await fake.createDeck("Outer", null), await fake.createDeck("Inner", null)];
     for (const front of ["apple one", "pear one"]) fake.addCard(outer, "basic", front, "B");
     for (let i = 0; i < 30; i += 1) fake.addCard(inner, "basic", `${i < 10 ? "apple" : "plum"} ${String(i)}`, "B");
-    await fake.moveDeck(inner, outer, null);
-    await fake.moveDeck(outer, shell, null);
+    await fake.moveDecks([inner], outer, null);
+    await fake.moveDecks([outer], shell, null);
     window.dispatchEvent(new Event("focus"));
   });
   await homeDeck(page, "Shell").click();
@@ -550,11 +550,11 @@ test("a_failed_list_s_problem_goes_with_it", async ({ page }) => {
   await page.goto("/?library=resting");
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   await page.evaluate(async () => {
-    type Maker = { createDeck(n: string, c: null): Promise<string>; moveDeck(id: string, parent: string, c: null): Promise<void>; addCard(d: string, k: string, f: string, b: string): string };
+    type Maker = { createDeck(n: string, c: null): Promise<string>; moveDecks(ids: string[], parent: string, c: null): Promise<void>; addCard(d: string, k: string, f: string, b: string): string };
     const fake = (window as unknown as { kataFake: Maker }).kataFake;
     const [shell, inner] = [await fake.createDeck("Shell", null), await fake.createDeck("Inner", null)];
     for (const front of ["apple one", "pear one"]) fake.addCard(inner, "basic", front, "B");
-    await fake.moveDeck(inner, shell, null);
+    await fake.moveDecks([inner], shell, null);
     window.dispatchEvent(new Event("focus"));
   });
   await homeDeck(page, "Shell").click();
@@ -710,8 +710,8 @@ test("a_failed_move_keeps_the_collection", async ({ page }) => {
   await openDeck(page, "/", "Anatomy");
   await openSettings(page);
   await page.evaluate(() => {
-    const fake = (window as unknown as { kataFake: { moveDeck(): Promise<void> } }).kataFake;
-    fake.moveDeck = () => Promise.reject(new Error("disk full"));
+    const fake = (window as unknown as { kataFake: { moveDecks(): Promise<void> } }).kataFake;
+    fake.moveDecks = () => Promise.reject(new Error("disk full"));
   });
   // A click, not check(): check() waits for the tick to stay, and here it must not.
   await top(page).getByRole("radio", { name: "Programming" }).click();
@@ -810,10 +810,10 @@ test("quick_moves_land_in_the_order_chosen", async ({ page }) => {
   // The first move takes a while to save; the second is quick.
   await page.evaluate(() => {
     type Move = (id: string, parent: string | null, collection: string | null) => Promise<void>;
-    const fake = (window as unknown as { kataFake: { moveDeck: Move } }).kataFake;
-    const real = fake.moveDeck.bind(fake);
+    const fake = (window as unknown as { kataFake: { moveDecks: Move } }).kataFake;
+    const real = fake.moveDecks.bind(fake);
     let calls = 0;
-    fake.moveDeck = async (id, parent, collection) => {
+    fake.moveDecks = async (id, parent, collection) => {
       calls += 1;
       if (calls === 1) {
         await new Promise((resolve) => setTimeout(resolve, 300));

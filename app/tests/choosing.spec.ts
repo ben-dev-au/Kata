@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Several decks at once from Home (decision 194), and a collection renamed
+// or deleted from its page (decision 195).
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { setTextSize } from "./text-size";
+
+interface Fake {
+  createDeck(name: string, collection: string | null): Promise<string>;
+  deckNamed(name: string): string;
+  moveDecks(ids: string[], parent: string | null, collection: string | null): Promise<void>;
+  deleteDecks(ids: string[]): Promise<unknown>;
+  setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
+  failDeleteCounts(fail: boolean): void;
+  failWrites(fail: boolean): void;
+}
+
+const home = (page: Page): Locator => page.locator("[data-page=home]");
+const top = (page: Page): Locator => page.locator("[data-page]").last();
+const words = (page: Page): Locator => home(page).locator("[data-chosen-words]");
+const box = (page: Page, name: string): Locator => home(page).getByRole("checkbox", { name, exact: true });
+const inHome = (page: Page, name: string): Locator => home(page).locator("[data-deck] [data-name]", { hasText: new RegExp(`^${name}$`) });
+
+/** Home with "Five due" inside "None due", and choosing begun. */
+async function choosing(page: Page): Promise<void> {
+  await page.goto("/?library=stacks");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.moveDecks([fake.deckNamed("Five due")], fake.deckNamed("None due"), null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(inHome(page, "Five due")).toHaveCount(0);
+  await home(page).locator("[data-select]").click();
+  await expect(words(page)).toHaveText("Choose decks to sort");
+}
+
+/** Deletes `name` as another device would, without the page being told. */
+const deletedElsewhere = (page: Page, name: string) =>
+  page.evaluate(async (name) => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.deleteDecks([fake.deckNamed(name)]);
+  }, name);
+
+test("several_decks_move_to_a_new_collection_and_choosing_goes_on", async ({ page }) => {
+  await choosing(page);
+  await expect(home(page).locator("[data-move-chosen]")).toBeDisabled();
+  await box(page, "None due").check();
+  await box(page, "Forty due").check();
+  await expect(words(page)).toHaveText("2 decks chosen");
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.getByRole("dialog", { name: "Move 2 decks" });
+  await dialog.getByRole("textbox", { name: "Name a new collection" }).fill("Sorted");
+  await dialog.getByRole("button", { name: "Create and move" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(words(page)).toHaveText("2 decks moved to Sorted.");
+  await expect(words(page)).toBeFocused();
+  await expect(home(page).locator("[data-choose]:checked")).toHaveCount(0);
+  // The next ones go to a collection there is.
+  await box(page, "One due").check();
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await home(page).locator("[data-move-chosen]").click();
+  await page.getByRole("dialog", { name: "Move One due" }).locator("[data-pick]", { hasText: /^Sorted/ }).click();
+  await expect(words(page)).toHaveText("One due moved to Sorted.");
+  await home(page).locator("[data-select]").click();
+  await expect(home(page).locator("[data-chosen-bar]")).toHaveCount(0);
+  await expect(home(page).locator("[data-select]")).toBeFocused();
+  await expect(home(page).getByRole("heading", { level: 3, name: "Sorted" })).toBeVisible();
+});
+
+test("naming_a_collection_there_is_uses_it", async ({ page }) => {
+  await choosing(page);
+  await box(page, "Forty due").check();
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.getByRole("dialog", { name: "Move Forty due" });
+  await dialog.getByRole("textbox", { name: "Name a new collection" }).fill("  ");
+  await dialog.getByRole("button", { name: "Create and move" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Give it a name.");
+  await dialog.getByRole("textbox", { name: "Name a new collection" }).fill("Languages");
+  await page.keyboard.press("Enter");
+  await expect(words(page)).toHaveText("Forty due moved to Languages.");
+  await expect(home(page).getByRole("heading", { level: 3, name: "Languages" })).toHaveCount(1);
+});
+
+test("a_deck_inside_one_chosen_goes_with_it", async ({ page }) => {
+  await choosing(page);
+  await home(page).locator("[data-expand]").first().click();
+  await box(page, "Five due").check();
+  await expect(box(page, "None due")).toHaveJSProperty("indeterminate", true);
+  await box(page, "None due").check();
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await expect(box(page, "Five due")).toBeDisabled();
+  await expect(box(page, "Five due")).toBeChecked();
+  await expect(box(page, "Five due")).toHaveAccessibleDescription("Goes with None due");
+  await box(page, "None due").uncheck();
+  await expect(box(page, "Five due")).not.toBeChecked();
+});
+
+test("a_collection_s_tick_chooses_every_deck_in_it_folded_or_not", async ({ page }) => {
+  await choosing(page);
+  const all = home(page).getByRole("checkbox", { name: "Every deck in Languages" });
+  await box(page, "One due").check();
+  await expect(all).toHaveJSProperty("indeterminate", true);
+  await all.check();
+  await expect(words(page)).toHaveText("2 decks chosen");
+  await home(page).getByRole("checkbox", { name: "Every deck in Not in a collection" }).check();
+  await expect(words(page)).toHaveText("3 decks chosen");
+  await all.uncheck();
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await expect(box(page, "Forty due")).toBeChecked();
+  // A collection with nothing in it has nothing to choose.
+  await expect(home(page).getByRole("checkbox", { name: "Every deck in Medicine" })).toHaveCount(0);
+});
+
+test("chosen_decks_are_deleted_with_what_is_inside_and_come_back", async ({ page }) => {
+  await choosing(page);
+  await box(page, "None due").check();
+  await box(page, "One due").check();
+  await home(page).locator("[data-delete-chosen]").click();
+  const dialog = page.getByRole("dialog", { name: "Delete 2 decks and everything inside?" });
+  await expect(dialog).toContainText("1 deck inside, 150 cards and their history go too.");
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(words(page)).toHaveText("2 decks deleted. Recently deleted keeps them for 30 days.");
+  await expect(box(page, "None due")).toHaveCount(0);
+  await expect(box(page, "Forty due")).toBeVisible();
+  const kept = await page.evaluate(async () => (await (window as unknown as { kataFake: { recentlyDeleted(): Promise<{ name: string }[]> } }).kataFake.recentlyDeleted()).map((d) => d.name));
+  expect(kept).toEqual(["None due", "One due"]);
+});
+
+test("chosen_decks_are_archived_and_a_failure_keeps_them_chosen", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(true));
+  await home(page).locator("[data-archive-chosen]").click();
+  const dialog = page.getByRole("dialog", { name: "Archive One due?" });
+  await dialog.getByRole("button", { name: "Archive" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Kata couldn't do that. Try again.");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(home(page).locator("[data-archive-chosen]")).toBeFocused();
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failWrites(false));
+  await home(page).locator("[data-archive-chosen]").click();
+  await dialog.getByRole("button", { name: "Archive" }).click();
+  await expect(words(page)).toHaveText("One due archived. Restore it any time from Archived.");
+  await expect(box(page, "One due")).toHaveCount(0);
+});
+
+test("a_chosen_deck_deleted_elsewhere_drops_out_and_the_rest_can_still_go", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await box(page, "Forty due").check();
+  await deletedElsewhere(page, "Forty due");
+  await home(page).locator("[data-delete-chosen]").click();
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toContainText("One of those decks has been deleted");
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await home(page).locator("[data-delete-chosen]").click();
+  await expect(page.getByRole("dialog", { name: "Delete One due?" })).toBeVisible();
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveCount(0);
+});
+
+test("a_deck_deleted_elsewhere_while_move_to_is_open_leaves_the_rest_to_move", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await box(page, "Forty due").check();
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  await deletedElsewhere(page, "Forty due");
+  await dialog.locator("[data-pick]", { hasText: /^Medicine/ }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Something here has been deleted");
+  await expect(dialog.getByRole("heading")).toHaveText("Move One due");
+  await dialog.locator("[data-pick]", { hasText: /^Medicine/ }).click();
+  await expect(words(page)).toHaveText("One due moved to Medicine.");
+});
+
+test("delete_asks_nothing_it_couldn_t_count", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failDeleteCounts(true));
+  await home(page).locator("[data-delete-chosen]").click();
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveText("Kata couldn't count what's in there. Try again.");
+  await expect(page.locator("dialog[data-ask]")).toHaveCount(0);
+});
+
+test("the_table_s_rows_are_chosen_too", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("kata.home.layout", "table");
+  });
+  await choosing(page);
+  await home(page).locator("[data-expand]").first().click();
+  await box(page, "None due").check();
+  await expect(box(page, "Five due")).toBeDisabled();
+  await expect(words(page)).toHaveText("1 deck chosen");
+});
+
+test("choosing_works_by_keyboard_and_escape_leaves_it", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").focus();
+  await page.keyboard.press("Space");
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await home(page).locator("[data-move-chosen]").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("dialog[data-move-dialog]")).toBeVisible();
+  // Escape closes the question first, and choosing after it.
+  await page.keyboard.press("Escape");
+  await expect(page.locator("dialog[data-move-dialog]")).toHaveCount(0);
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await page.keyboard.press("Escape");
+  await expect(home(page).locator("[data-chosen-bar]")).toHaveCount(0);
+  await expect(home(page).locator("[data-select]")).toBeFocused();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+});
+
+test("the_bar_stands_where_a_phone_s_tabs_do_until_done", async ({ page }) => {
+  await choosing(page);
+  const phone = (page.viewportSize()?.width ?? 0) < 760;
+  const place = page.locator("[data-place=browse]");
+  await expect(place).toHaveCount(phone ? 0 : 1);
+  await home(page).evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(home(page).locator("[data-chosen-bar]")).toBeInViewport({ ratio: 1 });
+  await expect(home(page).locator("[data-select]")).toBeInViewport({ ratio: 1 });
+  // A collection's page has its tabs, and coming back goes on choosing.
+  await home(page).getByRole("heading", { level: 3, name: "Languages" }).getByRole("button").click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await expect(place).toHaveCount(1);
+  await top(page).getByRole("button", { name: /Home/ }).first().click();
+  await expect(home(page).locator("[data-chosen-bar]")).toBeVisible();
+  await home(page).locator("[data-select]").click();
+  await expect(place).toHaveCount(1);
+});
+
+test("choosing_has_no_accessibility_faults_and_fits_at_twice_the_text_size", async ({ page }) => {
+  await choosing(page);
+  await home(page).locator("[data-expand]").first().click();
+  await box(page, "None due").check();
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    expect((await new AxeBuilder({ page }).analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+  }
+  await setTextSize(page, "32px");
+  const wider = await home(page).evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(wider).toBeLessThanOrEqual(0);
+  for (const name of ["Move to", "Archive", "Delete"]) await expect(home(page).locator("[data-chosen-bar]").getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+});
+
+/** Opens the page of the collection called `name`. */
+async function openCollection(page: Page, name: string): Promise<void> {
+  await page.goto("/?library=stacks");
+  await home(page).getByRole("heading", { level: 3, name }).getByRole("button").click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+}
+
+test("a_collection_is_renamed_from_its_page", async ({ page }) => {
+  await openCollection(page, "Languages");
+  await top(page).locator("[data-rename-collection]").click();
+  const dialog = page.getByRole("dialog", { name: "Rename collection" });
+  await dialog.getByRole("textbox").fill("Tongues");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(top(page).getByRole("heading", { level: 1 })).toHaveText("Tongues");
+  await expect(top(page).locator("[data-rename-collection]")).toBeFocused();
+});
+
+test("deleting_a_collection_can_keep_its_decks", async ({ page }) => {
+  await openCollection(page, "Languages");
+  await top(page).locator("[data-delete-collection]").click();
+  const dialog = page.getByRole("dialog", { name: "Delete Languages?" });
+  await expect(dialog).toContainText(/It holds \d+ decks and \d+ cards\./);
+  await dialog.getByRole("button", { name: "Keep the decks" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await expect(home(page).getByRole("heading", { level: 3, name: "Languages" })).toHaveCount(0);
+  await expect(inHome(page, "One due")).toBeVisible();
+});
+
+test("deleting_a_collection_can_take_its_decks_which_come_back_with_it", async ({ page }) => {
+  await openCollection(page, "Languages");
+  await top(page).locator("[data-delete-collection]").click();
+  await page.getByRole("dialog", { name: "Delete Languages?" }).getByRole("button", { name: "Delete everything" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await expect(inHome(page, "One due")).toHaveCount(0);
+  await expect(inHome(page, "Forty due")).toBeVisible();
+  const lines = await page.evaluate(async () => (await (window as unknown as { kataFake: { recentlyDeleted(): Promise<{ name: string }[]> } }).kataFake.recentlyDeleted()).map((d) => d.name));
+  expect(lines).toEqual(["Languages"]);
+});
+
+test("deleting_a_collection_says_which_decks_its_page_doesn_t_show", async ({ page }) => {
+  await openCollection(page, "Medicine");
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("Five due"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(top(page)).toContainText("Collection, 0 decks");
+  await top(page).locator("[data-delete-collection]").click();
+  await expect(page.getByRole("dialog", { name: "Delete Medicine?" })).toContainText("It holds 1 deck (1 archived) and 50 cards.");
+});
+
+test("an_empty_collection_is_deleted_without_a_question_about_decks", async ({ page }) => {
+  await page.goto("/?library=stacks");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.moveDecks([fake.deckNamed("Five due")], null, null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await home(page).getByRole("heading", { level: 3, name: "Medicine" }).getByRole("button").click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await top(page).locator("[data-delete-collection]").click();
+  const dialog = page.getByRole("dialog", { name: "Delete Medicine?" });
+  await expect(dialog.getByRole("button")).toHaveText(["Cancel", "Delete"]);
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await expect(home(page).getByRole("heading", { level: 3, name: "Medicine" })).toHaveCount(0);
+});

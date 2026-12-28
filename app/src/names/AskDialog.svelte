@@ -19,10 +19,12 @@
     title: string;
     body: string;
     answers: readonly Answer[];
+    /** What to say when an answer finds something deleted elsewhere. */
+    goneSays?: string;
     onclose: () => void;
   }
 
-  const { title, body, answers, onclose }: Props = $props();
+  const { title, body, answers, goneSays = "It has been deleted, perhaps on another device.", onclose }: Props = $props();
   let dialog: HTMLDialogElement;
   let busy = $state(false);
   let problem = $state("");
@@ -39,7 +41,7 @@
     try {
       await a.act();
     } catch (error) {
-      problem = isGone(error) ? "It has been deleted, perhaps on another device." : "Kata couldn't do that. Try again.";
+      problem = isGone(error) ? goneSays : "Kata couldn't do that. Try again.";
       busy = false;
       // Closed by the browser, its close event not yet run: open again now to show this.
       if (!dialog.open && dialog.isConnected) dialog.showModal();

@@ -38,6 +38,15 @@ async function setBy(page: Page, at: Locator, column: string, option: string): P
   await expect(page.locator("[data-row-menu]")).toHaveCount(0);
 }
 
+/** Names a new collection for a row's decks. */
+async function nameCollection(page: Page, at: Locator, name: string): Promise<void> {
+  await at.locator("[data-cell=collection]").click();
+  const typed = page.locator("[data-row-menu=collection]").getByRole("textbox", { name: "Name a new collection" });
+  await typed.fill(name);
+  await typed.press("Enter");
+  await expect(page.locator("[data-row-menu]")).toHaveCount(0);
+}
+
 async function importAll(page: Page, label: string): Promise<void> {
   await top(page).getByRole("button", { name: label }).click();
   await expect(top(page).locator("[data-import-summary]")).toBeVisible();
@@ -103,6 +112,26 @@ test("decks_go_to_collections_of_their_own_and_each_opens_when_done", async ({ p
   await top(page).getByRole("button", { name: "Open Bones" }).click();
   await expect(top(page)).toHaveAttribute("data-page", "collection");
   await expect(top(page).getByRole("heading", { level: 1 })).toContainText("Bones");
+});
+
+test("decks_come_in_to_no_collection_until_one_is_chosen", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  for (const path of ["", "Made-up anatomy", "Made-up anatomy/Bones"]) await expect(row(page, path).locator("[data-cell=collection]")).toHaveText("Not in a collection");
+  // One chosen for everything, and taken back for one deck.
+  await nameCollection(page, row(page, ""), "Body");
+  await expect(row(page, "Made-up anatomy/Bones").locator("[data-cell=collection]")).toContainText("Body");
+  await setBy(page, row(page, "Made-up anatomy/Bones"), "collection", "nowhere");
+  await expect(row(page, "Made-up anatomy/Bones").locator("[data-cell=collection]")).toHaveText("Not in a collection");
+  await setBy(page, row(page, ""), "collection", "nowhere");
+  await expect(row(page, "Made-up anatomy").locator("[data-cell=collection]")).toHaveText("Not in a collection");
+  await importAll(page, "Import 24 cards");
+  const names = await page.evaluate(async () => (await (window as unknown as { kataFake: { collections(): Promise<{ name: string }[]> } }).kataFake.collections()).map((c) => c.name));
+  expect(names).not.toContain("made-up anatomy");
+  expect(names).not.toContain("Body");
+  await top(page).getByRole("button", { name: "Open Not in a collection" }).click();
+  await expect(top(page)).toHaveAttribute("data-page", "collection");
+  await expect(top(page).locator("[data-deck] [data-name]", { hasText: /^Made-up anatomy$/ })).toBeVisible();
 });
 
 test("a_tag_added_to_a_deck_shows_on_its_cards_and_one_unticked_goes", async ({ page }) => {
@@ -214,19 +243,20 @@ async function chooseAgain(page: Page): Promise<Locator> {
 test("importing_again_into_an_archived_collection_says_it_restores_it_then_does", async ({ page }) => {
   await openImport(page);
   await choose(page, "made-up anatomy.apkg");
+  await nameCollection(page, row(page, ""), "Body");
   await importAll(page, "Import 24 cards");
   await top(page).getByRole("button", { name: "Done" }).click();
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; setArchived(kind: string, id: string, archived: boolean): Promise<void> } }).kataFake;
-    const made = (await fake.collections()).find((c) => c.name === "made-up anatomy");
+    const made = (await fake.collections()).find((c) => c.name === "Body");
     if (made === undefined) throw new Error("the import made no collection");
     await fake.setArchived("collection", made.id, true);
   });
   await page.locator("[data-page=home]").getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("menuitem", { name: "Import…" }).click();
   await choose(page, "made-up anatomy.apkg");
-  await expect(row(page, "").locator("[data-cell=collection]")).toContainText("made-up anatomy");
-  await expect(top(page).locator("[data-comes-back]")).toHaveText("Importing restores made-up anatomy from Archived.");
+  await expect(row(page, "").locator("[data-cell=collection]")).toContainText("Body");
+  await expect(top(page).locator("[data-comes-back]")).toHaveText("Importing restores Body from Archived.");
   await importAll(page, "Add 2, update 2");
   await top(page).getByRole("button", { name: "Done" }).click();
   await expect(page.locator("[data-page=home] [data-deck] [data-name]", { hasText: /^Made-up anatomy$/ }).first()).toBeVisible();

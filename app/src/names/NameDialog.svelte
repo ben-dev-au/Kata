@@ -3,7 +3,8 @@
      dialog that says in one plain line why the core refused it. -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { CoreError, MAX_NAME, type CollectionSummary, type NameProblem } from "../core/api";
+  import { isGone, type CollectionSummary } from "../core/api";
+  import { nameRefused } from "./refusals";
 
   interface Props {
     title: string;
@@ -31,12 +32,6 @@
     goneSays = "This has been deleted, perhaps on another device.",
     onclose,
   }: Props = $props();
-
-  const SAYS: Record<NameProblem, string> = {
-    empty: "Give it a name.",
-    long: `Keep the name to ${String(MAX_NAME)} characters or fewer.`,
-    control: "Names can't hold tabs, line breaks or hidden marks.",
-  };
 
   let dialog: HTMLDialogElement;
   // The starting values are read once; the form owns them after.
@@ -74,14 +69,9 @@
       await save(typed, chosen);
       dialog.close();
     } catch (error) {
-      nameProblem = error instanceof CoreError && error.detail.kind === "badName";
-      problem = !(error instanceof CoreError)
-        ? "Kata couldn't save that. Try again."
-        : error.detail.kind === "badName"
-          ? SAYS[error.detail.reason]
-          : error.detail.kind === "gone"
-            ? goneSays
-            : "Kata couldn't save that. Try again.";
+      const refused = nameRefused(error);
+      nameProblem = refused !== null;
+      problem = refused ?? (isGone(error) ? goneSays : "Kata couldn't save that. Try again.");
     } finally {
       saving = false;
     }

@@ -131,7 +131,7 @@ A zone the database doesn't hold (or `Etc/Unknown`, which a device gives when it
 
 ## Today's view
 
-`Library::move_deck`, `set_archived`, `delete_tree`, `archived`, `recently_deleted` and `restore_deleted` (`store/organise.rs`) organise decks: a deck can't go inside itself, and the rules for deleting and restoring a tree are in `docs/data-model.md`.
+`set_archived`, `archived`, `recently_deleted` and `restore_deleted` (`store/organise.rs`) organise decks, and `move_decks`, `move_decks_to_new`, `archive_decks`, `delete_decks` and `delete_collection` (`store/several.rs`) change several in one write, all of them or none. A deck can't go inside itself, one chosen along with a deck it is in goes with that deck, and the rules for deleting and restoring a tree are in `docs/data-model.md`.
 
 `Library::today(day)` (`store/today.rs`) says what the day offers, read from the settings that sync (`settings.rs`) and every device's answers. With no daily time it is Phase 6's rule: everything due, most overdue first, then the day's new cards. With one:
 - **The day's time** is the daily minutes, half (in whole minutes) on an easy day, less what today's answers took on every device (`usedMs`), each counted in full (2 s at least) unless distracted, when it counts as a usual answer of its kind in its deck, so a card left open uses a usual answer's time, not the day. On a holiday, holidays that overlap or follow on counting as one, the day offers nothing and says when it ends (`holidayUntil`).
@@ -226,7 +226,11 @@ The app is a Tauri window (`crates/kata-app`) showing a Svelte frontend (`app/`)
 | `browse`, `browse_at` | A page of cards, after a position or at a row number (see "Search"). |
 | `card` | One card's HTML, state and deck, or nothing if it is gone. |
 | `create_deck`, `create_collection` | Make one, with a checked name. |
-| `rename_deck`, `move_deck` | Change a deck's name or collection. |
+| `rename_deck`, `rename_collection` | Change a name. |
+| `move_decks`, `move_decks_to_new` | Move decks to a collection, into a deck or out of any collection; or to a new collection of a checked name. |
+| `archive_decks`, `set_archived` | Archive several decks, or archive or restore a deck or collection. |
+| `delete_counts`, `delete_decks` | How many decks and cards deleting those decks takes, archived ones inside included; and deleting them. |
+| `collection_counts`, `delete_collection` | What a collection holds; and deleting it, keeping its decks or not. |
 | `study` | A page of what a study session asks, in a mode, in every deck or one (see "Study"). |
 | `review` | Queue an answer, timed now; gives its ticket (to undo it by). Returns at once. |
 | `retract` | Queue undoing the answer a ticket names, on every device. One never written does nothing. |

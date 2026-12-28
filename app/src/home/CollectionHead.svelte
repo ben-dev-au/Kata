@@ -1,8 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- The heading over a collection's decks (decision 175): an arrow that
      folds them away, a folder, its name, which opens its page, and what it
-     holds, which stays said while it is folded. -->
+     holds, which stays said while it is folded. While decks are being
+     chosen, a tick for all of them. -->
 <script lang="ts">
+  import type { Tick } from "../core/api";
+  import { ticked } from "../list/ticked";
   import Icon from "../nav/Icon.svelte";
 
   interface Props {
@@ -15,13 +18,19 @@
     folded: boolean;
     onfold: () => void;
     onopen: (from: HTMLElement) => void;
+    /** How many of its decks are chosen, while they are being. */
+    chosen?: Tick | null;
+    onchoose?: (on: boolean) => void;
   }
 
-  const { id, name, status, folder, folded, onfold, onopen }: Props = $props();
+  const { id, name, status, folder, folded, onfold, onopen, chosen = null, onchoose }: Props = $props();
 </script>
 
 <div class="head" data-section-head>
   <button class="fold" data-fold aria-expanded={!folded} aria-label="{name}: decks" onclick={onfold}><Icon name="chevron" /></button>
+  {#if chosen !== null}
+    <label class="all"><input use:ticked={{ tick: chosen, waiting: false }} class="tick-box" type="checkbox" aria-label="Every deck in {name}" data-choose-all={id} onchange={(e) => onchoose?.(e.currentTarget.checked)} /></label>
+  {/if}
   <h3 {id}>
     <button class="open" data-open-collection={id} aria-label={name} onclick={(e) => onopen(e.currentTarget)}>{#if folder}<span class="folder" data-folder><Icon name="folder" /></span>{/if}<span dir="auto">{name}</span></button>
   </h3>
@@ -67,6 +76,15 @@
 
   .fold[aria-expanded="true"] :global(.icon) {
     transform: rotate(90deg);
+  }
+
+  .all {
+    display: grid;
+    flex: none;
+    place-content: center;
+    width: 2.25rem;
+    min-height: 2.75rem;
+    cursor: pointer;
   }
 
   h3 {

@@ -416,7 +416,7 @@ describe("Back and the controls that open pages", () => {
     const core = new FakeCore({ collections: ["Languages"], specs: SPECS });
     made = core;
     // A deck inside Words, for the controls that open the decks inside one.
-    await core.moveDeck(await core.createDeck("Verbs", null), core.deckNamed("Words") ?? "", null);
+    await core.moveDecks([await core.createDeck("Verbs", null)], core.deckNamed("Words") ?? "", null);
     const app = await mountApp(core);
     onTestFinished(() => app.close());
     return app;

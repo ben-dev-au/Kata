@@ -75,7 +75,7 @@ async function readAcross(core: HeldLists, change: () => Promise<void>): Promise
 test("recently_deleted_keeps_the_latest_read", async () => {
   const core = new HeldLists({ specs: SPECS });
   const deck = wordsDeck(core);
-  await core.deleteTree(deck);
+  await core.deleteDecks([deck]);
   const app = await open(core, "Recently deleted");
   await readAcross(core, () => core.restoreDeleted({ kind: "deck", id: deck }));
   await new Promise((go) => setTimeout(go, 50));

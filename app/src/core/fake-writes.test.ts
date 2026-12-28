@@ -909,6 +909,6 @@ test("drafts discarded together name a deck only when they shared it", async () 
   // The deck's name as it is now, deleted or not, as the core gives it.
   await core.renameDeck(one, "First");
   expect((await core.recentlyDeleted()).map((x) => x.deck)).toContain("First");
-  await core.deleteTree(one);
+  await core.deleteDecks([one]);
   expect((await core.recentlyDeleted()).filter((x) => x.what.kind === "card").map((x) => x.deck)).toContain("First");
 });

@@ -354,7 +354,7 @@ test("left counts what will be asked", async () => {
 test("a deck's mastered count takes in the decks inside it", async () => {
   const core = new FakeCore({ specs: [...SPECS, { name: "Verbs", collection: null, cards: 20, due: 0, mastered: 7, reviewedToday: 0 }] });
   const ids = (await core.decks(today())).decks.map((d) => d.id);
-  await core.moveDeck(ids[1] ?? "", ids[0] ?? "", null);
+  await core.moveDecks([ids[1] ?? ""], ids[0] ?? "", null);
   const session = new Session(core);
   await session.start({ scope: { kind: "deck", deck: ids[0] ?? "" }, mode: "flip", day: todayHere(), cards: null });
   expect(session.summary.startMastered).toBe(12);

@@ -1,25 +1,33 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Move a deck (decision 112): pick the top of a collection or a deck to
-     go inside; everything inside it moves too. Typing finds a deck by name.
-     Says in one plain line why a move was refused. -->
+<!-- Move a deck (decision 112), or several (decision 194): name a new
+     collection for them, or pick the top of one or a deck to go inside;
+     everything inside them moves too. Typing finds a deck by name. Says in
+     one plain line why a move was refused. -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { CoreError, isGone, type CollectionSummary, type DeckSummary } from "../core/api";
+  import { CoreError, isGone, MAX_NAME, type CollectionSummary, type DeckSummary } from "../core/api";
   import { moveTargets, type Target } from "../home/move";
+  import { plural } from "../import/words";
+  import { nameRefused } from "./refusals";
 
   interface Props {
-    moving: DeckSummary;
+    moving: readonly DeckSummary[];
     decks: readonly DeckSummary[];
     collections: readonly CollectionSummary[];
-    /** Move it; a refusal rejects with the core's `CoreError`. */
+    /** Move them; a refusal rejects with the core's `CoreError`. */
     move: (parent: string | null, collection: string | null) => Promise<void>;
+    /** Move them to a new collection of this name. */
+    create: (name: string) => Promise<void>;
+    /** What to say when a move finds something deleted elsewhere. */
+    goneSays?: string;
     /** Gone, moved or not. */
     onclose: () => void;
   }
 
-  const { moving, decks, collections, move, onclose }: Props = $props();
+  const { moving, decks, collections, move, create, goneSays = "That deck has been deleted, perhaps on another device.", onclose }: Props = $props();
   let dialog: HTMLDialogElement;
   let query = $state("");
+  let named = $state("");
   let problem = $state("");
   let saving = $state(false);
   const id = $props.id();
@@ -29,36 +37,51 @@
     dialog.showModal();
   });
 
-  async function pick(target: Target) {
-    if (saving || target.tag !== null) return;
+  async function go(change: () => Promise<void>) {
+    if (saving) return;
     saving = true;
     problem = "";
     try {
-      await move(target.parent, target.collection);
+      await change();
       dialog.close();
     } catch (error) {
       const detail = error instanceof CoreError ? error.detail : null;
-      problem = isGone(error) ? "That deck has been deleted, perhaps on another device." : detail?.kind === "badInput" ? detail.message : "Kata couldn't move it. Try again.";
+      problem = nameRefused(error) ?? (isGone(error) ? goneSays : detail?.kind === "badInput" ? detail.message : `Kata couldn't move ${moving.length === 1 ? "it" : "them"}. Try again.`);
     } finally {
       saving = false;
     }
   }
+
+  function pick(target: Target) {
+    if (target.tag === null) void go(() => move(target.parent, target.collection));
+  }
+
+  /** To the collection called that, if there is one: two of a name would be hard to tell apart. */
+  function toNamed(event: SubmitEvent) {
+    event.preventDefault();
+    const here = collections.find((c) => c.name === named.trim());
+    void go(() => (here === undefined ? create(named) : move(null, here.id)));
+  }
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-note" onclose={onclose} data-move-dialog>
-  <h2 id="{id}-title">Move {moving.name}</h2>
-  <p class="note" id="{id}-note">Everything inside it moves too.</p>
+  <h2 id="{id}-title">Move {moving.length === 1 ? moving[0]?.name : plural(moving.length, "deck")}</h2>
+  <p class="note" id="{id}-note">Everything inside {moving.length === 1 ? "it moves" : "them moves"} too.</p>
+  <form class="new" onsubmit={toNamed}>
+    <input bind:value={named} maxlength={MAX_NAME} autocomplete="off" spellcheck="false" dir="auto" placeholder="New collection" aria-label="Name a new collection" data-new-collection />
+    <button class="btn" disabled={saving}>Create and move</button>
+  </form>
   <label class="field">
     Find a deck
     <!-- svelte-ignore a11y_autofocus -->
     <input type="search" bind:value={query} autocomplete="off" spellcheck="false" placeholder="Name of a deck" autofocus />
   </label>
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-  <div class="picks" role="group" aria-label="Where to move it">
+  <div class="picks" role="group" aria-label="Where to move {moving.length === 1 ? "it" : "them"}">
     {#each targets as target (`${target.parent ?? "top"}/${target.collection ?? "none"}`)}
       <button class="pick" class:top={target.parent === null} style:--indent="{(target.depth * 1.1).toFixed(2)}rem" disabled={target.tag !== null || saving} data-pick={target.parent ?? target.collection ?? "none"} onclick={() => pick(target)}>
         <span class="what">
-          <span class="name" dir="auto">{target.parent === null ? `${target.name}, at the top` : target.name}</span>
+          <span class="name" dir="auto">{target.parent === null && target.collection !== null ? `${target.name}, at the top` : target.name}</span>
           {#if target.path}<span class="path" dir="auto">{target.path}</span>{/if}
         </span>
         {#if target.tag}<small>{target.tag}</small>{/if}
@@ -88,7 +111,7 @@
      without a problem shown: an empty problem row takes no height. */
   dialog[open] {
     display: grid;
-    grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
   }
 
   dialog::backdrop {
@@ -115,7 +138,20 @@
     font-size: 0.875rem;
   }
 
-  .field input {
+  .new {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+  }
+
+  .new input {
+    flex: 1 1 9rem;
+    min-width: 0;
+  }
+
+  .field input,
+  .new input {
     min-height: 2.75rem;
     padding: 0 0.75rem;
     border: 0;
@@ -129,14 +165,14 @@
   }
 
   .problem {
-    grid-row: 4;
+    grid-row: 5;
     margin: 0.5rem 0 0;
     color: var(--danger);
     font-size: 0.875rem;
   }
 
   .picks {
-    grid-row: 5;
+    grid-row: 6;
     display: grid;
     align-content: start;
     min-height: 0;
@@ -203,7 +239,7 @@
   }
 
   .acts {
-    grid-row: 6;
+    grid-row: 7;
     display: flex;
     justify-content: flex-end;
     margin-top: 1rem;

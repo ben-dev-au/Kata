@@ -50,7 +50,7 @@ const named = (id: string): DeckSummary => {
   if (!found) throw new Error(id);
   return found;
 };
-const rows = (moving: string, query = "") => moveTargets(named(moving), DECKS, COLLECTIONS, query).map((t) => `${"  ".repeat(t.depth)}${t.name}${t.tag ? ` (${t.tag})` : ""}`);
+const rows = (moving: string, query = "") => moveTargets([named(moving)], DECKS, COLLECTIONS, query).map((t) => `${"  ".repeat(t.depth)}${t.name}${t.tag ? ` (${t.tag})` : ""}`);
 
 test("a_deck_can_go_anywhere_but_inside_itself", () => {
   expect(rows("Week 2")).toEqual([
@@ -61,27 +61,35 @@ test("a_deck_can_go_anywhere_but_inside_itself", () => {
     "  Chemistry",
     "Work",
     "  Rust",
-    "No collection",
+    "Not in a collection",
     "  Loose",
   ]);
 });
 
 test("a_top_deck_is_now_here_at_its_collection_s_top", () => {
   expect(rows("Rust").filter((r) => r.includes("Now here"))).toEqual(["Work (Now here)"]);
-  expect(rows("Loose").filter((r) => r.includes("Now here"))).toEqual(["No collection (Now here)"]);
+  expect(rows("Loose").filter((r) => r.includes("Now here"))).toEqual(["Not in a collection (Now here)"]);
 });
 
 test("typing_finds_decks_by_name_with_where_they_are", () => {
-  const found = moveTargets(named("Chemistry"), DECKS, COLLECTIONS, "  WEEK ");
+  const found = moveTargets([named("Chemistry")], DECKS, COLLECTIONS, "  WEEK ");
   expect(found.map((t) => [t.name, t.path])).toEqual([
     ["Week 2", "Uni › Biology"],
     ["Week 10", "Uni › Biology"],
   ]);
   // Not the deck itself, nor what is inside it.
-  expect(moveTargets(named("Biology"), DECKS, COLLECTIONS, "e").map((t) => t.name)).toEqual(["Chemistry", "Loose"]);
+  expect(moveTargets([named("Biology")], DECKS, COLLECTIONS, "e").map((t) => t.name)).toEqual(["Chemistry", "Loose"]);
 });
 
 test("typing_finds_a_greek_deck_whichever_sigma_is_typed", () => {
   const decks = [...DECKS, deck("ΝΟΣΟΣ", null, null)];
-  for (const typed of ["ΝΟΣ", "νοσος"]) expect(moveTargets(named("Rust"), decks, COLLECTIONS, typed).map((t) => t.name), typed).toEqual(["ΝΟΣΟΣ"]);
+  for (const typed of ["ΝΟΣ", "νοσος"]) expect(moveTargets([named("Rust")], decks, COLLECTIONS, typed).map((t) => t.name), typed).toEqual(["ΝΟΣΟΣ"]);
+});
+
+test("several_decks_go_anywhere_but_inside_one_of_them", () => {
+  const several = (...moving: string[]) => moveTargets(moving.map(named), DECKS, COLLECTIONS, "").map((t) => `${"  ".repeat(t.depth)}${t.name}${t.tag ? ` (${t.tag})` : ""}`);
+  expect(several("Biology", "Rust")).toEqual(["Uni", "  Biology (Moving)", "  Chemistry", "Work", "  Rust (Moving)", "Not in a collection", "  Loose"]);
+  // Where some of them are is still somewhere to go; where all are isn't.
+  expect(several("Biology", "Chemistry")[0]).toBe("Uni (Now here)");
+  expect(several("Week 2", "Week 10")[1]).toBe("  Biology (Now here)");
 });

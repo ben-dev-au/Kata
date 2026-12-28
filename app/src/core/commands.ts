@@ -142,20 +142,40 @@ export class CommandCore implements CoreApi {
     return this.send("rename_deck", { id, name });
   }
 
-  moveDeck(id: string, parent: string | null, collection: string | null): Promise<void> {
-    return this.send("move_deck", { id, parent, collection });
+  renameCollection(id: string, name: string): Promise<void> {
+    return this.send("rename_collection", { id, name });
+  }
+
+  moveDecks(ids: readonly string[], parent: string | null, collection: string | null): Promise<void> {
+    return this.send("move_decks", { ids, parent, collection });
+  }
+
+  moveDecksToNew(ids: readonly string[], name: string): Promise<string> {
+    return this.send("move_decks_to_new", { ids, name });
+  }
+
+  archiveDecks(ids: readonly string[]): Promise<void> {
+    return this.send("archive_decks", { ids });
   }
 
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void> {
     return this.send("set_archived", { kind, id, archived });
   }
 
-  deleteCounts(id: string): Promise<DeleteCounts> {
-    return this.send("delete_counts", { id });
+  deleteCounts(ids: readonly string[]): Promise<DeleteCounts> {
+    return this.send("delete_counts", { ids });
   }
 
-  deleteTree(id: string): Promise<DeleteCounts> {
-    return this.send("delete_tree", { id });
+  deleteDecks(ids: readonly string[]): Promise<DeleteCounts> {
+    return this.send("delete_decks", { ids });
+  }
+
+  collectionCounts(id: string): Promise<DeleteCounts> {
+    return this.send("collection_counts", { id });
+  }
+
+  deleteCollection(id: string, keepDecks: boolean): Promise<DeleteCounts> {
+    return this.send("delete_collection", { id, keepDecks });
   }
 
   archived(): Promise<Archived[]> {

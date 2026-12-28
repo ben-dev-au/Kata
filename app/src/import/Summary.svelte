@@ -3,6 +3,7 @@
      A stopped import says how far it got, in whole batches. -->
 <script lang="ts">
   import type { ImportPlan, ImportSummary } from "../core/api";
+  import { NO_COLLECTION } from "../nav/page-names";
   import { finishWords, n, notKeptWords, plural, skipWords } from "./words";
 
   interface Props {
@@ -39,8 +40,8 @@
     <ul class="went">
       {#each summary.collections as { id: into, name } (into)}
         <li>
-          <span dir="auto">{name}</span>
-          <button type="button" class="pill" aria-label="Open {name}" onclick={(e) => onopen(into, e.currentTarget)} data-open-collection>Open</button>
+          <span dir="auto">{name ?? NO_COLLECTION}</span>
+          <button type="button" class="pill" aria-label="Open {name ?? NO_COLLECTION}" onclick={(e) => onopen(into ?? "none", e.currentTarget)} data-open-collection>Open</button>
         </li>
       {/each}
     </ul>

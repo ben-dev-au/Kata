@@ -716,8 +716,8 @@ export type TextAs = "markdown" | "plain";
 /** What a row of the import's table says of a tag: every card inside gets it, it stays as the file and the rows above have it, or no card inside has it. */
 export type TagChoice = "add" | "keep" | "out";
 
-/** A collection to import into: one already here, or a new one by its name. */
-export type IntoChoice = { id: string } | { name: string };
+/** Where to import into: a collection already here, a new one by its name, or none. */
+export type IntoChoice = { id: string } | { name: string } | "nowhere";
 
 /** What was chosen on a row of the import's table. What it leaves out follows the row above, then the file. */
 export interface RowChoice {
@@ -753,16 +753,16 @@ export interface NotKept {
   why: "sound" | "notAnImage" | "tooLarge" | "missing";
 }
 
-/** A collection an import writes to; one it makes has no id yet. */
+/** Where an import writes to: a collection, one it makes having no id yet, or no collection, with neither. */
 export interface IntoCollection {
-  name: string;
+  name: string | null;
   id: string | null;
 }
 
-/** A collection an import's new cards went to. */
+/** A collection an import's new cards went to, or none, with neither name nor id. */
 export interface WentInto {
-  name: string;
-  id: string;
+  name: string | null;
+  id: string | null;
   /** Its place in the plan's list, where it may have had no id yet or another name. */
   at: number;
 }
@@ -1110,17 +1110,27 @@ export interface CoreApi {
   /** Make a collection; its id. */
   createCollection(name: string): Promise<string>;
   renameDeck(id: string, name: string): Promise<void>;
+  renameCollection(id: string, name: string): Promise<void>;
   /**
-   * Put the deck inside `parent`, or at the top of `collection` (or of none) when `parent` is `null`.
-   * Inside a deck it takes that deck's collection. Refused (`badInput`) into itself or a deck inside it.
+   * Put the decks inside `parent`, or at the top of `collection` (or of none) when `parent` is `null`: all of them, or
+   * none. Inside a deck they take that deck's collection; one inside another of them goes with that one. Refused
+   * (`badInput`) into one of them or a deck inside one.
    */
-  moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
+  moveDecks(ids: readonly string[], parent: string | null, collection: string | null): Promise<void>;
+  /** Put the decks at the top of a new collection; its id. None is made if they can't move. */
+  moveDecksToNew(ids: readonly string[], name: string): Promise<string>;
   /** Archive or restore a deck or collection; each keeps its own flag (decision 118). */
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
-  /** What deleting the deck would take, archived decks inside included; changes nothing. */
-  deleteCounts(id: string): Promise<DeleteCounts>;
-  /** Delete a deck with every deck inside it and all their cards; how much it took. */
-  deleteTree(id: string): Promise<DeleteCounts>;
+  /** Archive the decks: all of them, or none. */
+  archiveDecks(ids: readonly string[]): Promise<void>;
+  /** What deleting the decks would take, archived decks inside included; changes nothing. */
+  deleteCounts(ids: readonly string[]): Promise<DeleteCounts>;
+  /** Delete the decks with every deck inside them and all their cards, all or none; how much it took. Each can be brought back on its own. */
+  deleteDecks(ids: readonly string[]): Promise<DeleteCounts>;
+  /** What the collection holds, archived decks included. */
+  collectionCounts(id: string): Promise<DeleteCounts>;
+  /** Delete a collection with everything in it, brought back as one, or, with `keepDecks`, on its own: its decks are then in none. How much went with it. */
+  deleteCollection(id: string, keepDecks: boolean): Promise<DeleteCounts>;
   /** The decks and collections archived themselves, by name. */
   archived(): Promise<Archived[]>;
   /** The deletes of the last 30 days, newest first (decision 122). */

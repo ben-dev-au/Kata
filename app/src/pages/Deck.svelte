@@ -73,7 +73,7 @@
     countFailed = false;
     restoreFailed = false;
     if (what === "delete") {
-      const counted = await library.core.deleteCounts(id).catch(() => null);
+      const counted = await library.core.deleteCounts([id]).catch(() => null);
       countFailed = counted === null;
       if (counted === null) return;
       deleting = counted;
@@ -105,7 +105,7 @@
       label: "Delete",
       kind: "danger",
       act: async () => {
-        await library.core.deleteTree(id);
+        await library.core.deleteDecks([id]);
         await library.settle();
         leave();
       },
@@ -561,13 +561,18 @@
   </div>
   {#if asking === "move"}
     <MoveDialog
-      moving={deck}
+      moving={[deck]}
       decks={library.decks}
       collections={library.collections}
       move={async (parent, into) => {
-        await library.core.moveDeck(id, parent, into);
+        await library.core.moveDecks([id], parent, into);
         await library.settle();
         home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []), id, (parent === null ? into : library.deck(parent)?.collection) ?? "none");
+      }}
+      create={async (name) => {
+        const into = await library.core.moveDecksToNew([id], name);
+        await library.settle();
+        home.reveal([], id, into);
       }}
       onclose={asked}
     />

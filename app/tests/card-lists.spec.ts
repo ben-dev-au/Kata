@@ -11,7 +11,7 @@ type Row = { id: string; deck: string; front: string };
 type Fake = {
   browse(query: Query, after: string | null, limit: number): Promise<{ total: number | null; rows: Row[] }>;
   deckNamed(name: string): string;
-  moveDeck(id: string, parent: string, collection: null): Promise<void>;
+  moveDecks(ids: string[], parent: string, collection: null): Promise<void>;
   suspendElsewhere(id: string): void;
   setArchived(kind: string, id: string, archived: boolean): Promise<void>;
 };
@@ -36,7 +36,7 @@ async function openAnatomy(page: Page): Promise<void> {
   await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    for (const inside of ["Histology", "Physiology"]) await fake.moveDeck(fake.deckNamed(inside), fake.deckNamed("Anatomy"), null);
+    for (const inside of ["Histology", "Physiology"]) await fake.moveDecks([fake.deckNamed(inside)], fake.deckNamed("Anatomy"), null);
     window.dispatchEvent(new Event("focus"));
   });
   const deck = page.locator("[data-page=home] [data-deck]").filter({ has: page.locator("[data-name]", { hasText: /^Anatomy$/ }) });

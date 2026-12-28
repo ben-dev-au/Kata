@@ -213,7 +213,7 @@
     problem = "";
     const elsewhere = landed !== null || library.unread || library.deck(id)?.collection !== collection;
     try {
-      await library.core.moveDeck(id, null, collection);
+      await library.core.moveDecks([id], null, collection);
     } catch (error) {
       if (isGone(error)) {
         // The deck or that collection was deleted elsewhere: read again, so

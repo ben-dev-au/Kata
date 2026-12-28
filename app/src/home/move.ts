@@ -5,6 +5,7 @@
 // decks whose names hold the words, each with where it is.
 import type { CollectionSummary, DeckSummary } from "../core/api";
 import { lowerText } from "../core/sort-key";
+import { NO_COLLECTION } from "../nav/page-names";
 
 export interface Target {
   /** The deck to go inside, or `null` for a collection's top. */
@@ -14,14 +15,14 @@ export interface Target {
   /** Where a found deck is, with typed words: "Uni › Biology". */
   path: string | null;
   depth: number;
-  /** "Now here", or "This deck" for the one moving; such a row can't be picked. */
-  tag: "Now here" | "This deck" | null;
+  /** "Now here" where every one moving is, or that it's one of them; such a row can't be picked. */
+  tag: "Now here" | "This deck" | "Moving" | null;
 }
 
 const collator = new Intl.Collator("en-AU", { numeric: true, sensitivity: "base" });
 
-/** The places `moving` can go, in `decks` (the live ones) and `collections`. */
-export function moveTargets(moving: DeckSummary, decks: readonly DeckSummary[], collections: readonly CollectionSummary[], query: string): Target[] {
+/** The places all of `moving` can go, in `decks` (the live ones) and `collections`. */
+export function moveTargets(moving: readonly DeckSummary[], decks: readonly DeckSummary[], collections: readonly CollectionSummary[], query: string): Target[] {
   const byId = new Map(decks.map((d) => [d.id, d]));
   const kids = new Map<string | null, DeckSummary[]>();
   for (const d of decks) {
@@ -34,13 +35,14 @@ export function moveTargets(moving: DeckSummary, decks: readonly DeckSummary[], 
     inside.add(id);
     for (const k of kids.get(id) ?? []) mark(k.id);
   };
-  mark(moving.id);
-  const tag = (d: DeckSummary): Target["tag"] => (d.id === moving.id ? "This deck" : d.id === moving.parent ? "Now here" : null);
+  const ids = new Set(moving.map((d) => d.id));
+  for (const id of ids) mark(id);
+  const tag = (d: DeckSummary): Target["tag"] => (ids.has(d.id) ? (ids.size === 1 ? "This deck" : "Moving") : moving.every((m) => m.parent === d.id) ? "Now here" : null);
   const collectionName = new Map(collections.map((c) => [c.id, c.name]));
   const where = (d: DeckSummary): string => {
     const names: string[] = [];
     for (let p = d.parent === null ? undefined : byId.get(d.parent); p; p = p.parent === null ? undefined : byId.get(p.parent)) names.unshift(p.name);
-    const top = d.collection === null ? "No collection" : (collectionName.get(d.collection) ?? "");
+    const top = d.collection === null ? NO_COLLECTION : (collectionName.get(d.collection) ?? "");
     return [top, ...names].join(" › ");
   };
 
@@ -56,16 +58,16 @@ export function moveTargets(moving: DeckSummary, decks: readonly DeckSummary[], 
   const walk = (list: readonly DeckSummary[], depth: number) => {
     for (const d of [...list].sort((a, b) => collator.compare(a.name, b.name))) {
       out.push({ parent: d.id, collection: d.collection, name: d.name, path: null, depth, tag: tag(d) });
-      if (d.id !== moving.id) walk(kids.get(d.id) ?? [], depth + 1);
+      if (!ids.has(d.id)) walk(kids.get(d.id) ?? [], depth + 1);
     }
   };
   const tops = (collection: string | null) => (kids.get(null) ?? []).filter((d) => d.collection === collection);
-  const atTop = (collection: string | null): Target["tag"] => (moving.parent === null && moving.collection === collection ? "Now here" : null);
+  const atTop = (collection: string | null): Target["tag"] => (moving.every((m) => m.parent === null && m.collection === collection) ? "Now here" : null);
   for (const c of collections) {
     out.push({ parent: null, collection: c.id, name: c.name, path: null, depth: 0, tag: atTop(c.id) });
     walk(tops(c.id), 1);
   }
-  out.push({ parent: null, collection: null, name: "No collection", path: null, depth: 0, tag: atTop(null) });
+  out.push({ parent: null, collection: null, name: NO_COLLECTION, path: null, depth: 0, tag: atTop(null) });
   walk(tops(null), 1);
   return out;
 }

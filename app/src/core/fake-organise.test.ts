@@ -25,8 +25,8 @@ test("browse_in_a_parent_lists_its_sub_decks_cards_in_tree_order", async () => {
   const course = await core.createDeck("Course", null);
   const zoo = await core.createDeck("Zoo", null);
   const apples = await core.createDeck("apples", null);
-  await core.moveDeck(zoo, course, null);
-  await core.moveDeck(apples, course, null);
+  await core.moveDecks([zoo], course, null);
+  await core.moveDecks([apples], course, null);
   await core.addCards(zoo, [basic("z")]);
   await core.addCards(course, [basic("c")]);
   await core.addCards(apples, [basic("a")]);
@@ -45,13 +45,13 @@ test("browse_pages_through_decks_that_share_a_tree_key", async () => {
   let parent: string | null = null;
   for (let level = 0; level < 14; level += 1) {
     const deck: string = await core.createDeck(`${String(level).padStart(2, "0")}${"n".repeat(62)}`, null);
-    if (parent !== null) await core.moveDeck(deck, parent, null);
+    if (parent !== null) await core.moveDecks([deck], parent, null);
     parent = deck;
   }
   const first = await core.createDeck("x", null);
   const second = await core.createDeck("y", null);
-  await core.moveDeck(first, parent, null);
-  await core.moveDeck(second, parent, null);
+  await core.moveDecks([first], parent, null);
+  await core.moveDecks([second], parent, null);
   // The second deck's cards are made first, so their ids sort before the first's.
   await core.addCards(second, [basic("y1"), basic("y2")]);
   await core.addCards(first, [basic("x1"), basic("x2")]);
@@ -69,7 +69,7 @@ test("archived_lists_what_was_archived_and_how_much_it_holds", async () => {
   const core = new FakeCore(EMPTY);
   const course = await core.createDeck("Course", null);
   const topic = await core.createDeck("Topic", null);
-  await core.moveDeck(topic, course, null);
+  await core.moveDecks([topic], course, null);
   await core.addCards(topic, [basic("q")]);
   const uni = await core.createCollection("Uni");
   await core.createDeck("Maths", uni);
@@ -125,8 +125,8 @@ test("a_move_to_a_missing_collection_changes_nothing", async () => {
   const core = new FakeCore(EMPTY);
   const course = await core.createDeck("Course", null);
   const topic = await core.createDeck("Topic", null);
-  await core.moveDeck(topic, course, null);
-  expect(await kind(core.moveDeck(topic, null, MISSING))).toBe("gone");
+  await core.moveDecks([topic], course, null);
+  expect(await kind(core.moveDecks([topic], null, MISSING))).toBe("gone");
   expect((await summaryOf(core, topic))?.parent).toBe(course);
 });
 
@@ -135,7 +135,7 @@ test("a_deck_inside_one_in_no_collection_is_in_none", async () => {
   const uni = await core.createCollection("Uni");
   const course = await core.createDeck("Course", null);
   const topic = await core.createDeck("Topic", uni);
-  await core.moveDeck(topic, course, null);
+  await core.moveDecks([topic], course, null);
   expect((await summaryOf(core, topic))?.collection).toBe(null);
 });
 
@@ -144,9 +144,9 @@ test("restoring_a_collection_keeps_a_later_move_out_of_it", async () => {
   const uni = await core.createCollection("Uni");
   const work = await core.createCollection("Work");
   const deck = await core.createDeck("Course", uni);
-  core.deleteCollection(uni);
-  await core.moveDeck(deck, null, work);
-  await core.moveDeck(deck, null, null);
+  await core.deleteCollection(uni, true);
+  await core.moveDecks([deck], null, work);
+  await core.moveDecks([deck], null, null);
   await core.restoreDeleted({ kind: "collection", id: uni });
   expect((await summaryOf(core, deck))?.collection).toBe(null);
 });
@@ -156,7 +156,7 @@ test("restoring_a_card_whose_deck_was_deleted_after_it_brings_the_deck_back", as
   const deck = await core.createDeck("Course", null);
   const [card = ""] = await core.addCards(deck, [basic("q")]);
   core.deleteCard(card);
-  await core.deleteTree(deck);
+  await core.deleteDecks([deck]);
   await core.restoreDeleted({ kind: "card", id: card });
   expect(await core.card(card)).not.toBe(null);
   expect((await summaryOf(core, deck))?.total).toBe(1);
@@ -167,7 +167,7 @@ test("an_answer_undone_while_its_deck_is_deleted_stays_undone_on_restore", async
   const deck = await core.createDeck("Course", null);
   const [card = ""] = await core.addCards(deck, [basic("q")]);
   const { ticket } = await core.review({ card, key: "front" }, "good", "flip", 1_000);
-  await core.deleteTree(deck);
+  await core.deleteDecks([deck]);
   await core.retract(ticket);
   await core.settleWrites();
   await core.restoreDeleted({ kind: "deck", id: deck });

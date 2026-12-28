@@ -50,6 +50,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
   vi.setSystemTime(Date.parse(scenario.start ?? START));
   const core = new FakeCore({ specs: [] });
   const decks = new Map<string, string>();
+  const collections = new Map<string, string>();
   const cards: string[] = [];
   const answers: string[] = [];
   /** The editor's reads kept by name, each a stamp to save from. */
@@ -63,6 +64,12 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
     if (found === undefined) throw new Error(`${name}: no deck ${String(deck)}`);
     return found;
   };
+  const collectionId = (collection: unknown) => {
+    const found = collections.get(String(collection));
+    if (found === undefined) throw new Error(`${name}: no collection ${String(collection)}`);
+    return found;
+  };
+  const deckIds = (names: unknown) => (names as string[]).map(deckId);
   const cardId = (n: unknown) => {
     const found = cards[Number(n)];
     if (found === undefined) throw new Error(`${name}: no card ${String(n)}`);
@@ -190,7 +197,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         if ("assessments" in arg) change.assessments = arg["assessments"] as string[];
         if ("nice" in arg) change.nice = Boolean(arg["nice"]);
         if (Object.keys(change).length > 0) await core.setDeckCourse(deckId(arg["deck"]), change);
-        if ("parent" in arg) await core.moveDeck(deckId(arg["deck"]), arg["parent"] === null ? null : deckId(arg["parent"]), null);
+        if ("parent" in arg) await core.moveDecks([deckId(arg["deck"])], arg["parent"] === null ? null : deckId(arg["parent"]), null);
         if ("archived" in arg) await core.setArchived("deck", deckId(arg["deck"]), Boolean(arg["archived"]));
         break;
       }
@@ -207,7 +214,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "move": {
-        const moved = core.moveDeck(deckId(arg["deck"]), typeof arg["parent"] === "string" ? deckId(arg["parent"]) : null, null);
+        const moved = core.moveDecks([deckId(arg["deck"])], typeof arg["parent"] === "string" ? deckId(arg["parent"]) : null, null);
         if (arg["refused"] === true) {
           const error: unknown = await moved.then(() => null, (e: unknown) => e);
           expect((error as CoreError | null)?.detail.kind, `${at}: refused`).toBe("badInput");
@@ -221,8 +228,49 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         break;
       }
       case "deleteTree": {
-        const counts = await core.deleteTree(deckId(arg["deck"]));
+        const counts = await core.deleteDecks([deckId(arg["deck"])]);
         expect(counts, `${at}: what it took`).toEqual({ decks: arg["decks"], cards: arg["cards"] });
+        break;
+      }
+      case "collection": {
+        collections.set(String(arg), await core.createCollection(String(arg)));
+        break;
+      }
+      case "moveDecks": {
+        const moving = deckIds(arg["decks"]);
+        if (typeof arg["newCollection"] === "string") {
+          collections.set(arg["newCollection"], await core.moveDecksToNew(moving, arg["newCollection"]));
+          break;
+        }
+        const parent = "parent" in arg ? deckId(arg["parent"]) : null;
+        const moved = core.moveDecks(moving, parent, "collection" in arg ? collectionId(arg["collection"]) : null);
+        const error: unknown = await moved.then(() => null, (e: unknown) => e);
+        expect((error as CoreError | null)?.detail.kind, `${at}: refused`).toBe(arg["refused"] === true ? "badInput" : undefined);
+        break;
+      }
+      case "renameCollection": {
+        const id = collectionId(arg["collection"]);
+        await core.renameCollection(id, String(arg["to"]));
+        collections.delete(String(arg["collection"]));
+        collections.set(String(arg["to"]), id);
+        break;
+      }
+      case "archiveDecks": {
+        await core.archiveDecks(deckIds(arg));
+        break;
+      }
+      case "deleteDecks": {
+        const counts = await core.deleteDecks(deckIds(arg["names"]));
+        expect(counts, `${at}: what it took`).toEqual({ decks: arg["decks"], cards: arg["cards"] });
+        break;
+      }
+      case "deleteCollection": {
+        const counts = await core.deleteCollection(collectionId(arg["collection"]), arg["keepDecks"] === true);
+        expect(counts, `${at}: what it took`).toEqual({ decks: arg["decks"], cards: arg["cards"] });
+        break;
+      }
+      case "restoreCollection": {
+        await core.restoreDeleted({ kind: "collection", id: collectionId(arg) });
         break;
       }
       case "deleted": {
@@ -293,9 +341,10 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
             expect(row, `${at}: ${deck} is listed`).toBeUndefined();
             continue;
           }
-          // A parent is named by its deck's name.
+          // A parent and a collection are given by name.
           const parent = row?.parent === null || row?.parent === undefined ? null : (rows.find((r) => r.id === row.parent)?.name ?? "?");
-          expect(row === undefined ? undefined : { ...row, parent }, `${at}: ${deck}`).toMatchObject(expected as object);
+          const collection = [...collections].find(([, id]) => id === row?.collection)?.[0] ?? null;
+          expect(row === undefined ? undefined : { ...row, parent, collection }, `${at}: ${deck}`).toMatchObject(expected as object);
         }
         break;
       }

@@ -151,12 +151,16 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
 }
 
 function same(a: IntoChoice, b: IntoChoice): boolean {
+  if (a === "nowhere" || b === "nowhere") return a === b;
   return "id" in a ? "id" in b && a.id === b.id : "name" in b && a.name === b.name;
 }
 
-/** A deck of the library: the collection it is in, and its path there. */
+/** The collection with the id `id`, or none. */
+export const intoAt = (id: string | null): IntoChoice => (id === null ? "nowhere" : { id });
+
+/** A deck of the library: the collection it is in, if it's in one, and its path there. */
 export interface Spot {
-  id: string;
+  id: string | null;
   there: string[];
 }
 
@@ -179,15 +183,15 @@ export interface Places {
   decks: Map<string, { path: string[]; into: number; there: string[] }>;
 }
 
-/** Each deck where it was told to go, else where its cards `here` are, else where its parent goes, else to `usual`. One going elsewhere than its parent comes out of it, apart from any of its name there. */
-export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoChoice, here: ReadonlyMap<string, Spot>): Places {
+/** Each deck where it was told to go, else where its cards `here` are, else where its parent goes, else to `usual`. One going elsewhere than its parent comes out of it, apart from any of its name there. In no collection, one is apart from those here `loose` there, which hold other cards. */
+export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoChoice, here: ReadonlyMap<string, Spot>, loose: ReadonlySet<string>): Places {
   const places: Places = { collections: [], decks: new Map() };
   const all = new Map(paths.flatMap((path) => path.map((_, i) => path.slice(0, i + 1))).map((path) => [key(path), path]));
   for (const path of [...all.values()].sort((a, b) => a.length - b.length)) {
     const told = chosen.collection(path);
     const known = here.get(key(path));
-    if (known !== undefined && (told === undefined || same(told, { id: known.id }))) {
-      places.decks.set(key(path), { path, into: placeIn(places.collections, { id: known.id }), there: known.there });
+    if (known !== undefined && (told === undefined || same(told, intoAt(known.id)))) {
+      places.decks.set(key(path), { path, into: placeIn(places.collections, intoAt(known.id)), there: known.there });
       continue;
     }
     const above = places.decks.get(key(path.slice(0, -1)));
@@ -195,8 +199,9 @@ export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoCh
     const name = path.at(-1) ?? "";
     const wanted = places.collections[into];
     const taken = (top: string) =>
+      (wanted === "nowhere" && loose.has(top)) ||
       [...places.decks.values()].some((d) => d.into === into && d.there.length === 1 && d.there[0] === top) ||
-      [...here.values()].some((s) => wanted !== undefined && same(wanted, { id: s.id }) && s.there.length === 1 && s.there[0] === top);
+      [...here.values()].some((s) => wanted !== undefined && same(wanted, intoAt(s.id)) && s.there.length === 1 && s.there[0] === top);
     places.decks.set(key(path), { path, into, there: above?.into === into ? [...above.there, name] : [freeName(name, taken)] });
   }
   return places;
@@ -259,7 +264,7 @@ export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chose
   return paths.map((path) => {
     const inside = cards.filter((c) => within(path, c.source.path));
     const fresh = inside.filter(isFresh);
-    const staying = inside.flatMap((c) => (c.source.state === "new" || c.source.state === "deleted" ? [] : [here.get(key(c.source.path))?.id])).filter((id) => id !== undefined);
+    const staying = inside.flatMap((c) => (c.source.state === "new" || c.source.state === "deleted" ? [] : [here.get(key(c.source.path))])).flatMap((spot) => (spot === undefined ? [] : [placeIn(places.collections, intoAt(spot.id))]));
     const speaks = shown(inside);
     const takes = inside.filter((c) => c.takes).length;
     const said = (takes > 0 ? chosen : NOTHING).said(path, null);
@@ -272,7 +277,7 @@ export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chose
     const wanted = chosen.collection(path);
     const into = wanted === undefined ? -1 : places.collections.findIndex((c) => same(c, wanted));
     const stays = only(staying);
-    const collection = fresh.length === 0 ? (staying.length === 0 ? placeOf(places, path).into : stays === null ? null : placeIn(places.collections, { id: stays })) : into >= 0 ? into : only(fresh.map((c) => placeOf(places, c.source.path).into));
+    const collection = fresh.length === 0 ? (staying.length === 0 ? placeOf(places, path).into : stays) : into >= 0 ? into : only(fresh.map((c) => placeOf(places, c.source.path).into));
     const tags = tagsOf(inside, chosen, path, null).filter((t) => t.tick !== "off");
     return {
       path,

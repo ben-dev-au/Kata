@@ -25,9 +25,9 @@ test("a_deck_inside_one_in_no_collection_says_so_plainly", async ({ page }) => {
   await page.goto("/");
   await page.waitForFunction(() => "kataFake" in window);
   await page.evaluate(async () => {
-    const { kataFake } = window as unknown as { kataFake: { deckNamed(name: string): string; createDeck(name: string, collection: null): Promise<string>; moveDeck(id: string, parent: string, collection: null): Promise<void> } };
+    const { kataFake } = window as unknown as { kataFake: { deckNamed(name: string): string; createDeck(name: string, collection: null): Promise<string>; moveDecks(ids: string[], parent: string, collection: null): Promise<void> } };
     const inside = await kataFake.createDeck("Cases", null);
-    await kataFake.moveDeck(inside, kataFake.deckNamed("German"), null);
+    await kataFake.moveDecks([inside], kataFake.deckNamed("German"), null);
     window.dispatchEvent(new Event("focus"));
   });
   await page.locator("[data-page=home] [data-deck]").filter({ hasText: "German" }).first().click();

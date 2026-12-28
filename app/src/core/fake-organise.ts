@@ -3,6 +3,7 @@
 // a deck, the dates a topic takes from its course, and Recently deleted
 // (decisions 115 to 119 and 122).
 import { KEPT_DAYS, type Deleted, type EntityRef } from "./api";
+import { compare, sortKey } from "./fake-fold";
 import { compareKeys, type Place } from "./fake-tree";
 
 const DAY_MS = 86_400_000;
@@ -54,8 +55,10 @@ export interface Binned<D, C> {
   /** The decks it took, each before what it holds. */
   decks: D[];
   cards: C[];
-  /** For a collection: the decks that were in it. */
+  /** For a collection: the decks that were in it, and are kept. */
   members: string[];
+  /** A collection that was archived comes back archived. */
+  archived?: boolean;
 }
 
 /** The deletes of the last 30 days before `now`, newest first; `deckName` gives a deck's name now, deleted or not. */
@@ -67,7 +70,8 @@ export function recent<D, C extends { deck: string }>(bin: readonly Binned<D, C>
   const since = now - KEPT_DAYS * DAY_MS;
   return bin
     .filter((b) => b.at > since)
-    .sort((a, b) => b.at - a.at)
+    // Decks deleted together, A to Z.
+    .sort((a, b) => b.at - a.at || compare(sortKey(a.name), sortKey(b.name)))
     .map((b) => ({ at: b.at, what: { ...b.what }, name: b.name, deck: shared(b), decks: b.decks.length, cards: b.cards.length }));
 }
 

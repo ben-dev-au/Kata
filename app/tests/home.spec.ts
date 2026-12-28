@@ -163,11 +163,11 @@ async function movingToMedicine(page: Page, others: "land" | "fail"): Promise<(n
   const section = (name: string) => home(page).locator("[data-collection-section]").filter({ has: page.locator("h3", { hasText: name }) });
   for (const name of ["Medicine", "Languages"]) await section(name).locator("[data-fold]").click();
   await page.evaluate((fail) => {
-    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
-    const move = w.kataFake.moveDeck.bind(w.kataFake);
+    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDecks(...args: unknown[]): Promise<void> } };
+    const move = w.kataFake.moveDecks.bind(w.kataFake);
     const held = new Promise<void>((done) => (w.letGo = done));
     w.moves = 0;
-    w.kataFake.moveDeck = async (...args) => {
+    w.kataFake.moveDecks = async (...args) => {
       w.moves += 1;
       if (w.moves > 1 && fail) throw new Error("locked");
       await held;
@@ -229,8 +229,8 @@ test("a_library_with_no_collections_heads_its_decks_plainly", async ({ page }) =
   await page.goto("/?library=empty");
   await page.waitForFunction(() => "kataFake" in window);
   await page.evaluate(async () => {
-    const { kataFake } = window as unknown as { kataFake: { createDeck(name: string, collection: null): Promise<unknown>; collections(): Promise<{ id: string }[]>; deleteCollection(id: string): void } };
-    for (const { id } of await kataFake.collections()) kataFake.deleteCollection(id);
+    const { kataFake } = window as unknown as { kataFake: { createDeck(name: string, collection: null): Promise<unknown>; collections(): Promise<{ id: string }[]>; deleteCollection(id: string, keepDecks: boolean): Promise<unknown> } };
+    for (const { id } of await kataFake.collections()) kataFake.deleteCollection(id, true);
     await kataFake.createDeck("Loose", null);
     window.dispatchEvent(new Event("focus"));
   });
@@ -423,9 +423,9 @@ test("a_chosen_collection_deleted_elsewhere_says_so_when_read", async ({ page })
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
   await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string): void } }).kataFake;
+    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string, keepDecks: boolean): Promise<unknown> } }).kataFake;
     const programming = (await fake.collections()).find((c) => c.name === "Programming");
-    fake.deleteCollection(programming?.id ?? "");
+    fake.deleteCollection(programming?.id ?? "", true);
     window.dispatchEvent(new Event("focus"));
   });
   await expect(dialog.getByRole("radio", { name: "Programming" })).toHaveCount(0);
@@ -446,9 +446,9 @@ test("a_new_deck_into_a_collection_deleted_elsewhere_says_so", async ({ page }) 
   await dialog.getByRole("radio", { name: "Programming" }).check();
   // Deleted on another device, and not yet read here.
   await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string): void } }).kataFake;
+    const fake = (window as unknown as { kataFake: { collections(): Promise<{ id: string; name: string }[]>; deleteCollection(id: string, keepDecks: boolean): Promise<unknown> } }).kataFake;
     const programming = (await fake.collections()).find((c) => c.name === "Programming");
-    fake.deleteCollection(programming?.id ?? "");
+    fake.deleteCollection(programming?.id ?? "", true);
   });
   await dialog.getByRole("button", { name: "Create" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("That collection has been deleted, perhaps on another device.");
@@ -685,11 +685,11 @@ const foldedNow = (page: Page) => page.evaluate(() => localStorage.getItem("kata
 /** Hold each deck move until it is let go. */
 const holdMoves = (page: Page) =>
   page.evaluate(() => {
-    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDeck(...args: unknown[]): Promise<void> } };
-    const move = w.kataFake.moveDeck.bind(w.kataFake);
+    const w = window as unknown as { moves: number; letGo: () => void; kataFake: { moveDecks(...args: unknown[]): Promise<void> } };
+    const move = w.kataFake.moveDecks.bind(w.kataFake);
     const held = new Promise<void>((done) => (w.letGo = done));
     w.moves = 0;
-    w.kataFake.moveDeck = async (...args) => {
+    w.kataFake.moveDecks = async (...args) => {
       w.moves += 1;
       await held;
       return move(...args);
