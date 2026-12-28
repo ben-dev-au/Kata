@@ -213,6 +213,10 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
         core.deleteCard(cardId(arg));
         break;
       }
+      case "restoreCard": {
+        await core.restoreDeleted({ kind: "card", id: cardId(arg) });
+        break;
+      }
       case "move": {
         const moved = core.moveDecks([deckId(arg["deck"])], typeof arg["parent"] === "string" ? deckId(arg["parent"]) : null, null);
         if (arg["refused"] === true) {
@@ -343,7 +347,7 @@ test.each(scenarios)("the made-up library keeps %s", async (name, scenario) => {
           }
           // A parent and a collection are given by name.
           const parent = row?.parent === null || row?.parent === undefined ? null : (rows.find((r) => r.id === row.parent)?.name ?? "?");
-          const collection = [...collections].find(([, id]) => id === row?.collection)?.[0] ?? null;
+          const collection = row?.collection === null || row?.collection === undefined ? null : ([...collections].find(([, id]) => id === row.collection)?.[0] ?? "?");
           expect(row === undefined ? undefined : { ...row, parent, collection }, `${at}: ${deck}`).toMatchObject(expected as object);
         }
         break;

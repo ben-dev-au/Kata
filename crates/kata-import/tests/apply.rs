@@ -1067,6 +1067,7 @@ fn answers_for_a_side_left_out_for_want_of_a_picture_come_back_with_it() {
         take_fields: false,
         keep_edits: true,
         deck: Vec::new(),
+        beside: None,
         new: NewCard {
             kind: kata_core::model::CardKind::Reversed,
             front: "a".into(),
@@ -1093,4 +1094,64 @@ fn answers_for_a_side_left_out_for_want_of_a_picture_come_back_with_it() {
     let whole = kata_core::store::ImportCard { take_fields: true, reviews: Vec::new(), ..left };
     lib.import_batch(&batch(whole)).unwrap();
     assert_eq!(prompts(&lib), [(PromptKey::Front, 1), (PromptKey::Back, 1)]);
+}
+
+/// Each deck's name and how many cards it holds itself, by name.
+fn held_by_deck(lib: &Mutex<Library>) -> Vec<(String, u32)> {
+    let mut held: Vec<(String, u32)> =
+        lib.lock().unwrap().decks(&Day::utc(NOW)).unwrap().into_iter().map(|d| (d.name, d.total)).collect();
+    held.sort_unstable();
+    held
+}
+
+fn one_card(front: &str) -> kata_core::model::NewCard {
+    kata_core::model::NewCard {
+        kind: kata_core::model::CardKind::Basic,
+        front: front.into(),
+        back: "a back".into(),
+        extra: String::new(),
+        tags: Vec::new(),
+    }
+}
+
+/// A deck in no collection with one card made by hand.
+fn by_hand(lib: &Mutex<Library>, name: &str) -> kata_core::ids::DeckId {
+    let mut lib = lib.lock().unwrap();
+    let deck = lib.create_deck(name, None).unwrap();
+    lib.add_card(deck, one_card("mine")).unwrap();
+    deck
+}
+
+#[test]
+fn new_cards_join_the_file_s_own_deck_beside_another_of_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    // Made first, so it is the first found by name, and from another file.
+    let mine = by_hand(&lib, "Mine");
+    let other = kata_core::event::SourceMark { id: "anki:other".into(), version: 1 };
+    let made = lib.lock().unwrap().add_card(mine, one_card("theirs")).unwrap();
+    lib.lock().unwrap().edit_card(made, vec![kata_core::event::CardField::Source(other)]).unwrap();
+    let (one, mut files) = package(dir.path(), &basic_package(&numbered(1)));
+    let plan = plan::build(&one, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    run(&plan, Some(&mut files), &lib, None);
+    lib.lock().unwrap().set_deck(mine, vec![kata_core::event::DeckField::Name(name.clone())]).unwrap();
+    let (more, mut files) = package(dir.path(), &basic_package(&numbered(3)));
+    let taken = lib.lock().unwrap().loose_decks_in_use().unwrap();
+    let choices = Choices { taken, ..Choices::from(Again::AddNewOnly) };
+    run(&plan::build(&more, &known(&lib), choices, NOW), Some(&mut files), &lib, None);
+    assert_eq!(held_by_deck(&lib), [(name.clone(), 2), (name, 3)]);
+    assert_eq!(lib.lock().unwrap().deck_counts(&[mine]).unwrap().cards, 2);
+}
+
+#[test]
+fn a_deck_made_here_since_the_plan_keeps_to_its_own_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (package, mut files) = package(dir.path(), &basic_package(&numbered(600)));
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    by_hand(&lib, &name);
+    run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(held_by_deck(&lib), [(name.clone(), 1), (format!("{name} 2"), 600)]);
 }

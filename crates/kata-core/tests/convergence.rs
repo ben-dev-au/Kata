@@ -430,6 +430,7 @@ impl Device {
             take_fields: take,
             keep_edits: false,
             deck: vec!["File".into(), ["a", "b"][source % 2].into()],
+            beside: None,
             new: kata_core::model::NewCard {
                 kind: CardKind::Basic,
                 front: format!("v{version}"),

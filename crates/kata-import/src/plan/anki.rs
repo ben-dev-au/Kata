@@ -522,6 +522,7 @@ impl<'a> Planner<'a> {
             keep_edits: false,
             // The deck's place is known once every note is read.
             deck: from.path.to_vec(),
+            beside: None,
             new: fields.new,
             source: Some(source),
             added,
@@ -634,6 +635,7 @@ impl<'a> Planner<'a> {
             // An edit made after this plan is kept too.
             keep_edits: self.choices.again != Again::Replace || *take == Take::Questions,
             deck: Vec::new(),
+            beside: None,
             new,
             source: Some(source),
             added: None,
@@ -679,6 +681,7 @@ impl<'a> Planner<'a> {
             if let Some(place) = places.decks.get(&planned.card.deck) {
                 planned.into = Some(place.into);
                 planned.card.deck.clone_from(&place.path);
+                planned.card.beside = place.beside;
             }
         }
         let table = table.finish(&mut places);

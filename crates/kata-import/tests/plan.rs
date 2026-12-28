@@ -1847,7 +1847,7 @@ fn an_import_rewound_can_come_in_again_elsewhere() {
     let point = lib.rewind_points().unwrap()[0].key.clone();
     clock.set(NOW + 2 * HOUR_MS);
     import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW + 2 * HOUR_MS));
-    let answers: usize = spanish_answers(&lib);
+    let answers = spanish_answers(&lib);
     assert!(answers > 0);
     clock.set(NOW + 3 * HOUR_MS);
     lib.rewind(&point, &|_, _| {}).unwrap();
@@ -1866,12 +1866,12 @@ fn an_import_rewound_can_come_in_again_elsewhere() {
     assert_eq!((live_cards(&lib), spanish_answers(&lib)), (4, answers));
 }
 
-/// The answers live cards from [`spanish`] hold.
-fn spanish_answers(lib: &Library) -> usize {
+/// The answers live cards from [`spanish`] hold, each counted as often as it is there.
+fn spanish_answers(lib: &Library) -> u32 {
     known(lib)
         .values()
         .filter(|state| !state.deleted)
-        .map(|state| state.answers_to)
-        .filter(|at| *at > 0)
-        .count()
+        .flat_map(|state| lib.card(state.card).unwrap().unwrap().prompts)
+        .map(|(_, schedule)| schedule.reps)
+        .sum()
 }

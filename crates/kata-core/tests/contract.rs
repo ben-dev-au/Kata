@@ -203,6 +203,7 @@ impl Story {
                 self.lib.edit_card(self.card(&arg["card"]), vec![CardField::Nice(value)]).unwrap();
             }
             "delete" => self.lib.delete(EntityRef::Card(self.card(arg))).unwrap(),
+            "restoreCard" => self.lib.restore_deleted(EntityRef::Card(self.card(arg))).unwrap(),
             "move" | "archive" | "deleteTree" | "deleted" | "restore" => self.organise(verb, arg, at),
             "wait" => self.clock.advance(arg.as_i64().unwrap()),
             "zone" => arg.as_str().unwrap().clone_into(&mut self.zone),
@@ -271,6 +272,7 @@ impl Story {
                     take_fields: true,
                     keep_edits: false,
                     deck: vec![deck.clone()],
+                    beside: None,
                     new: NewCard {
                         kind: CardKind::Basic,
                         front: format!("Q{n}"),
@@ -363,7 +365,11 @@ impl Story {
                 let into = arg["collection"].as_str().map(|name| self.collections[name]);
                 let moved = self.lib.move_decks(&decks, parent, into);
                 let refused = arg["refused"].as_bool().unwrap_or(false);
-                assert_eq!(matches!(moved, Err(CoreError::InvalidInput(_))), refused, "{at}: {moved:?}");
+                if refused {
+                    assert!(matches!(moved, Err(CoreError::InvalidInput(_))), "{at}: {moved:?}");
+                } else {
+                    moved.unwrap();
+                }
             }
             "renameCollection" => {
                 let id = self.collections.remove(arg["collection"].as_str().unwrap()).unwrap();
@@ -452,9 +458,12 @@ impl Story {
             let parent = row.parent.map(|p| rows.iter().find(|r| r.id == p).map_or("?", |r| r.name.as_str()));
             let mut row = serde_json::to_value(row).unwrap();
             // A parent and a collection are given by name.
-            let into = self.collections.iter().find(|(_, id)| json!(id) == row["collection"]);
+            let into = (!row["collection"].is_null()).then(|| {
+                let known = self.collections.iter().find(|(_, id)| json!(id) == row["collection"]);
+                known.map_or("?", |(name, _)| name.as_str())
+            });
             row["parent"] = json!(parent);
-            row["collection"] = json!(into.map(|(name, _)| name));
+            row["collection"] = json!(into);
             for (field, value) in expected.as_object().unwrap() {
                 assert_eq!(&row[field], value, "{at}: {name}.{field}");
             }

@@ -344,6 +344,22 @@ pub(super) fn subtree(conn: &Connection, deck: Uuid) -> Result<HashSet<Uuid>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Of the decks in a loop, the one whose parent was set last: the loop is cut there.
+pub(super) fn moved_last(conn: &Connection, looped: &[Uuid]) -> Result<Uuid> {
+    let mut clock =
+        conn.prepare_cached("SELECT hlc FROM field_clocks WHERE entity = ?1 AND field = 'parent'")?;
+    let mut last: Option<(Option<Vec<u8>>, Uuid)> = None;
+    for &deck in looped {
+        let at: Option<Vec<u8>> =
+            clock.query_row(params![deck.as_bytes().as_slice()], |r| r.get(0)).optional()?;
+        // Clock keys sort as their clocks do; the id breaks a tie.
+        if last.as_ref().is_none_or(|l| (&at, deck) > (&l.0, l.1)) {
+            last = Some((at, deck));
+        }
+    }
+    Ok(last.map_or(looped[0], |(_, deck)| deck))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,20 +380,4 @@ mod tests {
         assert_eq!(tree_key(&[], &"x".repeat(500), id).len(), NAME_BYTES + 17);
         assert_eq!(tree_key(&[7; PATH_BYTES], "a", id).len(), PATH_BYTES);
     }
-}
-
-/// Of the decks in a loop, the one whose parent was set last: the loop is cut there.
-pub(super) fn moved_last(conn: &Connection, looped: &[Uuid]) -> Result<Uuid> {
-    let mut clock =
-        conn.prepare_cached("SELECT hlc FROM field_clocks WHERE entity = ?1 AND field = 'parent'")?;
-    let mut last: Option<(Option<Vec<u8>>, Uuid)> = None;
-    for &deck in looped {
-        let at: Option<Vec<u8>> =
-            clock.query_row(params![deck.as_bytes().as_slice()], |r| r.get(0)).optional()?;
-        // Clock keys sort as their clocks do; the id breaks a tie.
-        if last.as_ref().is_none_or(|l| (&at, deck) > (&l.0, l.1)) {
-            last = Some((at, deck));
-        }
-    }
-    Ok(last.map_or(looped[0], |(_, deck)| deck))
 }

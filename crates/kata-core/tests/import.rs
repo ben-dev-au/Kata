@@ -75,6 +75,7 @@ fn from_file(front: &str, guid: &str, version: i64) -> ImportCard {
         take_fields: true,
         keep_edits: false,
         deck: vec!["Spanish".into()],
+        beside: None,
         new: card(CardKind::Basic, front),
         source: Some(SourceMark { id: format!("anki:{guid}"), version }),
         added: None,
@@ -673,25 +674,24 @@ fn a_collection_archived_and_then_deleted_stays_deleted() {
     assert!(!lib.is_live(EntityRef::Collection(uni)).unwrap());
 }
 
+/// A deck deleted while archived is back, still archived, once a card of it is.
 #[test]
-fn of_two_decks_of_one_name_new_cards_join_the_one_holding_the_file_s() {
-    for file_s_first in [true, false] {
-        let (mut lib, _) = device_at(T0);
-        let mut decks = [(); 2].map(|()| lib.create_deck("Spanish", None).unwrap());
-        decks.sort_unstable();
-        if !file_s_first {
-            decks.reverse();
-        }
-        let [theirs, own] = decks;
-        lib.add_card(own, card(CardKind::Basic, "mine")).unwrap();
-        // The file's own came from a collection since deleted.
-        lib.set_deck(own, vec![DeckField::Name("Mine".into())]).unwrap();
-        let batch = |cards| ImportBatch { collection: ImportCollection::Nowhere, cards, started_ms: T0 };
-        lib.import_batch(&batch(vec![from_file("hola", "g1", 1)])).unwrap();
-        lib.set_deck(own, vec![DeckField::Name("Spanish".into())]).unwrap();
-        lib.import_batch(&batch(vec![from_file("ser", "g2", 1)])).unwrap();
-        assert_eq!([theirs, own].map(|d| lib.deck_counts(&[d]).unwrap().cards), [2, 1]);
-    }
+fn an_archived_deck_kept_by_one_card_comes_back_from_archived() {
+    let (mut lib, _) = device_at(T0);
+    let batch = |cards| ImportBatch { collection: ImportCollection::Nowhere, cards, started_ms: T0 };
+    lib.import_batch(&batch(vec![from_file("hola", "g1", 1), from_file("ser", "g2", 1)])).unwrap();
+    let spanish = deck_named(&lib, "Spanish");
+    let kept = source(&lib, "g1").card;
+    lib.delete_cards(&[kept]).unwrap();
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    lib.delete_tree(spanish).unwrap();
+    lib.restore_deleted(EntityRef::Card(kept)).unwrap();
+    assert_eq!(archived_names(&lib), ["Spanish"]);
+    let more = vec![from_file("tener", "g3", 1)];
+    let back = lib.import_puts_back(&ImportCollection::Nowhere, &more).unwrap();
+    assert_eq!(back, [PutBack { what: EntityRef::Deck(spanish), name: "Spanish".into() }]);
+    lib.import_batch(&batch(more)).unwrap();
+    assert_eq!(archived_names(&lib), Vec::<String>::new());
 }
 
 #[test]

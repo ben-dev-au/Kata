@@ -22,7 +22,7 @@ day's real edges.
 | `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
 | `{"read": {"card": 0, "as": "mine"}}` | Read a card to edit, as an editor page does, and keep its stamp as `mine`. |
 | `{"editFrom": {"card": 0, "read": "mine", "back": "...", "outcome": "saved", "as": "mine"}}` | Edit a card from the read kept as `read`, setting any of `kind`, `front` and `back`. What came of it is `outcome`: `saved`, `changedElsewhere` or `gone`. A saved edit's new stamp is kept as `as`, if given. |
-| `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
+| `{"suspend": 2}` / `{"delete": 2}` / `{"restoreCard": 2}` | Suspend, delete or bring back a card. |
 | `{"addDraft": {"deck": "A", "kind": "basic", "count": 2}}` | Add cards as an assistant's drafts, numbered as `add` numbers them. |
 | `{"suggest": {"card": 0, "front": "..."}}` | An assistant suggests a change to a card: any of `front` and `back`. |
 | `{"keep": [2, 0]}` / `{"discard": [3]}` | Keep or discard these cards' drafts and suggested changes. |

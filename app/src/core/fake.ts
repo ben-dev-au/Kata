@@ -1103,7 +1103,8 @@ export class FakeCore implements CoreApi {
     return this.#answer(() => {
       parsedId(collectionId);
       const checked = checkedName(name);
-      const found = this.#collections.find((c) => c.id === this.#liveCollection(collectionId, true));
+      const live = this.#liveCollection(collectionId, true);
+      const found = this.#collections.find((c) => c.id === live);
       if (found) found.name = checked;
       this.#sortCollections();
     });
@@ -1313,8 +1314,8 @@ export class FakeCore implements CoreApi {
       if (holder && carried) holder.decks.splice(holder.decks.indexOf(carried), 1);
       for (const deck of decks) {
         if (deck.collection !== null && !liveCollections.has(deck.collection)) deck.collection = null;
-        // Back in no collection, it isn't taken by one that comes back later.
-        for (const other of this.#bin) if (other !== binned) other.members = other.members.filter((member) => member !== deck.id);
+        // Back in no collection, it isn't taken by one that comes back later; one a card carries back still names it.
+        for (const other of this.#bin) if (other !== binned && !carried) other.members = other.members.filter((member) => member !== deck.id);
         this.#decks.push(deck);
         this.#cards.set(deck.id, []);
       }

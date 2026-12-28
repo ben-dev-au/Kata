@@ -92,6 +92,9 @@ pub struct ImportCard {
     pub keep_edits: bool,
     /// The deck path, top first, for a new card. A matched card stays put.
     pub deck: Vec<String>,
+    /// A card here from the same file, in the deck a new card goes to or
+    /// one on its path: tells it from another deck of its name.
+    pub beside: Option<CardId>,
     pub new: NewCard,
     /// Where it came from; none for text, which has no ids to match by.
     pub source: Option<SourceMark>,
@@ -101,6 +104,15 @@ pub struct ImportCard {
     pub suspended: bool,
     /// For a matched picture card, only those to take ([`SourceState::to_take`]).
     pub reviews: Vec<ImportReview>,
+}
+
+/// The decks a batch's new cards go to.
+#[derive(Default)]
+struct FileDecks<'b> {
+    /// Those found or made, by the path that led there and the card beside.
+    at: HashMap<(&'b [String], Option<CardId>), DeckId>,
+    /// Those made, by the deck they are in and their name.
+    made: HashMap<(Option<DeckId>, &'b str), DeckId>,
 }
 
 /// One answer from a file, at the source's own time.
@@ -395,7 +407,7 @@ impl Library {
             });
         }
         let mut report = BatchReport { collection, added: 0, updated: 0, reviews: 0, moved_from_future: 0 };
-        let mut decks = HashMap::new();
+        let mut decks = FileDecks::default();
         // Every answer the batch takes, with its card, sorted by the
         // source's own time below so those moved back keep their order.
         let mut answers: Vec<(CardId, ImportReview, bool)> = Vec::new();
@@ -414,7 +426,7 @@ impl Library {
                 }
                 (id, mark, fields)
             } else {
-                let deck = self.import_deck(&mut ops, &mut decks, collection, &c.deck)?;
+                let deck = self.import_deck(&mut ops, &mut decks, collection, c)?;
                 let mut fields = vec![CardField::Deck(deck)];
                 fields.extend(content(&c.new));
                 fields.extend([CardField::Suspended(c.suspended), CardField::Choices(Vec::new())]);
@@ -640,48 +652,49 @@ impl Library {
         Ok(free_name(name, |candidate| taken.contains(candidate)))
     }
 
-    /// The deck at `path` in `collection`, or in none: a live one already there, one made
-    /// earlier in this batch, or a new one (its parents first).
-    fn import_deck(
+    /// The deck at the card's path in `collection`, or in none: a live one
+    /// already there, one made earlier in this batch, or a new one (its
+    /// parents first).
+    fn import_deck<'b>(
         &self,
         ops: &mut Vec<Op>,
-        made: &mut HashMap<Vec<String>, DeckId>,
+        decks: &mut FileDecks<'b>,
         collection: Option<CollectionId>,
-        path: &[String],
+        card: &'b ImportCard,
     ) -> Result<DeckId> {
         let mut parent: Option<DeckId> = None;
-        for depth in 1..=path.len() {
-            let key = &path[..depth];
-            let id = if let Some(&id) = made.get(key) {
+        for (depth, name) in (1..).zip(&card.deck) {
+            let at = (&card.deck[..depth], card.beside);
+            let id = if let Some(&id) = decks.at.get(&at) {
+                id
+            } else if let Some(id) = self.import_deck_named(collection, parent, name, card.beside)? {
                 id
             } else {
-                let name = &path[depth - 1];
-                let found = self.import_deck_named(collection, parent, name)?;
-                let id = found.unwrap_or_else(|| {
+                *decks.made.entry((parent, name)).or_insert_with(|| {
                     let id = DeckId::new();
                     let mut fields = vec![DeckField::Name(name.clone()), DeckField::Collection(collection)];
                     fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
                     ops.push(Op::SetDeck { id, fields });
                     id
-                });
-                made.insert(key.to_vec(), id);
-                id
+                })
             };
+            decks.at.insert(at, id);
             parent = Some(id);
         }
         parent.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))
     }
 
     /// The live deck an import puts a card in at `name` under `parent`: of
-    /// several, one holding cards from a file before one made by hand.
+    /// several, the one holding the card `beside` it, itself or further in.
     fn import_deck_named(
         &self,
         collection: Option<CollectionId>,
         parent: Option<DeckId>,
         name: &str,
+        beside: Option<CardId>,
     ) -> Result<Option<DeckId>> {
         // A deck whose collection was deleted is in none.
-        let found: Vec<Uuid> = self
+        let found: Vec<DeckId> = self
             .conn
             .prepare_cached(&format!(
                 "SELECT d.id FROM decks d
@@ -690,30 +703,20 @@ impl Library {
                  ORDER BY d.id"
             ))?
             .query_map(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
-                r.get(0)
+                Ok(DeckId::from_uuid(r.get(0)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        if found.len() > 1 {
-            for &deck in &found {
-                if self.holds_from_a_file(deck)? {
-                    return Ok(Some(DeckId::from_uuid(deck)));
+        if let (Some(card), true) = (beside, found.len() > 1) {
+            let mut at = self.place_of(card)?.map(|(deck, _)| deck);
+            for _ in 0..crate::MAX_DECK_LEVELS {
+                let Some(deck) = at else { break };
+                if found.contains(&deck) {
+                    return Ok(Some(deck));
                 }
+                at = self.parent_of(deck)?;
             }
         }
-        Ok(found.first().copied().map(DeckId::from_uuid))
-    }
-
-    /// Whether the deck, or one inside it, holds a live card that came from a file.
-    fn holds_from_a_file(&self, deck: Uuid) -> Result<bool> {
-        let mut held = self.conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM cards WHERE deck = ?1 AND live = 1 AND source IS NOT NULL)",
-        )?;
-        for deck in self.live_subtree(deck)? {
-            if held.query_row(params![deck], |r| r.get(0))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(found.first().copied())
     }
 
     /// The archived collections and decks importing `cards` into
@@ -791,10 +794,10 @@ impl Library {
                 if let Some(into) = into.map(EntityRef::Collection).filter(|&c| seen.insert(c)) {
                     collections.push(into);
                 }
-                if paths.insert(&c.deck) {
+                if paths.insert((&c.deck, c.beside)) {
                     let mut parent = None;
                     for name in &c.deck {
-                        let Some(deck) = self.import_deck_named(into, parent, name)? else { break };
+                        let Some(deck) = self.import_deck_named(into, parent, name, c.beside)? else { break };
                         if seen.insert(EntityRef::Deck(deck)) {
                             decks.push(EntityRef::Deck(deck));
                         }
@@ -845,15 +848,19 @@ impl Library {
         Ok(parent.flatten().map(DeckId::from_uuid))
     }
 
+    /// Whether it is live, and archived.
     fn is_archived(&self, what: EntityRef) -> Result<bool> {
         let (table, id) = match what {
-            EntityRef::Collection(c) => ("collections", c.as_uuid()),
-            EntityRef::Deck(d) => ("decks", d.as_uuid()),
+            EntityRef::Collection(c) => (Table::Collections, c.as_uuid()),
+            EntityRef::Deck(d) => (Table::Decks, d.as_uuid()),
             EntityRef::Card(_) => return Ok(false),
         };
+        if !self.live(table, id)? {
+            return Ok(false);
+        }
         let archived: Option<bool> = self
             .conn
-            .prepare_cached(&format!("SELECT archived FROM {table} WHERE id = ?1 AND live = 1"))?
+            .prepare_cached(&format!("SELECT archived FROM {} WHERE id = ?1", table.name()))?
             .query_row(params![id], |r| r.get(0))
             .optional()?;
         Ok(archived.unwrap_or(false))

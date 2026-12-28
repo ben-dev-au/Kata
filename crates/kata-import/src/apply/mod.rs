@@ -20,7 +20,7 @@ use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
 use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::media::stored_as;
-use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
+use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack, free_name};
 
 use self::parts::{Here, Words};
 use crate::convert::escape::encode_uri;
@@ -103,7 +103,9 @@ pub fn apply<L: LibraryAccess>(
     stop: &AtomicBool,
 ) -> Result<ImportSummary, ImportError> {
     let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
-    let started_ms = library.with(|lib| Ok(lib.now_ms())).map_err(core_error)?;
+    let (started_ms, taken) =
+        library.with(|lib| Ok((lib.now_ms(), lib.loose_decks_in_use()?))).map_err(core_error)?;
+    let apart = apart(plan, &taken);
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
     let mut collections = plan.collections.clone();
@@ -119,7 +121,13 @@ pub fn apply<L: LibraryAccess>(
         let mut cards = Vec::with_capacity(batch.len());
         let mut stopped = false;
         for planned in &batch {
-            match store.card(planned, &mut summary.not_kept)? {
+            let mut ready = store.card(planned, &mut summary.not_kept)?;
+            if let Ready::Card(card) | Ready::Left(card) = &mut ready
+                && let Some(name) = made_new(plan, planned).and_then(|top| apart.get(top))
+            {
+                card.deck[0].clone_from(name);
+            }
+            match ready {
                 Ready::Card(card) => cards.push(*card),
                 Ready::Left(card) => {
                     left += 1;
@@ -166,6 +174,26 @@ pub fn apply<L: LibraryAccess>(
         }
     }
     Ok(summary)
+}
+
+/// The top deck a new card goes to in no collection, when none of the
+/// file's cards were there as the plan was made.
+fn made_new<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Option<&'p str> {
+    let is_nowhere = planned.into.is_none_or(|at| plan.collections[at] == ImportCollection::Nowhere);
+    let is_new = planned.card.matched.is_none() && planned.card.beside.is_none();
+    planned.card.deck.first().filter(|_| is_nowhere && is_new).map(String::as_str)
+}
+
+/// New names for the plan's new top decks in no collection that a deck here
+/// has `taken` the name of since: that one holds other cards.
+fn apart<'p>(plan: &'p ImportPlan, taken: &HashSet<String>) -> HashMap<&'p str, String> {
+    let tops: HashSet<&str> =
+        plan.cards.iter().filter_map(|c| c.card.deck.first()).map(String::as_str).collect();
+    let new: HashSet<&str> = plan.cards.iter().filter_map(|planned| made_new(plan, planned)).collect();
+    new.into_iter()
+        .filter(|top| taken.contains(*top))
+        .map(|top| (top, free_name(top, |name| taken.contains(name) || tops.contains(name))))
+        .collect()
 }
 
 /// The plan's cards, up to [`BATCH`] at a time, each batch's new cards all

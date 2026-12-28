@@ -440,6 +440,7 @@ impl<'a> TextPlan<'a> {
             take_fields: true,
             keep_edits: false,
             deck: self.deck.clone(),
+            beside: None,
             new,
             source: kept.then_some(SourceMark { id: key, version: 0 }),
             added: None,
@@ -463,6 +464,7 @@ impl<'a> TextPlan<'a> {
             for planned in &mut cards {
                 planned.into = Some(place.into);
                 planned.card.deck.clone_from(&place.path);
+                planned.card.beside = place.beside;
             }
         }
         let table = table.finish(&mut places);
