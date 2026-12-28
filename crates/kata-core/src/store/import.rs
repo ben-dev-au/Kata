@@ -51,8 +51,14 @@ pub enum ImportCollection {
     New(String),
     /// One made by an earlier batch, or the one matched cards are in.
     Existing(CollectionId),
-    /// None: every card in the batch is one already here.
+    /// None: new cards go to decks in no collection.
     Nowhere,
+}
+
+impl From<Option<CollectionId>> for ImportCollection {
+    fn from(id: Option<CollectionId>) -> Self {
+        id.map_or(Self::Nowhere, Self::Existing)
+    }
 }
 
 /// An archived collection or deck an import adds to or updates, which it
@@ -250,7 +256,7 @@ impl Library {
     ///
     /// # Errors
     /// `InvalidInput` for a source id that is empty or over 200 bytes, a
-    /// new card with no deck or no collection, or a deck path over [`crate::MAX_DECK_LEVELS`]; `NotFound` for a matched card or collection
+    /// new card with no deck, or a deck path over [`crate::MAX_DECK_LEVELS`]; `NotFound` for a matched card or collection
     /// that doesn't exist; `FieldTooLarge` past 256 KB.
     pub fn import_batch(&mut self, batch: &ImportBatch) -> Result<BatchReport> {
         for c in &batch.cards {
@@ -261,9 +267,6 @@ impl Library {
             }
             if c.matched.is_none() && c.deck.is_empty() {
                 return Err(CoreError::InvalidInput("a new card needs a deck".into()));
-            }
-            if c.matched.is_none() && batch.collection == ImportCollection::Nowhere {
-                return Err(CoreError::InvalidInput("a new card needs a collection".into()));
             }
             if c.deck.len() > crate::MAX_DECK_LEVELS {
                 return Err(CoreError::InvalidInput(format!(
@@ -279,7 +282,7 @@ impl Library {
     /// included, by source id; where two share one, a live card before a
     /// deleted one, then the lowest card id.
     /// A card's collection is given only while that collection is live, so
-    /// a file whose collection was deleted comes in to a new one.
+    /// a file whose collection was deleted comes in to none.
     ///
     /// # Errors
     /// Database errors.
@@ -411,8 +414,6 @@ impl Library {
                 }
                 (id, mark, fields)
             } else {
-                let collection = collection
-                    .ok_or_else(|| CoreError::InvalidInput("a new card needs a collection".into()))?;
                 let deck = self.import_deck(&mut ops, &mut decks, collection, &c.deck)?;
                 let mut fields = vec![CardField::Deck(deck)];
                 fields.extend(content(&c.new));
@@ -639,13 +640,13 @@ impl Library {
         Ok(free_name(name, |candidate| taken.contains(candidate)))
     }
 
-    /// The deck at `path` in `collection`: a live one already there, one made
+    /// The deck at `path` in `collection`, or in none: a live one already there, one made
     /// earlier in this batch, or a new one (its parents first).
     fn import_deck(
         &self,
         ops: &mut Vec<Op>,
         made: &mut HashMap<Vec<String>, DeckId>,
-        collection: CollectionId,
+        collection: Option<CollectionId>,
         path: &[String],
     ) -> Result<DeckId> {
         let mut parent: Option<DeckId> = None;
@@ -658,8 +659,7 @@ impl Library {
                 let found = self.import_deck_named(collection, parent, name)?;
                 let id = found.unwrap_or_else(|| {
                     let id = DeckId::new();
-                    let mut fields =
-                        vec![DeckField::Name(name.clone()), DeckField::Collection(Some(collection))];
+                    let mut fields = vec![DeckField::Name(name.clone()), DeckField::Collection(collection)];
                     fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
                     ops.push(Op::SetDeck { id, fields });
                     id
@@ -675,18 +675,22 @@ impl Library {
     /// The live deck an import puts a card in at `name` under `parent`.
     fn import_deck_named(
         &self,
-        collection: CollectionId,
+        collection: Option<CollectionId>,
         parent: Option<DeckId>,
         name: &str,
     ) -> Result<Option<DeckId>> {
+        // A deck whose collection was deleted is in none.
         let found: Option<Uuid> = self
             .conn
             .prepare_cached(&format!(
                 "SELECT d.id FROM decks d
-                 WHERE d.tree_collection = ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
+                      LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
+                 WHERE col.id IS ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
                  ORDER BY d.id LIMIT 1"
             ))?
-            .query_row(params![collection.as_uuid(), parent.map(|p| p.as_uuid()), name], |r| r.get(0))
+            .query_row(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
+                r.get(0)
+            })
             .optional()?;
         Ok(found.map(DeckId::from_uuid))
     }
@@ -721,8 +725,9 @@ impl Library {
     ) -> Result<Vec<PutBack>> {
         // A new collection holds nothing archived, nor do the decks made in it.
         let into = match *collection {
-            ImportCollection::Existing(id) => Some(id),
-            ImportCollection::New(_) | ImportCollection::Nowhere => None,
+            ImportCollection::Existing(id) => Some(Some(id)),
+            ImportCollection::Nowhere => Some(None),
+            ImportCollection::New(_) => None,
         };
         let mut collections = Vec::new();
         let mut decks = Vec::new();
@@ -762,8 +767,8 @@ impl Library {
                 }
                 decks.extend(chain.into_iter().rev());
             } else if let Some(into) = into {
-                if seen.insert(EntityRef::Collection(into)) {
-                    collections.push(EntityRef::Collection(into));
+                if let Some(into) = into.map(EntityRef::Collection).filter(|&c| seen.insert(c)) {
+                    collections.push(into);
                 }
                 if paths.insert(&c.deck) {
                     let mut parent = None;

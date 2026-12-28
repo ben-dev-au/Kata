@@ -444,7 +444,33 @@ fn a_batch_of_cards_already_here_makes_no_collection() {
     let report = lib.import_batch(&batch(vec![newer])).unwrap();
     assert_eq!((report.collection, report.updated), (None, 1));
     assert_eq!(lib.collections().unwrap().len(), before);
-    assert!(lib.import_batch(&batch(vec![from_file("ser", "g2", 1)])).is_err(), "a new card needs one");
+}
+
+#[test]
+fn new_cards_can_go_to_decks_in_no_collection() {
+    let (mut lib, _) = device_at(T0);
+    let batch = |cards| ImportBatch { collection: ImportCollection::Nowhere, cards, started_ms: T0 };
+    let report = lib.import_batch(&batch(vec![from_file("hola", "g1", 1)])).unwrap();
+    assert_eq!((report.collection, report.added), (None, 1));
+    let spanish = deck_named(&lib, "Spanish");
+    assert_eq!(source(&lib, "g1").collection, None);
+    // The next batch joins the same deck, and one in a collection isn't it.
+    let uni = lib.create_collection("Uni").unwrap();
+    let other = lib.create_deck("Spanish", Some(uni)).unwrap();
+    lib.import_batch(&batch(vec![from_file("ser", "g2", 1)])).unwrap();
+    assert_eq!(lib.decks(&Day::utc(T0)).unwrap().len(), 2);
+    assert_eq!(lib.deck_counts(&[spanish]).unwrap().cards, 2);
+    // A deck whose collection was deleted is in none, and comes back from Archived.
+    lib.move_deck(spanish, None, Some(uni)).unwrap();
+    lib.delete_tree(other).unwrap();
+    lib.delete(EntityRef::Collection(uni)).unwrap();
+    lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
+    let more = vec![from_file("tener", "g3", 1)];
+    let back = lib.import_puts_back(&ImportCollection::Nowhere, &more).unwrap();
+    assert_eq!(back, [PutBack { what: EntityRef::Deck(spanish), name: "Spanish".into() }]);
+    lib.import_batch(&batch(more)).unwrap();
+    assert_eq!(lib.deck_counts(&[spanish]).unwrap().cards, 3);
+    assert_eq!(lib.archived().unwrap(), []);
 }
 
 #[test]

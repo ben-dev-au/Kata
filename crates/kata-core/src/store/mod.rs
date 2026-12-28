@@ -24,6 +24,7 @@ mod rewind;
 mod schema;
 mod search;
 mod settings;
+mod several;
 mod snapshot;
 mod state;
 mod stats;

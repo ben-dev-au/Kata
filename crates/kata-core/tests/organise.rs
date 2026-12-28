@@ -503,3 +503,170 @@ fn restoring_a_card_leaves_the_rest_of_its_decks_delete_listed() {
     assert!(lib.is_live(EntityRef::Card(with_deck)).unwrap());
     assert_eq!(listed(&lib), ["Course", "Topic"]);
 }
+
+#[test]
+fn several_decks_move_together_or_not_at_all() {
+    let (mut lib, _) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    let work = lib.create_collection("Work").unwrap();
+    let [a, b, inside, into] =
+        ["A", "B", "Inside", "Into"].map(|name| lib.create_deck(name, Some(uni)).unwrap());
+    lib.move_deck(inside, Some(a), None).unwrap();
+    // One already inside another that moves stays in it.
+    lib.move_decks(&[inside, a, b, a], None, Some(work)).unwrap();
+    assert_eq!([a, b, inside].map(|d| summary(&lib, d).collection), [Some(work); 3]);
+    assert_eq!([a, b, inside].map(|d| summary(&lib, d).parent), [None, None, Some(a)]);
+    // Into a deck, all in one change.
+    let changes = lib.rewind_points().unwrap().len();
+    lib.move_decks(&[a, b], Some(into), None).unwrap();
+    assert_eq!([a, b].map(|d| summary(&lib, d).parent), [Some(into); 2]);
+    assert_eq!(lib.rewind_points().unwrap().len(), changes);
+    // Refused for one, so none move.
+    let refused = lib.move_decks(&[b, into], Some(a), None).unwrap_err();
+    assert!(matches!(refused, CoreError::InvalidInput(_)), "{refused:?}");
+    lib.delete_tree(b).unwrap();
+    assert!(matches!(lib.move_decks(&[a, b], None, None), Err(CoreError::NotFound(_))));
+    assert_eq!(summary(&lib, a).parent, Some(into));
+}
+
+#[test]
+fn several_decks_are_archived_together() {
+    let (mut lib, _) = device_at(T0);
+    let [a, b, _] = ["A", "B", "C"].map(|name| lib.create_deck(name, None).unwrap());
+    lib.archive_decks(&[a, b]).unwrap();
+    assert_eq!(listed(&lib), ["C"]);
+    lib.delete_tree(b).unwrap();
+    lib.set_archived(EntityRef::Deck(a), false).unwrap();
+    assert!(matches!(lib.archive_decks(&[a, b]), Err(CoreError::NotFound(_))));
+    assert_eq!(listed(&lib), ["A", "C"], "none, as one was gone");
+}
+
+#[test]
+fn decks_deleted_together_can_come_back_one_at_a_time() {
+    let (mut lib, _) = device_at(T0);
+    let [a, b, inside] = ["A", "B", "Inside"].map(|name| lib.create_deck(name, None).unwrap());
+    lib.move_deck(inside, Some(a), None).unwrap();
+    for deck in [a, b, inside] {
+        lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    }
+    let all = DeleteCounts { decks: 3, cards: 3 };
+    assert_eq!(lib.deck_counts(&[inside, b, a]).unwrap(), all, "each once");
+    assert_eq!(lib.delete_decks(&[inside, b, a]).unwrap(), all);
+    assert_eq!(listed(&lib), Vec::<String>::new());
+    let deleted = lib.recently_deleted(T0).unwrap();
+    let mut found: Vec<_> = deleted.iter().map(|d| (d.name.as_str(), d.decks, d.cards)).collect();
+    found.sort_unstable();
+    assert_eq!(found, [("A", 2, 2), ("B", 1, 1)]);
+    lib.restore_deleted(EntityRef::Deck(a)).unwrap();
+    assert_eq!(listed(&lib), ["A", "Inside"]);
+    assert_eq!(lib.recently_deleted(T0).unwrap().len(), 1);
+}
+
+#[test]
+fn a_collection_deleted_with_its_decks_is_one_delete() {
+    let (mut lib, clock) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    let work = lib.create_collection("Work").unwrap();
+    let [course, topic, old, other] =
+        ["Course", "Topic", "Old", "Other"].map(|name| lib.create_deck(name, Some(uni)).unwrap());
+    // The topic was made in one collection and is in another, by its parent.
+    lib.move_deck(topic, None, Some(work)).unwrap();
+    lib.move_deck(topic, Some(course), None).unwrap();
+    lib.move_deck(other, None, Some(work)).unwrap();
+    lib.set_archived(EntityRef::Deck(old), true).unwrap();
+    for deck in [course, topic, old, other] {
+        lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    }
+    let all = DeleteCounts { decks: 3, cards: 3 };
+    assert_eq!(lib.collection_counts(uni).unwrap(), all);
+    assert_eq!(lib.delete_collection(uni).unwrap(), all);
+    assert_eq!(listed(&lib), ["Other"]);
+    let deleted = lib.recently_deleted(T0).unwrap();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!((deleted[0].what, deleted[0].name.as_str()), (EntityRef::Collection(uni), "Uni"));
+    assert_eq!((deleted[0].decks, deleted[0].cards), (3, 3));
+    clock.advance(HOUR_MS);
+    lib.restore_deleted(EntityRef::Collection(uni)).unwrap();
+    assert_eq!(summary(&lib, course).collection, Some(uni));
+    assert_eq!((summary(&lib, topic).parent, summary(&lib, topic).collection), (Some(course), Some(uni)));
+    assert_eq!(lib.archived().unwrap().len(), 1, "what was archived still is");
+    assert_eq!(lib.collection_counts(uni).unwrap(), all);
+    assert_eq!(lib.recently_deleted(T0 + HOUR_MS).unwrap(), []);
+    assert!(matches!(
+        lib.delete_collection(kata_core::ids::CollectionId::new()),
+        Err(CoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_deck_brought_back_from_its_collections_delete_leaves_the_rest_as_one() {
+    let (mut lib, clock) = device_at(T0);
+    let (mut other, other_clock) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    let [a, b, inside] = ["A", "B", "Inside"].map(|name| lib.create_deck(name, Some(uni)).unwrap());
+    lib.move_deck(inside, Some(a), None).unwrap();
+    let kept = lib.add_card(a, card(CardKind::Basic, "Kept")).unwrap();
+    lib.add_card(a, card(CardKind::Basic, "Gone")).unwrap();
+    lib.add_card(b, card(CardKind::Basic, "Q")).unwrap();
+    exchange(&mut lib, &mut other);
+    lib.delete_collection(uni).unwrap();
+    // A later edit elsewhere brings back a card and its deck.
+    other_clock.advance(HOUR_MS);
+    other.edit_card(kept, vec![CardField::Front("Kept, edited".into())]).unwrap();
+    exchange(&mut lib, &mut other);
+    clock.advance(HOUR_MS);
+    assert_eq!(listed(&lib), ["A"]);
+    let deleted = lib.recently_deleted(T0 + HOUR_MS).unwrap();
+    assert_eq!(other.recently_deleted(T0 + HOUR_MS).unwrap(), deleted);
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    // The deck is counted still, as when it is deleted on its own.
+    assert_eq!((deleted[0].decks, deleted[0].cards), (3, 2));
+    lib.restore_deleted(EntityRef::Collection(uni)).unwrap();
+    assert_eq!(listed(&lib), ["A", "Inside", "B"]);
+    assert_eq!(lib.collection_counts(uni).unwrap(), DeleteCounts { decks: 3, cards: 3 });
+}
+
+#[test]
+fn a_collection_deleted_alone_keeps_its_decks_and_takes_back_those_not_moved() {
+    let (mut lib, _) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    let [stays, moved] = ["Stays", "Moved"].map(|name| lib.create_deck(name, Some(uni)).unwrap());
+    lib.delete(EntityRef::Collection(uni)).unwrap();
+    assert_eq!(listed(&lib), ["Moved", "Stays"]);
+    lib.move_deck(moved, None, None).unwrap();
+    lib.restore_deleted(EntityRef::Collection(uni)).unwrap();
+    assert_eq!(summary(&lib, stays).collection, Some(uni));
+    assert_eq!(summary(&lib, moved).collection, None);
+}
+
+#[test]
+fn decks_move_to_a_collection_made_for_them_in_one_change() {
+    let (mut lib, _) = device_at(T0);
+    let a = lib.create_deck("A", None).unwrap();
+    let made = lib.move_decks_to_new(&[a], "Languages").unwrap();
+    assert_eq!(summary(&lib, a).collection, Some(made));
+    assert_eq!(lib.collections().unwrap()[0].name, "Languages");
+    let gone = lib.create_deck("Gone", None).unwrap();
+    lib.delete_tree(gone).unwrap();
+    assert!(matches!(lib.move_decks_to_new(&[a, gone], "Empty"), Err(CoreError::NotFound(_))));
+    assert_eq!(lib.collections().unwrap().len(), 1, "no collection is left behind");
+}
+
+#[test]
+fn loose_decks_in_use_are_those_with_cards_in_no_collection() {
+    let (mut lib, _) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    let gone = lib.create_collection("Gone").unwrap();
+    let [used, above, _, archived] =
+        ["Used", "Above", "Empty", "Archived"].map(|name| lib.create_deck(name, None).unwrap());
+    let inside = lib.create_deck("Inside", None).unwrap();
+    lib.move_deck(inside, Some(above), None).unwrap();
+    let [held, freed] = [("Held", uni), ("Freed", gone)].map(|(n, c)| lib.create_deck(n, Some(c)).unwrap());
+    for deck in [used, inside, archived, held, freed] {
+        lib.add_card(deck, card(CardKind::Basic, "Q")).unwrap();
+    }
+    lib.set_archived(EntityRef::Deck(archived), true).unwrap();
+    lib.delete(EntityRef::Collection(gone)).unwrap();
+    let want = ["Used", "Above", "Archived", "Freed"].map(String::from);
+    assert_eq!(lib.loose_decks_in_use().unwrap(), want.into());
+}

@@ -34,7 +34,14 @@ day's real edges.
 | `{"zone": "America/New_York"}` | From now on, ask for days in this zone, as a device flown there would. |
 | `{"mark": "before"}` | Keep the newest rewind point under this name. |
 | `{"rewindTo": "before"}` | Rewind to the point kept under this name. |
-| `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
+| `{"collection": "Uni"}` | Make a collection called Uni. |
+| `{"moveDecks": {"decks": ["A", "B"], "collection": "Uni"}}` | Move decks together: to the top of `collection`, inside the deck `parent`, to a `newCollection` made for them, or, with none of these, to the top of no collection. `refused` when it must be refused, and nothing move. |
+| `{"renameCollection": {"collection": "Uni", "to": "University"}}` | Rename a collection; the story goes by the new name after. |
+| `{"archiveDecks": ["A", "B"]}` | Archive decks together. |
+| `{"deleteDecks": {"names": ["A", "B"], "decks": 3, "cards": 4}}` | Delete decks together, taking this many decks and cards. |
+| `{"deleteCollection": {"collection": "Uni", "keepDecks": false, "decks": 2, "cards": 1}}` | Delete a collection, with its decks or without, taking this many. |
+| `{"restoreCollection": "Uni"}` | Bring a deleted collection back, with what its delete took. |
+| `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values; `parent` and `collection` are given by name. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |
 | `"ask": "allDue"` (in `study`) | Optional: what Flip asks, `today` (the default), `allDue` or `early`. |

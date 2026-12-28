@@ -11,12 +11,12 @@ use common::{device_at, send};
 use kata_core::CoreError;
 use kata_core::clock::WallClock as _;
 use kata_core::day::Day;
-use kata_core::event::{CardField, DeckField, DraftNote, EntityRef, SourceMark, Suggestion};
-use kata_core::ids::{CardId, DeckId, PromptKey, PromptRef};
+use kata_core::event::{CardField, CollectionField, DeckField, DraftNote, EntityRef, SourceMark, Suggestion};
+use kata_core::ids::{CardId, CollectionId, DeckId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
 use kata_core::store::{
-    Ask, EditOutcome, EditStamp, ImportBatch, ImportCard, ImportCollection, ImportReview, Library,
-    STUDIED_DAYS, Scope, StudyQuery,
+    Ask, DeleteCounts, EditOutcome, EditStamp, ImportBatch, ImportCard, ImportCollection, ImportReview,
+    Library, STUDIED_DAYS, Scope, StudyQuery,
 };
 use serde_json::{Value, json};
 
@@ -62,6 +62,7 @@ struct Story {
     lib: Library,
     clock: kata_core::clock::ManualClock,
     decks: HashMap<String, DeckId>,
+    collections: HashMap<String, CollectionId>,
     cards: Vec<CardId>,
     /// Every answer given, in order, for `undo`.
     answers: Vec<kata_core::ids::EventId>,
@@ -233,7 +234,7 @@ impl Story {
             "hiddenDecks" => self.decks(arg, at, true),
             "stats" => self.stats(arg, at),
             "study" => self.study(arg, at),
-            other => panic!("{at}: no step {other}"),
+            _ => self.sort(verb, arg, at),
         }
     }
 
@@ -336,6 +337,58 @@ impl Story {
         }
     }
 
+    /// Collections, and changes to several decks at once, each by name.
+    fn sort(&mut self, verb: &str, arg: &Value, at: &str) {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let named = |this: &Self, names: &Value| -> Vec<DeckId> {
+            names.as_array().unwrap().iter().map(|n| this.deck(n.as_str().unwrap())).collect()
+        };
+        let took = |counts: DeleteCounts| {
+            let got = json!({ "decks": counts.decks, "cards": counts.cards });
+            assert_eq!(got, json!({ "decks": arg["decks"], "cards": arg["cards"] }), "{at}: what it took");
+        };
+        match verb {
+            "collection" => {
+                let made = self.lib.create_collection(&text(arg)).unwrap();
+                self.collections.insert(text(arg), made);
+            }
+            "moveDecks" => {
+                let decks = named(self, &arg["decks"]);
+                if let Some(name) = arg["newCollection"].as_str() {
+                    let made = self.lib.move_decks_to_new(&decks, name).unwrap();
+                    self.collections.insert(name.to_owned(), made);
+                    return;
+                }
+                let parent = arg["parent"].as_str().map(|name| self.deck(name));
+                let into = arg["collection"].as_str().map(|name| self.collections[name]);
+                let moved = self.lib.move_decks(&decks, parent, into);
+                let refused = arg["refused"].as_bool().unwrap_or(false);
+                assert_eq!(matches!(moved, Err(CoreError::InvalidInput(_))), refused, "{at}: {moved:?}");
+            }
+            "renameCollection" => {
+                let id = self.collections.remove(arg["collection"].as_str().unwrap()).unwrap();
+                self.lib.set_collection(id, vec![CollectionField::Name(text(&arg["to"]))]).unwrap();
+                self.collections.insert(text(&arg["to"]), id);
+            }
+            "archiveDecks" => self.lib.archive_decks(&named(self, arg)).unwrap(),
+            "deleteDecks" => took(self.lib.delete_decks(&named(self, &arg["names"])).unwrap()),
+            "deleteCollection" => {
+                let id = self.collections[arg["collection"].as_str().unwrap()];
+                if arg["keepDecks"].as_bool().unwrap() {
+                    self.lib.delete(EntityRef::Collection(id)).unwrap();
+                    took(DeleteCounts::default());
+                } else {
+                    took(self.lib.delete_collection(id).unwrap());
+                }
+            }
+            "restoreCollection" => {
+                let id = self.collections[arg.as_str().unwrap()];
+                self.lib.restore_deleted(EntityRef::Collection(id)).unwrap();
+            }
+            other => panic!("{at}: no step {other}"),
+        }
+    }
+
     /// Sets the deck fields `arg` names: course dates, nice, parent (by
     /// deck name, or `null` for the top) and archived.
     fn deck_field(&mut self, arg: &Value) {
@@ -398,8 +451,10 @@ impl Story {
             let row = row.unwrap_or_else(|| panic!("{at}: no deck {name}"));
             let parent = row.parent.map(|p| rows.iter().find(|r| r.id == p).map_or("?", |r| r.name.as_str()));
             let mut row = serde_json::to_value(row).unwrap();
-            // A parent is named by its deck's name.
-            row["parent"] = serde_json::json!(parent);
+            // A parent and a collection are given by name.
+            let into = self.collections.iter().find(|(_, id)| json!(id) == row["collection"]);
+            row["parent"] = json!(parent);
+            row["collection"] = json!(into.map(|(name, _)| name));
             for (field, value) in expected.as_object().unwrap() {
                 assert_eq!(&row[field], value, "{at}: {name}.{field}");
             }
@@ -544,6 +599,7 @@ fn the_core_keeps_every_contract_scenario() {
             lib,
             clock,
             decks: HashMap::new(),
+            collections: HashMap::new(),
             cards: Vec::new(),
             answers: Vec::new(),
             elsewhere: None,
