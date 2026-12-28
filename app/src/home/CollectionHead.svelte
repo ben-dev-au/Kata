@@ -88,7 +88,7 @@
   }
 
   h3 {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
     margin: 0;
     font-size: 1.0625rem;
@@ -121,8 +121,9 @@
     color: var(--muted);
   }
 
+  /* It wraps before the name does. */
   .status {
-    flex: none;
+    flex: 0 1000 auto;
     max-width: 50%;
     color: var(--muted);
     font-size: 0.84375rem;

@@ -520,3 +520,19 @@ test("an_empty_collection_is_deleted_without_a_question_about_decks", async ({ p
   await expect(top(page)).toHaveAttribute("data-page", "home");
   await expect(home(page).getByRole("heading", { level: 3, name: "Medicine" })).toHaveCount(0);
 });
+
+test("a_collection_s_name_isn_t_broken_by_its_tick", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("[data-page=home] [data-select]").click();
+  const names = page.locator("[data-page=home] [data-section-head] [data-open-collection] > span[dir]");
+  await expect(page.locator("[data-page=home] [data-choose-all]").first()).toBeVisible();
+  // What it holds takes two lines before a name of one word does.
+  const lines = await names.evaluateAll((els) =>
+    els.filter((el) => !(el.textContent ?? "").includes(" ")).map((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return [el.textContent, new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size];
+    }),
+  );
+  expect(lines).toEqual([["Languages", 1], ["Medicine", 1], ["Programming", 1]]);
+});
