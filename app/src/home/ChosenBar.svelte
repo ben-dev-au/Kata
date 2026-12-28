@@ -13,6 +13,7 @@
 
   const { choosing }: { choosing: Choosing } = $props();
   const { library } = useApp();
+  const ALL_GONE = "Those decks have been deleted, perhaps on another device.";
   const GONE = "One of those decks has been deleted, perhaps on another device. What's left is still chosen.";
 
   let asking = $state<"move" | "archive" | "delete" | null>(null);
@@ -24,32 +25,42 @@
   /** What was done, said once its question has closed. */
   let done = "";
   let opener: HTMLElement | null = null;
-  let words: HTMLElement;
+  let words = $state<HTMLElement>();
 
   const ids = () => asked.map((deck) => deck.id);
   const only = $derived(asked.length === 1 ? asked[0]?.name : undefined);
   const named = $derived(only ?? plural(asked.length, "deck"));
   const them = $derived(only === undefined ? "them" : "it");
 
+  /** Counts the asks, so a count that comes after another was made is left. */
+  let asks = 0;
+
   async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
     if (asking !== null) return;
+    asks += 1;
+    const mine = asks;
     opener = from;
     problem = "";
-    asked = choosing.chosen;
+    done = "";
+    const chosen = choosing.chosen;
     if (what === "delete") {
       try {
-        goes = await library.core.deleteCounts(ids());
+        const counted = await library.core.deleteCounts(chosen.map((deck) => deck.id));
+        if (mine !== asks) return;
+        goes = counted;
       } catch (error) {
+        if (mine !== asks) return;
         // Not asked on a guess, which could leave archived decks out.
         if (isGone(error)) await library.settle();
-        problem = isGone(error) ? GONE : "Kata couldn't count what's in there. Try again.";
+        problem = isGone(error) ? (choosing.chosen.length > 0 ? GONE : ALL_GONE) : "Kata couldn't count what's in there. Try again.";
         return;
       }
     }
+    asked = chosen;
     asking = what;
   }
 
-  /** Does `act` to the decks asked about. One of them found deleted leaves the rest to be asked about again. */
+  /** Does `change` to the decks asked about. One of them found deleted leaves the rest to be asked about again. */
   async function act(change: () => Promise<unknown>, said: () => string) {
     try {
       await change();
@@ -57,6 +68,11 @@
       if (isGone(error)) {
         await library.settle();
         asked = choosing.chosen;
+        if (asked.length === 0) {
+          // Nothing left to ask about.
+          problem = ALL_GONE;
+          return;
+        }
         if (asking === "delete") goes = await library.core.deleteCounts(ids()).catch(() => goes);
       }
       throw error;
@@ -67,17 +83,11 @@
 
   async function closed() {
     asking = null;
-    if (done === "") {
-      // Those left may be none, and the button with them.
-      await tick();
-      (choosing.chosen.length > 0 ? opener : words)?.focus({ preventScroll: true });
-      return;
-    }
-    choosing.finish(done);
+    if (done !== "") choosing.finish(done);
     done = "";
     await tick();
-    // The buttons wait for the next decks: what was done is read out instead.
-    words.focus({ preventScroll: true });
+    // With none chosen the buttons wait: what was done is read out instead.
+    (choosing.chosen.length > 0 ? opener : words)?.focus({ preventScroll: true });
   }
 
   function placeName(parent: string | null, collection: string | null): string {

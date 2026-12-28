@@ -158,7 +158,7 @@
         {#if choosing}
           {@const mark = choosing.mark(node.deck.id)}
           <label class="choose" title={mark.goesWith === null ? node.deck.name : `${node.deck.name} goes with ${mark.goesWith}`}>
-            <input use:ticked={{ tick: mark.tick, waiting: false }} class="tick-box" type="checkbox" disabled={mark.goesWith !== null} aria-label={node.deck.name} data-choose={node.deck.id} onchange={(e) => choosing.choose([node.deck.id], e.currentTarget.checked)} />
+            <input use:ticked={{ tick: mark.tick, waiting: false }} class="tick-box" type="checkbox" aria-disabled={mark.goesWith !== null} onclick={(e) => mark.goesWith !== null && e.preventDefault()} aria-label={node.deck.name} data-choose={node.deck.id} onchange={(e) => choosing.choose([node.deck.id], e.currentTarget.checked)} />
             <span class="name" data-name dir="auto">{node.deck.name}</span>
           </label>
           {#if kids > 0}{@render arrow(node, open)}{/if}
@@ -287,7 +287,7 @@
     justify-self: center;
   }
 
-  .choose .tick-box:disabled {
+  .choose .tick-box[aria-disabled="true"] {
     opacity: 0.45;
     cursor: default;
   }

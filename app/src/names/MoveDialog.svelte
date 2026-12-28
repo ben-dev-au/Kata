@@ -6,9 +6,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { CoreError, isGone, MAX_NAME, type CollectionSummary, type DeckSummary } from "../core/api";
+  import { lowerText } from "../core/sort-key";
   import { moveTargets, type Target } from "../home/move";
   import { plural } from "../import/words";
+  import { useApp } from "../nav/context";
   import { nameRefused } from "./refusals";
+  import { Saving } from "./saving.svelte";
 
   interface Props {
     moving: readonly DeckSummary[];
@@ -25,11 +28,11 @@
   }
 
   const { moving, decks, collections, move, create, goneSays = "That deck has been deleted, perhaps on another device.", onclose }: Props = $props();
+  const { library } = useApp();
   let dialog: HTMLDialogElement;
   let query = $state("");
   let named = $state("");
-  let problem = $state("");
-  let saving = $state(false);
+  const saving = new Saving(() => dialog, () => onclose());
   const id = $props.id();
   const targets = $derived(moveTargets(moving, decks, collections, query));
 
@@ -37,49 +40,49 @@
     dialog.showModal();
   });
 
-  async function go(change: () => Promise<void>) {
-    if (saving) return;
-    saving = true;
-    problem = "";
-    try {
-      await change();
-      dialog.close();
-    } catch (error) {
+  const go = (change: () => Promise<void>) =>
+    void saving.run(change, (error) => {
       const detail = error instanceof CoreError ? error.detail : null;
-      problem = nameRefused(error) ?? (isGone(error) ? goneSays : detail?.kind === "badInput" ? detail.message : `Kata couldn't move ${moving.length === 1 ? "it" : "them"}. Try again.`);
-    } finally {
-      saving = false;
-    }
-  }
+      return nameRefused(error) ?? (isGone(error) ? goneSays : detail?.kind === "badInput" ? detail.message : `Kata couldn't move ${moving.length === 1 ? "it" : "them"}. Try again.`);
+    });
 
   function pick(target: Target) {
-    if (target.tag === null) void go(() => move(target.parent, target.collection));
+    if (target.tag === null) go(() => move(target.parent, target.collection));
   }
+
+  /** The one of `all` called that, its capitals aside if none has them the same. */
+  const called = <T extends { name: string }>(all: readonly T[], name: string) => all.find((one) => one.name === name) ?? all.find((one) => lowerText(one.name) === lowerText(name));
 
   /** To the collection called that, if there is one: two of a name would be hard to tell apart. */
   function toNamed(event: SubmitEvent) {
     event.preventDefault();
-    const here = collections.find((c) => c.name === named.trim());
-    void go(() => (here === undefined ? create(named) : move(null, here.id)));
+    const name = named.trim();
+    go(async () => {
+      const here = called(collections, name);
+      if (here !== undefined) return move(null, here.id);
+      const put = called((await library.core.archived()).filter((a) => a.what.kind === "collection"), name);
+      if (put !== undefined) throw new CoreError({ kind: "badInput", message: `${put.name} is archived. Restore it from Archived first, or give another name.` });
+      return create(name);
+    });
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-note" onclose={onclose} data-move-dialog>
+<dialog bind:this={dialog} aria-labelledby="{id}-title" aria-describedby="{id}-note" onclose={saving.closed} oncancel={saving.cancel} data-move-dialog>
   <h2 id="{id}-title">Move {moving.length === 1 ? moving[0]?.name : plural(moving.length, "deck")}</h2>
   <p class="note" id="{id}-note">Everything inside {moving.length === 1 ? "it moves" : "them moves"} too.</p>
   <form class="new" onsubmit={toNamed}>
     <input bind:value={named} maxlength={MAX_NAME} autocomplete="off" spellcheck="false" dir="auto" placeholder="New collection" aria-label="Name a new collection" data-new-collection />
-    <button class="btn" disabled={saving}>Create and move</button>
+    <button class="btn" disabled={saving.busy}>Create and move</button>
   </form>
   <label class="field">
     Find a deck
     <!-- svelte-ignore a11y_autofocus -->
     <input type="search" bind:value={query} autocomplete="off" spellcheck="false" placeholder="Name of a deck" autofocus />
   </label>
-  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+  {#if saving.problem}<p class="problem" role="alert">{saving.problem}</p>{/if}
   <div class="picks" role="group" aria-label="Where to move {moving.length === 1 ? "it" : "them"}">
     {#each targets as target (`${target.parent ?? "top"}/${target.collection ?? "none"}`)}
-      <button class="pick" class:top={target.parent === null} style:--indent="{(target.depth * 1.1).toFixed(2)}rem" disabled={target.tag !== null || saving} data-pick={target.parent ?? target.collection ?? "none"} onclick={() => pick(target)}>
+      <button class="pick" class:top={target.parent === null} style:--indent="{(target.depth * 1.1).toFixed(2)}rem" disabled={target.tag !== null || saving.busy} data-pick={target.parent ?? target.collection ?? "none"} onclick={() => pick(target)}>
         <span class="what">
           <span class="name" dir="auto">{target.parent === null && target.collection !== null ? `${target.name}, at the top` : target.name}</span>
           {#if target.path}<span class="path" dir="auto">{target.path}</span>{/if}
@@ -91,7 +94,7 @@
     {/each}
   </div>
   <div class="acts">
-    <button type="button" class="btn" onclick={() => dialog.close()}>Cancel</button>
+    <button type="button" class="btn" disabled={saving.busy} onclick={() => dialog.close()}>Cancel</button>
   </div>
 </dialog>
 

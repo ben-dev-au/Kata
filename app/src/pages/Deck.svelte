@@ -2,7 +2,7 @@
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
+  import { isGone, answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { askedSort } from "../list/card-sort";
@@ -68,12 +68,22 @@
   /** The count failed: Delete doesn't ask on a guess, which could leave archived decks out. */
   let countFailed = $state(false);
 
+  /** Counts the asks, so a count that comes after another was made is left. */
+  let asks = 0;
+
   async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
+    asks += 1;
+    const mine = asks;
     asker = from;
     countFailed = false;
     restoreFailed = false;
     if (what === "delete") {
-      const counted = await library.core.deleteCounts([id]).catch(() => null);
+      const counted = await library.core.deleteCounts([id]).catch(async (error: unknown) => {
+        // The page says so once it's read again.
+        if (isGone(error)) await library.settle();
+        return null;
+      });
+      if (mine !== asks) return;
       countFailed = counted === null;
       if (counted === null) return;
       deleting = counted;

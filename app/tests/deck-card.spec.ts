@@ -202,6 +202,9 @@ async function offMiddle(a: Locator, b: Locator): Promise<number> {
 test("the_sort_key_sits_level_with_its_way_and_the_view_toggle", async ({ page }) => {
   await page.goto("/");
   const key = home(page).locator("[data-sort-key]");
+  await expect(key).toBeVisible();
+  // Its font arriving moves the bar between two measures.
+  await page.evaluate(() => document.fonts.ready);
   expect(await offMiddle(key, home(page).locator("[data-sort-way]"))).toBeLessThanOrEqual(1);
   expect(await offMiddle(key, home(page).locator("[data-layout=table]"))).toBeLessThanOrEqual(1);
 });

@@ -13,6 +13,7 @@ interface Fake {
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
   failDeleteCounts(fail: boolean): void;
   failWrites(fail: boolean): void;
+  slowWrites(ms: number): void;
 }
 
 const home = (page: Page): Locator => page.locator("[data-page=home]");
@@ -173,6 +174,94 @@ test("a_deck_deleted_elsewhere_while_move_to_is_open_leaves_the_rest_to_move", a
   await expect(words(page)).toHaveText("One due moved to Medicine.");
 });
 
+test("a_question_whose_every_deck_was_deleted_elsewhere_closes_and_says_so", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  await deletedElsewhere(page, "One due");
+  await dialog.getByRole("textbox", { name: "Name a new collection" }).fill("Sorted");
+  await dialog.getByRole("button", { name: "Create and move" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveText("Those decks have been deleted, perhaps on another device.");
+  await expect(words(page)).toBeFocused();
+  await expect(home(page).getByRole("heading", { level: 3, name: "Sorted" })).toHaveCount(0);
+});
+
+test("move_to_stays_open_until_a_slow_move_is_made", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.slowWrites(1_500));
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  await dialog.locator("[data-pick]", { hasText: /^Medicine/ }).click();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveCount(0, { timeout: 10_000 });
+  await expect(words(page)).toHaveText("One due moved to Medicine.");
+});
+
+test("deleting_every_deck_still_says_so", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await choosing(page);
+  for (const all of await home(page).getByRole("checkbox", { name: /^Every deck in / }).all()) await all.check();
+  const chosen = (await words(page).textContent())?.replace(" chosen", "") ?? "";
+  await home(page).locator("[data-delete-chosen]").click();
+  await page.locator("dialog[data-ask]").getByRole("button", { name: "Delete" }).click();
+  await expect(words(page)).toHaveText(`${chosen} deleted. Recently deleted keeps them for 30 days.`);
+  await expect(words(page)).toBeFocused();
+  await home(page).locator("[data-select]").click();
+  await expect(home(page).locator("[data-chosen-bar]")).toHaveCount(0);
+  await expect(home(page).locator(":focus")).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test("a_slow_count_doesn_t_replace_a_question_asked_since", async ({ page }) => {
+  await openCollection(page, "Languages");
+  // The count answers only when told to.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { kataFake: { collectionCounts(id: string): Promise<unknown> } }).kataFake;
+    const count = fake.collectionCounts.bind(fake);
+    fake.collectionCounts = async (id) => {
+      await new Promise((go) => window.addEventListener("count-now", go, { once: true }));
+      return count(id);
+    };
+  });
+  await top(page).locator("[data-delete-collection]").click();
+  await top(page).locator("[data-rename-collection]").click();
+  const dialog = page.getByRole("dialog", { name: "Rename collection" });
+  await dialog.getByRole("textbox").fill("Tongues");
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event("count-now"));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  await expect(dialog.getByRole("textbox")).toHaveValue("Tongues");
+  await expect(page.locator("dialog[open]")).toHaveCount(1);
+});
+
+test("naming_an_archived_collection_makes_no_second_one", async ({ page }) => {
+  await choosing(page);
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake & { collections(): Promise<{ id: string; name: string }[]> } }).kataFake;
+    const medicine = (await fake.collections()).find((c) => c.name === "Medicine");
+    await fake.setArchived("collection", medicine?.id ?? "", true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await box(page, "One due").check();
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  const name = dialog.getByRole("textbox", { name: "Name a new collection" });
+  await name.fill("medicine");
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText("Medicine is archived. Restore it from Archived first, or give another name.");
+  // One in use is found whatever its capitals.
+  await name.fill("programming");
+  await page.keyboard.press("Enter");
+  await expect(words(page)).toHaveText("One due moved to Programming.");
+});
+
 test("delete_asks_nothing_it_couldn_t_count", async ({ page }) => {
   await choosing(page);
   await box(page, "One due").check();
@@ -191,6 +280,15 @@ test("the_table_s_rows_are_chosen_too", async ({ page }) => {
   await box(page, "None due").check();
   await expect(box(page, "Five due")).toBeDisabled();
   await expect(words(page)).toHaveText("1 deck chosen");
+  // The arrow keys go through one that goes with another, which a press doesn't change.
+  await box(page, "None due").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(box(page, "Five due")).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(box(page, "Five due")).toBeChecked();
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await page.keyboard.press("ArrowDown");
+  await expect(box(page, "One due")).toBeFocused();
 });
 
 test("choosing_works_by_keyboard_and_escape_leaves_it", async ({ page }) => {

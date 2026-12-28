@@ -33,7 +33,7 @@
   <Stack {stack} />
   <div class="card" class:on={mark.tick === "on" && mark.goesWith === null}>
     <label class="row" class:with={mark.goesWith !== null}>
-      <input use:ticked={{ tick: mark.tick, waiting: false }} class="tick-box" type="checkbox" disabled={mark.goesWith !== null} aria-labelledby="{id}-name" aria-describedby="{id}-held" data-choose={deck.id} onchange={(e) => onchoose(e.currentTarget.checked)} />
+      <input use:ticked={{ tick: mark.tick, waiting: false }} class="tick-box" type="checkbox" aria-disabled={mark.goesWith !== null} onclick={(e) => mark.goesWith !== null && e.preventDefault()} aria-labelledby="{id}-name" aria-describedby="{id}-held" data-choose={deck.id} onchange={(e) => onchoose(e.currentTarget.checked)} />
       <span class="main">
         <span class="name" id="{id}-name" data-name dir="auto">{deck.name}</span>
         <span class="held" id="{id}-held">{mark.goesWith === null ? held : `Goes with ${mark.goesWith}`}</span>
@@ -81,7 +81,7 @@
     justify-self: center;
   }
 
-  .tick-box:disabled {
+  .tick-box[aria-disabled="true"] {
     opacity: 0.45;
     cursor: default;
   }

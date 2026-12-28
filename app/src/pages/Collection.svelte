@@ -2,6 +2,7 @@
 <!-- A collection: its top decks as piles, each with the decks inside it,
      sorted as Home is. -->
 <script lang="ts">
+  import { isGone } from "../core/api";
   import { dayText } from "../home/card";
   import StackTree from "../home/StackTree.svelte";
   import { buildTree, sortTree } from "../home/tree";
@@ -69,11 +70,21 @@
   });
   const deleteAnswers = $derived(holds.decks === 0 ? [remove("Delete", "danger", true)] : [remove("Keep the decks", "quiet", true), remove("Delete everything", "danger", false)]);
 
+  /** Counts the asks, so a count that comes after another was made is left. */
+  let asks = 0;
+
   async function ask(what: "archive" | "rename" | "delete", from: HTMLElement) {
+    asks += 1;
+    const mine = asks;
     asker = from;
     countFailed = false;
     if (what === "delete") {
-      const counted = await library.core.collectionCounts(id).catch(() => null);
+      const counted = await library.core.collectionCounts(id).catch(async (error: unknown) => {
+        // The page says so once it's read again.
+        if (isGone(error)) await library.settle();
+        return null;
+      });
+      if (mine !== asks) return;
       countFailed = counted === null;
       if (counted === null) return;
       holds = counted;

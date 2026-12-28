@@ -59,11 +59,6 @@
     return () => (home.choosing = false);
   });
 
-  // The last deck gone, there is nothing left to choose.
-  $effect(() => {
-    if (choosing.on && library.decks.length === 0) stopChoosing();
-  });
-
   function stopChoosing() {
     choosing.stop();
     // The same button is Select again; with no decks it's gone, and the title is next.
@@ -207,7 +202,7 @@
 <ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} main={home.main} {joining}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} days={catchingUp} />
 
-{#if groups.length > 0}
+{#if groups.length > 0 || choosing.on}
   <div class="viewbar" class:choosing={choosing.on}>
     <h2 id="decks">{library.collections.length > 0 ? "Collections" : "Decks"}</h2>
     {#if choosing.on || library.decks.length > 1}
