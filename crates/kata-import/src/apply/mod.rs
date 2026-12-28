@@ -342,7 +342,8 @@ fn become_one(
     // Among the words of other parts, those by a picture don't say which it
     // is: they are joined as they are, and only the rest is told here.
     let apart = (words == Words::Both).then(|| std::mem::take(&mut new.extra));
-    let told = missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing);
+    let told =
+        missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing, apart.is_some());
     new.extra = apart.unwrap_or_else(|| std::mem::take(&mut new.extra));
     if !told {
         return false;

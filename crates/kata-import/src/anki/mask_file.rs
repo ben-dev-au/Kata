@@ -124,17 +124,30 @@ fn moves(css: &str) -> bool {
         })
 }
 
-/// `css` without its comments; all of it where a mark in quotes could be
-/// taken for one.
+/// `css` without its comments and what it has in quotes, neither of which
+/// sets anything. Quotes left open end with their line.
 fn uncommented(css: &str) -> String {
-    if css.contains(['"', '\'']) {
-        return css.to_owned();
-    }
     let (mut out, mut rest) = (String::with_capacity(css.len()), css);
-    while let Some((before, after)) = rest.split_once("/*") {
+    while let Some(at) = rest.find(['/', '"', '\'']) {
+        let (before, from) = rest.split_at(at);
         out.push_str(before);
+        if let Some(comment) = from.strip_prefix("/*") {
+            rest = comment.split_once("*/").map_or("", |(_, after)| after);
+        } else if let Some(after) = from.strip_prefix('/') {
+            out.push('/');
+            rest = after;
+        } else {
+            let (quote, quoted) = from.split_at(1);
+            out.push_str(quote);
+            let mut is_typed = false;
+            let end = quoted.find(|c: char| {
+                let ends = !is_typed && (quote.starts_with(c) || c == '\n');
+                is_typed = c == '\\' && !is_typed;
+                ends
+            });
+            rest = end.map_or("", |end| &quoted[end + 1..]);
+        }
         out.push(' ');
-        rest = after.split_once("*/").map_or("", |(_, after)| after);
     }
     out + rest
 }

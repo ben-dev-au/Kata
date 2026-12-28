@@ -125,7 +125,7 @@ fn a_style_that_only_paints_is_read() {
     let shape = rect("a1-ao-1", 20)
         .replace("<rect ", "<rect style=\"fill:#fff; stroke-width: 2; text-transform:none\" ");
     let painted = format!(
-        "<style>/* width: 4px; @import */ .mask {{ fill: red; opacity: .5 }}</style><g style=\"stroke:red\">{shape}</g>"
+        "<style>/* width: 4px; @import */ text {{ font: 'Arial; x: 1' }} .mask {{ fill: red; opacity: .5 }}</style><g style=\"stroke:red\">{shape}</g>"
     );
     let plan = planned(&package(&[part("a1-ao", 1)], &[("a1-ao-O.svg", file(&painted))]));
     assert_eq!((plan.cards.len(), plan.skipped), (1, vec![]));
@@ -235,6 +235,14 @@ fn a_picture_that_cannot_be_read_whole_is_left_out_and_listed() {
             vec![(
                 "a1-ao-O.svg",
                 file(&format!("<style>text {{ content: '/*' }} rect {{ x: 5px }}</style>{good}")),
+            )],
+        ),
+        (
+            "a style that moves its shapes with a comment and quotes in it",
+            one(),
+            vec![(
+                "a1-ao-O.svg",
+                file(&format!("<style>text {{ font-family: 'Arial' }} rect {{ x/* */: 5px }}</style>{good}")),
             )],
         ),
         (

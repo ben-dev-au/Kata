@@ -1127,6 +1127,9 @@ fn a_picture_is_known_whatever_its_label_or_name() {
         "Seen <img src=\"c.png\" alt=\"Fig ]1\"> here",
         "Seen <img src=\"d(.png\"> here",
         "Seen <img src=\"cell (1).png\"> here",
+        "Seen <img src=\"d(.png\"> \"as seen\"",
+        "Seen <img src=\"c.png\" title=\"A leaf\"> \"as seen\"",
+        "Seen <img src=\"c.png\" alt=\"a [b](c) d\"> here",
         "<a href=\"https://example.org/leaf\"><img src=\"c.png\"></a> here",
     ] {
         let here = library();
@@ -1148,4 +1151,50 @@ fn a_wrong_guess_at_a_lost_picture_is_put_right_once_it_is_found() {
         here.import(&saying(20, [c, d]), Again::ReadAgain);
         assert_eq!(named(&here.card().extra), "Seen in <d>\n\nThree\n\nSeen in <c>");
     }
+}
+
+#[test]
+fn a_question_s_lost_picture_is_never_one_told_with_the_answer() {
+    let asking = |modified, header, parts: [(u32, &'static str); 2]| {
+        let mut file = saying(modified, parts);
+        file.parts.iter_mut().for_each(|part| part.header = header);
+        file
+    };
+    for (header, front) in [
+        ("Which part? <img src=\"b.png\">", "Which part? ![](b.png)"),
+        ("Seen in <img src=\"b.png\">", "Seen in ![](b.png)"),
+    ] {
+        let words = "Seen in <img src=\"c.png\">";
+        let here = library();
+        here.import(&asking(10, "Which part?", [(1, words), (3, "Three")]), Again::Update);
+        let newer = Exported { lost: &["b.png"], ..asking(20, header, [(1, words), (2, "Two")]) };
+        let summary = here.import(&newer, Again::Update);
+        assert_eq!((summary.updated, summary.skipped), (1, vec![]), "{header}");
+        assert_eq!(here.asks().len(), 3, "{header}");
+        assert!(here.card().front.starts_with(front), "{}", here.card().front);
+    }
+}
+
+#[test]
+fn a_picture_a_part_shows_twice_is_shown_twice_once_found() {
+    let words = "Before<br><br><img src=\"c.png\"><br><br>After<br><br><img src=\"c.png\"><br><br>End";
+    let here = library();
+    here.import(&saying(10, [(3, "Three")]), Again::Update);
+    here.import(&Exported { lost: &["c.png"], ..saying(20, [(1, words)]) }, Again::Update);
+    for _ in 0..2 {
+        here.import(&saying(30, [(1, words)]), Again::ReadAgain);
+        assert_eq!(named(&here.card().extra), "Three\n\nBefore\n\n<c>\n\nAfter\n\n<c>\n\nEnd");
+    }
+}
+
+#[test]
+fn words_full_of_open_brackets_are_joined_at_once() {
+    let many = |name: &str| -> &'static str {
+        Box::leak(format!("<img src=\"{name}(b\">").repeat(12_000).into_boxed_str())
+    };
+    let here = library();
+    here.import(&saying(10, [(1, many("a"))]), Again::Update);
+    let started = std::time::Instant::now();
+    here.import(&saying(20, [(2, many("c"))]), Again::Update);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }

@@ -13,7 +13,7 @@ use kata_render::Picture;
 
 use super::fit::opening;
 use super::pictures::{holds_apart, is_stored};
-use super::{KEPT_APART, fields_mut, relink};
+use super::{KEPT_APART, LONGEST_NAME, fields_mut, relink};
 use crate::convert::occlusion::{lacks, with_questions};
 use crate::plan::Joins;
 
@@ -113,7 +113,7 @@ impl Here {
 }
 
 /// `text` with the pictures it names by their names in `links`, and without
-/// a paragraph that this makes the same as another.
+/// a paragraph that this makes the same as one there already.
 fn put_right(text: &str, links: &HashMap<String, String>) -> String {
     let mut now = text.to_owned();
     relink(&mut now, links, &HashSet::new());
@@ -121,12 +121,12 @@ fn put_right(text: &str, links: &HashMap<String, String>) -> String {
         return now;
     }
     let (were, are) = (paragraphs(text), paragraphs(&now));
-    let mut said: HashSet<&str> = were.iter().copied().collect();
+    let said: HashSet<&str> = were.iter().copied().collect();
     let (mut out, mut rest) = (String::with_capacity(now.len()), now.as_str());
     for (was, is) in were.iter().zip(&are) {
         // The first from here on is this one: only blank lines are before it.
         let Some((before, after)) = rest.split_once(is) else { continue };
-        if was == is || said.insert(is) {
+        if was == is || !said.contains(is) {
             out.push_str(before);
             out.push_str(is);
         }
@@ -158,8 +158,12 @@ impl Bare {
             let (before, after) = rest.split_at(at + 1);
             bare.words.push_str(before);
             rest = after;
-            let length = if bare.words.ends_with("](") {
-                names_picture(&bare.words[label..bare.words.len() - 2]).then(|| address(rest))
+            let length = if let Some(text) = bare.words[label..].strip_suffix("](") {
+                let is_typed = text.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+                if is_typed {
+                    continue;
+                }
+                names_picture(text).then(|| address(rest))
             } else if bare.words.ends_with("src=\"") {
                 rest.find('"')
             } else {
@@ -230,19 +234,31 @@ fn names_picture(text: &str) -> bool {
 /// one.
 fn address(text: &str) -> usize {
     let mut depth = 0_usize;
-    for (at, c) in text.char_indices() {
+    for (at, c) in text.char_indices().take_while(|&(at, _)| at <= LONGEST_NAME) {
         match c {
             '(' => depth += 1,
             ')' if depth == 0 => return at,
             ')' => depth -= 1,
+            // Before a title, or after a name whose bracket has no pair.
             c if c.is_whitespace() => {
-                // Before a title, or after a name whose bracket has no pair.
-                return if depth == 0 && text[at..].trim_start().starts_with('"') { at } else { first(text) };
+                return if depth == 0 && is_title(&text[at..]) { at } else { first(text) };
             }
             _ => {}
         }
     }
     first(text)
+}
+
+/// Whether `text` starts with words in quotes that end the address.
+fn is_title(text: &str) -> bool {
+    let Some(title) = text.trim_start().strip_prefix('"') else { return false };
+    let mut is_typed = false;
+    let end = title.find(|c| {
+        let ends = c == '"' && !is_typed;
+        is_typed = c == '\\' && !is_typed;
+        ends
+    });
+    end.is_some_and(|end| title[end + 1..].starts_with(')'))
 }
 
 fn first(text: &str) -> usize {
