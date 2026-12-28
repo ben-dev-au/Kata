@@ -894,3 +894,89 @@ for (const where of ["collection", "deck"] as const) {
     await expect(top(page).getByRole("heading", { level: 1 })).toBeFocused();
   });
 }
+
+/** Spanish verbs' page, choosing among more decks inside it than fill a screen. */
+async function openLong(page: Page): Promise<void> {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, "deck");
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    const made = [];
+    for (let i = 0; i < 20; i += 1) made.push(await fake.createDeck(`Extra ${String(i)}`, null));
+    await fake.moveDecks(made, fake.deckNamed("Spanish verbs"), null);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(top(page).locator("[data-choose]")).toHaveCount(22);
+}
+
+/** Two frames on, once an engine has had its own say about the scroll. */
+const settled = (page: Page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+test("done_past_the_last_deck_keeps_what_follows_where_it_is", async ({ page }) => {
+  await openLong(page);
+  const cards = top(page).getByRole("heading", { name: "Cards", exact: true });
+  const row = top(page).locator("[data-card]").first();
+  const at = (what: typeof cards) => what.evaluate((el) => el.getBoundingClientRect().top);
+  const scrollTo = (what: typeof cards, y: number) =>
+    what.evaluate((el, y) => {
+      const pane = el.closest("[data-page]");
+      if (pane) pane.scrollTop += el.getBoundingClientRect().top - y;
+    }, y);
+  // The Cards heading the first thing in sight, then the cards themselves, with the heading gone by.
+  for (const [what, y] of [
+    [cards, 30],
+    [row, -40],
+  ] as const) {
+    if (!(await top(page).locator("[data-chosen-bar]").isVisible())) await top(page).locator("[data-select]").click();
+    await scrollTo(what, y);
+    await settled(page);
+    const before = await at(what);
+    await page.keyboard.press("Escape");
+    await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
+    await settled(page);
+    expect(Math.abs((await at(what)) - before), String(y)).toBeLessThan(2);
+  }
+});
+
+test("a_deck_archived_elsewhere_ends_choosing_with_the_reader_s_place_kept", async ({ page }) => {
+  await openLong(page);
+  const item = top(page).locator(".item", { has: page.getByText("Extra 12", { exact: true }) });
+  await item.evaluate((el) => {
+    const pane = el.closest("[data-page]");
+    if (pane) pane.scrollTop += el.getBoundingClientRect().top - 120;
+  });
+  await settled(page);
+  // The banner comes in above it, and the list stays where it is read.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("Spanish verbs"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
+  await settled(page);
+  const now = await item.evaluate((el) => el.getBoundingClientRect().top);
+  expect(now).toBeGreaterThan(0);
+  expect(now).toBeLessThan(400);
+});
+
+test("a_deck_deleted_elsewhere_ends_choosing_for_good_and_focus_is_kept", async ({ page }) => {
+  await open(page, "deck");
+  await top(page).getByRole("checkbox", { name: "French", exact: true }).check();
+  const id = await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake & { deleteDecks(ids: readonly string[]): Promise<unknown> } }).kataFake;
+    const id = fake.deckNamed("Spanish verbs");
+    await fake.deleteDecks([id]);
+    window.dispatchEvent(new Event("focus"));
+    return id;
+  });
+  const title = top(page).getByRole("heading", { level: 1 });
+  await expect(title).toHaveText("Deck not found");
+  await expect(title).toBeFocused();
+  await page.evaluate(async (id) => {
+    const fake = (window as unknown as { kataFake: { restoreDeleted(what: { kind: string; id: string }): Promise<void> } }).kataFake;
+    await fake.restoreDeleted({ kind: "deck", id });
+    window.dispatchEvent(new Event("focus"));
+  }, id);
+  await expect(title).toHaveText("Spanish verbs");
+  await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
+});

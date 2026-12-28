@@ -4,10 +4,10 @@
      turns to Done, which stays in reach however far down the list goes;
      Escape is Done too, before it goes back a page. -->
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { onDestroy, tick, type Snippet } from "svelte";
   import { pageIfAny, useApp } from "../nav/context";
   import { covered } from "../nav/covered";
-  import { pageTitle } from "../nav/stray-focus";
+  import { focusIfLost, pageTitle } from "../nav/stray-focus";
   import type { Choosing } from "./choosing.svelte";
 
   interface Props {
@@ -38,28 +38,45 @@
     return () => void home.choosing.delete(key);
   });
 
+  /** A deck listed on `pane` is found again by its id, as choosing draws it anew; a heading is the same one. */
+  const deckId = (el: HTMLElement) => el.dataset["deck"] ?? el.dataset["choose"];
+  const decksOn = (pane: HTMLElement) => [...pane.querySelectorAll<HTMLElement>("[data-deck], [data-choose]")];
+  const topOf = (el: HTMLElement) => (el.closest(".item, [role=row]") ?? el).getBoundingClientRect().top;
+
+  /**
+   * What stays put as decks change height: the first deck in sight under
+   * `row`, or past the last one the heading there, in sight or just gone by.
+   * Nothing with the list's start in sight, or no list: all over it stays.
+   */
+  function keptIn(pane: HTMLElement, row: HTMLElement): HTMLElement | undefined {
+    // The row leaves with its list; past that, in sight is what the page shows.
+    const under = Math.max(row.getBoundingClientRect().bottom, pane.getBoundingClientRect().top) - 1;
+    const decks = decksOn(pane);
+    const last = decks.at(-1);
+    if (!last || topOf(decks[0] ?? last) >= under) return undefined;
+    const seen = decks.find((deck) => topOf(deck) >= under);
+    if (seen) return seen;
+    const end = topOf(last);
+    const after = [...pane.querySelectorAll<HTMLElement>("h2")].filter((h) => topOf(h) > end).sort((a, b) => topOf(a) - topOf(b));
+    return after.find((h) => topOf(h) >= under) ?? after.at(-1) ?? last;
+  }
+
   /**
    * Turns choosing on or off with what is being read left where it is: decks
    * are shorter while they are chosen, and an engine's own guess can be
-   * hundreds of pixels out. The first deck in sight stays put; with the list's
-   * start in sight, the page stays scrolled as far as it was.
+   * hundreds of pixels out.
    */
   async function turn(change: () => void) {
     const pane = row?.closest<HTMLElement>("[data-page]");
     if (!row || !pane) return change();
-    const decks = () => [...pane.querySelectorAll<HTMLElement>("[data-deck], [data-choose]")];
-    const top = (deck: HTMLElement) => (deck.closest(".item, [role=row]") ?? deck).getBoundingClientRect().top;
-    const under = row.getBoundingClientRect().bottom;
-    const listed = decks();
-    const seen = listed.findIndex((deck) => top(deck) >= under - 1);
     const scrolled = pane.scrollTop;
-    const kept = seen > 0 ? listed[seen] : undefined;
-    const id = kept?.dataset["deck"] ?? kept?.dataset["choose"];
-    const was = kept ? top(kept) : 0;
+    const kept = keptIn(pane, row);
+    const id = kept && deckId(kept);
+    const was = kept ? topOf(kept) : 0;
     change();
     await tick();
-    const now = id === undefined ? undefined : decks().find((deck) => (deck.dataset["deck"] ?? deck.dataset["choose"]) === id);
-    pane.scrollTop = now ? pane.scrollTop + top(now) - was : scrolled;
+    const now = id === undefined ? kept : decksOn(pane).find((deck) => deckId(deck) === id);
+    pane.scrollTop = now?.isConnected ? pane.scrollTop + topOf(now) - was : scrolled;
   }
 
   async function stop() {
@@ -68,13 +85,20 @@
     (button ?? pageTitle())?.focus({ preventScroll: true });
   }
 
+  /** Choosing ended by no press here: focus stays where it is, unless what had it went. */
+  function refocus() {
+    if (page?.top && !covered(review)) focusIfLost(pageTitle());
+  }
+
   $effect(() => {
-    if (!closed || !choosing.on) return;
+    if (closed && choosing.on) void turn(() => choosing.stop()).then(refocus);
+  });
+
+  // The list went with what held it, deleted elsewhere: it doesn't come back choosing.
+  onDestroy(() => {
+    if (!choosing.on) return;
     choosing.stop();
-    // Focus goes nowhere only if it was on something choosing put there.
-    void tick().then(() => {
-      if (page?.top && !covered(review) && document.activeElement === document.body) pageTitle()?.focus({ preventScroll: true });
-    });
+    void tick().then(refocus);
   });
 
   /** Escape in a field is the field's own. */
