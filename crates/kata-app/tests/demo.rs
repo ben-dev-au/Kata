@@ -137,7 +137,7 @@ fn a_retraction_undoes_its_answer_by_ticket() {
 fn an_answer_to_a_deleted_card_is_told_gone_once() {
     let (mut demo, cards) = demo_with(2);
     let deck = deck_of(&mut demo, &cards[0]);
-    call(&mut demo, "delete_tree", json!({ "id": deck }));
+    call(&mut demo, "delete_decks", json!({ "ids": [deck] }));
     let gone = review(&mut demo, &cards[0]);
     let state = call(&mut demo, "settle_writes", json!({}));
     assert_eq!(state, json!({ "saving": false, "failed": null, "gone": [gone] }));
@@ -260,7 +260,7 @@ fn a_deleted_cards_waiting_edit_settles_as_gone() {
     edit_later(&mut demo, &cards[0], "editor-a", &seen, "Changed");
     // Deleting runs at once in the app too: the edit still waits.
     let deck = deck_of(&mut demo, &cards[0]);
-    call(&mut demo, "delete_tree", json!({ "id": deck }));
+    call(&mut demo, "delete_decks", json!({ "ids": [deck] }));
     let settled = call(&mut demo, "settle_edit", json!({ "id": cards[0], "editor": "editor-a" }));
     assert_eq!(settled["outcome"]["kind"], json!("gone"), "{settled}");
 }
@@ -325,7 +325,7 @@ fn a_library_is_new_until_it_has_a_deck_of_any_kind() {
     let clock = ManualClock::new(T0);
     let mut demo = Demo::new(Library::open_in_memory(Box::new(clock.clone())).unwrap());
     let deleted = call(&mut demo, "create_deck", json!({ "name": "Rivers", "collection": null }));
-    call(&mut demo, "delete_tree", json!({ "id": deleted }));
+    call(&mut demo, "delete_decks", json!({ "ids": [deleted] }));
     assert!(!demo.is_new().unwrap(), "a deck in Recently deleted");
     clock.advance(31 * 24 * 60 * 60 * 1000);
     assert!(!demo.is_new().unwrap(), "a deck Recently deleted has forgotten");

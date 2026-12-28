@@ -256,17 +256,46 @@ async fn rename_deck(
 }
 
 #[tauri::command]
-async fn move_deck(
+async fn rename_collection(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     id: String,
+    name: String,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::rename_collection(lib, &id, &name)).await
+}
+
+#[tauri::command]
+async fn move_decks(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
     parent: Option<String>,
     collection: Option<String>,
 ) -> Result<(), CommandError> {
     on_library(shared, timing, move |lib| {
-        commands::move_deck(lib, &id, parent.as_deref(), collection.as_deref())
+        commands::move_decks(lib, &ids, parent.as_deref(), collection.as_deref())
     })
     .await
+}
+
+#[tauri::command]
+async fn move_decks_to_new(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
+    name: String,
+) -> Result<String, CommandError> {
+    on_library(shared, timing, move |lib| commands::move_decks_to_new(lib, &ids, &name)).await
+}
+
+#[tauri::command]
+async fn archive_decks(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
+) -> Result<(), CommandError> {
+    on_library(shared, timing, move |lib| commands::archive_decks(lib, &ids)).await
 }
 
 #[tauri::command]
@@ -284,18 +313,37 @@ async fn set_archived(
 async fn delete_counts(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
-    id: String,
+    ids: Vec<String>,
 ) -> Result<DeleteCounts, CommandError> {
-    on_library(shared, timing, move |lib| commands::delete_counts(lib, &id)).await
+    on_library(shared, timing, move |lib| commands::delete_counts(lib, &ids)).await
 }
 
 #[tauri::command]
-async fn delete_tree(
+async fn delete_decks(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    ids: Vec<String>,
+) -> Result<DeleteCounts, CommandError> {
+    on_library(shared, timing, move |lib| commands::delete_decks(lib, &ids)).await
+}
+
+#[tauri::command]
+async fn collection_counts(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     id: String,
 ) -> Result<DeleteCounts, CommandError> {
-    on_library(shared, timing, move |lib| commands::delete_tree(lib, &id)).await
+    on_library(shared, timing, move |lib| commands::collection_counts(lib, &id)).await
+}
+
+#[tauri::command]
+async fn delete_collection(
+    shared: tauri::State<'_, Arc<Shared>>,
+    timing: tauri::State<'_, Timing>,
+    id: String,
+    keep_decks: bool,
+) -> Result<DeleteCounts, CommandError> {
+    on_library(shared, timing, move |lib| commands::delete_collection(lib, &id, keep_decks)).await
 }
 
 #[tauri::command]
