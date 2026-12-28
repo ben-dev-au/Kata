@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Choosing decks on Home (decision 194). A chosen deck takes what is inside
+// Choosing decks on a page that lists them (decision 194). A chosen deck takes what is inside
 // it, so nothing inside one is chosen again by itself. What is chosen is
 // told from the decks there are now: one deleted elsewhere drops out.
 import type { DeckSummary, Tick } from "../core/api";

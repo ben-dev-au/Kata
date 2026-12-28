@@ -4,6 +4,9 @@
 <script lang="ts">
   import { isGone } from "../core/api";
   import { dayText } from "../home/card";
+  import ChooseRow from "../home/ChooseRow.svelte";
+  import ChosenBar from "../home/ChosenBar.svelte";
+  import { Choosing } from "../home/choosing.svelte";
   import StackTree from "../home/StackTree.svelte";
   import { buildTree, sortTree } from "../home/tree";
   import type { Params } from "../nav/router.svelte";
@@ -26,6 +29,8 @@
       home.sort,
     ),
   );
+  /** Its decks being chosen, to move, archive or delete together (decision 194). */
+  const choosing = new Choosing(() => tops);
   const count = $derived(library.decksIn(id === "none" ? null : id).length);
   const now = $derived.by(() => {
     void library.changes;
@@ -106,9 +111,11 @@
 </script>
 
 <PageHead title={name} back />
-<p class="kind" data-kind>
-  {#if id === "none"}{plural(count, "deck")}{:else}<Icon name="folder" />Collection, {plural(count, "deck")}{/if}
-</p>
+<ChooseRow {choosing} can={count > 1} under="title">
+  <p class="kind" data-kind>
+    {#if id === "none"}{plural(count, "deck")}{:else}<Icon name="folder" />Collection, {plural(count, "deck")}{/if}
+  </p>
+</ChooseRow>
 {#if tops.length === 0}
   <p class="empty">Nothing here yet. Add a deck when you're ready.</p>
 {:else}
@@ -120,9 +127,11 @@
     ontoggle={(d) => home.toggle(d)}
     onopen={(d, from) => router.push("deck", { id: d }, from)}
     reduced={motion.reduced}
+    choosing={choosing.on ? choosing : null}
   />
 {/if}
-{#if id !== "none" && library.collection(id)}
+<!-- Not beside the same words for the decks chosen. -->
+{#if id !== "none" && library.collection(id) && !choosing.on}
   <div class="more">
     <button class="act" data-rename-collection onclick={(e) => void ask("rename", e.currentTarget)}><Icon name="text" />Rename</button>
     <button class="act" data-archive-collection onclick={(e) => void ask("archive", e.currentTarget)}><Icon name="archive" />Archive</button>
@@ -130,6 +139,7 @@
   </div>
   {#if countFailed}<p class="problem" role="alert">Kata couldn't count what's in it. Try Delete again.</p>{/if}
 {/if}
+{#if choosing.on}<ChosenBar {choosing} />{/if}
 {#if asking === "rename"}
   <NameDialog title="Rename collection" action="Rename" {name} save={rename} goneSays="This collection has been deleted, perhaps on another device." onclose={asked} />
 {:else if asking === "delete"}
@@ -149,7 +159,7 @@
     display: flex;
     align-items: center;
     gap: 0.375rem;
-    margin: -0.375rem 0 var(--space-part);
+    margin: 0;
     color: var(--muted);
     font-size: 0.9375rem;
   }

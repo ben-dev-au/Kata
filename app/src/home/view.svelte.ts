@@ -28,8 +28,8 @@ export class HomeView {
   #main = $state<MainNumber>("cards");
   #sort = $state<SortChoice>(readSort(null));
   #layout = $state<Layout>("stacks");
-  /** Decks are being chosen on Home, whose bar then stands where a phone's tabs do (decision 194). */
-  choosing = $state(false);
+  /** The page decks are being chosen on, by its key: its bar then stands where a phone's tabs do (decision 194). */
+  choosing = $state<number | null>(null);
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
   #expanded = $state.raw<ReadonlySet<string>>(new Set());
   /** Kept as those folded, so a collection is open until someone folds it. */

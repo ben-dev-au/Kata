@@ -47,7 +47,7 @@
   provideApp({ router, library, motion, review, browse, study, editor, home, workload, cardLists });
 
   /** Decks are being chosen on the page shown, and what to do with them stands where the tabs do. */
-  const choosing = $derived(home.choosing && router.current.page === "home");
+  const choosing = $derived(home.choosing === router.current.key);
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);
   /** One rem in px, measured, so a change of text size is seen at once. */
@@ -171,7 +171,7 @@
       event.preventDefault();
       browse.askFocus();
       router.go("browse");
-    } else if ((event.key === "Escape" && !command && !typing(event.target)) || (command && event.key === "[")) {
+    } else if ((event.key === "Escape" && !command && !typing(event.target) && !choosing && !event.defaultPrevented) || (command && event.key === "[")) {
       if (back()) {
         event.preventDefault();
       }

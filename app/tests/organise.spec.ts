@@ -712,7 +712,7 @@ test("a_deck_of_decks_lists_all_its_cards_or_its_own", async ({ page }) => {
   await nest(page);
   await deck(home(page), "None due").click();
   const scope = top(page).getByRole("group", { name: "Which cards" });
-  const all = scope.getByRole("button", { name: "Everything inside None due, 150 cards" });
+  const all = scope.getByRole("button", { name: "All 150 cards, everything inside None due" });
   const own = scope.getByRole("button", { name: "None due only, 50 cards" });
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(all).toHaveText("All 150");

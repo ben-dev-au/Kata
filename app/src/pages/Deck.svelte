@@ -23,6 +23,9 @@
   import DeckPath from "../names/DeckPath.svelte";
   import MoveDialog from "../names/MoveDialog.svelte";
   import { dayText } from "../home/card";
+  import ChooseRow from "../home/ChooseRow.svelte";
+  import ChosenBar from "../home/ChosenBar.svelte";
+  import { Choosing } from "../home/choosing.svelte";
   import StackTree from "../home/StackTree.svelte";
   import { buildTree, decksInside, findNode, idsIn, sortTree, wholeDeck } from "../home/tree";
   import { longDate } from "../settings/time";
@@ -52,6 +55,12 @@
   const whole = $derived(found ? wholeDeck(found.node) : deck);
   const above = $derived(found ? found.path.slice(0, -1).map((n) => n.deck) : []);
   const inside = $derived(found ? sortTree(found.node.children, home.sort) : []);
+  /** The decks inside being chosen, to move, archive or delete together (decision 194). */
+  const choosing = new Choosing(() => inside);
+  $effect(() => {
+    // Archived elsewhere meanwhile: nothing in it is sorted until it is restored.
+    if (deck?.hidden && choosing.on) choosing.stop();
+  });
   const collection = $derived(deck?.collection ? (library.collection(deck.collection) ?? null) : null);
   let asking = $state<"move" | "archive" | "delete" | null>(null);
   let asker: HTMLElement | null = null;
@@ -498,7 +507,8 @@
           </dl>
         </div>
       </section>
-      <section aria-labelledby="more-{id}">
+      <!-- Not beside the same words for the decks chosen. -->
+      {#if !choosing.on}<section aria-labelledby="more-{id}">
         <h2 class="head" id="more-{id}">More</h2>
         <div class="modes">
           <button class="mode" data-deck-settings onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
@@ -510,12 +520,15 @@
           <button class="mode" data-delete-deck onclick={(e) => void ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
         </div>
         {#if countFailed}<p class="problem" data-count-failed role="alert">Kata couldn't count what deleting {deck.name} takes, so it hasn't asked. Try again.</p>{/if}
-      </section>
+      </section>{/if}
     </aside>
 
-    {#if inside.length > 0}
+    {#if inside.length > 0 || choosing.on}
       <section class="inside" data-decks-inside aria-labelledby="inside-{id}">
-        <div class="head row-head"><h2 id="inside-{id}">Decks inside</h2><span>{n(inside.length)}</span></div>
+        <ChooseRow {choosing} can={!deck.hidden && found !== null && decksInside(found.node) > 1} under="part">
+          <div class="row-head"><h2 id="inside-{id}">Decks inside</h2><span>{n(inside.length)}</span></div>
+        </ChooseRow>
+        {#if inside.length === 0}<p class="empty">No decks inside now.</p>{/if}
         <StackTree
           nodes={inside}
           main={home.main}
@@ -525,6 +538,7 @@
           ontoggle={(d) => home.toggle(d)}
           onopen={(d, from) => router.push("deck", { id: d }, from)}
           reduced={motion.reduced}
+          choosing={choosing.on ? choosing : null}
         />
       </section>
     {/if}
@@ -541,7 +555,7 @@
         {#if inside.length > 0}
           <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
           <div class="scope" role="group" aria-label="Which cards">
-            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
+            <button data-scope="all" aria-pressed={!own} aria-label="All {n(browsed)} cards, everything inside {deck.name}" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
             <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => choose(true)}
               ><Icon name="deck" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
             >
@@ -571,6 +585,7 @@
       {/if}
     </section>
   </div>
+  {#if choosing.on}<ChosenBar {choosing} />{/if}
   {#if asking === "move"}
     <MoveDialog
       moving={[deck]}
@@ -811,6 +826,11 @@
 
   .inside {
     grid-area: inside;
+    min-width: 0;
+  }
+
+  .inside .row-head {
+    flex: 1;
   }
 
   .head {
@@ -1003,8 +1023,14 @@
 
   .tools {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     margin-bottom: 0.75rem;
+  }
+
+  /* The search takes its own line before there is no room to type in it. */
+  .tools > :global(.search) {
+    flex-basis: 9rem;
   }
 
   .add {

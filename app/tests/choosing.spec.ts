@@ -592,3 +592,149 @@ test("a_collection_named_in_one_endless_word_stays_in_its_heading", async ({ pag
   // Its arrow stays on its line.
   expect(seen.beside).toBeLessThan(0);
 });
+
+const names = (page: Page) => top(page).locator("[data-choose]").evaluateAll((els) => els.map((el) => el.closest(".item")?.querySelector("[data-name]")?.textContent ?? ""));
+
+/** Languages' page, or that of Spanish verbs with its two neighbours moved inside it. */
+async function open(page: Page, where: "collection" | "deck"): Promise<void> {
+  await page.goto("/");
+  await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+  if (where === "collection") {
+    await home(page).getByRole("button", { name: "Languages", exact: true }).click();
+  } else {
+    await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: Fake }).kataFake;
+      await fake.moveDecks(["French", "Japanese kana"].map((name) => fake.deckNamed(name)), fake.deckNamed("Spanish verbs"), null);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(inHome(page, "French")).toHaveCount(0);
+    await inHome(page, "Spanish verbs").click();
+  }
+  await expect(top(page)).toHaveAttribute("data-page", where);
+  await top(page).locator("[data-select]").click();
+  await expect(top(page).locator("[data-chosen-words]")).toHaveText("Choose decks to sort");
+}
+
+for (const where of ["collection", "deck"] as const) {
+  test(`decks_on_a_${where}_s_page_are_chosen_and_moved_together`, async ({ page }) => {
+    await open(page, where);
+    const bar = top(page).locator("[data-chosen-bar]");
+    // The page's own Archive and Delete wait, so there is one of each.
+    await expect(top(page).getByRole("button", { name: "Delete" })).toHaveCount(1);
+    await expect(top(page).getByRole("button", { name: "Archive" })).toHaveCount(1);
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    for (const name of ["French", "Japanese kana"]) await top(page).getByRole("checkbox", { name, exact: true }).check();
+    await expect(top(page).locator("[data-chosen-words]")).toHaveText("2 decks chosen");
+    await bar.locator("[data-move-chosen]").click();
+    const dialog = page.getByRole("dialog", { name: "Move 2 decks" });
+    await dialog.locator("[data-new-collection]").fill("Sorted");
+    await dialog.getByRole("button", { name: "Create and move" }).click();
+    await expect(top(page).locator("[data-chosen-words]")).toHaveText("2 decks moved to Sorted.");
+    expect(await names(page)).toEqual(where === "collection" ? ["Spanish verbs"] : []);
+    if (where === "deck") await expect(top(page).getByText("No decks inside now.")).toBeVisible();
+    // Done, and the page's own are back.
+    await top(page).locator("[data-select]").click();
+    await expect(bar).toHaveCount(0);
+    await expect(top(page).getByRole("button", { name: "Delete" })).toHaveCount(1);
+    await top(page).getByRole("button", { name: "Back" }).or(top(page).locator("[data-back]")).first().click();
+    await expect(inHome(page, "French")).toBeVisible();
+    await expect(home(page).getByRole("button", { name: "Sorted", exact: true })).toBeVisible();
+  });
+
+  test(`decks_on_a_${where}_s_page_are_archived_and_deleted_together`, async ({ page }) => {
+    await open(page, where);
+    await top(page).getByRole("checkbox", { name: "French", exact: true }).check();
+    await top(page).locator("[data-archive-chosen]").click();
+    await page.getByRole("dialog", { name: "Archive French?" }).getByRole("button", { name: "Archive" }).click();
+    await expect(top(page).locator("[data-chosen-words]")).toHaveText("French archived. Restore it any time from Archived.");
+    await top(page).getByRole("checkbox", { name: "Japanese kana", exact: true }).check();
+    await top(page).locator("[data-delete-chosen]").click();
+    await page.getByRole("dialog", { name: "Delete Japanese kana?" }).getByRole("button", { name: "Delete" }).click();
+    await expect(top(page).locator("[data-chosen-words]")).toHaveText("Japanese kana deleted. Recently deleted keeps it for 30 days.");
+    expect(await names(page)).toEqual(where === "collection" ? ["Spanish verbs"] : []);
+  });
+
+  test(`escape_ends_choosing_on_a_${where}_s_page_before_it_goes_back`, async ({ page }) => {
+    await open(page, where);
+    const tabs = page.locator("[data-tabs]");
+    const phone = (page.viewportSize()?.width ?? 0) < 760;
+    if (phone) await expect(tabs).toHaveCount(0);
+    // From a tick, and from the page itself.
+    for (const from of ["tick", "page"]) {
+      if (from === "tick") await top(page).getByRole("checkbox", { name: "French", exact: true }).check();
+      else {
+        await top(page).locator("[data-select]").click();
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      }
+      await page.keyboard.press("Escape");
+      await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
+      await expect(top(page)).toHaveAttribute("data-page", where);
+      await expect(top(page).locator("[data-select]")).toBeFocused();
+    }
+    if (phone) await expect(tabs).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(top(page)).toHaveAttribute("data-page", "home");
+  });
+
+  test(`select_moves_nothing_on_a_${where}_s_page_and_done_stays_in_reach`, async ({ page }) => {
+    await open(page, where);
+    // From the page's title, as pressing may scroll it.
+    const at = () => top(page).evaluate((el) => (el.querySelector(".item")?.getBoundingClientRect().top ?? NaN) - (el.querySelector("h1")?.getBoundingClientRect().top ?? NaN));
+    await top(page).locator("[data-select]").click();
+    const before = await at();
+    await top(page).locator("[data-select]").click();
+    expect(Math.abs((await at()) - before)).toBeLessThan(1);
+    // More than fill the screen.
+    await page.evaluate(async (where) => {
+      const fake = (window as unknown as { kataFake: Fake & { decks(day: { zone: string; now: number }): Promise<{ decks: { id: string; name: string; collection: string }[] }> } }).kataFake;
+      const { decks } = await fake.decks({ zone: "UTC", now: Date.now() });
+      const spanish = decks.find((deck) => deck.name === "Spanish verbs");
+      const made = [];
+      for (let i = 0; i < 20; i += 1) made.push(await fake.createDeck(`Extra ${String(i)}`, spanish?.collection ?? null));
+      if (where === "deck") await fake.moveDecks(made, spanish?.id ?? null, null);
+      window.dispatchEvent(new Event("focus"));
+    }, where);
+    const last = top(page).getByRole("checkbox", { name: "Extra 9", exact: true });
+    await last.scrollIntoViewIfNeeded();
+    await last.check();
+    await expect(top(page).locator("[data-select]")).toBeInViewport({ ratio: 1 });
+    await expect(top(page).locator("[data-chosen-bar]")).toBeInViewport({ ratio: 1 });
+  });
+
+  test(`choosing_on_a_${where}_s_page_has_no_accessibility_faults_and_fits_large_text`, async ({ page }) => {
+    await open(page, where);
+    await top(page).getByRole("checkbox", { name: "French", exact: true }).check();
+    const axe = new AxeBuilder({ page });
+    if (where === "deck") axe.include("[data-decks-inside]").include("[data-chosen-bar]").include("[data-scope=all]");
+    const { violations } = await axe.analyze();
+    expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(" ")}`)).toEqual([]);
+    await setTextSize(page, "200%");
+    const over = await top(page).evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(over).toBeLessThanOrEqual(0);
+  });
+}
+
+test("an_archived_deck_s_page_offers_no_choosing", async ({ page }) => {
+  await open(page, "deck");
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake }).kataFake;
+    await fake.setArchived("deck", fake.deckNamed("Spanish verbs"), true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(top(page).locator("[data-archived-banner]")).toBeVisible();
+  await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
+  await expect(top(page).locator("[data-decks-inside]")).toBeVisible();
+  await expect(top(page).locator("[data-select]")).toHaveCount(0);
+});
+
+test("a_page_with_one_deck_has_nothing_to_choose_among", async ({ page }) => {
+  await open(page, "collection");
+  for (const name of ["French", "Japanese kana"]) await top(page).getByRole("checkbox", { name, exact: true }).check();
+  await top(page).locator("[data-delete-chosen]").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await expect(top(page).locator("[data-chosen-words]")).toHaveText(/^2 decks deleted/);
+  await top(page).locator("[data-select]").click();
+  await expect(top(page).locator("[data-select]")).toHaveCount(0);
+  // The button is gone with the need for it: the title has the focus.
+  await expect(top(page).getByRole("heading", { level: 1 })).toBeFocused();
+});

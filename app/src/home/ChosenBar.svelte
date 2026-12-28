@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- What can be done with the decks chosen on Home (decision 194): Move to,
+<!-- What can be done with the decks chosen on a page (decision 194): Move to,
      Archive and Delete, at the page's foot. Choosing goes on after each, so
      one group can be sorted after another. -->
 <script lang="ts">
@@ -21,7 +21,7 @@
   const UNCOUNTED = "Kata couldn't count what's in there. Try again.";
 
   let asking = $state<"move" | "archive" | "delete" | null>(null);
-  /** The decks asked about, as they were chosen: they leave Home before the question does. */
+  /** The decks asked about, as they were chosen: they leave the page before the question does. */
   let asked = $state.raw<readonly DeckSummary[]>([]);
   /** What Delete takes, archived decks inside included. */
   let goes = $state.raw({ decks: 0, cards: 0 });
