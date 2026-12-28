@@ -738,3 +738,35 @@ test("a_page_with_one_deck_has_nothing_to_choose_among", async ({ page }) => {
   // The button is gone with the need for it: the title has the focus.
   await expect(top(page).getByRole("heading", { level: 1 })).toBeFocused();
 });
+
+for (const where of ["home", "collection", "deck"] as const) {
+  test(`the_bar_is_at_the_screen_s_foot_under_a_short_list_and_nothing_else_moves_on_${where}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    if (where === "home") {
+      await page.goto("/");
+      await expect(home(page).locator("[data-deck]").first()).toBeVisible();
+    } else {
+      await open(page, where);
+      await top(page).locator("[data-select]").click();
+    }
+    // A screen taller than any of the three.
+    await page.setViewportSize({ width: page.viewportSize()?.width ?? 0, height: 2400 });
+    const phone = (page.viewportSize()?.width ?? 0) < 760;
+    // Everything over the first deck, and it, from the page's top. A phone's Home sorts on a line of its own, which goes.
+    const places = () =>
+      top(page).evaluate((el) => {
+        const from = el.getBoundingClientRect().top - el.scrollTop;
+        const parts = [...el.querySelectorAll("h1, h2, h3, [data-kind], [data-study], .item")].filter((x) => !x.closest(".side"));
+        return parts.slice(0, parts.findIndex((x) => x.matches(".item")) + 1).map((x) => Math.round(x.getBoundingClientRect().top - from));
+      }).then((all) => (where === "home" && phone ? all.slice(0, -2) : all));
+    const before = await places();
+    await top(page).locator("[data-select]").click();
+    const bar = top(page).locator("[data-chosen-bar]");
+    await expect(bar).toBeVisible();
+    expect(await places()).toEqual(before);
+    if (where !== "deck") {
+      const gap = await bar.evaluate((el) => (el.closest("[data-page]")?.getBoundingClientRect().bottom ?? 0) - el.getBoundingClientRect().bottom);
+      expect(Math.round(gap)).toBe(phone ? 0 : 16);
+    }
+  });
+}

@@ -129,6 +129,7 @@
   const inside = $derived(goes.decks - asked.length);
 </script>
 
+<div class="room"></div>
 <div class="bar" role="group" aria-label="Chosen decks" data-chosen-bar>
   <p bind:this={words} tabindex="-1" role="status" data-chosen-words>{choosing.said !== "" ? choosing.said : choosing.chosen.length > 0 ? `${plural(choosing.chosen.length, "deck")} chosen` : "Choose decks to sort"}</p>
   {#if choosing.problem}<p class="problem" role="alert">{choosing.problem}</p>{/if}
@@ -162,6 +163,22 @@
 {/if}
 
 <style>
+  /* The page is at least as tall as the screen, so the bar is at its foot
+     however short the list, and stays there as decks leave it. */
+  :global([data-page] > div:has(> [data-shown-page] > [data-chosen-bar])) {
+    display: grid;
+    min-height: 100%;
+  }
+
+  :global([data-shown-page]:has(> [data-chosen-bar])) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .room {
+    flex: 1 0 var(--space-part);
+  }
+
   /* Over the room the page keeps at its foot. */
   .bar {
     position: sticky;
@@ -171,7 +188,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem 1rem;
-    margin-block: var(--space-part) -1.75rem;
+    margin-bottom: -1.75rem;
     padding: 0.625rem 0.625rem 0.625rem 1.25rem;
     border-radius: var(--radius);
     background: var(--surface);
@@ -210,7 +227,7 @@
   /* Where the tabs are otherwise: along the screen's foot. */
   :global(.app:not(.wide)) .bar {
     bottom: -1.5rem;
-    margin: var(--space-part) -1.125rem -1.5rem;
+    margin: 0 -1.125rem -1.5rem;
     padding: 0.75rem 1.125rem calc(env(safe-area-inset-bottom) + 0.75rem);
     border-radius: 0;
   }

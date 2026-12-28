@@ -145,6 +145,10 @@
   }
 
   /* The room it takes for itself comes from around it, so nothing moves as choosing begins. */
+  .panel.choosing {
+    margin-block: calc(var(--space-part) - 0.5rem) -0.5rem;
+  }
+
   .title.choosing {
     margin-block: -1.25rem 0.625rem;
   }
