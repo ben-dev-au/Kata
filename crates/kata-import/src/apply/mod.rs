@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Applying a confirmed plan: 500 cards at a time, each batch storing its
 //! images and long fields first, links rewritten to the stored files, then
-//! written whole with one `import_batch`. The library is held for one file
+//! written whole with one `import_next`. The library is held for one file
 //! or one batch at a time, never across the import, so the app stays
 //! usable; Stop is read between files and between batches, and a stop
 //! leaves whole batches only.
@@ -75,9 +75,10 @@ pub struct ImportSummary {
     pub updated: u32,
     /// Answers that came in.
     pub answers: u32,
-    /// The collections new cards went to, none for no collection, each with
-    /// its place in the plan's list: one made may have another name than it
-    /// was asked by.
+    /// The collections new cards went to, each once, none for no collection,
+    /// with the place in the plan's list of the one they were for: one made may
+    /// have another name than it was asked by, and a deck moved during the
+    /// import takes its cards along.
     pub collections: Vec<(usize, Option<CollectionId>)>,
     /// Answers dated after the import began, moved back to it.
     pub moved_from_future: u32,
@@ -156,11 +157,17 @@ pub fn apply<L: LibraryAccess>(
         if !cards.is_empty() {
             let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
             let batch = ImportBatch { collection, cards, started_ms };
-            let report = library.with(|lib| lib.import_next(&batch, &mut decks)).map_err(core_error)?;
+            let (report, went) = library
+                .with(|lib| Ok((lib.import_next(&batch, &mut decks)?, lib.import_went_to(&decks)?)))
+                .map_err(core_error)?;
             if let Some(at) = into.filter(|_| report.collection.is_some() || report.added > 0) {
                 collections[at] = report.collection.into();
-                if !summary.collections.contains(&(at, report.collection)) {
-                    summary.collections.push((at, report.collection));
+                // Where its decks are now: they may have been moved since the last batch.
+                summary.collections.retain(|&(one, _)| one != at);
+                for to in went {
+                    if !summary.collections.iter().any(|&(_, one)| one == to) {
+                        summary.collections.push((at, to));
+                    }
                 }
             }
             summary.added += report.added;

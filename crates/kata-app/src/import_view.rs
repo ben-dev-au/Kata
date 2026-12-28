@@ -182,8 +182,8 @@ pub struct IntoView {
 pub struct WentIntoView {
     pub name: Option<String>,
     pub id: Option<String>,
-    /// Its place in the plan's list, where it may have had no id yet or
-    /// another name.
+    /// The place in the plan's list of the one its cards were for: it may
+    /// have had no id yet or another name there.
     pub at: usize,
 }
 

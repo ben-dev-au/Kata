@@ -3,7 +3,7 @@
 //! one go, and the marks that let the same file come in again.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, params};
@@ -138,6 +138,8 @@ pub struct FileDecks {
     at: HashMap<Option<DeckId>, HashMap<Vec<String>, DeckId>>,
     /// Those made, by the deck they were made in and their name.
     made: HashMap<(Option<DeckId>, String), DeckId>,
+    /// Those that took a card.
+    took: HashSet<DeckId>,
 }
 
 impl FileDecks {
@@ -162,8 +164,9 @@ pub struct ImportReview {
 /// What a batch wrote.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BatchReport {
-    /// The collection the batch's new cards went to, for the next batch;
-    /// none for a batch without any.
+    /// The collection the batch was for, by its id if it was new, for the
+    /// next batch; none for a batch in no collection. Decks moved since they
+    /// were found may be elsewhere: see [`Library::import_went_to`].
     pub collection: Option<CollectionId>,
     pub added: u32,
     pub updated: u32,
@@ -292,8 +295,9 @@ impl HeldAnswers {
 
 impl Library {
     /// Writes a batch of cards from a file in one transaction: nothing is
-    /// kept if any part fails. New cards go to the deck at their path in the
-    /// batch's collection, made (parents first) if missing. A matched card
+    /// kept if any part fails. New cards go to the deck their plan found
+    /// ([`ImportCard::here`]), wherever it is, else to the one at their path in
+    /// the batch's collection, made (parents first) if missing. A matched card
     /// takes the file's fields only when `take_fields` is set (and, with
     /// `keep_edits`, it has no edit since), and one that is deleted is never
     /// written. Answers given twice, or at or before a card's mark, are
@@ -706,31 +710,51 @@ impl Library {
         collection: Option<CollectionId>,
         card: &ImportCard,
     ) -> Result<DeckId> {
-        let mut parent: Option<DeckId> = None;
-        for (depth, name) in (1..).zip(&card.deck) {
-            let id = if let Some(id) = decks.get(card, depth) {
+        let (known, mut deepest) = self.import_deck_known(decks, card)?;
+        if let Some(id) = deepest {
+            decks.put(card, known, id);
+        }
+        for depth in known + 1..=card.deck.len() {
+            let parent = deepest;
+            let id = if let Some(id) = self.import_deck_named(decks, collection, parent, card, depth)? {
                 id
             } else {
-                let found = self.import_deck_here(decks, collection, parent, card, depth)?;
-                let id = found.unwrap_or_else(|| {
-                    let id = DeckId::new();
-                    let mut fields = vec![DeckField::Name(name.clone()), DeckField::Collection(collection)];
-                    fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
-                    ops.push(Op::SetDeck { id, fields });
-                    decks.made.insert((parent, name.clone()), id);
-                    id
-                });
-                decks.put(card, depth, id);
+                let id = DeckId::new();
+                let name = &card.deck[depth - 1];
+                let mut fields = vec![DeckField::Name(name.clone()), DeckField::Collection(collection)];
+                fields.extend(parent.map(|p| DeckField::Parent(Some(p))));
+                ops.push(Op::SetDeck { id, fields });
+                decks.made.insert((parent, name.clone()), id);
                 id
             };
-            parent = Some(id);
+            decks.put(card, depth, id);
+            deepest = Some(id);
         }
-        parent.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))
+        let deck = deepest.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))?;
+        decks.took.insert(deck);
+        Ok(deck)
     }
 
-    /// The deck a new card's path leads to at `depth`, under `parent`: one
-    /// the import has used, the one its plan found, or one of that name.
-    fn import_deck_here(
+    /// The deck furthest down a new card's path that the import has used or
+    /// its plan found, and how far down it is. Those above it on the path
+    /// don't matter: it may have left them, and they may be gone.
+    fn import_deck_known(&self, decks: &FileDecks, card: &ImportCard) -> Result<(usize, Option<DeckId>)> {
+        for depth in (1..=card.deck.len()).rev() {
+            if let Some(id) = decks.get(card, depth) {
+                return Ok((depth, Some(id)));
+            }
+            if let Some(&id) = card.here.get(depth - 1)
+                && self.live(Table::Decks, id.as_uuid())?
+            {
+                return Ok((depth, Some(id)));
+            }
+        }
+        Ok((0, None))
+    }
+
+    /// The deck in `parent`, or at the top of `collection`, that has the name
+    /// at `depth` on a new card's path.
+    fn import_deck_named(
         &self,
         decks: &FileDecks,
         collection: Option<CollectionId>,
@@ -738,25 +762,24 @@ impl Library {
         card: &ImportCard,
         depth: usize,
     ) -> Result<Option<DeckId>> {
-        if let Some(id) = decks.get(card, depth) {
-            return Ok(Some(id));
-        }
-        if let Some(&id) = card.here.get(depth - 1)
-            && self.live(Table::Decks, id.as_uuid())?
-        {
-            return Ok(Some(id));
-        }
         let name = &card.deck[depth - 1];
         if let Some(&id) = decks.made.get(&(parent, name.clone())) {
             return Ok(Some(id));
         }
-        // A deck whose collection was deleted is in none.
+        if parent.is_none() && collection.is_none() && !card.here.is_empty() {
+            // The plan's own deck is gone: another of its name in no
+            // collection holds other cards.
+            return Ok(None);
+        }
+        // A deck whose collection was deleted is in none, and one in a
+        // parent is wherever the parent is.
         let found: Option<Uuid> = self
             .conn
             .prepare_cached(&format!(
                 "SELECT d.id FROM decks d
                       LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
-                 WHERE col.id IS ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
+                 WHERE d.tree_parent IS ?2 AND (?2 IS NOT NULL OR col.id IS ?1) AND d.name = ?3
+                       AND {DECK_IS_LIVE}
                  ORDER BY d.id LIMIT 1"
             ))?
             .query_row(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
@@ -764,6 +787,25 @@ impl Library {
             })
             .optional()?;
         Ok(found.map(DeckId::from_uuid))
+    }
+
+    /// The collections now holding the decks that took an import's new
+    /// cards, none for a deck in no collection. Decks deleted since are left out.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn import_went_to(&self, decks: &FileDecks) -> Result<BTreeSet<Option<CollectionId>>> {
+        let mut into = BTreeSet::new();
+        for &deck in &decks.took {
+            if !self.live(Table::Decks, deck.as_uuid())? {
+                continue;
+            }
+            into.insert(match self.home_of(deck)? {
+                Some(home) if self.live(Table::Collections, home.as_uuid())? => Some(home),
+                _ => None,
+            });
+        }
+        Ok(into)
     }
 
     /// Leaves out the decks deleted since an earlier batch: its next cards
@@ -782,8 +824,9 @@ impl Library {
 
     /// The archived collections and decks importing `cards` into
     /// `collection` adds to or updates, collections first, then decks top
-    /// first, each once. A new card restores `collection` and each archived
-    /// deck on its path; a matched card the file changes (its fields,
+    /// first, each once. A new card restores the deck it goes to, those that
+    /// deck is in and their collection, or `collection` when its decks are all
+    /// new; a matched card the file changes (its fields,
     /// answers past its mark, those a picture card doesn't hold, or answers it
     /// holds only as undone, which come back) restores its own collection and each archived
     /// deck holding it, wherever it is. A matched card with nothing new,
@@ -842,9 +885,9 @@ impl Library {
             } else if let Some(into) = into
                 && paths.insert((&c.deck, &c.here))
             {
-                let mut deepest = None;
-                for depth in 1..=c.deck.len() {
-                    let Some(deck) = self.import_deck_here(used, into, deepest, c, depth)? else { break };
+                let (known, mut deepest) = self.import_deck_known(used, c)?;
+                for depth in known + 1..=c.deck.len() {
+                    let Some(deck) = self.import_deck_named(used, into, deepest, c, depth)? else { break };
                     deepest = Some(deck);
                 }
                 match (deepest, into) {

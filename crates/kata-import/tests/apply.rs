@@ -1157,13 +1157,18 @@ fn a_deck_made_here_since_the_plan_keeps_to_its_own_cards() {
 }
 
 /// Runs `plan`, and `then` once its first 500 cards are in.
-fn run_and(plan: &ImportPlan, files: &mut PackageFiles, lib: &Mutex<Library>, then: &dyn Fn(&mut Library)) {
+fn run_and(
+    plan: &ImportPlan,
+    files: &mut PackageFiles,
+    lib: &Mutex<Library>,
+    then: &dyn Fn(&mut Library),
+) -> ImportSummary {
     let progress = |p: Progress| {
         if p.stage == Stage::Cards && p.done == 500 {
             then(&mut lib.lock().unwrap());
         }
     };
-    apply(plan, Some(files), lib, &progress, &AtomicBool::new(false)).unwrap();
+    apply(plan, Some(files), lib, &progress, &AtomicBool::new(false)).unwrap()
 }
 
 #[test]
@@ -1174,9 +1179,11 @@ fn a_deck_moved_or_renamed_during_its_import_still_takes_the_rest() {
     let name = plan.cards[0].card.deck[0].clone();
     let only = |lib: &Library| lib.decks(&Day::utc(NOW)).unwrap()[0].id;
     let moved = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
-    run_and(&plan, &mut files, &moved, &|lib| {
+    let summary = run_and(&plan, &mut files, &moved, &|lib| {
         lib.move_decks_to_new(&[only(lib)], "Uni").unwrap();
     });
+    let uni = moved.lock().unwrap().collections().unwrap()[0].id;
+    assert_eq!(summary.collections, [(0, Some(uni))], "where they are, not where they were going");
     assert_eq!(held_by_deck(&moved), [(name, 1_100)]);
     let renamed = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
     run_and(&plan, &mut files, &renamed, &|lib| {

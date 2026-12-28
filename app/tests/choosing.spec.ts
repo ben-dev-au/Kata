@@ -3,6 +3,7 @@
 // or deleted from its page (decision 195).
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { FakeCore } from "../src/core/fake";
 import { setTextSize } from "./text-size";
 
 interface Fake {
@@ -326,6 +327,33 @@ test("a_count_that_comes_once_the_page_is_left_asks_nothing", async ({ page }) =
   await expect(page.locator("[data-review]")).toBeVisible();
   await countNow(page);
   await expect(page.locator("dialog[open]")).toHaveCount(0);
+});
+
+test("a_count_that_comes_during_a_review_asks_nothing", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await holdCounts(page, "deleteCounts");
+  await home(page).locator("[data-delete-chosen]").click();
+  await page.evaluate(() => (document.querySelector("[data-page=home] [data-review-open]") as HTMLElement).click());
+  await expect(page.locator("[data-review]")).toBeVisible();
+  await countNow(page);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await page.locator("[data-review-close]").click();
+  await expect(page.locator("[data-review]")).toHaveCount(0);
+  // Nor on a collection's page, with quitting held over it since.
+  await home(page).locator("[data-open-collection]").first().click();
+  await holdCounts(page, "collectionCounts");
+  await top(page).locator("[data-delete-collection]").click();
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: FakeCore }).kataFake;
+    const { rows } = await fake.browse({ text: "", deck: null }, null, 1);
+    fake.failWrites(true);
+    for (const row of rows) await fake.review({ card: row.id, key: "front" }, "good", "flip", 1_000);
+    void fake.requestQuit();
+  });
+  await expect(page.locator("dialog[data-quit]")).toBeVisible();
+  await countNow(page);
+  await expect(page.locator("dialog[open]")).toHaveCount(1);
 });
 
 test("focus_stays_in_the_bar_when_every_chosen_deck_is_gone", async ({ page }) => {
