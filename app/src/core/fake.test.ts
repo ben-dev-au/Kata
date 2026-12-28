@@ -419,3 +419,18 @@ test("scrolling on in a sorted list keeps the order it began with, as in the cor
     vi.useRealTimers();
   }
 });
+
+test("decks deleted together share one time, however long it takes", async () => {
+  const core = new FakeCore();
+  const ids = [await core.createDeck("Beta", null), await core.createDeck("Alpha", null)];
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 1));
+  try {
+    await core.deleteDecks(ids);
+    const kept = await core.recentlyDeleted();
+    expect(kept.map((d) => d.name)).toEqual(["Alpha", "Beta"]);
+    expect(new Set(kept.map((d) => d.at)).size).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});

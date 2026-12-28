@@ -1237,8 +1237,10 @@ export class FakeCore implements CoreApi {
     return this.#slowly(() => {
       for (const deckId of ids) parsedId(deckId);
       const total = { decks: 0, cards: 0 };
+      // One time for them all, as the core's one write has.
+      const at = Date.now();
       for (const deck of this.#outermost(ids)) {
-        const taken = this.#take(subtree(this.#places(), deck.id), { kind: "deck", id: deck.id }, deck.name);
+        const taken = this.#take(subtree(this.#places(), deck.id), { kind: "deck", id: deck.id }, deck.name, at);
         total.decks += taken.decks.length;
         total.cards += taken.cards.length;
       }
@@ -1349,8 +1351,8 @@ export class FakeCore implements CoreApi {
   }
 
   /** Delete these decks (each before what it holds) and their cards, as one delete. */
-  #take(decks: readonly string[], what: EntityRef, name: string): Binned<FakeDeck, FakeCard> {
-    const binned: Binned<FakeDeck, FakeCard> = { what, at: Date.now(), name, decks: [], cards: [], members: [] };
+  #take(decks: readonly string[], what: EntityRef, name: string, at = Date.now()): Binned<FakeDeck, FakeCard> {
+    const binned: Binned<FakeDeck, FakeCard> = { what, at, name, decks: [], cards: [], members: [] };
     for (const deckId of decks) {
       const at = this.#decks.findIndex((d) => d.id === deckId);
       const deck = this.#decks[at];
