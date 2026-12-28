@@ -31,6 +31,10 @@
   );
   /** Its decks being chosen, to move, archive or delete together (decision 194). */
   const choosing = new Choosing(() => tops);
+  let chooseRow = $state<ReturnType<typeof ChooseRow>>();
+  $effect.pre(() => {
+    if (id !== "none" && !library.collection(id)) chooseRow?.close();
+  });
   const count = $derived(library.decksIn(id === "none" ? null : id).length);
   const now = $derived.by(() => {
     void library.changes;
@@ -111,7 +115,7 @@
 </script>
 
 <PageHead title={name} back />
-<ChooseRow {choosing} closed={id !== "none" && !library.collection(id)} can={count > 1} under="title">
+<ChooseRow bind:this={chooseRow} {choosing} can={count > 1} under="title">
   <p class="kind" data-kind>
     {#if id === "none"}{plural(count, "deck")}{:else}<Icon name="folder" />Collection, {plural(count, "deck")}{/if}
   </p>

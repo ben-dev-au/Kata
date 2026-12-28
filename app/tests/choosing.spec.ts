@@ -922,10 +922,11 @@ test("done_past_the_last_deck_keeps_what_follows_where_it_is", async ({ page }) 
       const pane = el.closest("[data-page]");
       if (pane) pane.scrollTop += el.getBoundingClientRect().top - y;
     }, y);
-  // The Cards heading the first thing in sight, then the cards themselves, with the heading gone by.
+  // The Cards heading the first thing in sight; the cards themselves, with the heading gone by; Progress, likewise.
   for (const [what, y] of [
     [cards, 30],
     [row, -40],
+    [top(page).locator("[data-progress] .panel"), 5],
   ] as const) {
     if (!(await top(page).locator("[data-chosen-bar]").isVisible())) await top(page).locator("[data-select]").click();
     await scrollTo(what, y);
@@ -938,26 +939,33 @@ test("done_past_the_last_deck_keeps_what_follows_where_it_is", async ({ page }) 
   }
 });
 
-test("a_deck_archived_elsewhere_ends_choosing_with_the_reader_s_place_kept", async ({ page }) => {
-  await openLong(page);
-  const item = top(page).locator(".item", { has: page.getByText("Extra 12", { exact: true }) });
-  await item.evaluate((el) => {
-    const pane = el.closest("[data-page]");
-    if (pane) pane.scrollTop += el.getBoundingClientRect().top - 120;
+for (const asking of [false, true]) {
+  test(`a_deck_archived_elsewhere_ends_choosing_with_the_reader_s_place_kept${asking ? "_as_a_question_is_open" : ""}`, async ({ page }) => {
+    await openLong(page);
+    await top(page).getByRole("checkbox", { name: "Extra 12", exact: true }).check();
+    // Among the decks, then past them with the question open, whose own heading is no place on the page.
+    const item = asking ? top(page).locator("[data-card]").nth(5) : top(page).locator(".item", { has: page.getByText("Extra 12", { exact: true }) });
+    await item.evaluate((el) => {
+      const pane = el.closest("[data-page]");
+      if (pane) pane.scrollTop += el.getBoundingClientRect().top - 120;
+    });
+    if (asking) {
+      await top(page).locator("[data-move-chosen]").click();
+      await expect(page.locator("dialog[data-move-dialog]")).toBeVisible();
+    }
+    await settled(page);
+    const at = () => item.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await at();
+    await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: Fake }).kataFake;
+      await fake.setArchived("deck", fake.deckNamed("Spanish verbs"), true);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
+    await settled(page);
+    expect(Math.abs((await at()) - before)).toBeLessThan(2);
   });
-  await settled(page);
-  // The banner comes in above it, and the list stays where it is read.
-  await page.evaluate(async () => {
-    const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    await fake.setArchived("deck", fake.deckNamed("Spanish verbs"), true);
-    window.dispatchEvent(new Event("focus"));
-  });
-  await expect(top(page).locator("[data-chosen-bar]")).toHaveCount(0);
-  await settled(page);
-  const now = await item.evaluate((el) => el.getBoundingClientRect().top);
-  expect(now).toBeGreaterThan(0);
-  expect(now).toBeLessThan(400);
-});
+}
 
 test("a_deck_deleted_elsewhere_ends_choosing_for_good_and_focus_is_kept", async ({ page }) => {
   await open(page, "deck");

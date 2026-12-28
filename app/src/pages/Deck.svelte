@@ -57,6 +57,10 @@
   const inside = $derived(found ? sortTree(found.node.children, home.sort) : []);
   /** The decks inside being chosen, to move, archive or delete together (decision 194). */
   const choosing = new Choosing(() => inside);
+  let chooseRow = $state<ReturnType<typeof ChooseRow>>();
+  $effect.pre(() => {
+    if (deck?.hidden) chooseRow?.close();
+  });
   const collection = $derived(deck?.collection ? (library.collection(deck.collection) ?? null) : null);
   let asking = $state<"move" | "archive" | "delete" | null>(null);
   let asker: HTMLElement | null = null;
@@ -521,7 +525,7 @@
 
     {#if inside.length > 0 || choosing.on}
       <section class="inside" data-decks-inside aria-labelledby="inside-{id}">
-        <ChooseRow {choosing} closed={deck.hidden} can={!deck.hidden && found !== null && decksInside(found.node) > 1} under="part">
+        <ChooseRow bind:this={chooseRow} {choosing} can={!deck.hidden && found !== null && decksInside(found.node) > 1} under="part">
           <div class="row-head"><h2 id="inside-{id}">Decks inside</h2><span>{n(inside.length)}</span></div>
         </ChooseRow>
         {#if inside.length === 0}<p class="empty">No decks inside now.</p>{/if}

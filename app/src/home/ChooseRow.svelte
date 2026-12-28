@@ -16,15 +16,13 @@
     can: boolean;
     /** What it stands under: Home's panel, a page's title, or the part of a page before it. */
     under: "panel" | "title" | "part";
-    /** What holds the decks is archived or gone, from elsewhere: nothing in it is sorted now. */
-    closed?: boolean;
     /** What the row says. */
     children: Snippet;
     /** What follows Select, until decks are being chosen. */
     after?: Snippet;
   }
 
-  const { choosing, can, under, closed = false, children, after }: Props = $props();
+  const { choosing, can, under, children, after }: Props = $props();
   const { home, review } = useApp();
   const page = pageIfAny();
   let row = $state<HTMLElement>();
@@ -45,7 +43,7 @@
 
   /**
    * What stays put as decks change height: the first deck in sight under
-   * `row`, or past the last one the heading there, in sight or just gone by.
+   * `row`, or past the last one the heading of the first part in sight.
    * Nothing with the list's start in sight, or no list: all over it stays.
    */
   function keptIn(pane: HTMLElement, row: HTMLElement): HTMLElement | undefined {
@@ -57,8 +55,9 @@
     const seen = decks.find((deck) => topOf(deck) >= under);
     if (seen) return seen;
     const end = topOf(last);
-    const after = [...pane.querySelectorAll<HTMLElement>("h2")].filter((h) => topOf(h) > end).sort((a, b) => topOf(a) - topOf(b));
-    return after.find((h) => topOf(h) >= under) ?? after.at(-1) ?? last;
+    const after = [...pane.querySelectorAll<HTMLElement>("h2:not(dialog h2)")].filter((h) => !row.contains(h) && topOf(h) > end).sort((a, b) => topOf(a) - topOf(b));
+    // More of it than a line, so not one all but gone.
+    return after.find((h) => (h.closest("section") ?? h).getBoundingClientRect().bottom > under + h.offsetHeight) ?? after.at(-1) ?? last;
   }
 
   /**
@@ -90,9 +89,14 @@
     if (page?.top && !covered(review)) focusIfLost(pageTitle());
   }
 
-  $effect(() => {
-    if (closed && choosing.on) void turn(() => choosing.stop()).then(refocus);
-  });
+  /**
+   * What holds the decks was archived or deleted elsewhere: nothing in it is
+   * sorted now. The page calls this before it draws anything for that, or
+   * what is being read has already moved.
+   */
+  export function close(): void {
+    if (choosing.on) void turn(() => choosing.stop()).then(refocus);
+  }
 
   // The list went with what held it, deleted elsewhere: it doesn't come back choosing.
   onDestroy(() => {
