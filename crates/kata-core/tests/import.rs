@@ -910,6 +910,24 @@ fn a_deck_deleted_during_an_import_stays_deleted_and_the_rest_go_to_a_new_one() 
 }
 
 #[test]
+fn a_deck_deleted_during_an_import_never_gives_the_rest_to_another_that_took_its_name() {
+    let (mut lib, _) = device_at(T0);
+    let uni = lib.create_collection("Uni").unwrap();
+    let theirs = lib.create_deck("Spanish", Some(uni)).unwrap();
+    let mut decks = FileDecks::default();
+    let report = lib.import_next(&new_in(&["Spanish"], &[], "g1"), &mut decks).unwrap();
+    assert_eq!(report.added, 1);
+    let mine = lib.decks(&Day::utc(T0)).unwrap().into_iter().find(|d| d.id != theirs).unwrap().id;
+    lib.delete_tree(mine).unwrap();
+    lib.move_deck(theirs, None, None).unwrap();
+    for guid in ["g2", "g3"] {
+        lib.import_next(&new_in(&["Spanish"], &[], guid), &mut decks).unwrap();
+    }
+    assert_eq!(held(&lib), [("Spanish".to_owned(), 0), ("Spanish".to_owned(), 2)]);
+    assert_eq!(lib.deck_counts(&[theirs]).unwrap().cards, 0);
+}
+
+#[test]
 fn a_planned_deck_in_the_archive_comes_back_though_the_import_makes_a_collection() {
     let (mut lib, _) = device_at(T0);
     lib.import_batch(&new_in(&["Spanish"], &[], "g1")).unwrap();

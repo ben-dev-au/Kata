@@ -151,6 +151,8 @@ impl Places {
         // Top decks taken by one of the file's, so another of the same name
         // coming out of its parent is told apart from it.
         let mut tops: HashSet<(usize, String)> = HashSet::new();
+        // The top deck made for each of the file's whose decks went too deep.
+        let mut apart: HashMap<(usize, &str), String> = HashMap::new();
         let held = Held::new(here);
         // Whether one of that name here holds other cards, and none from `path`.
         let is_others = |into: &ImportCollection, name: &str, path: &[String]| {
@@ -188,7 +190,22 @@ impl Places {
                     }
                     // Too deep there: by the file's own path, from the top.
                     Some(_) => {
-                        let top = free_name(&path[0], |name| is_others(wanted, name, &path[..1]));
+                        let top = match decks.get(&path[..1]) {
+                            // Its own top deck, where that is still a top one there.
+                            Some(Place { into: at, path, .. }) if *at == into && path.len() == 1 => {
+                                path[0].clone()
+                            }
+                            _ => apart
+                                .entry((into, path[0].as_str()))
+                                .or_insert_with(|| {
+                                    free_name(&path[0], |name| {
+                                        tops.contains(&(into, name.to_string()))
+                                            || is_others(wanted, name, &path[..1])
+                                    })
+                                })
+                                .clone(),
+                        };
+                        tops.insert((into, top.clone()));
                         let here = held.own(wanted, &top, &path[..1]).into_iter().collect();
                         Place { into, path: [&[top], &path[1..]].concat(), here }
                     }
@@ -450,6 +467,27 @@ mod tests {
         let taken = Choices { taken: ["A".to_string()].into(), ..Choices::default() };
         let places = Places::new([path("A/B"), path("A/C")].iter().map(Vec::as_slice), &taken, &loose);
         assert_eq!(["A/B", "A/C"].map(|p| places.decks[&path(p)].path.join("/")), ["A 2/B", "A 2/C"]);
+    }
+
+    #[test]
+    fn a_path_too_deep_once_joined_keeps_clear_of_the_files_other_decks() {
+        let deep = vec!["x"; MAX_DECK_LEVELS].join("/");
+        let mut loose = Here::default();
+        loose.add(&path("A"), &state(None, &deep));
+        let taken = Choices { taken: ["A".to_string()].into(), ..Choices::default() };
+        let paths = ["A/B", "A/C", "A 2", "A 2/D"].map(path);
+        let places = Places::new(paths.iter().map(Vec::as_slice), &taken, &loose);
+        assert_eq!(
+            paths.each_ref().map(|p| places.decks[p].path.join("/")),
+            ["A 3/B", "A 3/C", "A 2", "A 2/D"]
+        );
+        // One whose own top deck is still a top one goes in it.
+        let mut moved = Here::default();
+        moved.add(&path("A/B"), &state(None, &deep));
+        let paths = ["A/B", "A/B/C"].map(path);
+        let places = Places::new(paths.iter().map(Vec::as_slice), &Choices::default(), &moved);
+        assert_eq!(places.decks[&paths[1]].path.join("/"), "A/B/C");
+        assert_eq!(places.decks[&path("A")].path.join("/"), "A");
     }
 
     #[test]

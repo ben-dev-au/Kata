@@ -140,6 +140,8 @@ pub struct FileDecks {
     made: HashMap<(Option<DeckId>, String), DeckId>,
     /// Those that took a card.
     took: HashSet<DeckId>,
+    /// The names of the top decks it used that were deleted since.
+    gone: HashSet<String>,
 }
 
 impl FileDecks {
@@ -148,6 +150,7 @@ impl FileDecks {
     pub fn next_collection(&mut self) {
         self.at.clear();
         self.made.clear();
+        self.gone.clear();
     }
 
     fn get(&self, card: &ImportCard, depth: usize) -> Option<DeckId> {
@@ -775,9 +778,9 @@ impl Library {
         if let Some(&id) = decks.made.get(&(parent, name.clone())) {
             return Ok(Some(id));
         }
-        if parent.is_none() && collection.is_none() && !card.here.is_empty() {
-            // The plan's own deck is gone: another of its name in no
-            // collection holds other cards.
+        if parent.is_none() && collection.is_none() && (!card.here.is_empty() || decks.gone.contains(name)) {
+            // The plan's own deck is gone, or the one the import used:
+            // another of its name in no collection holds other cards.
             return Ok(None);
         }
         // A deck whose collection was deleted is in none, and one in a
@@ -818,7 +821,7 @@ impl Library {
     }
 
     /// Leaves out the decks deleted since an earlier batch, so no more cards
-    /// go to them.
+    /// go to them, and keeps the names of the top ones.
     fn forget_deleted(&self, decks: &mut FileDecks) -> Result<()> {
         let mut gone = HashSet::new();
         for id in decks.at.values().flat_map(HashMap::values) {
@@ -826,7 +829,16 @@ impl Library {
                 gone.insert(*id);
             }
         }
-        decks.at.values_mut().for_each(|at| at.retain(|_, id| !gone.contains(id)));
+        let FileDecks { at, gone: names, .. } = decks;
+        for at in at.values_mut() {
+            at.retain(|path, id| {
+                let keep = !gone.contains(id);
+                if let ([top], false) = (path.as_slice(), keep) {
+                    names.insert(top.clone());
+                }
+                keep
+            });
+        }
         decks.made.retain(|_, id| !gone.contains(id));
         Ok(())
     }

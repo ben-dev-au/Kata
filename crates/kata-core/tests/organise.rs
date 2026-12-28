@@ -603,6 +603,32 @@ fn decks_deleted_together_can_come_back_one_at_a_time() {
 }
 
 #[test]
+fn a_deck_out_of_one_deleted_before_comes_back_alone_from_a_delete_of_both() {
+    let (mut lib, clock) = device_at(T0);
+    let [top, middle, low] = ["Top", "Middle", "Low"].map(|name| lib.create_deck(name, None).unwrap());
+    lib.move_deck(middle, Some(top), None).unwrap();
+    lib.move_deck(low, Some(middle), None).unwrap();
+    let q = lib.add_card(low, card(CardKind::Basic, "Q")).unwrap();
+    lib.delete(EntityRef::Card(q)).unwrap();
+    clock.advance(HOUR_MS);
+    lib.delete_tree(middle).unwrap();
+    // Brings its deck back with it, out of the one still deleted.
+    lib.restore_deleted(EntityRef::Card(q)).unwrap();
+    assert_eq!(listed(&lib), ["Low", "Top"]);
+    assert_eq!(summary(&lib, low).parent, None);
+    clock.advance(HOUR_MS);
+    lib.delete_decks(&[top, low]).unwrap();
+    let deleted = lib.recently_deleted(clock.now_ms()).unwrap();
+    let mut found: Vec<_> = deleted.iter().map(|d| (d.name.as_str(), d.decks, d.cards)).collect();
+    found.sort_unstable();
+    assert_eq!(found, [("Low", 1, 1), ("Middle", 1, 0), ("Top", 1, 0)]);
+    lib.restore_deleted(EntityRef::Deck(top)).unwrap();
+    assert_eq!(listed(&lib), ["Top"]);
+    lib.restore_deleted(EntityRef::Deck(low)).unwrap();
+    assert_eq!(listed(&lib), ["Low", "Top"]);
+}
+
+#[test]
 fn a_collection_deleted_with_its_decks_is_one_delete() {
     let (mut lib, clock) = device_at(T0);
     let uni = lib.create_collection("Uni").unwrap();

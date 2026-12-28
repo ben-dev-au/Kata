@@ -128,15 +128,21 @@ impl Library {
     }
 
     /// Deletes several decks as [`Library::delete_tree`] deletes one, all or
-    /// none. Recently deleted lists each on its own.
+    /// none. Each is a delete of its own, so Recently deleted lists each
+    /// apart, even one that was in another before.
     ///
     /// # Errors
     /// `NotFound` if one isn't live.
     pub fn delete_decks(&mut self, ids: &[DeckId]) -> Result<DeleteCounts> {
         // Under the write lock, so what is chosen is still the tree when written.
         self.in_write(|lib| {
-            let decks = lib.with_inside(&lib.outermost(ids)?)?;
-            lib.delete_all(&decks, None)
+            let mut all = DeleteCounts { decks: 0, cards: 0 };
+            for deck in lib.outermost(ids)? {
+                let took = lib.delete_all(&lib.live_subtree(deck.as_uuid())?, None)?;
+                all.decks += took.decks;
+                all.cards += took.cards;
+            }
+            Ok(all)
         })
     }
 
