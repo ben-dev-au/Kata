@@ -82,6 +82,11 @@
 {/each}
 
 <style>
+  /* Each pile keeps its own room above and below, not shared with the next. */
+  .group {
+    display: flow-root;
+  }
+
   .wrap {
     display: grid;
     grid-template-rows: 0fr;

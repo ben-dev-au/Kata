@@ -87,6 +87,39 @@ for (const [kind, words] of [["archived", "Nothing archived."], ["deleted", "Not
   });
 }
 
+test("piles_never_reach_each_other_or_the_line_above", async ({ page }) => {
+  // Loose sheets turn, and a turn swings a wide pile's corners further.
+  for (const width of [390, 700, 1280, 1800]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await expect(page.locator("[data-page=home] [data-sheet]").first()).toBeAttached();
+    for (const where of ["home", "collection"]) {
+      if (where === "collection") {
+        await page.locator("[data-page=home] [data-open-collection]").first().click();
+        await expect(top(page)).toHaveAttribute("data-page", "collection");
+        await expect(top(page).locator("[data-sheet]").first()).toBeAttached();
+      }
+      const seen = await top(page).evaluate((el) => {
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        // Offsets from the page, which may still be sliding in.
+        const from = el.getBoundingClientRect();
+        const piles = [...el.querySelectorAll(".item")].map((item) => {
+          const parts = [...item.querySelectorAll(".card, [data-sheet]")].map((part) => part.getBoundingClientRect());
+          return { column: item.getBoundingClientRect().left - from.left, top: Math.min(...parts.map((r) => r.top)) - from.top, bottom: Math.max(...parts.map((r) => r.bottom)) - from.top };
+        });
+        const heads = [...el.querySelectorAll("[data-section-head], [data-kind]")].map((head) => ({ column: head.getBoundingClientRect().left - from.left, top: head.getBoundingClientRect().top - from.top, bottom: head.getBoundingClientRect().bottom - from.top }));
+        const gaps = piles.map((pile) => {
+          const above = [...heads, ...piles].filter((other) => other !== pile && Math.abs(other.column - pile.column) < 2 && other.top < pile.top).map((other) => pile.top - other.bottom);
+          return Math.min(...above) / rem;
+        });
+        return { gaps, sheets: el.querySelectorAll("[data-sheet]").length };
+      });
+      expect(seen.sheets).toBeGreaterThan(3);
+      expect(Math.min(...seen.gaps), `${where} at ${String(width)}: ${seen.gaps.map((g) => g.toFixed(2)).join(", ")}`).toBeGreaterThanOrEqual(0.7);
+    }
+  }
+});
+
 test("deck_settings_headings_use_home_s_step", async ({ page }) => {
   await page.goto("/");
   await page.locator("[data-page=home] [data-deck]").first().click();

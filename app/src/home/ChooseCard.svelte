@@ -9,7 +9,7 @@
   import Icon from "../nav/Icon.svelte";
   import type { Mark } from "./choosing.svelte";
   import Stack from "./Stack.svelte";
-  import { stackOf } from "./stack";
+  import { roomFor, stackOf } from "./stack";
   import type { Totals } from "./totals";
 
   interface Props {
@@ -29,7 +29,7 @@
   const held = $derived([totals.total > 0 ? plural(totals.total, "card") : "No cards yet", totals.dueCards > 0 ? `${totals.dueCards.toLocaleString("en-AU")} due` : "", inside > 0 ? `${plural(inside, "deck")} inside` : ""].filter((part) => part !== "").join(", "));
 </script>
 
-<div class="item" style:margin-bottom="{(stack.pad + 10).toFixed(0)}px">
+<div class="item" style:margin={roomFor(stack)}>
   <Stack {stack} />
   <div class="card" class:on={mark.tick === "on" && mark.goesWith === null}>
     <label class="row" class:with={mark.goesWith !== null}>
@@ -47,6 +47,7 @@
 
 <style>
   .item {
+    container-type: inline-size;
     position: relative;
   }
 

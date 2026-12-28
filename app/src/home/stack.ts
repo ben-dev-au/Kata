@@ -9,8 +9,8 @@ export interface Sheet {
   readonly x: number;
   /** Downward offset, px. */
   readonly y: number;
-  /** Turn, degrees. */
-  readonly turn: number;
+  /** How far its turn raises one side, and lowers the other, px. */
+  readonly lift: number;
 }
 
 export interface Stack {
@@ -18,7 +18,7 @@ export interface Stack {
   readonly sheets: readonly Sheet[];
   /** How far the stack reaches below the top sheet, px. */
   readonly pad: number;
-  /** The top sheet's own turn, degrees. */
+  /** The top sheet's own lift, px. */
   readonly tilt: number;
 }
 
@@ -32,8 +32,8 @@ const MAX_SHEETS = 4;
 const CARDS_PER_SHEET = 4;
 const MAX_PAD = 18;
 const MAX_SHIFT = 8;
-const MAX_TURN = 3.6;
-const MAX_TILT = 1.4;
+const MAX_LIFT = 9;
+const MAX_TILT = 3.5;
 
 const FLAT: Stack = { sheets: [], pad: 0, tilt: 0 };
 
@@ -50,8 +50,24 @@ export function stackOf(id: string, { due, mastered, total }: StackCounts): Stac
   const sheets: Sheet[] = [];
   for (let i = count; i >= 1; i -= 1) {
     const x = spread(MAX_SHIFT);
-    const turn = spread(MAX_TURN);
-    sheets.push({ x, y: (pad * i) / count, turn });
+    const lift = spread(MAX_LIFT);
+    sheets.push({ x, y: (pad * i) / count, lift });
   }
   return { sheets, pad, tilt: spread(MAX_TILT) };
+}
+
+/** The turn that lifts a side by `lift`, as CSS. By the lift and not an angle,
+    since one angle swings a wide pile's corners into its neighbours. Read
+    against the nearest size container, the pile; a narrow one turns no
+    further than one 18rem wide. */
+export function turned(lift: number): string {
+  return `rotate(atan2(${lift.toFixed(1)}px, max(50cqw, 9rem)))`;
+}
+
+/** The margin that holds a whole pile, turned corners and all, with the page's step under it. */
+export function roomFor({ sheets, tilt }: Stack): string {
+  const lifts = [{ y: 0, lift: tilt }, ...sheets];
+  const above = Math.max(...lifts.map(({ y, lift }) => Math.abs(lift) - y), 0);
+  const below = Math.max(...lifts.map(({ y, lift }) => Math.abs(lift) + y));
+  return `${above.toFixed(1)}px 0 calc(${below.toFixed(1)}px + var(--space-head))`;
 }

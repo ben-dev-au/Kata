@@ -30,6 +30,7 @@
   }
 
   .peek {
+    container-type: inline-size;
     position: absolute;
     width: 9.375rem;
     height: 6rem;
