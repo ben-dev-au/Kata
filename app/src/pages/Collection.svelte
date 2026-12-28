@@ -84,7 +84,8 @@
         if (isGone(error)) await library.settle();
         return null;
       });
-      if (mine !== asks) return;
+      // Asked over another page, it would be there unseen.
+      if (mine !== asks || router.current.key !== entryKey) return;
       countFailed = counted === null;
       if (counted === null) return;
       holds = counted;

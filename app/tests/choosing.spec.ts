@@ -43,6 +43,24 @@ const deletedElsewhere = (page: Page, name: string) =>
     await fake.deleteDecks([fake.deckNamed(name)]);
   }, name);
 
+/** `count` answers only when told to, by `countNow`. */
+const holdCounts = (page: Page, count: "deleteCounts" | "collectionCounts") =>
+  page.evaluate((count) => {
+    const fake = (window as unknown as { kataFake: Record<string, (asked: unknown) => Promise<unknown>> }).kataFake;
+    const real = fake[count]?.bind(fake);
+    fake[count] = async (asked) => {
+      await new Promise((go) => window.addEventListener("count-now", go, { once: true }));
+      return real?.(asked);
+    };
+  }, count);
+
+/** Lets a held count answer, and the page show what it makes of it. */
+const countNow = (page: Page) =>
+  page.evaluate(async () => {
+    window.dispatchEvent(new Event("count-now"));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+
 test("several_decks_move_to_a_new_collection_and_choosing_goes_on", async ({ page }) => {
   await choosing(page);
   await expect(home(page).locator("[data-move-chosen]")).toBeDisabled();
@@ -269,6 +287,55 @@ test("delete_asks_nothing_it_couldn_t_count", async ({ page }) => {
   await home(page).locator("[data-delete-chosen]").click();
   await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveText("Kata couldn't count what's in there. Try again.");
   await expect(page.locator("dialog[data-ask]")).toHaveCount(0);
+  // It is about those chosen then.
+  await box(page, "Forty due").check();
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveCount(0);
+});
+
+test("delete_asks_about_the_decks_chosen_once_the_count_comes", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await box(page, "Forty due").check();
+  await holdCounts(page, "deleteCounts");
+  await home(page).locator("[data-delete-chosen]").click();
+  await box(page, "Forty due").uncheck();
+  await countNow(page);
+  await countNow(page);
+  await expect(page.getByRole("dialog", { name: "Delete One due?" })).toBeVisible();
+});
+
+test("a_count_that_comes_once_the_page_is_left_asks_nothing", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await holdCounts(page, "deleteCounts");
+  await home(page).locator("[data-delete-chosen]").click();
+  await home(page).locator("[data-open-collection]").first().click();
+  await expect(top(page).locator("[data-delete-collection]")).toBeVisible();
+  await countNow(page);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  // Nor on a collection's page, with one of its decks opened since.
+  await holdCounts(page, "collectionCounts");
+  await top(page).locator("[data-delete-collection]").click();
+  await top(page).locator("[data-deck]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  await countNow(page);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+});
+
+test("a_question_that_can_t_be_counted_again_closes", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await box(page, "Forty due").check();
+  await home(page).locator("[data-delete-chosen]").click();
+  const dialog = page.locator("dialog[data-ask]");
+  await expect(dialog).toBeVisible();
+  await deletedElsewhere(page, "Forty due");
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failDeleteCounts(true));
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveText("Kata couldn't count what's in there. Try again.");
+  await expect(inHome(page, "One due")).toHaveCount(0);
+  await expect(box(page, "One due")).toBeChecked();
 });
 
 test("the_table_s_rows_are_chosen_too", async ({ page }) => {

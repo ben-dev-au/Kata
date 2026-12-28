@@ -41,6 +41,9 @@ test("a deck deleted elsewhere is no longer chosen, and one moved inside another
   tree = [node("A", node("C"))];
   expect(ids(choosing)).toEqual(["A"]);
   expect(choosing.mark("C").goesWith).toBe("Deck A");
+  // Unticked, it takes that one with it.
+  choosing.choose(["A"], false);
+  expect(ids(choosing)).toEqual([]);
 });
 
 test("what was done is said until something is chosen, and choosing goes on", () => {

@@ -8,20 +8,22 @@
   import { plural } from "../import/words";
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
   import MoveDialog from "../names/MoveDialog.svelte";
-  import { useApp } from "../nav/context";
+  import { pageIfAny, useApp } from "../nav/context";
   import type { Choosing } from "./choosing.svelte";
 
   const { choosing }: { choosing: Choosing } = $props();
   const { library } = useApp();
+  const page = pageIfAny();
   const ALL_GONE = "Those decks have been deleted, perhaps on another device.";
   const GONE = "One of those decks has been deleted, perhaps on another device. What's left is still chosen.";
+  // Not asked on a guess, which could leave archived decks out.
+  const UNCOUNTED = "Kata couldn't count what's in there. Try again.";
 
   let asking = $state<"move" | "archive" | "delete" | null>(null);
   /** The decks asked about, as they were chosen: they leave Home before the question does. */
   let asked = $state.raw<readonly DeckSummary[]>([]);
   /** What Delete takes, archived decks inside included. */
   let goes = $state.raw({ decks: 0, cards: 0 });
-  let problem = $state("");
   /** What was done, said once its question has closed. */
   let done = "";
   let opener: HTMLElement | null = null;
@@ -40,24 +42,34 @@
     asks += 1;
     const mine = asks;
     opener = from;
-    problem = "";
     done = "";
-    const chosen = choosing.chosen;
-    if (what === "delete") {
+    choosing.refuse("");
+    // Asked over another page, it would be there unseen.
+    if (what === "delete" && !(await count(() => mine === asks && page?.top !== false))) return;
+    asked = choosing.chosen;
+    asking = what;
+  }
+
+  const chosenIds = () => choosing.chosen.map((deck) => deck.id);
+
+  /** Counts what is chosen, again if that changes meanwhile; whether to ask about it, `wanted` still. */
+  async function count(wanted: () => boolean): Promise<boolean> {
+    for (;;) {
+      const chosen = chosenIds();
+      if (chosen.length === 0) return false;
       try {
-        const counted = await library.core.deleteCounts(chosen.map((deck) => deck.id));
-        if (mine !== asks) return;
-        goes = counted;
+        const counted = await library.core.deleteCounts(chosen);
+        if (!wanted()) return false;
+        if (chosenIds().join() === chosen.join()) {
+          goes = counted;
+          return true;
+        }
       } catch (error) {
-        if (mine !== asks) return;
-        // Not asked on a guess, which could leave archived decks out.
         if (isGone(error)) await library.settle();
-        problem = isGone(error) ? (choosing.chosen.length > 0 ? GONE : ALL_GONE) : "Kata couldn't count what's in there. Try again.";
-        return;
+        if (wanted()) choosing.refuse(isGone(error) ? (choosing.chosen.length > 0 ? GONE : ALL_GONE) : UNCOUNTED);
+        return false;
       }
     }
-    asked = chosen;
-    asking = what;
   }
 
   /** Does `change` to the decks asked about. One of them found deleted leaves the rest to be asked about again. */
@@ -70,10 +82,17 @@
         asked = choosing.chosen;
         if (asked.length === 0) {
           // Nothing left to ask about.
-          problem = ALL_GONE;
+          choosing.refuse(ALL_GONE);
           return;
         }
-        if (asking === "delete") goes = await library.core.deleteCounts(ids()).catch(() => goes);
+        if (asking === "delete") {
+          const counted = await library.core.deleteCounts(ids()).catch(() => null);
+          if (counted === null) {
+            choosing.refuse(UNCOUNTED);
+            return;
+          }
+          goes = counted;
+        }
       }
       throw error;
     }
@@ -106,7 +125,7 @@
 
 <div class="bar" role="group" aria-label="Chosen decks" data-chosen-bar>
   <p bind:this={words} tabindex="-1" role="status" data-chosen-words>{choosing.said !== "" ? choosing.said : choosing.chosen.length > 0 ? `${plural(choosing.chosen.length, "deck")} chosen` : "Choose decks to sort"}</p>
-  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+  {#if choosing.problem}<p class="problem" role="alert">{choosing.problem}</p>{/if}
   <div class="acts">
     <button class="pill go" disabled={choosing.chosen.length === 0} data-move-chosen onclick={(e) => void ask("move", e.currentTarget)}>Move to</button>
     <button class="pill" disabled={choosing.chosen.length === 0} data-archive-chosen onclick={(e) => void ask("archive", e.currentTarget)}>Archive</button>

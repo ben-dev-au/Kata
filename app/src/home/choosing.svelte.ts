@@ -20,6 +20,8 @@ export class Choosing {
   #ids = $state.raw(setOf([]));
   /** What the last move, archive or delete did, until something is chosen again. */
   #said = $state("");
+  /** Why the last one asked for couldn't be, until something is chosen again. */
+  #problem = $state("");
   readonly #tops: () => readonly TreeNode[];
   readonly #read = $derived.by(() => this.#marked());
 
@@ -33,6 +35,10 @@ export class Choosing {
 
   get said(): string {
     return this.#said;
+  }
+
+  get problem(): string {
+    return this.#problem;
   }
 
   /** The decks chosen, none inside another. */
@@ -65,8 +71,9 @@ export class Choosing {
   choose(ids: readonly string[], on: boolean): void {
     const asked = setOf(ids);
     this.#said = "";
-    this.#ids = setOf([...[...this.#ids].filter((id) => !asked.has(id)), ...(on ? ids : [])]);
-    // Only those still counted, so a deck unticked doesn't bring back what was chosen inside it before.
+    this.#problem = "";
+    // From those counted, not all once chosen: a deck unticked doesn't bring back one that has moved into it since.
+    this.#ids = setOf([...this.chosen.map((deck) => deck.id).filter((id) => !asked.has(id)), ...(on ? ids : [])]);
     this.#ids = setOf(this.chosen.map((deck) => deck.id));
   }
 
@@ -75,7 +82,14 @@ export class Choosing {
     this.#clear(said);
   }
 
+  /** What was asked for couldn't be, as `problem` tells; those chosen still are. */
+  refuse(problem: string): void {
+    this.#said = "";
+    this.#problem = problem;
+  }
+
   #clear(said: string): void {
+    this.#problem = "";
     this.#ids = setOf([]);
     this.#said = said;
   }
