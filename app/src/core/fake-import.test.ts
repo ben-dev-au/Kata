@@ -104,3 +104,17 @@ test("a deck in no collection joins one of its name only if the file's cards the
   // They came from one inside it.
   expect(goes([["A", "C"]], ["A", "C"], ["A"])).toEqual(["A"]);
 });
+
+test("an import says where its decks are as it ends, not only where they were sent", async () => {
+  const core = new FakeCore();
+  const elsewhere = await core.createCollection("Elsewhere");
+  const id = await core.importFile(words("Term,Definition\nhola,hello\n"));
+  const plan = await core.importPlan(id, { decks: [{ path: [], row: { collection: { name: "Spanish" } } }] });
+  await core.importStart(id, plan.version);
+  await core.importProgress(id);
+  await core.moveDecks([core.deckNamed("words") ?? ""], null, elsewhere);
+  const run = await core.importProgress(id);
+  if (run.state !== "done") throw new Error(run.state);
+  expect(run.summary.nowIn).toEqual([{ id: elsewhere, name: "Elsewhere" }]);
+  expect(run.summary.collections.map((c) => c.id)).not.toContain(elsewhere);
+});

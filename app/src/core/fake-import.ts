@@ -18,6 +18,7 @@ import {
   type ImportPlan,
   type ImportRun,
   type ImportSummary,
+  type IntoCollection,
   type WentInto,
   type NotKept,
   type PlanOptions,
@@ -41,6 +42,8 @@ export interface ImportTarget {
   createDeck(name: string, collection: string | null): Promise<string>;
   moveDecks(ids: string[], parent: string | null, collection: string | null): Promise<void>;
   addCards(deck: string, cards: CardInput[]): Promise<string[]>;
+  /** The collections now holding `decks`, each once, leaving out those deleted. */
+  homesOf(decks: Iterable<string>): IntoCollection[];
 }
 
 /** A plan with what it was built from, for the table's pages and the import. */
@@ -64,6 +67,8 @@ interface FakeImport {
   /** The library's ids for the plan's collections and decks, as they are made. */
   collections: Map<number, WentInto>;
   decks: Map<string, string>;
+  /** The decks that took a card. */
+  took: Set<string>;
   /** The cards written, by their keys, as the library has them. */
   made: Map<string, CardInput>;
   summary: ImportSummary | null;
@@ -190,7 +195,7 @@ export class FakeImports {
       this.forget(oldest);
     }
     const id = this.#next++;
-    this.#imports.set(id, { name, text, planned: null, versions: 0, run: { state: "waiting" }, written: 0, stop: false, collections: new Map(), decks: new Map(), made: new Map(), summary: null });
+    this.#imports.set(id, { name, text, planned: null, versions: 0, run: { state: "waiting" }, written: 0, stop: false, collections: new Map(), decks: new Map(), took: new Set(), made: new Map(), summary: null });
     return id;
   }
 
@@ -411,7 +416,7 @@ export class FakeImports {
     const total = this.#asPlanned(id).plan.cards;
     const batches = found.written / IMPORT_BATCH;
     if (found.stop || found.written >= total) {
-      this.#finish(found, found.written < total ? found.written : null);
+      this.#finish(found, found.written < total ? found.written : null, target);
     } else if (this.#pauseAfter === null || batches < this.#pauseAfter) {
       await this.#writeBatch(found, target);
       found.run = { state: "running", done: found.written, total, stage: "cards" };
@@ -433,7 +438,10 @@ export class FakeImports {
       found.made.set(source.key, card);
       byDeck.set(deck, [...(byDeck.get(deck) ?? []), card]);
     }
-    for (const [deck, cards] of byDeck) await target.addCards(deck, cards);
+    for (const [deck, cards] of byDeck) {
+      await target.addCards(deck, cards);
+      found.took.add(deck);
+    }
     found.written += batch.length;
   }
 
@@ -472,7 +480,7 @@ export class FakeImports {
     return parent ?? "";
   }
 
-  #finish(found: FakeImport, stoppedAt: number | null): void {
+  #finish(found: FakeImport, stoppedAt: number | null, target: ImportTarget): void {
     if (found.planned === null) return;
     const { plan, cards } = found.planned;
     const added = cards.filter((c) => c.written).slice(0, found.written).filter((c) => c.state === "new").length;
@@ -492,8 +500,7 @@ export class FakeImports {
       updated: found.written - added,
       answers: found.text === null && stoppedAt === null ? plan.progress.answers : 0,
       collections: [...found.collections.values()],
-      // Its decks aren't followed when they are moved during the import.
-      nowIn: [...found.collections.values()].map(({ id, name }) => ({ id, name })),
+      nowIn: target.homesOf(found.took),
       movedFromFuture: 0,
       notKept: plan.media.notKept,
       skipped: plan.skipped,

@@ -30,6 +30,9 @@ export function moveTargets(moving: readonly DeckSummary[], decks: readonly Deck
     list.push(d);
     kids.set(d.parent, list);
   }
+  // As they are now: another device may have moved or deleted one since they were picked. A hidden one isn't in `decks`.
+  const live = moving.flatMap((m) => byId.get(m.id) ?? (m.hidden ? [m] : []));
+  const allAt = (at: (d: DeckSummary) => boolean) => live.length > 0 && live.every(at);
   const inside = new Set<string>();
   const mark = (id: string) => {
     inside.add(id);
@@ -37,7 +40,7 @@ export function moveTargets(moving: readonly DeckSummary[], decks: readonly Deck
   };
   const ids = new Set(moving.map((d) => d.id));
   for (const id of ids) mark(id);
-  const tag = (d: DeckSummary): Target["tag"] => (ids.has(d.id) ? (ids.size === 1 ? "This deck" : "Moving") : moving.every((m) => m.parent === d.id) ? "Now here" : null);
+  const tag = (d: DeckSummary): Target["tag"] => (ids.has(d.id) ? (ids.size === 1 ? "This deck" : "Moving") : allAt((m) => m.parent === d.id) ? "Now here" : null);
   const collectionName = new Map(collections.map((c) => [c.id, c.name]));
   const where = (d: DeckSummary): string => {
     const names: string[] = [];
@@ -62,7 +65,7 @@ export function moveTargets(moving: readonly DeckSummary[], decks: readonly Deck
     }
   };
   const tops = (collection: string | null) => (kids.get(null) ?? []).filter((d) => d.collection === collection);
-  const atTop = (collection: string | null): Target["tag"] => (moving.every((m) => m.parent === null && m.collection === collection) ? "Now here" : null);
+  const atTop = (collection: string | null): Target["tag"] => (allAt((m) => m.parent === null && m.collection === collection) ? "Now here" : null);
   for (const c of collections) {
     out.push({ parent: null, collection: c.id, name: c.name, path: null, depth: 0, tag: atTop(c.id) });
     walk(tops(c.id), 1);

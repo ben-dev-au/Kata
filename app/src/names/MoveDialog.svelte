@@ -5,7 +5,8 @@
      one plain line why a move was refused. -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { CoreError, isGone, MAX_NAME, type CollectionSummary, type DeckSummary } from "../core/api";
+  import { CoreError, isGone, type CollectionSummary, type DeckSummary } from "../core/api";
+  import { trimmedName } from "../core/names";
   import { lowerText } from "../core/sort-key";
   import { moveTargets, type Target } from "../home/move";
   import { plural } from "../import/words";
@@ -56,7 +57,7 @@
   /** To the collection called that, if there is one: two of a name would be hard to tell apart. */
   function toNamed(event: SubmitEvent) {
     event.preventDefault();
-    const name = named.trim();
+    const name = trimmedName(named);
     go(async () => {
       const here = called(collections, name);
       if (here !== undefined) return move(null, here.id);
@@ -71,7 +72,7 @@
   <h2 id="{id}-title">Move {moving.length === 1 ? moving[0]?.name : plural(moving.length, "deck")}</h2>
   <p class="note" id="{id}-note">Everything inside {moving.length === 1 ? "it moves" : "them moves"} too.</p>
   <form class="new" onsubmit={toNamed}>
-    <input bind:value={named} maxlength={MAX_NAME} autocomplete="off" spellcheck="false" dir="auto" placeholder="New collection" aria-label="Name a new collection" data-new-collection />
+    <input bind:value={named} autocomplete="off" spellcheck="false" dir="auto" placeholder="New collection" aria-label="Name a new collection" data-new-collection />
     <button class="btn" disabled={saving.busy}>Create and move</button>
   </form>
   <label class="field">

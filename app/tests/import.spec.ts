@@ -134,6 +134,23 @@ test("decks_come_in_to_no_collection_until_one_is_chosen", async ({ page }) => {
   await expect(top(page).locator("[data-deck] [data-name]", { hasText: /^Made-up anatomy$/ })).toBeVisible();
 });
 
+test("a_collection_named_in_the_table_keeps_to_the_rule_for_names", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await row(page, "").locator("[data-cell=collection]").click();
+  const menu = page.locator("[data-row-menu=collection]");
+  const typed = menu.getByRole("textbox", { name: "Name a new collection" });
+  await typed.fill("a".repeat(121));
+  await typed.press("Enter");
+  await expect(menu.getByRole("alert")).toHaveText("Keep the name to 120 characters or fewer.");
+  // Counted in characters, and without the space of any kind around it.
+  await typed.fill(`\u0085${"🧠".repeat(120)}`);
+  await expect(menu.getByRole("alert")).toHaveCount(0);
+  await typed.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(row(page, "").locator("[data-cell=collection]")).toHaveText(`${"🧠".repeat(120)} New`);
+});
+
 test("a_tag_added_to_a_deck_shows_on_its_cards_and_one_unticked_goes", async ({ page }) => {
   await openImport(page);
   await choose(page, "made-up anatomy.apkg");

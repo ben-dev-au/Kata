@@ -42,10 +42,8 @@
   });
 
   let asking = $state<"archive" | "rename" | "delete" | null>(null);
-  /** What the collection holds, archived decks included, read as Delete asks. */
-  let holds = $state.raw({ decks: 0, cards: 0 });
-  /** Those this page doesn't list. */
-  const unseen = $derived(holds.decks - count);
+  /** What the collection holds, archived decks included, and how many of those this page doesn't list, read as Delete asks. */
+  let holds = $state.raw({ decks: 0, cards: 0, unseen: 0 });
   /** The count failed: Delete doesn't ask on a guess, which could leave archived decks out. */
   let countFailed = $state(false);
   let asker: HTMLElement | null = null;
@@ -98,7 +96,7 @@
       if (mine !== asks || router.current.key !== entryKey || covered(review)) return;
       countFailed = counted === null;
       if (counted === null) return;
-      holds = counted;
+      holds = { ...counted, unseen: counted.decks - count };
     }
     asking = what;
   }
@@ -149,7 +147,7 @@
 {:else if asking === "delete"}
   <AskDialog
     title="Delete {name}?"
-    body={holds.decks === 0 ? "It's empty. You can bring it back from Recently deleted for 30 days." : `It holds ${plural(holds.decks, "deck")}${unseen > 0 ? ` (${unseen.toLocaleString("en-AU")} archived)` : ""} and ${plural(holds.cards, "card")}. Delete ${holds.decks === 1 ? "that" : "those"} too, or keep the ${holds.decks === 1 ? "deck" : "decks"}? You can bring back what you delete from Recently deleted for 30 days.`}
+    body={holds.decks === 0 ? "It's empty. You can bring it back from Recently deleted for 30 days." : `It holds ${plural(holds.decks, "deck")}${holds.unseen > 0 ? ` (${holds.unseen.toLocaleString("en-AU")} archived)` : ""} and ${plural(holds.cards, "card")}. Delete ${holds.decks === 1 ? "that" : "those"} too, or keep the ${holds.decks === 1 ? "deck" : "decks"}? You can bring back what you delete from Recently deleted for 30 days.`}
     answers={deleteAnswers}
     onclose={asked}
   />

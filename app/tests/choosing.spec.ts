@@ -281,6 +281,28 @@ test("naming_an_archived_collection_makes_no_second_one", async ({ page }) => {
   await expect(words(page)).toHaveText("One due moved to Programming.");
 });
 
+test("a_new_collection_s_name_is_read_as_the_core_reads_it", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await home(page).locator("[data-move-chosen]").click();
+  const dialog = page.locator("dialog[data-move-dialog]");
+  const name = dialog.getByRole("textbox", { name: "Name a new collection" });
+  await name.fill("a".repeat(121));
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText("Keep the name to 120 characters or fewer.");
+  // A space of another kind around it, as pasted text can have, isn't part of it.
+  await name.fill("\u0085Programming\u0085");
+  await page.keyboard.press("Enter");
+  await expect(words(page)).toHaveText("One due moved to Programming.");
+  await expect(home(page).locator("[data-collection] h2, [data-open-collection]").filter({ hasText: "Programming" })).toHaveCount(1);
+  // Counted in characters, not in the two units some take.
+  await box(page, "Forty due").check();
+  await home(page).locator("[data-move-chosen]").click();
+  await name.fill("🧠".repeat(120));
+  await page.keyboard.press("Enter");
+  await expect(words(page)).toHaveText(`Forty due moved to ${"🧠".repeat(120)}.`);
+});
+
 test("delete_asks_nothing_it_couldn_t_count", async ({ page }) => {
   await choosing(page);
   await box(page, "One due").check();
@@ -327,6 +349,21 @@ test("a_count_that_comes_once_the_page_is_left_asks_nothing", async ({ page }) =
   await expect(page.locator("[data-review]")).toBeVisible();
   await countNow(page);
   await expect(page.locator("dialog[open]")).toHaveCount(0);
+});
+
+test("a_count_that_fails_once_choosing_is_over_says_nothing_of_the_next_ones", async ({ page }) => {
+  await choosing(page);
+  await box(page, "One due").check();
+  await holdCounts(page, "deleteCounts");
+  await home(page).locator("[data-delete-chosen]").click();
+  await home(page).locator("[data-select]").click();
+  await expect(home(page).locator("[data-chosen-bar]")).toHaveCount(0);
+  await home(page).locator("[data-select]").click();
+  await box(page, "Forty due").check();
+  await page.evaluate(() => (window as unknown as { kataFake: Fake }).kataFake.failDeleteCounts(true));
+  await countNow(page);
+  await expect(words(page)).toHaveText("1 deck chosen");
+  await expect(home(page).locator("[data-chosen-bar]").getByRole("alert")).toHaveCount(0);
 });
 
 test("a_count_that_comes_during_a_review_asks_nothing", async ({ page }) => {
@@ -500,6 +537,15 @@ test("deleting_a_collection_says_which_decks_its_page_doesn_t_show", async ({ pa
   });
   await expect(top(page)).toContainText("Collection, 0 decks");
   await top(page).locator("[data-delete-collection]").click();
+  await expect(page.getByRole("dialog", { name: "Delete Medicine?" })).toContainText("It holds 1 deck (1 archived) and 50 cards.");
+  // Another device moving a deck in meanwhile doesn't change what was counted.
+  await page.evaluate(async () => {
+    const fake = (window as unknown as { kataFake: Fake & { collections(): Promise<{ id: string; name: string }[]> } }).kataFake;
+    const medicine = (await fake.collections()).find((c) => c.name === "Medicine");
+    await fake.moveDecks([fake.deckNamed("One due")], null, medicine?.id ?? "");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(top(page)).toContainText("Collection, 1 deck");
   await expect(page.getByRole("dialog", { name: "Delete Medicine?" })).toContainText("It holds 1 deck (1 archived) and 50 cards.");
 });
 

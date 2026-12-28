@@ -93,3 +93,18 @@ test("several_decks_go_anywhere_but_inside_one_of_them", () => {
   expect(several("Biology", "Chemistry")[0]).toBe("Uni (Now here)");
   expect(several("Week 2", "Week 10")[1]).toBe("  Biology (Now here)");
 });
+
+test("now_here_is_where_the_decks_are_now_not_where_they_were", () => {
+  const was = [named("Rust"), named("Loose")];
+  const tagged = (decks: readonly DeckSummary[]) => moveTargets(was, decks, COLLECTIONS, "").filter((t) => t.tag === "Now here").map((t) => t.name);
+  const others = DECKS.filter((d) => !was.includes(d));
+  // Another device put both in one place.
+  expect(tagged([...others, deck("Rust", null, "uni"), deck("Loose", null, "uni")])).toEqual(["Uni"]);
+  expect(tagged([...others, deck("Rust", "Biology", "uni"), deck("Loose", "Biology", "uni")])).toEqual(["Biology"]);
+  // One of them deleted leaves where the other is; with none left, nowhere is.
+  expect(tagged([...others, deck("Rust", null, "work")])).toEqual(["Work"]);
+  expect(tagged(others)).toEqual([]);
+  // An archived deck isn't among those listed: it is where its page has it.
+  const old = moveTargets([deck("Old", null, "work", { archived: true, hidden: true })], DECKS, COLLECTIONS, "");
+  expect(old.filter((t) => t.tag === "Now here").map((t) => t.name)).toEqual(["Work"]);
+});

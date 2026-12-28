@@ -3,8 +3,9 @@
      Archive and Delete, at the page's foot. Choosing goes on after each, so
      one group can be sorted after another. -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { isGone, type DeckSummary } from "../core/api";
+  import { trimmedName } from "../core/names";
   import { plural } from "../import/words";
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
   import MoveDialog from "../names/MoveDialog.svelte";
@@ -37,6 +38,8 @@
 
   /** Counts the asks, so a count that comes after another was made is left. */
   let asks = 0;
+  // Nor is one that comes once choosing is over: it was about other decks.
+  onDestroy(() => (asks += 1));
 
   async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
     if (asking !== null) return;
@@ -52,21 +55,21 @@
       if (choosing.chosen.length === 0 && (document.activeElement === from || document.activeElement === document.body)) words?.focus({ preventScroll: true });
       return;
     }
-    asked = choosing.chosen;
+    if (what !== "delete") asked = choosing.chosen;
     asking = what;
   }
 
-  const chosenIds = () => choosing.chosen.map((deck) => deck.id);
-
-  /** Counts what is chosen, again if that changes meanwhile; whether to ask about it, `wanted` still. */
+  /** Counts what is chosen, again if that changes meanwhile, and keeps both; whether to ask about it, `wanted` still. */
   async function count(wanted: () => boolean): Promise<boolean> {
     for (;;) {
-      const chosen = chosenIds();
+      const chosen = choosing.chosen.map((deck) => deck.id);
       if (chosen.length === 0) return false;
       try {
         const counted = await library.core.deleteCounts(chosen);
         if (!wanted()) return false;
-        if (chosenIds().join() === chosen.join()) {
+        const now = choosing.chosen;
+        if (now.map((deck) => deck.id).join() === chosen.join()) {
+          asked = now;
           goes = counted;
           return true;
         }
@@ -146,7 +149,7 @@
     decks={library.decks}
     collections={library.collections}
     move={(parent, collection) => act(() => library.core.moveDecks(ids(), parent, collection), () => `${named} ${placeName(parent, collection)}`)}
-    create={(name) => act(() => library.core.moveDecksToNew(ids(), name), () => `${named} moved to ${name.trim()}.`)}
+    create={(name) => act(() => library.core.moveDecksToNew(ids(), name), () => `${named} moved to ${trimmedName(name)}.`)}
     goneSays="Something here has been deleted, perhaps on another device. Check what's left, then try again."
     onclose={() => void closed()}
   />

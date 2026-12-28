@@ -53,6 +53,7 @@ import {
   type RowTag,
   type ImportPlan,
   type ImportRun,
+  type IntoCollection,
   type PlanOptions,
   type Day,
   type DeckList,
@@ -1870,6 +1871,13 @@ export class FakeCore implements CoreApi {
     } catch (error) {
       return Promise.reject(error as Error);
     }
+  }
+
+  /** The collections now holding `decks`, each once, none for no collection; those deleted are left out. */
+  homesOf(decks: Iterable<string>): IntoCollection[] {
+    const places = this.#places();
+    const homes = new Set([...decks].flatMap((deck) => places.get(deck)?.collection ?? (places.has(deck) ? [null] : [])));
+    return [...homes].map((home) => ({ id: home, name: this.#collections.find((c) => c.id === home)?.name ?? null }));
   }
 
   importProgress(id: ImportId): Promise<ImportRun> {
