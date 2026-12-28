@@ -3,6 +3,7 @@
 // part's heading, 16 px inside a panel or a "nothing here" box.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openTopic } from "./open-settings";
+import { setTextSize } from "./text-size";
 
 type Fake = {
   createDeck(name: string, collection: string | null): Promise<string>;
@@ -154,4 +155,31 @@ test("deck_settings_headings_use_home_s_step", async ({ page }) => {
   });
   expect(gaps.length).toBeGreaterThanOrEqual(3);
   for (const gap of gaps) expect(`${String(gap)}px`, gaps.join(", ")).toBe(await rem(page, 1.5));
+});
+
+test("a_deck_s_side_stands_beside_its_cards_only_with_room_for_both", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 760, "a phone has one column");
+  await page.goto("/");
+  await expect(top(page).locator("[data-ready-day]")).toBeVisible();
+  await top(page).locator("[data-deck]").first().click();
+  await expect(top(page)).toHaveAttribute("data-page", "deck");
+  const places = () =>
+    top(page).evaluate((el) => {
+      const box = (within: string) => el.querySelector(within)?.getBoundingClientRect() ?? new DOMRect();
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return { beside: box(".side").left >= box("[data-study]").right, studyRem: box("[data-study]").width / rem };
+    });
+  for (const { width, text, beside } of [
+    { width: 1280, text: "16px", beside: true },
+    { width: 1010, text: "16px", beside: true },
+    { width: 1000, text: "16px", beside: false },
+    { width: 800, text: "16px", beside: false },
+    { width: 1280, text: "32px", beside: false },
+  ]) {
+    await page.setViewportSize({ width, height: 860 });
+    await setTextSize(page, text);
+    await expect.poll(async () => (await places()).beside, `${String(width)} at ${text}`).toBe(beside);
+    // Never squeezed to nothing beside it.
+    expect((await places()).studyRem, `${String(width)} at ${text}`).toBeGreaterThan(beside ? 21.9 : 18);
+  }
 });

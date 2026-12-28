@@ -111,7 +111,7 @@
 </script>
 
 <PageHead title={name} back />
-<ChooseRow {choosing} can={count > 1} under="title">
+<ChooseRow {choosing} closed={id !== "none" && !library.collection(id)} can={count > 1} under="title">
   <p class="kind" data-kind>
     {#if id === "none"}{plural(count, "deck")}{:else}<Icon name="folder" />Collection, {plural(count, "deck")}{/if}
   </p>

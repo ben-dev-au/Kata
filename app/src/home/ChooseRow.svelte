@@ -6,6 +6,7 @@
 <script lang="ts">
   import { tick, type Snippet } from "svelte";
   import { pageIfAny, useApp } from "../nav/context";
+  import { covered } from "../nav/covered";
   import { pageTitle } from "../nav/stray-focus";
   import type { Choosing } from "./choosing.svelte";
 
@@ -15,49 +16,83 @@
     can: boolean;
     /** What it stands under: Home's panel, a page's title, or the part of a page before it. */
     under: "panel" | "title" | "part";
+    /** What holds the decks is archived or gone, from elsewhere: nothing in it is sorted now. */
+    closed?: boolean;
     /** What the row says. */
     children: Snippet;
     /** What follows Select, until decks are being chosen. */
     after?: Snippet;
   }
 
-  const { choosing, can, under, children, after }: Props = $props();
-  const { home } = useApp();
+  const { choosing, can, under, closed = false, children, after }: Props = $props();
+  const { home, review } = useApp();
   const page = pageIfAny();
+  let row = $state<HTMLElement>();
   let button = $state<HTMLButtonElement>();
 
-  // Which page it is, so one left beneath another keeps its own.
+  // Each page its own, so one beneath another goes on choosing when it is back on top.
   $effect(() => {
     const key = page?.entry.key;
-    if (key === undefined || !choosing.on || !page?.top) return;
-    home.choosing = key;
-    return () => {
-      if (home.choosing === key) home.choosing = null;
-    };
+    if (key === undefined || !choosing.on) return;
+    home.choosing.add(key);
+    return () => void home.choosing.delete(key);
   });
 
-  function stop() {
-    choosing.stop();
-    // The same button is Select again; with too few decks it's gone, and the title is next.
-    void tick().then(() => (button ?? pageTitle())?.focus({ preventScroll: true }));
+  /**
+   * Turns choosing on or off with what is being read left where it is: decks
+   * are shorter while they are chosen, and an engine's own guess can be
+   * hundreds of pixels out. The first deck in sight stays put; with the list's
+   * start in sight, the page stays scrolled as far as it was.
+   */
+  async function turn(change: () => void) {
+    const pane = row?.closest<HTMLElement>("[data-page]");
+    if (!row || !pane) return change();
+    const decks = () => [...pane.querySelectorAll<HTMLElement>("[data-deck], [data-choose]")];
+    const top = (deck: HTMLElement) => (deck.closest(".item, [role=row]") ?? deck).getBoundingClientRect().top;
+    const under = row.getBoundingClientRect().bottom;
+    const listed = decks();
+    const seen = listed.findIndex((deck) => top(deck) >= under - 1);
+    const scrolled = pane.scrollTop;
+    const kept = seen > 0 ? listed[seen] : undefined;
+    const id = kept?.dataset["deck"] ?? kept?.dataset["choose"];
+    const was = kept ? top(kept) : 0;
+    change();
+    await tick();
+    const now = id === undefined ? undefined : decks().find((deck) => (deck.dataset["deck"] ?? deck.dataset["choose"]) === id);
+    pane.scrollTop = now ? pane.scrollTop + top(now) - was : scrolled;
   }
+
+  async function stop() {
+    await turn(() => choosing.stop());
+    // The same button is Select again; with too few decks it's gone, and the title is next.
+    (button ?? pageTitle())?.focus({ preventScroll: true });
+  }
+
+  $effect(() => {
+    if (!closed || !choosing.on) return;
+    choosing.stop();
+    // Focus goes nowhere only if it was on something choosing put there.
+    void tick().then(() => {
+      if (page?.top && !covered(review) && document.activeElement === document.body) pageTitle()?.focus({ preventScroll: true });
+    });
+  });
 
   /** Escape in a field is the field's own. */
   const typing = (target: EventTarget | null) => target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type !== "checkbox");
 
   function onkeydown(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented || !choosing.on || page?.top === false || typing(event.target) || document.querySelector("dialog[open]")) return;
+    if (event.key !== "Escape" || event.defaultPrevented || !choosing.on || page?.top === false || typing(event.target) || covered(review)) return;
     event.preventDefault();
-    stop();
+    void stop();
   }
 </script>
 
 <svelte:window {onkeydown} />
 
-<div class="row {under}" class:choosing={choosing.on}>
+<div class="row {under}" class:choosing={choosing.on} bind:this={row}>
   {@render children()}
   {#if can || choosing.on}
-    <button class="select" class:done={choosing.on} bind:this={button} data-select onclick={() => (choosing.on ? stop() : choosing.start())}>{choosing.on ? "Done" : "Select"}</button>
+    <button class="select" class:done={choosing.on} bind:this={button} data-select onclick={() => void (choosing.on ? stop() : turn(() => choosing.start()))}>{choosing.on ? "Done" : "Select"}</button>
   {/if}
   {#if !choosing.on}{@render after?.()}{/if}
 </div>
