@@ -339,10 +339,12 @@ fn become_one(
     links: &HashMap<String, String>,
 ) -> bool {
     let words = here.map_or(Words::Given, |here| parts::join(new, &here.card, joins));
+    // Among the words of other parts, those by a picture don't say which it
+    // is: they are joined as they are, and only the rest is told here.
+    let apart = (words == Words::Both).then(|| std::mem::take(&mut new.extra));
     let told = missing.is_empty() || pictures::keep(new, here.map(|here| &here.card), missing);
-    // The questions come in still, and the words that aren't here.
-    let gains_only = joins == Joins::Questions && words == Words::Both;
-    if !told && !gains_only {
+    new.extra = apart.unwrap_or_else(|| std::mem::take(&mut new.extra));
+    if !told {
         return false;
     }
     here.is_none_or(|here| {

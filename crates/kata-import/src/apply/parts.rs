@@ -95,12 +95,8 @@ impl Here {
             return;
         }
         let here = &self.card;
-        let put_right = |text: &str| {
-            let mut text = text.to_owned();
-            relink(&mut text, links, &HashSet::new());
-            text
-        };
-        let (shown, whole) = (put_right(&here.extra), self.whole.as_deref().map(put_right));
+        let shown = put_right(&here.extra, links);
+        let whole = self.whole.as_deref().map(|text| put_right(text, links));
         let more = unheld(whole.as_deref().unwrap_or(&shown), &new.extra);
         let extra = joined(&shown, &more);
         let is_long = extra.len() > MAX_FIELD_BYTES && holds_apart(&here.extra);
@@ -114,6 +110,29 @@ impl Here {
         let more: Vec<String> = new.tags.drain(..).filter(|tag| !here.tags.contains(tag)).collect();
         new.tags = here.tags.iter().cloned().chain(more).collect();
     }
+}
+
+/// `text` with the pictures it names by their names in `links`, and without
+/// a paragraph that this makes the same as another.
+fn put_right(text: &str, links: &HashMap<String, String>) -> String {
+    let mut now = text.to_owned();
+    relink(&mut now, links, &HashSet::new());
+    if now == text {
+        return now;
+    }
+    let (were, are) = (paragraphs(text), paragraphs(&now));
+    let mut said: HashSet<&str> = were.iter().copied().collect();
+    let (mut out, mut rest) = (String::with_capacity(now.len()), now.as_str());
+    for (was, is) in were.iter().zip(&are) {
+        // The first from here on is this one: only blank lines are before it.
+        let Some((before, after)) = rest.split_once(is) else { continue };
+        if was == is || said.insert(is) {
+            out.push_str(before);
+            out.push_str(is);
+        }
+        rest = after;
+    }
+    out + rest
 }
 
 /// `extra` with the text it keeps in a file in place of its opening; none
@@ -140,8 +159,7 @@ impl Bare {
             bare.words.push_str(before);
             rest = after;
             let length = if bare.words.ends_with("](") {
-                let label = &bare.words[label..bare.words.len() - 2];
-                label.rfind("![").filter(|&at| !label[at..].contains(']')).map(|_| address(rest))
+                names_picture(&bare.words[label..bare.words.len() - 2]).then(|| address(rest))
             } else if bare.words.ends_with("src=\"") {
                 rest.find('"')
             } else {
@@ -190,22 +208,45 @@ fn unheld<'g>(here: &str, given: &'g str) -> Vec<&'g str> {
     more
 }
 
+/// Whether the link whose words end `text` is a picture: the bracket they
+/// opened with has a `!` before it.
+fn names_picture(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let typed = |at: usize| bytes[..at].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1;
+    let mut depth = 0_usize;
+    for (at, byte) in bytes.iter().enumerate().rev() {
+        match byte {
+            b']' if !typed(at) => depth += 1,
+            b'[' if !typed(at) && depth == 0 => return at > 0 && bytes[at - 1] == b'!' && !typed(at - 1),
+            b'[' if !typed(at) => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// How long the address `text` starts with is: to the bracket that closes
-/// it, as a name may hold pairs of its own.
+/// it, as a name may hold pairs of its own, or, where none does, to the first
+/// one.
 fn address(text: &str) -> usize {
     let mut depth = 0_usize;
-    let end = text.char_indices().find(|&(_, c)| match c {
-        '(' => {
-            depth += 1;
-            false
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return at,
+            ')' => depth -= 1,
+            c if c.is_whitespace() => {
+                // Before a title, or after a name whose bracket has no pair.
+                return if depth == 0 && text[at..].trim_start().starts_with('"') { at } else { first(text) };
+            }
+            _ => {}
         }
-        ')' if depth > 0 => {
-            depth -= 1;
-            false
-        }
-        c => c == ')' || c.is_whitespace(),
-    });
-    end.map_or(text.len(), |(at, _)| at)
+    }
+    first(text)
+}
+
+fn first(text: &str) -> usize {
+    text.find(')').unwrap_or(text.len())
 }
 
 /// The words here, then each paragraph of `given` they lack.

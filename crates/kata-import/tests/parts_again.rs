@@ -64,9 +64,14 @@ impl Here {
             })
             .to_vec();
         if from.picture {
-            for (name, of) in
-                [(CELL, "made up"), ("cell (1).png", "another"), ("a.png", "one"), ("b.png", "two")]
-            {
+            for (name, of) in [
+                (CELL, "made up"),
+                ("cell (1).png", "another"),
+                ("a.png", "one"),
+                ("b.png", "two"),
+                ("c.png", "three"),
+                ("d(.png", "four"),
+            ] {
                 if !from.lost.contains(&name) {
                     media.push((name.into(), [b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()));
                 }
@@ -1013,10 +1018,13 @@ fn a_part_copied_past_any_real_file_still_matches_its_cards() {
     assert_eq!((plan.progress.answers, plan.cards.len()), (0, 0));
 }
 
-/// `extra` with the pictures of these tests by their names, `<a>` and `<b>`.
+/// `extra` with the pictures of these tests by their names, `<a>` to `<d>`.
 fn named(extra: &str) -> String {
-    let link = |of: &str| stored_as(&[b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()).unwrap();
-    extra.replace(&format!("![]({})", link("one")), "<a>").replace(&format!("![]({})", link("two")), "<b>")
+    let pictures = [("one", "<a>"), ("two", "<b>"), ("three", "<c>"), ("four", "<d>")];
+    pictures.iter().fold(extra.to_owned(), |extra, (of, name)| {
+        let link = stored_as(&[b"\x89PNG\r\n\x1a\n", of.as_bytes()].concat()).unwrap();
+        extra.replace(&format!("![]({link})"), name).replace(&link, name)
+    })
 }
 
 const A: &str = "<img src=\"a.png\">";
@@ -1092,4 +1100,52 @@ fn a_joined_card_that_gains_nothing_says_nothing_is_put_back() {
     assert_eq!((back(&same), back(&more)), (0, 1));
     assert_eq!(here.import(&same, Again::ReadAgain).updated, 0);
     assert_eq!(here.import(&more, Again::ReadAgain).updated, 1);
+}
+
+#[test]
+fn a_lost_picture_is_never_shown_as_another_part_s() {
+    const LEAF: &str = "Leaf: <img src=\"c.png\"> not <img src=\"a.png\">";
+    const STEM: &str = "Stem: <img src=\"d(.png\"> not <img src=\"b.png\">";
+    let here = library();
+    here.import(&saying(10, [(1, LEAF), (2, STEM), (3, "Three")]), Again::Update);
+    let extra = here.card().extra;
+    assert_eq!(named(&extra), "Leaf: <c> not <a>\n\nStem: <d> not <b>\n\nThree");
+    let lost = |file| Exported { lost: &["a.png"], ..file };
+    here.import(&lost(saying(20, [(1, LEAF), (3, "Three")])), Again::Update);
+    assert_eq!(here.card().extra, extra);
+    // One of a new part, with words much like those here.
+    let here = library();
+    here.import(&saying(10, [(2, "Seen in <img src=\"b.png\">")]), Again::Update);
+    here.import(&lost(saying(20, [(3, "Seen in <img src=\"a.png\"> today")])), Again::Update);
+    assert_eq!(named(&here.card().extra), "Seen in <b>\n\nSeen in ![](a.png) today");
+}
+
+#[test]
+fn a_picture_is_known_whatever_its_label_or_name() {
+    for words in [
+        "Seen <img src=\"c.png\" alt=\"Fig [1]\"> here",
+        "Seen <img src=\"c.png\" alt=\"Fig ]1\"> here",
+        "Seen <img src=\"d(.png\"> here",
+        "Seen <img src=\"cell (1).png\"> here",
+        "<a href=\"https://example.org/leaf\"><img src=\"c.png\"></a> here",
+    ] {
+        let here = library();
+        here.import(&saying(10, [(1, words), (3, "Three")]), Again::Update);
+        let extra = here.card().extra;
+        let lost = &["c.png", "d(.png", "cell (1).png"];
+        here.import(&Exported { lost, ..saying(10, [(1, words), (2, "Two")]) }, Again::Update);
+        assert_eq!(here.card().extra, format!("{extra}\n\nTwo"), "{words}");
+    }
+}
+
+#[test]
+fn a_wrong_guess_at_a_lost_picture_is_put_right_once_it_is_found() {
+    let (c, d) = ((1, "Seen in <img src=\"c.png\">"), (2, "Seen in <img src=\"d(.png\">"));
+    let here = library();
+    here.import(&saying(10, [d, (3, "Three")]), Again::Update);
+    here.import(&Exported { lost: &["c.png", "d(.png"], ..saying(10, [c, d]) }, Again::Update);
+    for _ in 0..2 {
+        here.import(&saying(20, [c, d]), Again::ReadAgain);
+        assert_eq!(named(&here.card().extra), "Seen in <d>\n\nThree\n\nSeen in <c>");
+    }
 }

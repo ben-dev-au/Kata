@@ -124,15 +124,19 @@ fn moves(css: &str) -> bool {
         })
 }
 
-/// `css` without its comments.
+/// `css` without its comments; all of it where a mark in quotes could be
+/// taken for one.
 fn uncommented(css: &str) -> String {
-    let mut parts = css.split("/*");
-    let mut out = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        out.push(' ');
-        out.push_str(part.split_once("*/").map_or("", |(_, after)| after));
+    if css.contains(['"', '\'']) {
+        return css.to_owned();
     }
-    out
+    let (mut out, mut rest) = (String::with_capacity(css.len()), css);
+    while let Some((before, after)) = rest.split_once("/*") {
+        out.push_str(before);
+        out.push(' ');
+        rest = after.split_once("*/").map_or("", |(_, after)| after);
+    }
+    out + rest
 }
 
 /// A group being read: the note it belongs to, and where it is moved to.

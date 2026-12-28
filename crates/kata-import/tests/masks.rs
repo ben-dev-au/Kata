@@ -225,6 +225,19 @@ fn a_picture_that_cannot_be_read_whole_is_left_out_and_listed() {
             )],
         ),
         (
+            "a style that moves its shapes after an odd comment",
+            one(),
+            vec![("a1-ao-O.svg", file(&format!("<style>/*/*/ rect {{ x: 5px }}</style>{good}")))],
+        ),
+        (
+            "a style that moves its shapes after a mark in quotes",
+            one(),
+            vec![(
+                "a1-ao-O.svg",
+                file(&format!("<style>text {{ content: '/*' }} rect {{ x: 5px }}</style>{good}")),
+            )],
+        ),
+        (
             "a shape its own style moves",
             one(),
             vec![("a1-ao-O.svg", file(&good.replace("<rect ", "<rect style=\"fill:red;x:90px\" ")))],
