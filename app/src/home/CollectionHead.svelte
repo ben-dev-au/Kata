@@ -39,7 +39,9 @@
 
 <style>
   .head {
+    container-type: inline-size;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
     margin: var(--space-part) 0 var(--space-head);
@@ -87,9 +89,11 @@
     cursor: pointer;
   }
 
+  /* Never narrower than its longest word, so what it holds takes a line of
+     its own before a word is broken. */
   h3 {
-    flex: 1 1 auto;
-    min-width: 0;
+    flex: 1 1 0;
+    min-width: min-content;
     margin: 0;
     font-size: 1.0625rem;
     font-weight: 700;
@@ -99,11 +103,12 @@
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    max-width: 100%;
+    /* A word too long for any line is broken, with room for the arrow and the tick. */
+    max-width: calc(100cqw - 4.5rem);
     padding: 0.25rem 0;
     font-weight: inherit;
     text-align: start;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
   }
 
   .open:hover span[dir] {
@@ -121,10 +126,11 @@
     color: var(--muted);
   }
 
-  /* It wraps before the name does. */
   .status {
-    flex: 0 1000 auto;
-    max-width: 50%;
+    flex: none;
+    max-width: 100%;
+    margin-inline-start: auto;
+    padding-block: 0.375rem;
     color: var(--muted);
     font-size: 0.84375rem;
     text-align: end;

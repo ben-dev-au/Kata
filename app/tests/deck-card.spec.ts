@@ -257,12 +257,14 @@ test("the_ready_panel_runs_across_on_a_wide_screen_and_stacks_on_a_phone", async
   }
 });
 
-test("the_ready_panel_is_spaced_evenly_to_its_edges_at_every_width", async ({ page }) => {
+for (const main of ["cards", "minutes"] as const) test(`the_ready_panel_is_spaced_evenly_to_its_edges_at_every_width_showing_${main}`, async ({ page }) => {
+  await page.goto("/");
+  await (await openTopic(page, "appearance")).locator(`[data-setting=ringShows] [data-choice=${main}]`).click();
   for (const width of [390, 700, 900, 1100, 1280, 1600]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/?library=");
     const panel = home(page).locator("[data-ready]");
-    await expect(panel.locator("[data-ready-day]")).toBeVisible();
+    await expect(panel.locator("[data-ready-time]")).toContainText(main === "minutes" ? "cards" : "min");
     await page.evaluate(() => document.fonts.ready);
     const seen = await panel.evaluate((tray) => {
       const of = tray.getBoundingClientRect();

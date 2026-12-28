@@ -149,10 +149,10 @@
 
   /* What is seen is spaced evenly, the room at each end of a column the
      same as between its parts, and Review all in the middle of its own.
-     Laid out by the room the tray has at
-     the text size in use: narrow, the key fills the room beside the ring
-     and Review all the foot; wider, Review all sits past a line; with room
-     for it all, each number stands over its word and all run across. */
+     Laid out by the room the tray has at the text size in use: narrow, the
+     key stands beside the ring and Review all fills the foot; wider, Review
+     all sits past a line; with room for it all, each number stands over its
+     word and all run across. */
   .bar.day {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;

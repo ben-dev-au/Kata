@@ -89,12 +89,31 @@ for (const [kind, words] of [["archived", "Nothing archived."], ["deleted", "Not
 
 test("piles_never_reach_each_other_or_the_line_above", async ({ page }) => {
   // Loose sheets turn, and a turn swings a wide pile's corners further.
+  // Without motion, so an opened pile is measured where it ends.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   for (const width of [390, 700, 1280, 1800]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(page.locator("[data-page=home] [data-sheet]").first()).toBeAttached();
-    for (const where of ["home", "collection"]) {
+    for (const where of ["home", "expanded", "choosing", "collection"]) {
+      if (where === "expanded") {
+        // Spanish verbs, with French and Japanese kana inside it.
+        await page.evaluate(async () => {
+          const fake = (window as unknown as { kataFake: { deckNamed(name: string): string; moveDecks(ids: string[], parent: string, collection: null): Promise<void> } }).kataFake;
+          await fake.moveDecks([fake.deckNamed("French"), fake.deckNamed("Japanese kana")], fake.deckNamed("Spanish verbs"), null);
+          window.dispatchEvent(new Event("focus"));
+        });
+        // Kept open from the width before, it isn't pressed again.
+        const expand = top(page).locator("[data-expand]").first();
+        if ((await expand.getAttribute("aria-expanded")) === "false") await expand.click();
+        await expect(top(page).locator(".kids .item")).toHaveCount(2);
+      }
+      if (where === "choosing") {
+        await top(page).locator("[data-select]").click();
+        await expect(top(page).locator("[data-choose]").first()).toBeVisible();
+      }
       if (where === "collection") {
+        await top(page).locator("[data-select]").click();
         await page.locator("[data-page=home] [data-open-collection]").first().click();
         await expect(top(page)).toHaveAttribute("data-page", "collection");
         await expect(top(page).locator("[data-sheet]").first()).toBeAttached();
@@ -105,11 +124,11 @@ test("piles_never_reach_each_other_or_the_line_above", async ({ page }) => {
         const from = el.getBoundingClientRect();
         const piles = [...el.querySelectorAll(".item")].map((item) => {
           const parts = [...item.querySelectorAll(".card, [data-sheet]")].map((part) => part.getBoundingClientRect());
-          return { column: item.getBoundingClientRect().left - from.left, top: Math.min(...parts.map((r) => r.top)) - from.top, bottom: Math.max(...parts.map((r) => r.bottom)) - from.top };
+          return { left: item.getBoundingClientRect().left, right: item.getBoundingClientRect().right, top: Math.min(...parts.map((r) => r.top)) - from.top, bottom: Math.max(...parts.map((r) => r.bottom)) - from.top };
         });
-        const heads = [...el.querySelectorAll("[data-section-head], [data-kind]")].map((head) => ({ column: head.getBoundingClientRect().left - from.left, top: head.getBoundingClientRect().top - from.top, bottom: head.getBoundingClientRect().bottom - from.top }));
+        const heads = [...el.querySelectorAll("[data-section-head], [data-kind]")].map((head) => ({ left: head.getBoundingClientRect().left, right: head.getBoundingClientRect().right, top: head.getBoundingClientRect().top - from.top, bottom: head.getBoundingClientRect().bottom - from.top }));
         const gaps = piles.map((pile) => {
-          const above = [...heads, ...piles].filter((other) => other !== pile && Math.abs(other.column - pile.column) < 2 && other.top < pile.top).map((other) => pile.top - other.bottom);
+          const above = [...heads, ...piles].filter((other) => other !== pile && other.left < pile.right && pile.left < other.right && other.top < pile.top).map((other) => pile.top - other.bottom);
           return Math.min(...above) / rem;
         });
         return { gaps, sheets: el.querySelectorAll("[data-sheet]").length };

@@ -521,18 +521,57 @@ test("an_empty_collection_is_deleted_without_a_question_about_decks", async ({ p
   await expect(home(page).getByRole("heading", { level: 3, name: "Medicine" })).toHaveCount(0);
 });
 
-test("a_collection_s_name_isn_t_broken_by_its_tick", async ({ page }) => {
+test("a_collection_s_heading_breaks_no_word_and_keeps_its_count_whole", async ({ page }) => {
+  for (const width of [390, 1130, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await expect(home(page).locator("[data-section-head]").first()).toBeVisible();
+    await page.evaluate(async () => {
+      const fake = (window as unknown as { kataFake: Fake & { createCollection(name: string): Promise<string> } }).kataFake;
+      const id = await fake.createCollection("Cardiovascular pharmacology");
+      await fake.createDeck("Heart", id);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(home(page).locator("[data-section-head]", { hasText: "Cardiovascular" })).toBeVisible();
+    for (const choosing of [false, true]) {
+      if (choosing) {
+        await home(page).locator("[data-select]").click();
+        await expect(home(page).locator("[data-choose-all]").first()).toBeVisible();
+      }
+      const seen = await home(page).locator("[data-section-head]").evaluateAll((heads) => {
+        const lines = (el: Element | null) => {
+          const range = document.createRange();
+          range.selectNodeContents(el ?? document.body);
+          return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+        };
+        return heads.map((head) => {
+          const name = head.querySelector("[data-open-collection] > span[dir]");
+          const count = head.querySelector("[data-section-status]");
+          return { name: name?.textContent ?? "", words: (name?.textContent ?? "").split(" ").length, lines: lines(name), count: lines(count), over: Math.max(...[...head.children].map((c) => c.getBoundingClientRect().right)) - head.getBoundingClientRect().right };
+        });
+      });
+      expect(seen.map((s) => s.name)).toContain("Programming");
+      for (const { name, words, lines, count, over } of seen) {
+        const at = `${name} at ${String(width)}${choosing ? ", choosing" : ""}`;
+        expect(lines, at).toBeLessThanOrEqual(words);
+        expect(count, `the count of ${at}`).toBe(1);
+        expect(over, `${at} runs over`).toBeLessThanOrEqual(0.5);
+      }
+    }
+  }
+});
+
+test("a_collection_named_in_one_endless_word_stays_in_its_heading", async ({ page }) => {
   await page.goto("/");
-  await page.locator("[data-page=home] [data-select]").click();
-  const names = page.locator("[data-page=home] [data-section-head] [data-open-collection] > span[dir]");
-  await expect(page.locator("[data-page=home] [data-choose-all]").first()).toBeVisible();
-  // What it holds takes two lines before a name of one word does.
-  const lines = await names.evaluateAll((els) =>
-    els.filter((el) => !(el.textContent ?? "").includes(" ")).map((el) => {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      return [el.textContent, new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size];
-    }),
-  );
-  expect(lines).toEqual([["Languages", 1], ["Medicine", 1], ["Programming", 1]]);
+  await expect(home(page).locator("[data-section-head]").first()).toBeVisible();
+  await page.evaluate(async () => {
+    await (window as unknown as { kataFake: { createCollection(name: string): Promise<string> } }).kataFake.createCollection("W".repeat(60));
+    window.dispatchEvent(new Event("focus"));
+  });
+  const head = home(page).locator("[data-section-head]", { hasText: "WWWW" });
+  await expect(head).toBeVisible();
+  const seen = await head.evaluate((el) => ({ over: Math.max(...[...el.querySelectorAll("*")].map((c) => c.getBoundingClientRect().right)) - el.getBoundingClientRect().right, beside: (el.querySelector("h3")?.getBoundingClientRect().top ?? 0) - (el.querySelector("[data-fold]")?.getBoundingClientRect().bottom ?? 0) }));
+  expect(seen.over).toBeLessThanOrEqual(0.5);
+  // Its arrow stays on its line.
+  expect(seen.beside).toBeLessThan(0);
 });

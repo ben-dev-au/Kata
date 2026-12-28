@@ -163,7 +163,12 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.625rem;
-    margin-top: 1.5rem;
+    /* Past the last pile's own step below it, 24 px in all. */
+    margin-top: var(--space-head);
+  }
+
+  .empty + .more {
+    margin-top: var(--space-part);
   }
 
   .problem {
