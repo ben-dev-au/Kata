@@ -312,6 +312,40 @@ fn a_deleted_loop_of_decks_is_listed_once() {
     assert_eq!(listed(&phone).len(), 2);
 }
 
+/// A loop's top is the deck moved last, whichever is the smaller, so a
+/// collection deleted with it is one entry that brings it back whole.
+#[test]
+fn a_collection_holding_a_loop_of_decks_is_deleted_and_restored_whole() {
+    for smaller_in_uni in [true, false] {
+        let (mut phone, clock) = device_at(T0);
+        let (mut mac, mac_clock) = device_at(T0);
+        let uni = phone.create_collection("Uni").unwrap();
+        let mut decks = ["A", "B"].map(|name| phone.create_deck(name, None).unwrap());
+        decks.sort_unstable();
+        let [mut loose, mut held] = decks;
+        if smaller_in_uni {
+            std::mem::swap(&mut loose, &mut held);
+        }
+        phone.move_deck(held, None, Some(uni)).unwrap();
+        exchange(&mut phone, &mut mac);
+        phone.move_deck(loose, Some(held), None).unwrap();
+        mac_clock.advance(HOUR_MS);
+        mac.move_deck(held, Some(loose), None).unwrap();
+        exchange(&mut phone, &mut mac);
+        clock.advance(2 * HOUR_MS);
+        assert_eq!([loose, held].map(|d| summary(&phone, d).collection), [Some(uni); 2]);
+        let all = DeleteCounts { decks: 2, cards: 0 };
+        assert_eq!(phone.delete_collection(uni).unwrap(), all);
+        let deleted = phone.recently_deleted(clock.now_ms()).unwrap();
+        assert_eq!(
+            deleted.iter().map(|d| (d.what, d.decks)).collect::<Vec<_>>(),
+            [(EntityRef::Collection(uni), 2)]
+        );
+        phone.restore_deleted(EntityRef::Collection(uni)).unwrap();
+        assert_eq!([loose, held].map(|d| summary(&phone, d).collection), [Some(uni); 2]);
+    }
+}
+
 /// A deleted deck whose parent loop runs back to it through a deck brought
 /// back since by an edit is still listed: the walk stops at the deck itself.
 #[test]
@@ -517,13 +551,19 @@ fn several_decks_move_together_or_not_at_all() {
     assert_eq!([a, b, inside].map(|d| summary(&lib, d).collection), [Some(work); 3]);
     assert_eq!([a, b, inside].map(|d| summary(&lib, d).parent), [None, None, Some(a)]);
     // Into a deck, all in one change.
-    let changes = lib.rewind_points().unwrap().len();
+    let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let told = std::sync::Arc::clone(&writes);
+    lib.on_write(Box::new(move || {
+        told.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
     lib.move_decks(&[a, b], Some(into), None).unwrap();
     assert_eq!([a, b].map(|d| summary(&lib, d).parent), [Some(into); 2]);
-    assert_eq!(lib.rewind_points().unwrap().len(), changes);
-    // Refused for one, so none move.
-    let refused = lib.move_decks(&[b, into], Some(a), None).unwrap_err();
+    assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    // The first could move, but not the second, so neither does.
+    let c = lib.create_deck("C", Some(uni)).unwrap();
+    let refused = lib.move_decks(&[c, into], Some(a), None).unwrap_err();
     assert!(matches!(refused, CoreError::InvalidInput(_)), "{refused:?}");
+    assert_eq!(summary(&lib, c).parent, None);
     lib.delete_tree(b).unwrap();
     assert!(matches!(lib.move_decks(&[a, b], None, None), Err(CoreError::NotFound(_))));
     assert_eq!(summary(&lib, a).parent, Some(into));
@@ -649,6 +689,7 @@ fn decks_move_to_a_collection_made_for_them_in_one_change() {
     let gone = lib.create_deck("Gone", None).unwrap();
     lib.delete_tree(gone).unwrap();
     assert!(matches!(lib.move_decks_to_new(&[a, gone], "Empty"), Err(CoreError::NotFound(_))));
+    assert!(matches!(lib.move_decks_to_new(&[], "Empty"), Err(CoreError::InvalidInput(_))));
     assert_eq!(lib.collections().unwrap().len(), 1, "no collection is left behind");
 }
 

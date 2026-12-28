@@ -422,15 +422,15 @@ impl Library {
 
     /// The deck and those it was in when `batch` was written, by the parent
     /// as written, top last. A parent deleted before then held nothing. In a
-    /// loop, the smallest id is the top, as `taken_by_deck` lists it.
+    /// loop, the top is the deck moved last, where the tree cuts it.
     fn above(&self, deck: Uuid, batch: &Batch) -> Result<Vec<Uuid>> {
         let mut parent = self.conn.prepare_cached("SELECT parent FROM decks WHERE id = ?1")?;
         let mut chain = vec![deck];
         let mut at = deck;
         while let Some(up) = parent.query_row(params![at], |r| r.get(0)).optional()?.flatten() {
             if let Some(from) = chain.iter().position(|d| *d == up) {
-                let smallest = chain[from..].iter().min().copied();
-                chain.extend(smallest);
+                let top = super::tree::moved_last(&self.conn, &chain[from..])?;
+                chain.push(top);
                 break;
             }
             if !self.live(Table::Decks, up)? && !self.deleted_in(Table::Decks, up, batch)? {

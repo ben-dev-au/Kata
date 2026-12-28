@@ -1124,6 +1124,7 @@ export class FakeCore implements CoreApi {
     this.#beforeWrite();
     return this.#slowly(() => {
       for (const deckId of ids) parsedId(deckId);
+      if (ids.length === 0) throw new CoreError({ kind: "badInput", message: "no decks to move" });
       const checked = checkedName(name);
       this.#made += 1;
       const made = id(5, this.#made);
@@ -1300,6 +1301,8 @@ export class FakeCore implements CoreApi {
         for (const deck of this.#decks) {
           if (binned.members.includes(deck.id) && deck.collection === null) deck.collection = what.id;
         }
+        // Those kept and deleted since name it still.
+        for (const deck of this.#bin.flatMap((b) => b.decks)) if (binned.members.includes(deck.id)) deck.collection = what.id;
       }
       // A card brings its deleted deck back with it, as in the core; the deck's other cards stay with their delete.
       const card = binned.cards[0];
@@ -1310,6 +1313,8 @@ export class FakeCore implements CoreApi {
       if (holder && carried) holder.decks.splice(holder.decks.indexOf(carried), 1);
       for (const deck of decks) {
         if (deck.collection !== null && !liveCollections.has(deck.collection)) deck.collection = null;
+        // Back in no collection, it isn't taken by one that comes back later.
+        for (const other of this.#bin) if (other !== binned) other.members = other.members.filter((member) => member !== deck.id);
         this.#decks.push(deck);
         this.#cards.set(deck.id, []);
       }

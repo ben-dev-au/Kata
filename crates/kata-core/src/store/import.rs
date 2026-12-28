@@ -672,7 +672,8 @@ impl Library {
         parent.ok_or_else(|| CoreError::InvalidInput("a new card needs a deck".into()))
     }
 
-    /// The live deck an import puts a card in at `name` under `parent`.
+    /// The live deck an import puts a card in at `name` under `parent`: of
+    /// several, one holding cards from a file before one made by hand.
     fn import_deck_named(
         &self,
         collection: Option<CollectionId>,
@@ -680,19 +681,39 @@ impl Library {
         name: &str,
     ) -> Result<Option<DeckId>> {
         // A deck whose collection was deleted is in none.
-        let found: Option<Uuid> = self
+        let found: Vec<Uuid> = self
             .conn
             .prepare_cached(&format!(
                 "SELECT d.id FROM decks d
                       LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
                  WHERE col.id IS ?1 AND d.tree_parent IS ?2 AND d.name = ?3 AND {DECK_IS_LIVE}
-                 ORDER BY d.id LIMIT 1"
+                 ORDER BY d.id"
             ))?
-            .query_row(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
+            .query_map(params![collection.map(|c| c.as_uuid()), parent.map(|p| p.as_uuid()), name], |r| {
                 r.get(0)
-            })
-            .optional()?;
-        Ok(found.map(DeckId::from_uuid))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        if found.len() > 1 {
+            for &deck in &found {
+                if self.holds_from_a_file(deck)? {
+                    return Ok(Some(DeckId::from_uuid(deck)));
+                }
+            }
+        }
+        Ok(found.first().copied().map(DeckId::from_uuid))
+    }
+
+    /// Whether the deck, or one inside it, holds a live card that came from a file.
+    fn holds_from_a_file(&self, deck: Uuid) -> Result<bool> {
+        let mut held = self.conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM cards WHERE deck = ?1 AND live = 1 AND source IS NOT NULL)",
+        )?;
+        for deck in self.live_subtree(deck)? {
+            if held.query_row(params![deck], |r| r.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The archived collections and decks importing `cards` into
@@ -832,7 +853,7 @@ impl Library {
         };
         let archived: Option<bool> = self
             .conn
-            .prepare_cached(&format!("SELECT archived FROM {table} WHERE id = ?1"))?
+            .prepare_cached(&format!("SELECT archived FROM {table} WHERE id = ?1 AND live = 1"))?
             .query_row(params![id], |r| r.get(0))
             .optional()?;
         Ok(archived.unwrap_or(false))

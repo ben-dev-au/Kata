@@ -39,6 +39,18 @@
     { "deleted": [{ "name": "A", "decks": 2, "cards": 3 }, { "name": "C", "decks": 1, "cards": 1 }] },
     { "restore": "A" },
     { "deckOrder": ["A", "Inside", "B"] },
-    { "deleted": [{ "name": "C", "decks": 1, "cards": 1 }] }
+    { "deleted": [{ "name": "C", "decks": 1, "cards": 1 }] },
+    { "wait": 60000 },
+    { "deleteCollection": { "collection": "Uni", "keepDecks": true, "decks": 0, "cards": 0 } },
+    { "deleteDecks": { "names": ["A"], "decks": 2, "cards": 3 } },
+    { "restoreCollection": "Uni" },
+    { "restore": "A" },
+    { "decks": { "A": { "collection": "Uni" }, "Inside": { "collection": "Uni" } } },
+    { "wait": 60000 },
+    { "deleteCollection": { "collection": "Uni", "keepDecks": true, "decks": 0, "cards": 0 } },
+    { "deleteDecks": { "names": ["A"], "decks": 2, "cards": 3 } },
+    { "restore": "A" },
+    { "restoreCollection": "Uni" },
+    { "decks": { "A": { "collection": null }, "Inside": { "collection": null } } }
   ]
 }

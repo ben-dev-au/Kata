@@ -660,6 +660,41 @@ fn a_matched_card_with_nothing_new_leaves_its_archived_deck_alone() {
 }
 
 #[test]
+fn a_collection_archived_and_then_deleted_stays_deleted() {
+    let (mut lib, _) = device_at(T0);
+    let uni = first(&mut lib, vec![from_file("hola", "g1", 1)]).collection.unwrap();
+    lib.set_archived(EntityRef::Collection(uni), true).unwrap();
+    lib.delete(EntityRef::Collection(uni)).unwrap();
+    let mut changed = from_file("buenas", "g1", 2);
+    changed.matched = Some(source(&lib, "g1").card);
+    let (collection, cards) = (ImportCollection::Nowhere, vec![changed]);
+    assert_eq!(lib.import_puts_back(&collection, &cards).unwrap(), []);
+    lib.import_batch(&ImportBatch { collection, cards, started_ms: T0 }).unwrap();
+    assert!(!lib.is_live(EntityRef::Collection(uni)).unwrap());
+}
+
+#[test]
+fn of_two_decks_of_one_name_new_cards_join_the_one_holding_the_file_s() {
+    for file_s_first in [true, false] {
+        let (mut lib, _) = device_at(T0);
+        let mut decks = [(); 2].map(|()| lib.create_deck("Spanish", None).unwrap());
+        decks.sort_unstable();
+        if !file_s_first {
+            decks.reverse();
+        }
+        let [theirs, own] = decks;
+        lib.add_card(own, card(CardKind::Basic, "mine")).unwrap();
+        // The file's own came from a collection since deleted.
+        lib.set_deck(own, vec![DeckField::Name("Mine".into())]).unwrap();
+        let batch = |cards| ImportBatch { collection: ImportCollection::Nowhere, cards, started_ms: T0 };
+        lib.import_batch(&batch(vec![from_file("hola", "g1", 1)])).unwrap();
+        lib.set_deck(own, vec![DeckField::Name("Spanish".into())]).unwrap();
+        lib.import_batch(&batch(vec![from_file("ser", "g2", 1)])).unwrap();
+        assert_eq!([theirs, own].map(|d| lib.deck_counts(&[d]).unwrap().cards), [2, 1]);
+    }
+}
+
+#[test]
 fn a_file_with_nothing_new_leaves_its_archived_collection_alone() {
     let (mut lib, _) = device_at(T0);
     let report = first(&mut lib, vec![from_file("hola", "g1", 1)]);

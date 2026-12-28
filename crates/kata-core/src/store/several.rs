@@ -66,8 +66,12 @@ impl Library {
     /// Moves several decks to the top of a new collection called `name`.
     ///
     /// # Errors
-    /// As [`Library::move_decks`]; then no collection is made.
+    /// As [`Library::move_decks`], and `InvalidInput` for no decks; then no
+    /// collection is made.
     pub fn move_decks_to_new(&mut self, ids: &[DeckId], name: &str) -> Result<CollectionId> {
+        if ids.is_empty() {
+            return Err(CoreError::InvalidInput("no decks to move".into()));
+        }
         self.in_write(|lib| {
             let made = lib.create_collection(name)?;
             lib.move_decks(ids, None, Some(made))?;

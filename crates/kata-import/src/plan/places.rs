@@ -140,7 +140,9 @@ impl Places {
                                 || match collections[into] {
                                     ImportCollection::Existing(id) => is_others(Some(id), name, path),
                                     ImportCollection::Nowhere => {
-                                        is_others(None, name, path) || choices.taken.contains(name)
+                                        is_others(None, name, path)
+                                            || (choices.taken.contains(name)
+                                                && !held.contains_key(&(None, name)))
                                     }
                                     ImportCollection::New(_) => false,
                                 }
@@ -363,6 +365,10 @@ mod tests {
         let mut own = Here::default();
         own.add(&path("A"), &state(None, "A"));
         assert_eq!(at(&own), ["A", "A/B"], "the file's own cards are in it");
+        // They are inside it, in a deck renamed here since.
+        let mut renamed = Here::default();
+        renamed.add(&path("A/C"), &state(None, "A/Renamed"));
+        assert_eq!(at(&renamed), ["A", "A/B"]);
     }
 
     #[test]

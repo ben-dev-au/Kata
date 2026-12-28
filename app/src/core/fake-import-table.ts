@@ -186,6 +186,8 @@ export interface Places {
 /** Each deck where it was told to go, else where its cards `here` are, else where its parent goes, else to `usual`. One going elsewhere than its parent comes out of it, apart from any of its name there. In no collection, one is apart from those here `loose` there, which hold other cards. */
 export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoChoice, here: ReadonlyMap<string, Spot>, loose: ReadonlySet<string>): Places {
   const places: Places = { collections: [], decks: new Map() };
+  // Top decks in no collection holding cards from the file already.
+  const holding = new Set([...here.values()].flatMap((s) => (s.id === null ? s.there.slice(0, 1) : [])));
   const all = new Map(paths.flatMap((path) => path.map((_, i) => path.slice(0, i + 1))).map((path) => [key(path), path]));
   for (const path of [...all.values()].sort((a, b) => a.length - b.length)) {
     const told = chosen.collection(path);
@@ -199,7 +201,7 @@ export function placed(paths: readonly string[][], chosen: Chosen, usual: IntoCh
     const name = path.at(-1) ?? "";
     const wanted = places.collections[into];
     const taken = (top: string) =>
-      (wanted === "nowhere" && loose.has(top)) ||
+      (wanted === "nowhere" && loose.has(top) && !holding.has(top)) ||
       [...places.decks.values()].some((d) => d.into === into && d.there.length === 1 && d.there[0] === top) ||
       [...here.values()].some((s) => wanted !== undefined && same(wanted, intoAt(s.id)) && s.there.length === 1 && s.there[0] === top);
     places.decks.set(key(path), { path, into, there: above?.into === into ? [...above.there, name] : [freeName(name, taken)] });
