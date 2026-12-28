@@ -147,8 +147,9 @@
     padding: var(--edge);
   }
 
-  /* What is seen is spaced evenly, not the columns it sits in, and both
-     levels keep the tray's one edge. Laid out by the room the tray has at
+  /* What is seen is spaced evenly, the room at each end of a column the
+     same as between its parts, and Review all in the middle of its own.
+     Laid out by the room the tray has at
      the text size in use: narrow, the key fills the room beside the ring
      and Review all the foot; wider, Review all sits past a line; with room
      for it all, each number stands over its word and all run across. */
@@ -163,6 +164,7 @@
   .what {
     display: flex;
     flex-wrap: wrap;
+    justify-content: space-evenly;
     align-items: center;
     gap: var(--edge);
     min-width: 0;
@@ -170,7 +172,6 @@
 
   .sum {
     display: grid;
-    flex: 1;
     gap: 0.5rem;
     min-width: min-content;
     font-size: 0.9375rem;
@@ -267,7 +268,7 @@
     .bar.day {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: space-evenly;
     }
 
     .what,
