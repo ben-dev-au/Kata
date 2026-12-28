@@ -1805,3 +1805,74 @@ fn rows_that_differ_only_in_their_tags_are_one_card_wherever_they_are() {
     let again = plan_of(&["pets", "animals"], &lib.sources(&prefix).unwrap());
     assert_eq!(again.cards.len(), 0);
 }
+
+/// Each live deck, as the collection it is in and its name.
+fn placed(lib: &Library) -> BTreeSet<(Option<String>, String)> {
+    let collections = lib.collections().unwrap();
+    let named = |id: CollectionId| collections.iter().find(|c| c.id == id).map(|c| c.name.clone());
+    lib.decks(&Day::utc(NOW)).unwrap().into_iter().map(|d| (d.collection.and_then(named), d.name)).collect()
+}
+
+#[test]
+fn cards_brought_back_go_where_the_table_says() {
+    let mut lib = library();
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW));
+    let first = lib.collections().unwrap()[0].id;
+    for deck in lib.decks(&Day::utc(NOW)).unwrap().iter().filter(|d| d.parent.is_none()) {
+        lib.delete_tree(deck.id).unwrap();
+    }
+    lib.delete(EntityRef::Collection(first)).unwrap();
+    let into = |name: &str| RowChoice {
+        collection: Some(ImportCollection::New(name.into())),
+        ..RowChoice::default()
+    };
+    let choices =
+        Choices { restore: true, ..choose(&[("Spanish", into("Languages")), ("Rust", into("Code"))]) };
+    let back = plan::build(&spanish(), &known(&lib), choices, NOW);
+    import(&mut lib, &back);
+    let found = placed(&lib);
+    assert_eq!(live_cards(&lib), 4);
+    assert!(found.iter().any(|(c, d)| c.as_deref() == Some("Languages") && d == "Spanish"), "{found:?}");
+    assert!(found.iter().any(|(c, d)| c.as_deref() == Some("Code") && d == "Rust"), "{found:?}");
+    assert!(found.iter().all(|(c, _)| c.is_some()), "{found:?}");
+}
+
+#[test]
+fn an_import_rewound_can_come_in_again_elsewhere() {
+    const HOUR_MS: i64 = 3_600_000;
+    let clock = ManualClock::new(NOW);
+    let mut lib = Library::open_in_memory(Box::new(clock.clone())).unwrap();
+    let mine = lib.create_collection("Mine").unwrap();
+    lib.create_deck("Test", Some(mine)).unwrap();
+    let before = placed(&lib);
+    let point = lib.rewind_points().unwrap()[0].key.clone();
+    clock.set(NOW + 2 * HOUR_MS);
+    import(&mut lib, &plan::build(&spanish(), &HashMap::new(), Again::Update, NOW + 2 * HOUR_MS));
+    let answers: usize = spanish_answers(&lib);
+    assert!(answers > 0);
+    clock.set(NOW + 3 * HOUR_MS);
+    lib.rewind(&point, &|_, _| {}).unwrap();
+    assert_eq!((live_cards(&lib), placed(&lib)), (0, before));
+    clock.set(NOW + 4 * HOUR_MS);
+    let into = |name: &str| RowChoice {
+        collection: Some(ImportCollection::New(name.into())),
+        ..RowChoice::default()
+    };
+    let choices =
+        Choices { restore: true, ..choose(&[("Spanish", into("Languages")), ("Rust", into("Code"))]) };
+    let back = plan::build(&spanish(), &known(&lib), choices, NOW + 4 * HOUR_MS);
+    import(&mut lib, &back);
+    let names: BTreeSet<_> = placed(&lib).into_iter().filter_map(|(c, _)| c).collect();
+    assert_eq!(names, ["Code", "Languages", "Mine"].map(String::from).into());
+    assert_eq!((live_cards(&lib), spanish_answers(&lib)), (4, answers));
+}
+
+/// The answers live cards from [`spanish`] hold.
+fn spanish_answers(lib: &Library) -> usize {
+    known(lib)
+        .values()
+        .filter(|state| !state.deleted)
+        .map(|state| state.answers_to)
+        .filter(|at| *at > 0)
+        .count()
+}
