@@ -554,7 +554,7 @@ test("a_collection_s_heading_breaks_no_word_and_keeps_its_count_whole", async ({
           return { name: name?.textContent ?? "", words, lines: lines(name), count: lines(count), over: Math.max(...[...head.children].map((c) => c.getBoundingClientRect().right)) - head.getBoundingClientRect().right };
         });
       });
-      expect(seen.map((s) => s.name)).toContain("Programming");
+      expect(seen.map((s) => s.name)).toEqual(expect.arrayContaining(["Programming", "Otorhinolaryngology", "Law of the sea"]));
       for (const { name, words, lines, count, over } of seen) {
         const at = `${name} at ${String(width)} and ${size}${choosing ? ", choosing" : ""}`;
         // With its tick, this one is wider than the narrowest column.

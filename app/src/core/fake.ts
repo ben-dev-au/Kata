@@ -1354,10 +1354,10 @@ export class FakeCore implements CoreApi {
   #take(decks: readonly string[], what: EntityRef, name: string, at = Date.now()): Binned<FakeDeck, FakeCard> {
     const binned: Binned<FakeDeck, FakeCard> = { what, at, name, decks: [], cards: [], members: [] };
     for (const deckId of decks) {
-      const at = this.#decks.findIndex((d) => d.id === deckId);
-      const deck = this.#decks[at];
+      const place = this.#decks.findIndex((d) => d.id === deckId);
+      const deck = this.#decks[place];
       if (!deck) continue;
-      this.#decks.splice(at, 1);
+      this.#decks.splice(place, 1);
       binned.decks.push(deck);
       for (const card of this.#cards.get(deckId) ?? []) {
         this.#cardsById.delete(card.id);
