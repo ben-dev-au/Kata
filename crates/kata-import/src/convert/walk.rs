@@ -995,8 +995,10 @@ fn needs_a_gap(text: &str, list: &str) -> bool {
     let marker = list.trim_start();
     let words = marker.lines().next().and_then(|line| line.split_once(' ')).map_or("", |(_, words)| words);
     let opens = marker.starts_with("- ") || marker.starts_with("1. ");
-    let last = text.rsplit("\n\n").next().unwrap_or(text);
-    !text.is_empty() && !list.is_empty() && (!opens || words.trim().is_empty() || last.starts_with("<table"))
+    let ending = text.rsplit("\n\n").next().unwrap_or(text);
+    !text.is_empty()
+        && !list.is_empty()
+        && (!opens || words.trim().is_empty() || ending.starts_with("<table"))
 }
 
 /// Formatting an element's style sets.

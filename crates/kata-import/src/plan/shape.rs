@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
-use kata_render::{all_cloze_answers, blank_clozes, fill_clozes, inside_a_line};
+use kata_render::{all_cloze_answers, answer_alone, blank_clozes, fill_clozes};
 
 use super::SkipWhy;
 
@@ -51,8 +51,7 @@ impl Shape {
     fn uncloze(self, kind: CardKind) -> Shape {
         let answer = if kind == CardKind::Typed {
             let answers = all_cloze_answers(&self.front);
-            let inside = |answer: &str| inside_a_line(answer.trim_start_matches([' ', '\t'])).into_owned();
-            answers.into_values().flatten().map(inside).collect::<Vec<_>>().join(", ")
+            answers.into_values().flatten().map(answer_alone).collect::<Vec<_>>().join(", ")
         } else {
             fill_clozes(&self.front).into_owned()
         };

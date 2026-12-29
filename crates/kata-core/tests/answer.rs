@@ -68,6 +68,10 @@ fn a_cloze_that_starts_like_markdown_is_answered_as_it_shows() {
     }
     let spaced = answer_of(CardKind::Cloze, cloze(1), "It is {{c1::    - a}} here", "").unwrap();
     assert_eq!((spaced.text.as_str(), spaced.code), ("- a", false), "no code block inside a line");
+    for code in ["    def __init__(self):", "\treturn a*b*c", "    std::vector<int> v;"] {
+        let front = format!("```python\n{{{{c1::{code}}}}}\n```");
+        assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, "").expect(code).text, code.trim_start());
+    }
 }
 
 #[test]

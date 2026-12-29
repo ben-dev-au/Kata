@@ -921,8 +921,6 @@ fn a_line_that_starts_like_markdown_shows_as_it_was_typed() {
     }
 }
 
-/// A list inside a numbered item stays inside it, with its own numbers, and
-/// so does the item's next paragraph.
 /// Markdown lets neither open right after words: they'd join them, or
 /// underline them into a heading.
 #[test]
@@ -946,6 +944,8 @@ fn a_nested_list_that_starts_empty_or_later_stays_a_list() {
     assert_eq!(shown.matches("<li>").count(), 2, "{read:?} {shown}");
 }
 
+/// A list inside a numbered item stays inside it, with its own numbers, and
+/// so does the item's next paragraph.
 #[test]
 fn a_list_inside_a_numbered_item_stays_inside() {
     for (html, markdown) in [

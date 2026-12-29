@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A prompt's answer as plain text, and whether a typed answer matches it.
 
-use kata_render::{Picture, cloze_answers, inside_a_line, plain_text};
+use kata_render::{Picture, answer_alone, cloze_answers, plain_text};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::ids::PromptKey;
@@ -57,10 +57,9 @@ pub fn answer_of(kind: CardKind, key: PromptKey, front: &str, back: &str) -> Opt
 }
 
 /// The plain answer that a cloze's `places` make, each read as the card shows
-/// it: inside a line, where `> 5` is no quote and spaces before open no code.
+/// it: inside a line, where `> 5` is no quote.
 pub(crate) fn cloze_answer(places: &[&str]) -> Option<Answer> {
-    let places: Vec<_> =
-        places.iter().map(|place| inside_a_line(place.trim_start_matches([' ', '\t']))).collect();
+    let places: Vec<_> = places.iter().map(|place| answer_alone(place)).collect();
     short_answer(&places.iter().map(AsRef::as_ref).collect::<Vec<_>>())
 }
 

@@ -5,7 +5,7 @@
 //! two always agree.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
 use comrak::Arena;
@@ -134,47 +134,56 @@ pub fn fill_clozes(text: &str) -> Cow<'_, str> {
     let mut at = 0;
     for (c, occurrence) in clozes.iter().zip(1u32..) {
         out.push_str(&text[at..c.open_start]);
-        if openers.contains(&occurrence) {
+        if openers.contains(&Marker::Open(occurrence)) {
             opened.push(out.len());
         }
         let end = c.hint.filter(|_| kept.contains(&occurrence)).unwrap_or(c.close_start);
         out.push_str(&text[c.content_start..end]);
         at = c.close_start + 2;
+        if openers.contains(&Marker::Close(occurrence)) {
+            opened.push(out.len());
+        }
     }
     out.push_str(&text[at..]);
     Cow::Owned(escaped_from(&out, &opened))
 }
 
 /// `text` with the sign escaped that would open a block at each of `starts`,
-/// which are in order.
+/// which are in order and each start a line. Spaces there show nowhere, but
+/// could make the line code.
 fn escaped_from(text: &str, starts: &[usize]) -> String {
     let mut out = String::with_capacity(text.len() + starts.len());
     let mut at = 0;
-    for sign in starts.iter().filter_map(|&start| block_marker(&text[start..]).map(|m| start + m)) {
-        out.push_str(&text[at..sign]);
-        out.push('\\');
-        at = sign;
+    for &start in starts {
+        let line = &text[start..];
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        out.push_str(&text[at..start]);
+        at = start + indent;
+        if let Some(sign) = block_marker(&text[at..]).map(|sign| at + sign) {
+            out.push_str(&text[at..sign]);
+            out.push('\\');
+            at = sign;
+        }
     }
     out.push_str(&text[at..]);
     out
 }
 
-/// The clozes (by occurrence, from 1) a line of a paragraph starts with, as
-/// the renderer reads the field: none in code, maths or a table.
-fn line_openers(text: &str) -> BTreeSet<u32> {
+/// The markers that lines of a paragraph start with, as the renderer reads
+/// the field: none in code, maths or a table. A line in the middle of bold
+/// text or a link starts there too.
+fn line_openers(text: &str) -> HashSet<Marker> {
     let marked = mark(text);
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &marked.text, &markdown::options());
     root.descendants()
-        .filter(|node| {
-            node.parent().is_some_and(|p| matches!(p.data().value, NodeValue::Paragraph))
-                && node.previous_sibling().is_none_or(|before| {
-                    matches!(before.data().value, NodeValue::SoftBreak | NodeValue::LineBreak)
-                })
+        .filter(|node| match node.previous_sibling() {
+            Some(before) => matches!(before.data().value, NodeValue::SoftBreak | NodeValue::LineBreak),
+            None => node.parent().is_some_and(|p| matches!(p.data().value, NodeValue::Paragraph)),
         })
         .filter_map(|node| match &node.data().value {
             NodeValue::Text(text) => match next_marker(text)? {
-                ("", Marker::Open(occurrence), _) => Some(occurrence),
+                ("", marker, _) => Some(marker),
                 _ => None,
             },
             _ => None,
@@ -277,7 +286,7 @@ fn sentinel_reference(text: &str) -> Option<usize> {
 }
 
 /// One sentinel unit in rendered text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Marker {
     /// The opener of this occurrence.
     Open(u32),
@@ -415,7 +424,11 @@ mod tests {
             ("{{c1::- a}}\n{{c2::- b}}", "\\- a\n\\- b"),
             ("a {{c1::- b}}", "a - b"),
             ("```\n{{c1::- b}}\n```", "```\n- b\n```"),
-            ("$$\n{{c1::- b}}\n$$", "$$\n- b\n$$"),
+            ("**High:\n{{c1::>140}}**", "**High:\n\\>140**"),
+            ("*{{c1::- a}}*", "*- a*"),
+            ("{{c1::a\n}}- b", "a\n\\- b"),
+            ("{{c1::a\n}}{{c2::- b}}", "a\n\\- b"),
+            ("x\n\n{{c1::    - a}}", "x\n\n\\- a"),
             ("{{c1::\n- a\n- b}}", "\n- a\n- b"),
             ("| a |\n| - |\n| {{c1::- b}} |", "| a |\n| - |\n| - b |"),
         ] {

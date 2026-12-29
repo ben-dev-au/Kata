@@ -141,6 +141,18 @@ pub fn inside_a_line(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// The answer of a cloze as Markdown that shows it, on its own, as it does
+/// inside its line. Spaces before a sign go too, as they would make the two
+/// a block of code; before anything else they may be code's own indent, which
+/// keeps what follows as it is.
+#[must_use]
+pub fn answer_alone(answer: &str) -> Cow<'_, str> {
+    match block_marker(answer) {
+        Some(_) => inside_a_line(answer.trim_start_matches([' ', '\t'])),
+        None => Cow::Borrowed(answer),
+    }
+}
+
 /// The bidirectional embeddings, overrides and isolates, and the
 /// invisible U+FEFF (which `trim` keeps, as it isn't whitespace).
 /// Right-to-left letters, and the plain direction marks, are fine.
