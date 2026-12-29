@@ -25,7 +25,7 @@ mod timing;
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
 pub use cloze::{all_cloze_answers, blank_clozes, cloze_answers, cloze_numbers, fill_clozes};
 pub use picture::{Form, Image, Picture, PictureBox, box_value, picture_numbers, without_boxes};
-pub use plain::{Plain, hides, plain_text, unseen};
+pub use plain::{Plain, hides, plain_text, shown_text, unseen};
 
 use std::cell::Cell;
 use std::collections::BTreeSet;

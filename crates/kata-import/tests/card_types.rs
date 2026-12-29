@@ -288,6 +288,11 @@ fn a_picture_asks_only_where_the_card_shows_it() {
         assert!(front.contains("Which tree?") && !front.contains("leaf"), "{words}: {front}");
         assert!(back.contains("leaf") && back.contains("green"), "{words}: {back}");
     }
+    // Text in such a table that looks like a tag or a list is text.
+    for text in ["&lt;div&gt;", "+", "1."] {
+        let (_, front, back, _) = sides(&format!("<table><tr><td colspan=\"2\">{text}</td></tr></table>"));
+        assert!(!front.contains("leaf") && back.contains("leaf"), "{text}: {front} {back}");
+    }
 }
 
 #[test]
@@ -372,4 +377,22 @@ fn choosing_one_fields_side_leaves_the_others_where_they_were() {
     assert_eq!((&after.front, &after.back, after.extra.as_str()), (&before.front, &before.back, "p. 4"));
     let plan = plan::build_with(&package, &index, &HashMap::new(), &choices, NOW);
     assert_eq!(plan.cards[0].card.new, after);
+}
+
+/// A damaged or hostile field nested without end is still read.
+#[test]
+fn a_field_nested_very_deep_is_read() {
+    let deep = format!("{} a!", ">".repeat(100_000));
+    let stars = format!("{0}a!{0}", "*".repeat(100_000));
+    for field in [deep.replace('>', "&gt;"), deep, stars] {
+        for source in [SourceKind::Anki, SourceKind::Mochi] {
+            let mut package = package(
+                &["Word", "Notes", "Meaning"],
+                &[("{{Notes}}", "{{Word}}<br>{{Meaning}}")],
+                &[(&["leaf", &field, "green"], &[0])],
+            );
+            package.source = source;
+            assert_eq!(came(&planned(&package)).len(), 1);
+        }
+    }
 }

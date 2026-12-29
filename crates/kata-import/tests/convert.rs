@@ -888,3 +888,35 @@ fn code_keeps_its_lines_and_its_pictures() {
     assert_eq!(field, ("```\na = 1\n```\n\n![](cell.png)".to_string(), vec!["cell.png".to_string()]));
     assert_eq!(read("<pre><div>a = 1</div><div>b = 2</div></pre>", false).0, "```\na = 1\nb = 2\n```");
 }
+
+/// Text that opens a list, a heading or a quote in Markdown is still the
+/// text that was typed: `>5` doesn't become `5`, nor `1945.` a blank.
+#[test]
+fn a_line_that_starts_like_markdown_shows_as_it_was_typed() {
+    for (html, shown) in [
+        ("+", "+"),
+        ("-", "-"),
+        ("#", "#"),
+        ("&gt;", ">"),
+        ("&gt;5 mm", ">5 mm"),
+        ("&gt;=", ">="),
+        ("&gt;&gt; x", ">> x"),
+        ("## x", "## x"),
+        ("1.", "1."),
+        ("1945.", "1945."),
+        ("1945)", "1945)"),
+        ("1) one<br>2) two", "1) one\n2) two"),
+        ("a<br>#<br>&gt;5", "a\n#\n>5"),
+        ("+<br>a", "+\na"),
+        ("<div>+</div><div>-</div>", "+\n-"),
+        ("<ul><li>+</li></ul>", "+"),
+        ("<b>&gt;5</b>", ">5"),
+    ] {
+        let markdown = convert(html).markdown;
+        assert_eq!(kata_render::plain_text(&markdown).text, shown, "{html}: {markdown}");
+    }
+    // What Markdown leaves alone is written plainly.
+    for text in ["+1", "#1", "1.5", "A+", "####### x", "a > b", "7 (seven)"] {
+        assert_eq!(convert(text).markdown, text);
+    }
+}

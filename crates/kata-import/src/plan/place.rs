@@ -5,7 +5,7 @@
 
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
-use kata_render::{hides, plain_text, unseen};
+use kata_render::{hides, shown_text, unseen};
 
 use super::Side;
 use super::classify::Classified;
@@ -43,11 +43,7 @@ impl Holds {
             return Holds::Something;
         }
         let (is_heard, lacks_picture) = (changes.sounds + changes.removed > 0, changes.images > 0);
-        let mut words = plain_text(markdown).text;
-        // Those of HTML kept as it is, a table say, are left out of it.
-        if changes.kept_html > 0 {
-            words.push_str(&plain_text(&strip_tags(markdown)).text);
-        }
+        let words = shown_text(markdown, strip_tags);
         let is_blank = !words.contains(is_seen);
         match () {
             () if is_blank && lacks_picture => Holds::LostPicture,

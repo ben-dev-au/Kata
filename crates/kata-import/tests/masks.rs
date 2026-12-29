@@ -196,7 +196,7 @@ fn words_typed_beside_an_answers_mask_are_told_with_the_answer() {
     let extras: Vec<&str> = plan.cards.iter().map(|c| c.card.new.extra.as_str()).collect();
     assert_eq!(
         extras,
-        ["In a leaf:\n1) the **wall**\n2) the sap", "From a **leaf**\n\n**Answer Mask**\n\nSap"]
+        ["In a leaf:\n1\\) the **wall**\n2\\) the sap", "From a **leaf**\n\n**Answer Mask**\n\nSap"]
     );
     // The masks themselves are never shown.
     assert!(plan.cards.iter().all(|c| c.images == [CELL]));

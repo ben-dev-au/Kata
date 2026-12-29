@@ -3,6 +3,7 @@
 //! with the Markdown removed.
 
 use comrak::Arena;
+use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{AstNode, NodeValue};
 
 use crate::markdown;
@@ -28,10 +29,19 @@ pub fn plain_text(markdown: &str) -> Plain {
     }
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, markdown, &markdown::options());
-    let mut text = String::new();
-    write(root, &mut text);
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    Plain { text: lines.join("\n"), code: all_code(root) }
+    // A block of HTML is markup, not an answer to type.
+    Plain { text: written(root, |_| String::new()), code: all_code(root) }
+}
+
+/// The text `markdown` shows on a card: [`plain_text`], and that of its
+/// blocks of HTML, each as `text_of` reads it.
+#[must_use]
+pub fn shown_text(markdown: &str, text_of: impl Fn(&str) -> String) -> String {
+    if let Some(text) = already_plain(markdown) {
+        return text.to_owned();
+    }
+    let arena = Arena::new();
+    written(comrak::parse_document(&arena, markdown, &markdown::options()), text_of)
 }
 
 /// `text` trimmed, when Markdown would leave it as it is: one line, with
@@ -49,46 +59,35 @@ fn already_plain(text: &str) -> Option<&str> {
     (!starts_block).then_some(trimmed)
 }
 
-fn write<'a>(node: &'a AstNode<'a>, out: &mut String) {
-    let block = match &node.data().value {
-        NodeValue::Text(t) => {
-            out.push_str(t);
-            return;
+/// The text under `root`, a line for each line or block, with blocks of HTML
+/// read by `text_of`. Walked without recursion: a field can nest without end.
+fn written<'a>(root: &'a AstNode<'a>, text_of: impl Fn(&str) -> String) -> String {
+    let mut out = String::new();
+    let mut in_image = 0_usize;
+    for edge in root.traverse() {
+        match edge {
+            NodeEdge::Start(node) => match &node.data().value {
+                // An image has no text to type.
+                NodeValue::Image(_) => in_image += 1,
+                _ if in_image > 0 => {}
+                NodeValue::Text(text) => out.push_str(text),
+                NodeValue::Code(code) => out.push_str(&code.literal),
+                NodeValue::Math(math) => out.push_str(&math.literal),
+                NodeValue::CodeBlock(code) => out.push_str(&code.literal),
+                NodeValue::HtmlBlock(html) => out.push_str(&text_of(&html.literal)),
+                NodeValue::SoftBreak | NodeValue::LineBreak => out.push('\n'),
+                _ => {}
+            },
+            NodeEdge::End(node) => match &node.data().value {
+                NodeValue::Image(_) => in_image -= 1,
+                _ if in_image > 0 => {}
+                NodeValue::TableCell => out.push(' '),
+                value if value.block() => out.push('\n'),
+                _ => {}
+            },
         }
-        NodeValue::Code(code) => {
-            out.push_str(&code.literal);
-            return;
-        }
-        NodeValue::Math(math) => {
-            out.push_str(&math.literal);
-            return;
-        }
-        NodeValue::CodeBlock(code) => {
-            out.push_str(&code.literal);
-            out.push('\n');
-            return;
-        }
-        NodeValue::SoftBreak | NodeValue::LineBreak => {
-            out.push('\n');
-            return;
-        }
-        // Tags are markup, and an image has no text to type.
-        NodeValue::HtmlInline(_) | NodeValue::HtmlBlock(_) | NodeValue::Image(_) => return,
-        NodeValue::TableCell => {
-            for child in node.children() {
-                write(child, out);
-            }
-            out.push(' ');
-            return;
-        }
-        value => value.block(),
-    };
-    for child in node.children() {
-        write(child, out);
     }
-    if block {
-        out.push('\n');
-    }
+    out.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the document is one paragraph holding only one inline code span.
@@ -147,9 +146,7 @@ mod tests {
     fn parsed(text: &str) -> String {
         let arena = Arena::new();
         let root = comrak::parse_document(&arena, text, &markdown::options());
-        let mut out = String::new();
-        write(root, &mut out);
-        out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+        written(root, |_| String::new())
     }
 
     #[test]

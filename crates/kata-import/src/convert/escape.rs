@@ -250,7 +250,8 @@ pub(crate) fn entity_like(after: &str) -> bool {
     body > 0 && b.get(start + body) == Some(&b';') && (start > 0 || b[0].is_ascii_alphabetic())
 }
 
-/// A list, heading or quote marker at a line's start, escaped.
+/// A list, heading or quote marker at a line's start, escaped. `s` may start
+/// inside a line: a marker escaped there shows the same.
 fn escape_markers(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 4);
@@ -278,37 +279,28 @@ fn escape_markers(s: &str) -> String {
             line_start = false;
             continue;
         }
-        let mut digits = j;
-        while digits < c.len() && c[digits].is_ascii_digit() {
-            digits += 1;
-        }
-        let marker = if j < c.len() && "#>+-".contains(c[j]) {
-            Some((j + 1, false))
-        } else if digits > j && c.get(digits) == Some(&'.') {
-            Some((digits + 1, true))
-        } else {
-            None
+        out.extend(&c[i..j]);
+        i = j;
+        line_start = false;
+        let run = |of: fn(char) -> bool| c[j..].iter().take_while(|&&x| of(x)).count();
+        // A marker with nothing after it opens an empty list or heading.
+        let ends = |at: usize| c.get(at).is_none_or(|&x| space(x) || line_end(x));
+        let (digits, hashes) = (run(|x| x.is_ascii_digit()), run(|x| x == '#'));
+        // What to escape, after the number of a numbered list.
+        let sign = match c.get(j) {
+            Some('>') => Some(j),
+            Some('+' | '-') if ends(j + 1) => Some(j),
+            Some('#') if hashes <= 6 && ends(j + hashes) => Some(j),
+            _ if digits > 0 && matches!(c.get(j + digits), Some('.' | ')')) && ends(j + digits + 1) => {
+                Some(j + digits)
+            }
+            _ => None,
         };
-        match marker {
-            Some((end, numbered)) if c.get(end).is_some_and(|&w| space(w)) => {
-                out.extend(&c[i..j]);
-                if numbered {
-                    out.extend(&c[j..end - 1]);
-                    out.push_str("\\.");
-                } else {
-                    out.push('\\');
-                    out.push(c[j]);
-                }
-                out.push(c[end]);
-                line_start = line_end(c[end]);
-                i = end + 1;
-            }
-            _ => {
-                // Every line start inside this run of space fails alike.
-                out.extend(&c[i..j]);
-                line_start = false;
-                i = j;
-            }
+        if let Some(at) = sign {
+            out.extend(&c[j..at]);
+            out.push('\\');
+            out.push(c[at]);
+            i = at + 1;
         }
     }
     out
