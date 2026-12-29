@@ -10,7 +10,7 @@
   import type { ImportFlow } from "./flow.svelte";
   import Section from "./Section.svelte";
   import { kept, sideOf } from "./settle";
-  import type { Draft } from "./view.svelte";
+  import { draftId, type Draft } from "./view.svelte";
   import { n, SIDE_WORDS } from "./words";
 
   interface Props {
@@ -35,17 +35,24 @@
   const { flow, note, list, type, typeWords, names, own, drafts, behind, onsettle, onundo }: Props = $props();
   const id = $props.id();
   /** The field chosen by its place, or words of one's own. */
-  let picked = $state<number | "own" | null>(untrack(() => drafts.get(note.key)?.picked ?? null));
-  let typed = $state(untrack(() => drafts.get(note.key)?.typed ?? ""));
+  const { why, stands, together } = $derived(note.check ?? { why: list.group.why, stands: "asks" as const, together: false });
+  const draft = untrack(() => draftId(note.key, why));
+  const begun = untrack(() => drafts.get(draft));
+  let picked = $state<number | "own" | null>(begun?.picked ?? null);
+  let typed = $state(begun?.typed ?? "");
   $effect(() => {
-    if (picked !== null) drafts.set(note.key, { picked, typed });
+    if (picked !== null) drafts.set(draft, { picked, typed });
   });
 
-  const { why, stands, together } = $derived(note.check ?? { why: list.group.why, stands: "asks" as const, together: false });
   const side = $derived(sideOf(why));
   const word = $derived(side === null ? "" : SIDE_WORDS[side].toLowerCase());
+  /** The side it doesn't lack now, and what that was given if it lacked it too: for this card, or with the others. */
+  const other = $derived(side === null ? null : side === "front" ? "back" : "front");
+  const mine = $derived(typeof own === "object" && other !== null ? own.keep[other] : undefined);
+  const theirs = $derived(other === null || showing(other).length > 0 ? undefined : flow.choices.groups.flatMap(({ type: of, settle }) => (of === list.group.type && typeof settle === "object" ? [settle.keep[other]] : [])).find((it) => it !== undefined));
+  const before = $derived(mine ?? theirs);
   /** Fields with something in them that no side but Extra shows. */
-  const free = $derived(note.fields.map((field, at) => ({ field, at })).filter(({ field, at }) => field.holds && (note.sides[at] === "out" || note.sides[at] === "extra")));
+  const free = $derived(note.fields.map((field, at) => ({ field, at })).filter(({ field, at }) => field.holds && !(before !== undefined && "field" in before && before.field === at) && (note.sides[at] === "out" || note.sides[at] === "extra")));
   const isOwn = $derived(picked === "own" || free.length === 0);
   const given = $derived<WithChoice | null>(isOwn ? (typed.trim() === "" ? null : { words: typed.trim() }) : typeof picked === "number" ? { field: picked } : null);
   const isReady = $derived(side === null || given !== null);
@@ -53,17 +60,17 @@
   const title = $derived(stands === "kept" ? "Kept" : stands === "left" ? "Left out" : side === null ? "Whole picture shows" : `${free.length > 0 ? "Choose" : "Write"} the ${word}`);
   /** Those the field chosen would keep: one with nothing in it stays to check. */
   const holds = $derived(typeof picked === "number" ? (list.holding[picked] ?? 0) : list.group.asks);
-  /** The other side, where it lacked that too and was given it. */
-  const before = $derived(typeof own === "object" && side !== null ? own.keep[side === "front" ? "back" : "front"] : undefined);
-  const showing = (at: "front" | "back") => note.fields.filter((field, i) => note.sides[i] === at && (field.holds || field.picture !== null));
+  function showing(at: "front" | "back") {
+    return note.fields.filter((field, i) => note.sides[i] === at && (field.holds || field.picture !== null));
+  }
 </script>
 
 {#snippet half(at: "front" | "back")}
   <div class="half">
     <h4 id="{id}-{at}">{SIDE_WORDS[at]}</h4>
     {#if at !== side}
-      {#if before !== undefined && "words" in before}<p dir="auto">{before.words}</p>{:else}{#each showing(at) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}{/if}
-      {#if before !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
+      {#if before !== undefined && "words" in before}<p dir="auto">{before.words}</p>{:else}{#each before === undefined ? showing(at) : note.fields.slice(before.field, before.field + 1) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}{/if}
+      {#if mine !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
     {:else if free.length > 0}
       <div class="ways" role="radiogroup" aria-label="Choose the {word}">
         {#each free as { field, at: place } (place)}

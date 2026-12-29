@@ -262,10 +262,49 @@ test("a_card_lacking_both_sides_stays_open_for_the_second", async ({ page }) => 
   await card(page).locator("[data-keep]").click();
   await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
   await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-both");
+  // The front shows what it was given, which isn't offered again, and nothing is picked for the back.
+  await expect(card(page).locator(".half").first()).toContainText("made-up reading");
+  await expect(card(page).locator("[data-use]", { hasText: "Reading" })).toHaveCount(0);
+  await expect(card(page).locator("[data-keep]")).toBeDisabled();
   await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
   await card(page).locator("[data-keep]").click();
   await expect(settled(page)).toContainText("kept");
   await expect(go(page)).toHaveText("Import 25 cards");
+});
+
+test("a_card_no_longer_listed_leaves_the_way_out", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "word-1").click();
+  await card(page).locator("[data-own-words]").fill("mine");
+  await card(page).locator("[data-keep]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-2");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await tab(page, "types").click();
+  await pick(page, "which", "5");
+  await pick(page, "kind", "out");
+  await tab(page, "check").click();
+  await line(page, "word-1").click();
+  await card(page).locator("[data-undo-one]").click();
+  await expect(line(page, "word-1")).toHaveCount(0);
+  if (isPhone(page)) await expect(tab(page, "check")).toBeVisible();
+  else await expect(card(page)).toBeVisible();
+});
+
+test("undo_goes_back_to_a_card_far_down_its_list", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "huge gaps.apkg");
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  const more = top(page).locator("[data-more-cards]");
+  const far = top(page).locator("[data-card-row]", { hasText: "word 200" }).first();
+  while ((await far.count()) === 0) await more.first().click();
+  await far.locator("[data-check-card]").click();
+  await expect(card(page)).toBeVisible();
+  const key = await card(page).getAttribute("data-check-note");
+  await card(page).locator("[data-leave]").click();
+  await expect(card(page)).not.toHaveAttribute("data-check-note", key ?? "");
+  await settled(page).locator("[data-undo]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", key ?? "");
+  await expect(top(page).locator("[data-section=check-card] h3")).toBeFocused();
 });
 
 test("words_typed_for_a_card_are_there_on_coming_back_to_it", async ({ page }) => {

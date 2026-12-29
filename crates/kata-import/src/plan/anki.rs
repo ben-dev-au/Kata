@@ -13,7 +13,7 @@ use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
-use super::check::{Asking, Check, Fill, How, Settle, Stands, lacks_answer};
+use super::check::{Asking, Check, How, Settle, Settled, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::place::{Holds, place, usual};
@@ -187,15 +187,13 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     let placed = index.placed.get(at).map_or(&[][..], Vec::as_slice);
     let kind = made_kind(t.kind, &cards);
     let from = From { note, t, kind, placed, path: &path, said: &said, choices };
-    let (made, check) = from.settled(package, index, &id);
+    let Settled { made, check, fill } = from.settled(package, index, &id);
     let lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
     let mut fields = match (made, lacks) {
         (Err(_), Some(why)) => {
             let whole = why == SkipWhy::ImageOcclusion;
-            let own = choices.settled.get(&id);
-            let as_file = own == Some(&Settle::Asked);
+            let as_file = choices.settled.get(&id) == Some(&Settle::Asked);
             // Given one side it lacked, it shows that while the other waits.
-            let fill = if let Some(Settle::Keep(fill)) = own { fill.clone() } else { Fill::default() };
             fields(package, index, &from, &How { whole, as_file, bare: true, fill })?
         }
         (made, _) => made?,
@@ -234,17 +232,11 @@ impl From<'_> {
         }
     }
 
-    /// The card it makes as settled, or why it doesn't come in, and how it
-    /// stands if it lacks something.
-    fn settled(
-        &self,
-        package: &Package,
-        index: &Index,
-        id: &str,
-    ) -> (Result<Fields, SkipWhy>, Option<Check>) {
+    /// The card it makes as settled.
+    fn settled(&self, package: &Package, index: &Index, id: &str) -> Settled<Fields> {
         let make = |how: &How| fields(package, index, self, how);
         if !self.choices.asks {
-            return (make(&How::default()), None);
+            return Settled::plain(make(&How::default()));
         }
         let is_out = self.choices.cards.get(id).is_some_and(|row| row.include == Some(false));
         let own = if is_out { Some(&Settle::Out) } else { self.choices.settled.get(id) };
@@ -413,10 +405,10 @@ impl<'a> Reader<'a> {
             return Ok(read);
         }
         let from = read.from();
-        let (made, check) = if take == Take::Fields {
+        let Settled { made, check, .. } = if take == Take::Fields {
             from.settled(self.package, self.index, &read.id)
         } else {
-            (self::fields(self.package, self.index, &from, &How::default()), None)
+            Settled::plain(self::fields(self.package, self.index, &from, &How::default()))
         };
         read.check = check;
         read.included &= check.is_none_or(|c| c.stands != Stands::Left);

@@ -173,7 +173,10 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
   const own = chosen.card(source.key)?.include === false ? "out" : chosen.options.settled?.[source.key];
   const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together } });
   if (own === "out") return stands(first, "left", false);
-  if (own === "asked") return stands(make(AS_IS, usual), "asks", false);
+  if (own === "asked") {
+    const was = make(AS_IS, usual);
+    return stands(was, "asks", false, was.why ?? why);
+  }
   if (own === undefined && first.why === null) return stands(first, "kept", true);
   const keep = (fill: How["fill"]) => make({ fill, whole: why === "imageOcclusion" });
   let [made, lacking, fill] = [first, why, own?.keep ?? {}];

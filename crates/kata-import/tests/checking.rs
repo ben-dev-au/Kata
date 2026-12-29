@@ -278,6 +278,13 @@ fn a_card_lacking_both_sides_is_asked_about_one_then_the_other() {
     // It shows the one it was given while the other waits.
     let shown = plan::preview(&package, &Index::new(&package), &choices, 0).unwrap();
     assert_eq!((shown.new.front.as_str(), shown.lacks), ("one", Some(NO_BACK)));
+    // Or was given it with its type's others.
+    let alone = choices.settled.remove(&key(1)).unwrap();
+    choices.groups.insert(("2".into(), SkipWhy::EmptyFront), vec![alone.clone()]);
+    let shown = plan::preview(&package, &Index::new(&package), &choices, 0).unwrap();
+    assert_eq!((shown.new.front.as_str(), shown.lacks), ("one", Some(NO_BACK)));
+    choices.groups.clear();
+    choices.settled.insert(key(1), alone);
     // Its type may give the side it still lacks.
     choices.groups.insert(group(VOCAB, NO_BACK), vec![back(With::Field(9)), back(With::Field(1))]);
     assert_eq!(came(&planned(&package, &choices)), [("one".into(), "OO-no".into())]);
@@ -442,6 +449,18 @@ fn a_row_of_text_that_lacks_a_side_is_asked_about_too() {
     let plan = planned(&choices);
     assert_eq!((plan.cards.len(), checks(&plan)[0].3), (2, 0));
     assert_eq!(plan.table.cards(&["words".to_string()])[2].state, CardState::New);
+}
+
+#[test]
+fn a_row_given_one_side_shows_it_while_the_other_waits() {
+    let read = text::read(b"\t\tsun\tsol\n", "words.tsv");
+    let roles = [Role::Front, Role::Back, Role::Skip, Role::Skip];
+    let mut choices = asking();
+    let plan = plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone());
+    let key = plan.table.cards(&["words".to_string()])[0].key.clone();
+    choices.settled.insert(key.clone(), front(With::Field(2)));
+    let seen = plan::preview_text(&read, &roles, CardKind::Basic, &choices, 0, &key).unwrap();
+    assert_eq!((&*seen.new.front, seen.lacks), ("sun", Some(NO_BACK)));
 }
 
 #[test]

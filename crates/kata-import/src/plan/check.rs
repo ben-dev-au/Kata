@@ -101,6 +101,23 @@ pub(super) struct How {
     pub bare: bool,
 }
 
+/// A card as it is settled.
+pub(super) struct Settled<T> {
+    /// The card, or why it doesn't come in.
+    pub made: Result<T, SkipWhy>,
+    /// How it stands, if it lacks something.
+    pub check: Option<Check>,
+    /// What it was given, though it may lack more.
+    pub fill: Fill,
+}
+
+impl<T> Settled<T> {
+    /// One that lacks nothing that can be settled.
+    pub fn plain(made: Result<T, SkipWhy>) -> Self {
+        Settled { made, check: None, fill: Fill::default() }
+    }
+}
+
 /// What the choices say of one card that may lack something.
 pub(super) struct Asking<'c> {
     pub choices: &'c Choices,
@@ -120,17 +137,13 @@ impl Asking<'_> {
         self.choices.groups.get(&(self.type_id.clone(), why)).into_iter().flatten()
     }
 
-    /// The card as settled, or why it doesn't come in, and how it stands if
-    /// it lacks something.
-    pub fn settle<T>(
-        &self,
-        make: impl Fn(&How) -> Result<T, SkipWhy>,
-    ) -> (Result<T, SkipWhy>, Option<Check>) {
+    /// The card as settled.
+    pub fn settle<T>(&self, make: impl Fn(&How) -> Result<T, SkipWhy>) -> Settled<T> {
         let first = make(&How::default());
         let lack_of = |made: &Result<T, SkipWhy>| made.as_ref().err().copied();
         let now = lack_of(&first);
         if now.is_some_and(|why| !can_be_settled(why)) {
-            return (first, None);
+            return Settled::plain(first);
         }
         // What a field chosen for the type gave is still the type's to undo.
         let as_file = || {
@@ -138,20 +151,24 @@ impl Asking<'_> {
             is_changed.then(|| lack_of(&make(&How { as_file: true, ..How::default() })))?
         };
         let was = as_file().filter(|why| can_be_settled(*why));
-        let Some(why) = now.or(was) else { return (first, None) };
+        let Some(why) = now.or(was) else { return Settled::plain(first) };
         let whole = why == SkipWhy::ImageOcclusion;
         if whole && make(&How { whole, ..How::default() }).is_err() {
-            return (first, None);
+            return Settled::plain(first);
         }
-        let check = |why, stands, together| Some(Check { why, stands, together });
+        let as_is = |made, why, stands, together| Settled {
+            made,
+            check: Some(Check { why, stands, together }),
+            fill: Fill::default(),
+        };
         let mut fill = match self.own {
-            Some(Settle::Out) => return (Err(why), check(why, Stands::Left, false)),
+            Some(Settle::Out) => return as_is(Err(why), why, Stands::Left, false),
             Some(Settle::Asked) => {
                 let why = was.unwrap_or(why);
-                return (Err(why), check(why, Stands::Asks, false));
+                return as_is(Err(why), why, Stands::Asks, false);
             }
             Some(Settle::Keep(fill)) => fill.clone(),
-            None if now.is_none() => return (first, check(why, Stands::Kept, true)),
+            None if now.is_none() => return as_is(first, why, Stands::Kept, true),
             None => Fill::default(),
         };
         let together = self.own.is_none();
@@ -159,7 +176,7 @@ impl Asking<'_> {
         let mut lacking = why;
         if !together {
             match keep(&fill) {
-                Ok(card) => return (Ok(card), check(why, Stands::Kept, false)),
+                Ok(card) => return Settled { fill, ..as_is(Ok(card), why, Stands::Kept, false) },
                 Err(still) => lacking = still,
             }
         }
@@ -168,12 +185,16 @@ impl Asking<'_> {
         'sides: loop {
             for settle in self.groups(lacking) {
                 let given = match settle {
-                    Settle::Out => return (Err(lacking), check(lacking, Stands::Left, true)),
+                    Settle::Out => {
+                        return Settled { fill, ..as_is(Err(lacking), lacking, Stands::Left, true) };
+                    }
                     Settle::Asked => continue,
                     Settle::Keep(given) => fill.or(given),
                 };
                 match keep(&given) {
-                    Ok(card) => return (Ok(card), check(why, Stands::Kept, together)),
+                    Ok(card) => {
+                        return Settled { fill: given, ..as_is(Ok(card), why, Stands::Kept, together) };
+                    }
                     Err(still) if still != lacking && given != fill => {
                         (fill, lacking) = (given, still);
                         continue 'sides;
@@ -181,7 +202,7 @@ impl Asking<'_> {
                     Err(_) => {}
                 }
             }
-            return (Err(lacking), check(lacking, Stands::Asks, false));
+            return Settled { fill, ..as_is(Err(lacking), lacking, Stands::Asks, false) };
         }
     }
 }

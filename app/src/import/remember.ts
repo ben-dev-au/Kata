@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // What was chosen for a file, kept on this device, so importing it again
 // starts from there instead of undoing it.
-import type { ImportPlan, IntoChoice, IntoCollection, RowChoice, SettleChoice, WentInto } from "../core/api";
+import type { GroupChoice, ImportPlan, IntoChoice, IntoCollection, RowChoice, SettleChoice, WentInto } from "../core/api";
 import { readSetting, writeSetting } from "../settings/stored";
 import { intoNamed, isAny, isNumbered, namedCollections, newName, NONE, rowAt, rowId, type Choices, type RowRef } from "./choices";
-import type { GroupRef, SettledCard } from "./settle";
+import { isByPlace, type SettledCard } from "./settle";
 
 const KEY = "kata.import.choices";
 /** Files kept, the latest first. */
@@ -196,10 +196,10 @@ export function recall(plan: ImportPlan, here: readonly IntoCollection[], storag
   const headings = plan.columns?.names;
   const same = kept.columns?.names.length === headings?.length && kept.columns?.names.every((name, i) => headings?.[i] === name);
   // Its fields are named by their places, so a type or column list that changed since says something else.
-  const fits = ({ type }: GroupRef) => (type === "" ? same : isAsItWas(type));
+  const fits = ({ type, settle }: GroupChoice | SettledCard) => (isByPlace(settle) ? (type === "" ? same : isAsItWas(type)) : type === "" || hasType(type));
   const types = Object.fromEntries(Object.entries(kept.types ?? {}).filter(([id]) => hasType(id)));
-  const settled = new Map((kept.settled ?? []).filter(([, card]) => fits(card)));
-  const groups = (kept.groups ?? []).filter(fits);
+  const settled = new Map((kept.settled ?? []).filter(([, card]) => fits(card) === true));
+  const groups = (kept.groups ?? []).filter((group) => fits(group) === true);
   const choices: Choices = { ...NONE, rows: new Map(rows.map((r) => [rowId(r), r])), fields, types, settled, groups, ...(same === true && kept.columns !== undefined ? { roles: kept.columns.roles } : {}) };
   return isAny(choices) ? choices : null;
 }

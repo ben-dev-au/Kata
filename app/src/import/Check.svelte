@@ -11,7 +11,7 @@
   import Count from "./Count.svelte";
   import type { ImportFlow } from "./flow.svelte";
   import { askAgain, settleAll, settleOne, takeBack, undoAll } from "./settle";
-  import type { ImportView } from "./view.svelte";
+  import { draftId, type ImportView } from "./view.svelte";
   import { checkTitle, n, plural } from "./words";
 
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
@@ -52,6 +52,9 @@
       if (checks.failed && checks.lists === null) view.isCardOpen = false;
       return;
     }
+    if (isGone) return;
+    // With nothing listed, a phone shows its way out again.
+    if (lists.length === 0) view.isCardOpen = false;
     if (view.checking !== wanted) return;
     if (note === undefined && lists.length > 0) {
       const of = plan;
@@ -70,7 +73,7 @@
 
   const toHeading = async () => {
     await tick();
-    if (root === undefined) return;
+    if (isGone || root === undefined) return;
     root.querySelector<HTMLElement>("[data-section=check-card] h3")?.focus({ preventScroll: true });
     if (isPhone()) root.closest("[data-page]")?.scrollTo(0, 0);
     root.querySelector("[data-check-row][aria-current]")?.scrollIntoView({ block: "nearest" });
@@ -103,6 +106,8 @@
       back = takeBack(before, after);
       return after;
     });
+    // Another choice may have been made since: what is counted is the plan with both.
+    await flow.planned();
     return isPlanned && !isGone ? back : null;
   }
 
@@ -120,13 +125,14 @@
       settling = false;
       return;
     }
-    view.drafts.delete(from.key);
+    view.drafts.delete(draftId(from.key, from.group.why));
     const left = now.checks.find((g) => groupId(g) === groupId(from.group))?.asks ?? 0;
     const it = all ? null : await checks.find(from, now).catch(() => null);
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
     const next = isHalfway ? it.card : await checks.after(from, now).catch(() => null);
     await checks.read(now, next ?? from);
+    if (isGone) return;
     // What was opened meanwhile stays open.
     const isStill = view.checking === from;
     if (isStill && next !== null) view.checking = next;
@@ -148,8 +154,15 @@
     if (back !== null && now !== null) {
       // Taken back, it may lack what it did before anything was given.
       const found = await checks.find(from, now).catch(() => null);
+      if (isGone) return;
       if (view.checking === from && found !== null) view.checking = found.card;
       await checks.read(now, view.checking);
+      if (isGone) return;
+      if (found === null && view.checking === from) {
+        // Listed no more, as when its type is left out: on to another.
+        view.isCardOpen = false;
+        await show();
+      }
     }
     settling = false;
     await toHeading();
@@ -191,7 +204,7 @@
     <div class="side">
       <button type="button" class="back" onclick={() => void toList()} data-check-list><Icon name="back" />To check</button>
       {#if note && list}
-        {#key note.key}<CheckCard {flow} {note} {list} {type} {typeWords} {names} own={ownChoice} drafts={view.drafts} behind={settling || flow.planning || checks.readFor !== plan.version} onsettle={(choice, all) => void settle(choice, all)} onundo={(all) => void undo(all)} />{/key}
+        {#key `${note.key} ${note.check?.why ?? ""}`}<CheckCard {flow} {note} {list} {type} {typeWords} {names} own={ownChoice} drafts={view.drafts} behind={settling || flow.planning || checks.readFor !== plan.version} onsettle={(choice, all) => void settle(choice, all)} onundo={(all) => void undo(all)} />{/key}
       {/if}
     </div>
   {/if}

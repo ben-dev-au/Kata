@@ -82,6 +82,7 @@ export class ImportFlow {
   readonly #asks = new Map<number, Ask>();
   /** Something was chosen since the file was read. */
   #changed = false;
+  readonly #waiting: (() => void)[] = [];
   /** The file's plan with nothing chosen. */
   #asRead: ImportPlan | null = null;
   /** Which plan asked for is shown, and which last failed. */
@@ -236,8 +237,18 @@ export class ImportFlow {
       return false;
     } finally {
       // After one that failed, an earlier one may still change what is shown.
-      this.planning = [...this.#asks.values()].some((one) => one.plan === null);
+      if (current()) this.#setPlanning([...this.#asks.values()].some((one) => one.plan === null));
     }
+  }
+
+  #setPlanning(on: boolean): void {
+    this.planning = on;
+    if (!on) this.#waiting.splice(0).forEach((go) => go());
+  }
+
+  /** Once no plan is still being made: the one shown holds every choice that could be planned. */
+  planned(): Promise<void> {
+    return this.planning ? new Promise((go) => this.#waiting.push(go)) : Promise.resolve();
   }
 
   /** Shows the last plan that could be made, letting go of any asked for before it. */
@@ -462,7 +473,12 @@ export class ImportFlow {
 
   /** Let the import go, stopping one that is running. What was chosen for a file is kept on this device: choosing it again goes on from there. */
   async forget(): Promise<void> {
-    if (this.stage === "plan" && this.#changed && this.plan !== null && isAny(this.choices)) remember(this.plan, this.choices);
+    if (this.stage === "plan" && this.#changed && this.plan !== null) {
+      // The last asked for, though its plan may not have come yet.
+      const { choices, recalled } = this.#wanted;
+      if (this.recalled && !recalled) letGo(this.plan.file);
+      remember(this.plan, choices);
+    }
     this.#changed = false;
     this.#generation += 1;
     await this.#letGo();
@@ -476,7 +492,7 @@ export class ImportFlow {
     const id = this.#id;
     this.#id = null;
     this.#asks.clear();
-    this.planning = false;
+    this.#setPlanning(false);
     if (id !== null) await this.#core.importForget(id).catch(() => undefined);
   }
 }

@@ -2,7 +2,7 @@
 // What the import page shows of its plan: which tab, the decks opened, the
 // type and card looked at. None of it changes what is imported.
 import { SvelteSet } from "svelte/reactivity";
-import type { ImportPlan, SourceType } from "../core/api";
+import type { ImportPlan, SkipWhy, SourceType } from "../core/api";
 import { rowId, type Choices } from "./choices";
 import type { GroupRef } from "./settle";
 import { deckTree, rowsWith } from "./tree";
@@ -25,6 +25,9 @@ export interface Draft {
   readonly picked: number | "own" | null;
   readonly typed: string;
 }
+
+/** A draft is kept by its card and what that lacks: its other side has another. */
+export const draftId = (key: string, why: SkipWhy): string => `${why} ${key}`;
 
 /** What was just settled, and how to take it back. */
 export interface Settled {
@@ -55,7 +58,7 @@ export class ImportView {
   isCardOpen = $state(false);
   /** Asked for from another tab: its heading takes the focus once it shows. */
   isWanted = false;
-  /** What was picked or typed for cards since looked away from, by their keys; not shown but on a card opened. */
+  /** What was picked or typed for cards since looked away from, by `draftId`; not shown but on a card opened. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read once, as a card opens
   readonly drafts = new Map<string, Draft>();
   settled = $state.raw<Settled | null>(null);

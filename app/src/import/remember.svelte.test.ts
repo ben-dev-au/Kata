@@ -471,13 +471,39 @@ test("what was chosen is there again after leaving before importing", async () =
 test("fields chosen by their places are let go once the type has others", async () => {
   const core = new FakeCore();
   const flow = await choosing(core, "gaps.apkg");
-  const words = (flow.plan as ImportPlan).types.find((t) => t.id === "5") as ImportPlan["types"][number];
-  await flow.choose((c) => settleOne(toggleField(c, words, 2, "back"), { path: BONES.path, card: "anki:gap-word-11" }, { type: "5", why: "emptyBack" }, { keep: { back: { field: 1 } } }));
+  const list = (flow.plan as ImportPlan).types.find((t) => t.id === "5") as ImportPlan["types"][number];
+  await flow.choose((c) => settleOne(toggleField(c, list, 2, "back"), { path: BONES.path, card: "anki:gap-word-11" }, { type: "5", why: "emptyBack" }, { keep: { back: { field: 1 } } }));
   remember(flow.plan as ImportPlan, flow.choices);
   const plan = flow.plan as ImportPlan;
+  // Left out, or in one's own words: no place is meant.
+  const words = { type: "5", why: "emptyBack" } as const;
+  remember(plan, settleOne(settleOne(flow.choices, { path: BONES.path, card: "anki:gap-word-1" }, words, "out"), { path: BONES.path, card: "anki:gap-word-2" }, words, { keep: { back: { words: "mine" } } }));
   const same = recall(plan, []);
-  expect([Object.keys(same?.fields ?? {}), same?.settled.size]).toEqual([["5"], 1]);
+  expect([Object.keys(same?.fields ?? {}), same?.settled.size]).toEqual([["5"], 3]);
   const renamed = { ...plan, types: plan.types.map((t) => (t.id === "5" ? { ...t, fields: t.fields.map((f, i) => (i === 1 ? { ...f, name: "Sound" } : f)) } : t)) };
   const other = recall(renamed, []);
-  expect([Object.keys(other?.fields ?? {}), other?.settled.size ?? 0]).toEqual([[], 0]);
+  expect([Object.keys(other?.fields ?? {}), [...(other?.settled.keys() ?? [])]]).toEqual([[], ["anki:gap-word-1", "anki:gap-word-2"]]);
+});
+
+test("a choice taken back by hand doesn't come back with the file", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await flow.leave();
+  const again = await choosing(core);
+  await again.choose((c) => ({ ...c, rows: new Map() }));
+  await again.leave();
+  expect((await choosing(core)).recalled).toBe(false);
+});
+
+test("leaving before a choice is planned keeps it, and Start fresh too", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  void flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await flow.leave();
+  const again = await choosing(core);
+  expect(setOn(again.choices, BONES).kind).toBe("typed");
+  void again.startFresh();
+  await again.leave();
+  expect((await choosing(core)).recalled).toBe(false);
 });

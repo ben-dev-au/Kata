@@ -329,3 +329,46 @@ test("a card opened while another is being settled stays open", async () => {
   expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-word-5");
   close();
 });
+
+test("a card overtaken by another choice is still counted as settled", async () => {
+  const { core, flow, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importPlan.bind(core);
+  const held: (() => void)[] = [];
+  core.importPlan = async (...asked: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => held.push(resolve));
+    return real(...asked);
+  };
+  press("[data-leave-all]");
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  void flow.choose((c) => ({ ...c, restore: true }));
+  held[0]?.();
+  await new Promise((r) => setTimeout(r, 20));
+  held[1]?.();
+  await vi.waitFor(() => expect(target.querySelector("[data-settled]")?.textContent).toContain("60 cards left out"));
+  close();
+});
+
+test("another tab opened while a card is being settled has no word of it", async () => {
+  const { core, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importNotes.bind(core);
+  let go: () => void = () => undefined;
+  const wait = new Promise<void>((resolve) => (go = resolve));
+  core.importNotes = async (...asked: Parameters<typeof real>) => {
+    await wait;
+    return real(...asked);
+  };
+  const failures: unknown[] = [];
+  const onfail = (event: PromiseRejectionEvent) => failures.push(event.reason);
+  window.addEventListener("unhandledrejection", onfail);
+  press("[data-leave]");
+  await new Promise((r) => setTimeout(r, 30));
+  press("[data-tab=decks]");
+  flushSync();
+  go();
+  await new Promise((r) => setTimeout(r, 50));
+  expect([target.querySelector("[data-settled]"), failures]).toEqual([null, []]);
+  window.removeEventListener("unhandledrejection", onfail);
+  close();
+});

@@ -16,7 +16,7 @@ use kata_core::store::{ImportCard, SourceState};
 use sha2::{Digest, Sha256};
 
 use super::anki::Preview;
-use super::check::{Asking, Check, How, Settle, Stands, With};
+use super::check::{Asking, Check, How, Settle, Settled, Stands, With};
 use super::choices::{Choices, Said, TextAs};
 use super::places::{Here, Places};
 use super::shape::Shape;
@@ -92,7 +92,7 @@ pub fn build_text(
         let read = |said: &Said, how: &How| read_row(text, roles, kind, at, said, how);
         let as_deck = plan.as_deck(&key, |said| read(said, &How::default()));
         let mut row = read(&said, &How::default());
-        let (made, check) = settled(&choices, &key.key, &said, |how| read(&said, how));
+        let Settled { made, check, .. } = settled(&choices, &key.key, &said, |how| read(&said, how));
         if let Ok((new, _)) = &made {
             // A column of tags given to a side holds none now.
             row.tags.retain(|t| new.tags.contains(t) || said.tags.leaves_out(t));
@@ -120,11 +120,11 @@ pub fn preview_text(
     }
     let said = said_of(choices, &deck_named(text.source, &text.name), key);
     let read = |how: &How| read_row(text, roles, kind, at, &said, how);
-    let (made, check) = settled(choices, key, &said, read);
+    let Settled { made, check, fill } = settled(choices, key, &said, read);
     let lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
     let (new, inline) = match (made, lacks) {
         (Err(_), Some(_)) => {
-            let row = read(&How::default());
+            let row = read(&How { fill, ..How::default() });
             let inline = row.inline.clone();
             (row.bare(&said), inline)
         }
@@ -136,21 +136,15 @@ pub fn preview_text(
 /// A card made, with the images written into it.
 type Made = (NewCard, Vec<Vec<u8>>);
 
-/// The card the row kept by `key` makes as settled, or why it doesn't come
-/// in, and how it stands if it lacks something.
-fn settled(
-    choices: &Choices,
-    key: &str,
-    said: &Said,
-    read: impl Fn(&How) -> Read,
-) -> (Result<Made, SkipWhy>, Option<Check>) {
+/// The card the row kept by `key` makes as settled.
+fn settled(choices: &Choices, key: &str, said: &Said, read: impl Fn(&How) -> Read) -> Settled<Made> {
     let make = |how: &How| {
         let mut row = read(how);
         let inline = std::mem::take(&mut row.inline);
         row.card(said).map(|new| (new, inline))
     };
     if !choices.asks {
-        return (make(&How::default()), None);
+        return Settled::plain(make(&How::default()));
     }
     let is_out = choices.cards.get(key).is_some_and(|row| row.include == Some(false));
     let own = if is_out { Some(&Settle::Out) } else { choices.settled.get(key) };

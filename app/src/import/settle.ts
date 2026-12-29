@@ -57,6 +57,9 @@ export function settleOne(choices: Choices, ref: RowRef & { card: string }, grou
   return withCard(ticked, ref.card, { path: ref.path, type: group.type, why: group.why, settle: both(choices.settled.get(ref.card)?.settle, settle) });
 }
 
+/** Whether `settle` names a field, by its place. */
+export const isByPlace = (settle: SettleChoice): boolean => typeof settle === "object" && Object.values(settle.keep).some((given) => "field" in given);
+
 /** Whether something chosen for its whole type may settle a card of `group`. */
 function isCovered(choices: Choices, group: GroupRef): boolean {
   return choices.groups.some(isOf(group)) || choices.fields[group.type] !== undefined;
@@ -148,6 +151,9 @@ function forced(choices: Choices, ref: RowRef): Choices {
   return { ...choices, rows: new Map(choices.rows).set(rowId(ref), { path: ref.path, card: ref.card, row: { ...setOn(choices, ref), include: true } }) };
 }
 
+/** `choices` with none of `group` left out together; any kept together stay so. */
+const withoutOut = (choices: Choices, group: GroupRef): Choices => ({ ...choices, groups: choices.groups.filter((g) => g.settle !== "out" || !isOf(group)(g)) });
+
 /** A deck's box pressed, or everything's. Ticked, no card inside stays left out by how it was settled: each is asked about again. */
 export function tickDeck(choices: Choices, plan: ImportPlan, path: readonly string[], on: boolean): Choices {
   const ref: RowRef = { path, card: null };
@@ -157,7 +163,7 @@ export function tickDeck(choices: Choices, plan: ImportPlan, path: readonly stri
   const hasTypeOut = plan.types.some((t) => t.out && row?.types.some(({ id }) => id === t.id));
   const isInside = (deck: readonly string[]) => path.every((name, i) => deck[i] === name);
   const settled = new Map([...ticked.settled].filter(([, card]) => card.settle !== "out" || !isInside(card.path)));
-  return (row?.left ?? []).reduce(withoutGroup, { ...(hasTypeOut ? forced(ticked, ref) : ticked), settled });
+  return (row?.left ?? []).reduce(withoutOut, { ...(hasTypeOut ? forced(ticked, ref) : ticked), settled });
 }
 
 /** A card's box pressed. Ticked, one left out by how it was settled is asked about again. */

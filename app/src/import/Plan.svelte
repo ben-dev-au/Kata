@@ -59,7 +59,10 @@
     view.settled = null;
     view.checking = settled.card;
     view.isCardOpen = true;
-    await flow.choose(settled.back);
+    // Its heading takes the focus once the cards are read again.
+    view.isWanted = true;
+    if (await flow.choose(settled.back)) return;
+    view.isWanted = false;
     await turnTo("[data-section=check-card] h3");
   }
 </script>
