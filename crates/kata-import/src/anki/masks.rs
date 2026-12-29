@@ -287,8 +287,9 @@ impl Columns {
 }
 
 /// The parts that make one card each time: one picture's, with the same
-/// question. A part copied starts another card, for it and the other copies. The set with a picture's lowest number comes first, and
-/// in each the lowest number first.
+/// question. A part copied starts another card, for it and the other copies.
+/// The set with a picture's lowest number comes first, and in each the
+/// lowest number first.
 fn sets(package: &Package, mut parts: Vec<Part>, columns: &Columns) -> Vec<Set> {
     parts.sort_by(|a, b| (&a.id.set, a.id.number, a.note).cmp(&(&b.id.set, b.id.number, b.note)));
     let mut sets: Vec<Set> = Vec::new();

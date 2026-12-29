@@ -10,6 +10,7 @@ use kata_core::prompts::prompt_keys;
 use kata_render::{all_cloze_answers, blank_clozes, fill_clozes};
 
 use super::SkipWhy;
+use super::classify::Asks;
 
 /// A card's kind and sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,19 +61,16 @@ impl Shape {
 }
 
 /// The prompt that a source card, the `ord`th its type makes, answers on a
-/// Kata card of `kind`. `first` is the lowest its note has, and `cloze`
-/// whether its type is a cloze: made another kind, its first card's answers
-/// go to the front.
-pub(super) fn prompt_for(kind: CardKind, ord: u32, first: u32, cloze: bool) -> Option<PromptKey> {
-    match (kind, ord) {
-        (CardKind::Cloze | CardKind::Picture, n) => n
+/// Kata card of `kind` that asks as `asks` says.
+pub(super) fn prompt_for(kind: CardKind, ord: u32, asks: Asks) -> Option<PromptKey> {
+    match kind {
+        CardKind::Cloze | CardKind::Picture => ord
             .checked_add(1)
             .and_then(|n| u16::try_from(n).ok())
             .and_then(NonZeroU16::new)
             .map(PromptKey::Cloze),
-        (_, n) if cloze => (n == first).then_some(PromptKey::Front),
-        (_, 0) => Some(PromptKey::Front),
-        (CardKind::Reversed, 1) => Some(PromptKey::Back),
+        _ if ord == asks.front => Some(PromptKey::Front),
+        CardKind::Reversed if Some(ord) == asks.back => Some(PromptKey::Back),
         _ => None,
     }
 }
@@ -129,12 +127,12 @@ mod tests {
 
     #[test]
     fn answers_follow_the_kind_a_card_becomes() {
-        let cloze = PromptKey::cloze(3).unwrap();
-        assert_eq!(prompt_for(CardKind::Cloze, 2, 1, true), Some(cloze));
-        assert_eq!(prompt_for(CardKind::Basic, 1, 1, true), Some(PromptKey::Front));
-        assert_eq!(prompt_for(CardKind::Basic, 2, 1, true), None);
-        assert_eq!(prompt_for(CardKind::Reversed, 1, 0, false), Some(PromptKey::Back));
-        assert_eq!(prompt_for(CardKind::Basic, 1, 0, false), None);
-        assert_eq!(prompt_for(CardKind::Cloze, u32::MAX, 0, true), None);
+        let pair = Asks { front: 1, back: Some(2) };
+        assert_eq!(prompt_for(CardKind::Cloze, 2, pair), Some(PromptKey::cloze(3).unwrap()));
+        assert_eq!(prompt_for(CardKind::Cloze, u32::MAX, pair), None);
+        assert_eq!(prompt_for(CardKind::Basic, 1, pair), Some(PromptKey::Front));
+        assert_eq!(prompt_for(CardKind::Basic, 2, pair), None);
+        assert_eq!(prompt_for(CardKind::Reversed, 2, pair), Some(PromptKey::Back));
+        assert_eq!(prompt_for(CardKind::Reversed, 0, pair), None);
     }
 }
