@@ -2,106 +2,105 @@
 <!-- The plan: what importing the file would do, before anything is written.
      Changing a choice builds it again. Import writes it, with Stop. -->
 <script lang="ts">
-  import type { ImportPlan } from "../core/api";
+  import { tick, untrack } from "svelte";
+  import type { CardRow, ImportPlan } from "../core/api";
   import Again from "./Again.svelte";
+  import Check from "./Check.svelte";
   import Columns from "./Columns.svelte";
+  import Facts from "./Facts.svelte";
   import type { ImportFlow } from "./flow.svelte";
+  import ImportBar from "./ImportBar.svelte";
   import NotComing from "./NotComing.svelte";
+  import PlanTabs from "./PlanTabs.svelte";
+  import { asBefore } from "./settle";
   import Table from "./Table.svelte";
-  import { importLabel, n, restoresWords } from "./words";
+  import Types from "./Types.svelte";
+  import Undone from "./Undone.svelte";
+  import { ImportView } from "./view.svelte";
 
   const { flow, plan }: { flow: ImportFlow; plan: ImportPlan } = $props();
-  const label = $derived(importLabel(plan));
+  const view = new ImportView(untrack(() => plan));
   const importing = $derived(flow.stage === "importing");
-  const run = $derived(flow.run?.state === "running" ? flow.run : null);
-  const answers = $derived(plan.again ? plan.again.newAnswers : plan.progress.answers);
-  const { suspended } = $derived(plan.progress);
+  /** "Anki type": what the file's own app calls its kinds of note. */
+  const typeWords = $derived(`${plan.source} type`);
+  let root: HTMLElement;
+
+  $effect(() => {
+    if (plan.checks.length > 0) view.hadChecks = true;
+  });
+
+  const isPhone = () => root.closest(".app.wide") === null;
+
+  /** Another tab, opened from inside this one: the page starts again at its top. */
+  async function turnTo(wanted: string) {
+    await tick();
+    if (isPhone()) root.closest("[data-page]")?.scrollTo(0, 0);
+    root.querySelector<HTMLElement>(wanted)?.focus();
+  }
+
+  async function toType(id: string) {
+    view.showType(id, plan);
+    await turnTo("[data-pick=which]");
+  }
+
+  async function toCheck(card: CardRow, path: readonly string[]) {
+    if (card.check === null) return;
+    view.show("check", plan);
+    // Where it is among those like it isn't known here: it is looked for.
+    view.checking = { key: card.key, path, group: { type: card.type, why: card.check.why }, at: 0 };
+    view.isCardOpen = true;
+    await turnTo("[data-check]");
+  }
+
+  async function undo() {
+    const { settled } = view;
+    if (settled === null) return;
+    view.settled = null;
+    view.checking = settled.card;
+    view.isCardOpen = true;
+    await flow.choose((choices) => asBefore(choices, settled.before));
+    await turnTo("[data-section=check-card] h3");
+  }
 </script>
 
-{#snippet count(name: string, number: number, one: string)}<b data-count={name}>{n(number)}</b> {number === 1 ? one : `${one}s`}{/snippet}
-
-<section class="facts" aria-label="What the file holds" data-plan-summary>
-  <div>
-    <h2 dir="auto">{plan.file === "" ? "Your text" : plan.file}</h2>
-    {#if plan.again}
-      <p><b data-count="added">{n(plan.again.added)}</b> new, <b data-count="changed">{n(plan.again.changed)}</b> changed in {plan.source}, <b data-count="same">{n(plan.again.same)}</b> already here as they are.</p>
-    {:else}
-      <p>
-        {@render count("cards", plan.cards, "card")}{#if answers > 0}, {@render count("answers", answers, "review")}{/if}{#if plan.media.images > 0}{answers > 0 ? "," : ""} and {@render count("images", plan.media.images, "image")}{/if} from {plan.source === "Text" ? "text" : plan.source}.
-        {#if answers > 0}Your progress comes with them.{/if}
-        {#if suspended > 0}{n(suspended)} {suspended === 1 ? "is" : "are"} suspended, as in {plan.source}.{/if}
-      </p>
-    {/if}
-    {#if plan.comesBack.length > 0}<p data-comes-back>{restoresWords(plan.comesBack)}</p>{/if}
-    {#if flow.recalled}<p data-recalled>Set as you had it last time.{#if !importing} <button type="button" class="link" onclick={() => void flow.startFresh()}>Start fresh</button>{/if}</p>{/if}
-  </div>
-  {#if !importing}<button type="button" class="link" onclick={() => void flow.restart()}>Choose another file</button>{/if}
-</section>
-
-{#if !importing}
-  {#if plan.again}<Again {plan} restore={flow.choices.restore === true} planning={flow.planning} onchoose={(choice) => void flow.again(choice)} onrestore={(on) => void flow.restore(on)} />{/if}
-  {#if plan.columns}<Columns columns={plan.columns} onrole={(column, role) => void flow.role(column, role)} />{/if}
-  {#if plan.rows.length > 1}<Table {flow} {plan} />{/if}
-  <NotComing {plan} />
-{/if}
-
-{#if flow.problem}<p class="problem" role="alert" data-plan-problem>{flow.problem}</p>{/if}
-
-{#if !importing}<p class="visually-hidden" role="status">{label ?? "Nothing to import"}</p>{/if}
-
-<div class="foot" data-import-foot>
-  {#if importing}
-    <div class="going">
-      <p aria-live="polite" data-import-progress>
-        {#if run}{flow.stopping ? `Stopping after this batch… ${n(run.done)} of ${n(run.total)}` : `Adding cards… ${n(run.done)} of ${n(run.total)}`}{:else}Starting…{/if}
-      </p>
-      <div class="bar" role="progressbar" aria-label="Adding cards" aria-valuemin="0" aria-valuemax={run?.total ?? 0} aria-valuenow={run?.done ?? 0}>
-        <i style:transform="scaleX({run === null || run.total === 0 ? 0 : run.done / run.total})"></i>
-      </div>
+<div class="plan" class:opened={view.tab === "check" && view.isCardOpen} data-card-open={!importing && view.tab === "check" && view.isCardOpen ? "" : undefined} bind:this={root}>
+  <div class="around"><Facts {flow} {plan} /></div>
+  {#if !importing}
+    <div class="around choices">
+      {#if plan.again}<Again {plan} restore={flow.choices.restore === true} planning={flow.planning} onchoose={(choice) => void flow.again(choice)} onrestore={(on) => void flow.restore(on)} />{/if}
+      {#if plan.columns}<Columns columns={plan.columns} onrole={(column, role) => void flow.role(column, role)} />{/if}
+      <PlanTabs {plan} {view} typesWords="{typeWords}s" />
     </div>
-    <button type="button" class="stop" disabled={flow.stopping} onclick={() => void flow.stop()} data-import-stop>Stop</button>
-  {:else}
-    <span class="calm">Nothing changes until you import.</span>
-    <button type="button" class="go" disabled={label === null || flow.planning} onclick={() => void flow.start()} data-import-go>{label ?? "Nothing to import"}</button>
+    {#if view.tab === "types"}
+      <Types {flow} {plan} {view} {typeWords} />
+    {:else if view.tab === "check"}
+      <Check {flow} {plan} {view} {typeWords} />
+    {:else}
+      {#if plan.rows.length > 1}<Table {flow} {plan} {view} ontype={(id) => void toType(id)} oncheck={(card, path) => void toCheck(card, path)} />{/if}
+      <NotComing {plan} />
+    {/if}
   {/if}
+  {#if flow.problem}<p class="problem" role="alert" data-plan-problem>{flow.problem}</p>{/if}
+  {#if view.settled && view.isCardOpen}<div class="pill"><Undone words={view.settled.words} onundo={() => void undo()} /></div>{/if}
+  <div class="around bar"><ImportBar {flow} {plan} {view} onundo={() => void undo()} /></div>
 </div>
 
 <style>
-  .facts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: end;
-    justify-content: space-between;
-    gap: 0.5rem 1.5rem;
+  .plan {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
   }
 
-  h2 {
-    margin: 0;
-    font-size: 1.0625rem;
-    font-weight: 700;
-    overflow-wrap: anywhere;
+  .choices {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
   }
 
-  .facts p {
-    margin: 0.125rem 0 0;
-    color: var(--muted);
-    line-height: 1.45;
-  }
-
-  .facts b {
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .link {
-    min-height: 2.25rem;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--ink);
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
-    cursor: pointer;
+  .choices:empty,
+  .pill {
+    display: none;
   }
 
   .problem {
@@ -110,99 +109,27 @@
     line-height: 1.45;
   }
 
-  /* Always in reach, however long the table. */
-  .foot {
-    position: sticky;
-    bottom: 0.75rem;
-    z-index: 4;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    padding: 0.625rem 0.625rem 0.625rem 1.25rem;
-    border-radius: var(--radius);
-    background: var(--surface);
-    box-shadow: var(--shadow-raised);
-    color: var(--muted);
-  }
-
-  .foot button {
-    min-height: 2.75rem;
-    padding: 0 1.25rem;
-    border: 0;
-    border-radius: 999px;
-    font-weight: 600;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .go {
-    background: var(--action);
-    color: var(--action-ink);
-  }
-
-  .stop {
-    background: var(--sunk);
-    box-shadow: inset 0 0 0 1px var(--line);
-    color: var(--ink);
-  }
-
-  .foot button:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-
-  .going {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .going p {
-    margin: 0;
-    font-variant-numeric: tabular-nums;
-  }
-
+  /* The bar sticks to the foot of the page, not of its own box. */
   .bar {
-    height: 0.375rem;
-    margin-top: 0.375rem;
-    border-radius: 999px;
-    background: var(--sunk);
-    overflow: hidden;
+    display: contents;
   }
 
-  .bar i {
-    display: block;
-    height: 100%;
-    background: var(--action);
-    transform-origin: left;
-    transition: transform 0.2s ease-out;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .bar i {
-      transition: none;
-    }
-  }
-
-  :global(.app:not(.wide)) .foot {
-    padding: 0.5rem;
-  }
-
-  :global(.app:not(.wide)) .going {
-    padding-inline-start: 0.75rem;
-  }
-
-  :global(.app:not(.wide)) .calm {
+  /* On a phone a card open to check has the screen to itself. */
+  :global(.app:not(.wide)) .opened .around {
     display: none;
   }
 
-  :global(.app:not(.wide)) .go {
-    flex: 1;
-    min-width: 0;
-    white-space: normal;
-  }
-
-  :global(.app:not(.wide)) .link {
-    min-height: 2.75rem;
+  :global(.app:not(.wide)) .pill {
+    position: sticky;
+    bottom: 0.75rem;
+    z-index: 6;
+    display: grid;
+    justify-self: center;
+    max-width: 100%;
+    padding: 0 0.5rem 0 1.25rem;
+    border-radius: 999px;
+    background: var(--action);
+    color: var(--action-ink);
+    box-shadow: var(--shadow-raised);
   }
 </style>

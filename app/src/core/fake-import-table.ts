@@ -2,7 +2,7 @@
 // The stand-in core's import table: what each of a file's cards becomes as
 // things are chosen, and the row each deck shows for it. The rules are the
 // importer's (`crates/kata-import/src/plan`), kept simple.
-import type { CardAs, CardInput, CardKind, CardRow, DeckRow, FieldSide, IntoChoice, PlanOptions, RowChoice, RowTag, SkipWhy, TableCell, TextAs, Tick } from "./api";
+import type { CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
 
 /** Tags a deck's row names itself. */
 const ROW_TAGS = 8;
@@ -22,6 +22,8 @@ export interface SourceCard {
   text: TextAs | null;
   state: CardRow["state"];
   why?: SkipWhy;
+  /** A picture card whose hidden parts can't be read, so only its whole picture can be asked with. */
+  lost?: boolean;
   /** Edited here since it came in. */
   edited?: boolean;
   here?: CardHere;
@@ -38,6 +40,7 @@ export interface MadeCard {
   text: TextAs | null;
   state: CardRow["state"];
   why: SkipWhy | null;
+  check: CardCheck | null;
   /** Its tags, those left out included. */
   tags: { name: string; kept: boolean }[];
   /** Whether it takes what is chosen; one that doesn't stays as it is here. */
@@ -92,9 +95,11 @@ export class Chosen {
     return this.#down(path).reverse().find((row) => row.collection !== undefined)?.collection;
   }
 
-  said(path: readonly string[], card: string | null): Said {
+  /** `type`: the source type of the card, whose own choice any row's holds over. */
+  said(path: readonly string[], card: string | null, type: string | null = null): Said {
     const own = card === null ? undefined : this.card(card);
-    const said: Said = { include: true, kind: undefined, text: undefined, add: new Set(), out: new Set() };
+    const { kind, out } = (type === null ? undefined : this.options.types?.[type]) ?? {};
+    const said: Said = { include: out !== true, kind, text: undefined, add: new Set(), out: new Set() };
     for (const row of own === undefined ? this.#down(path) : [...this.#down(path), own]) {
       said.include = row.include ?? said.include;
       said.kind = row.kind ?? said.kind;
@@ -111,19 +116,37 @@ export class Chosen {
 
 const NOTHING = new Chosen({});
 
-/** `source` as `chosen` makes it, its fields going to `sides`. One that takes none of it stays as it is here. */
-export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, takesFile: Takes): MadeCard {
-  const back = source.state === "deleted" && chosen.options.restore === true;
-  const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
-  const { include } = chosen.said(source.path, source.key);
-  const said = (takes ? chosen : NOTHING).said(source.path, source.key);
+/** Why a card may be settled: anything else keeps it out for good. */
+const SETTLED: ReadonlySet<SkipWhy> = new Set<SkipWhy>(["emptyFront", "emptyBack", "noCloze", "imageOcclusion"]);
+
+/** What a card is made with, over its type's choices. */
+interface How {
+  fill: Exclude<SettleChoice, string>["keep"];
+  /** Its whole picture asks, its hidden parts lost. */
+  whole: boolean;
+}
+
+const AS_IS: How = { fill: {}, whole: false };
+
+type Made = { why: SkipWhy | null; input: CardInput; tags: MadeCard["tags"] };
+
+/** The card's fields as `sides` and `how` have them, or why they don't make a card. */
+function written(source: SourceCard, given: readonly FieldSide[], said: Said, how: How): Made {
+  const sides = [...given];
+  const at = (withThis: WithChoice | undefined) => (withThis !== undefined && "field" in withThis ? withThis.field : -1);
+  if (at(how.fill.front) >= 0) sides[at(how.fill.front)] = "front";
+  if (at(how.fill.back) >= 0) sides[at(how.fill.back)] = "back";
   const side = (wanted: FieldSide) => source.fields.filter((text, i) => sides[i] === wanted && text !== "").join("\n\n");
-  const input: CardInput = { kind: source.kind, front: side("front"), back: side("back"), extra: side("extra"), choices: [] };
+  const words = (withThis: WithChoice | undefined, else_: string) => (withThis !== undefined && "words" in withThis ? withThis.words : else_);
+  const input: CardInput = { kind: source.kind, front: words(how.fill.front, side("front")), back: words(how.fill.back, side("back")), extra: side("extra"), choices: [] };
   const hasCloze = input.front.search(CLOZE) >= 0;
   if (source.kind === "picture") {
     // The picture under its question, then the boxes over it; it stays a picture card whatever is asked.
     const [boxes = "", picture = ""] = source.fields.filter((_, i) => sides[i] === "picture");
-    input.front = [input.front, picture, boxes].filter((text) => text !== "").join("\n\n");
+    input.front = [input.front, picture, how.whole ? "" : boxes].filter((text) => text !== "").join("\n\n");
+    if (how.whole) Object.assign(input, { kind: "basic", back: input.back === "" ? input.extra : input.back, extra: input.back === "" ? "" : input.extra });
+  } else if (source.kind === "cloze" && !hasCloze) {
+    input.kind = "basic";
   } else if (said.kind === "cloze" ? hasCloze : said.kind !== undefined) {
     if (hasCloze && said.kind !== "cloze") {
       input.extra = [input.back, input.extra].filter((text) => text !== "").join("\n\n");
@@ -136,18 +159,86 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const offered = new Set([...source.tags, ...side("tags").split(/[\s,]+/).filter((t) => t !== ""), ...said.add]);
   const tags = [...offered].map((name) => ({ name, kept: !said.out.has(name) }));
   input.tags = tags.filter((t) => t.kept).map((t) => t.name);
-  // A package's card that stays isn't read, and one with no back comes in; a row of text always is, and needs one.
-  const isText = source.type === null;
-  const lacksBack = isText && input.back === "" && input.kind !== "cloze";
-  const unmade = input.front === "" ? "emptyFront" : lacksBack ? "emptyBack" : null;
+  const lacksBack = input.back === "" && input.extra === "" && input.kind === "basic" && !how.whole;
+  const why = source.lost === true && !how.whole ? "imageOcclusion" : input.front === "" ? "emptyFront" : lacksBack ? (source.kind === "cloze" ? "noCloze" : "emptyBack") : null;
+  return { why, input, tags };
+}
+
+/** A card as it is settled, alone or with its type's others, and how it stands if it lacks something. */
+function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: (how: How, sides?: readonly FieldSide[]) => Made): Pick<MadeCard, "why" | "check"> & { made: Made } {
+  const first = make(AS_IS);
+  const isChanged = chosen.options.fields?.[source.type ?? ""] !== undefined;
+  const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null);
+  if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null };
+  const own = chosen.card(source.key)?.include === false ? "out" : chosen.options.settled?.[source.key];
+  const stands = (made: Made, how: CardCheck["stands"], together: boolean) => ({ made, why: how === "kept" ? made.why : why, check: { why, stands: how, together } });
+  if (own === "out") return stands(first, "left", false);
+  if (own === "asked") return stands(make(AS_IS, usual), "asks", false);
+  if (own === undefined && first.why === null) return stands(first, "kept", true);
+  const group = chosen.options.groups?.find((g) => g.type === (source.type ?? "") && g.why === why)?.settle;
+  const choice = own ?? (group === "asked" ? undefined : group);
+  if (choice === "out") return stands(first, "left", true);
+  if (choice === undefined) return stands(first, "asks", false);
+  const made = make({ fill: choice.keep, whole: why === "imageOcclusion" });
+  return stands(made, made.why === null ? "kept" : "asks", made.why === null && own === undefined);
+}
+
+/** `source` as `chosen` makes it, its fields going to `sides`, or to `usual` unless chosen. One that takes none of it stays as it is here. */
+export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, takesFile: Takes, usual: readonly FieldSide[] = sides): MadeCard {
+  const back = source.state === "deleted" && chosen.options.restore === true;
+  const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
+  const { include } = chosen.said(source.path, source.key, source.type);
+  const said = (takes ? chosen : NOTHING).said(source.path, source.key, source.type);
   const stays = !takes && source.here !== undefined;
-  const why = source.why ?? (stays && !isText ? null : unmade);
+  const isText = source.type === null;
+  // Only a card alone left out is still listed; one of a deck left out isn't.
+  const isAsked = source.why === undefined && takes && (include || chosen.card(source.key)?.include === false);
+  const found = isAsked ? settled(source, chosen, usual, (how, by = sides) => written(source, by, said, how)) : null;
+  const { input, tags, why: unmade } = found?.made ?? written(source, sides, said, AS_IS);
+  // A package's card that stays isn't read; a row of text always is.
+  const why = source.why ?? (found === null ? (stays && !isText ? null : unmade) : found.why);
   if (stays) {
     Object.assign(input, source.here);
     tags.splice(0, tags.length, ...(source.here?.tags ?? []).map((name) => ({ name, kept: true })));
   }
-  const state = why === null ? (back ? "new" : source.state) : "skipped";
-  return { source, input, included: include, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, tags, takes, written: include && takes && why === null };
+  const check = found?.check ?? null;
+  const included = include && check?.stands !== "left";
+  const state = why === null || check !== null ? (back ? "new" : source.state) : "skipped";
+  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, tags, takes, written: included && takes && why === null };
+}
+
+/** The cards of each type that lack the same, the smallest group first. */
+export function checksOf(cards: readonly MadeCard[]): CheckGroup[] {
+  const groups = new Map<string, CheckGroup>();
+  for (const { source, check } of cards) {
+    if (check === null) continue;
+    const id = `${check.why} ${source.type ?? ""}`;
+    const group = groups.get(id) ?? { type: source.type ?? "", why: check.why, cards: 0, asks: 0, together: 0 };
+    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), together: group.together + (check.together ? 1 : 0) });
+  }
+  return [...groups.values()].sort((a, b) => a.cards - b.cards);
+}
+
+const PICTURE = /!\[[^\]]*\]\(([^)]+)\)/;
+
+/** Each of the card's fields, as it reads. */
+export function fieldsOf({ source: { fields } }: MadeCard): FieldText[] {
+  return fields.map((field) => {
+    const isShapes = field.includes("image-occlusion:");
+    return { text: isShapes ? "" : blanked(field).replace(PICTURE, "").trim(), picture: PICTURE.exec(field)?.[1] ?? null, holds: !isShapes && field !== "" };
+  });
+}
+
+/** What the card's row is told by: its front, or else what it has. */
+function lineOf(card: MadeCard): string {
+  const line = blanked(card.input.front).replace(PICTURE, "").trim().split("\n")[0] ?? "";
+  return line !== "" || card.why === null ? line : (fieldsOf(card).find((f) => f.text !== "")?.text.split("\n")[0] ?? "");
+}
+
+export function noteOf(card: MadeCard, sides: readonly FieldSide[], chosen: Chosen): ImportNote {
+  const { source, check } = card;
+  const { tags } = cardRow(card, chosen);
+  return { key: source.key, path: source.path, front: lineOf(card), fields: fieldsOf(card), sides: [...sides], check, tags };
 }
 
 function same(a: IntoChoice, b: IntoChoice): boolean {
@@ -287,12 +378,17 @@ export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chose
       cards: inside.filter((c) => c.written).length,
       own: inside.filter((c) => c.source.path.length === path.length).length,
       fresh: fresh.length,
+      stays: inside.filter((c) => !c.written && c.source.state !== "new" && c.source.state !== "deleted").length,
       takes,
       tick: ticked(inside.filter((c) => c.included).length, inside.length),
       collection: cell(collection, chosen.row(path)?.collection !== undefined, (row) => wanted !== undefined && row.collection !== undefined && !same(row.collection, wanted)),
       kind: cell(said.kind !== undefined && kinds.includes(said.kind) ? said.kind : only(kinds), chosen.row(path)?.kind !== undefined, (row) => said.kind !== undefined && row.kind !== undefined && row.kind !== said.kind),
       text: inside.every((c) => c.text === null) ? null : cell(said.text ?? only(speaks.map((c) => c.text)), chosen.row(path)?.text !== undefined, (row) => said.text !== undefined && row.text !== undefined && row.text !== said.text),
-      types: [...new Set(inside.flatMap((c) => (c.source.type === null ? [] : [c.source.type])))].sort(),
+      types: [...new Set(inside.flatMap((c) => (c.source.type === null ? [] : [c.source.type])))].sort().map((id) => {
+        const of = inside.filter((c) => c.source.type === id);
+        return { id, cards: of.length, own: of.filter((c) => c.source.path.length === path.length).length };
+      }),
+      left: checksOf(inside.filter((c) => c.check?.together === true && c.check.stands === "left")).map(({ type, why }) => ({ type, why })),
       tags: tags.slice(0, ROW_TAGS),
       tagCount: tags.length,
     };
@@ -308,13 +404,15 @@ export function cardRow(card: MadeCard, chosen: Chosen): CardRow {
   const tags = tagsOf([card], chosen, card.source.path, card.source.key).filter((t) => t.tick !== "off");
   return {
     key: card.source.key,
-    front: blanked(card.input.front).split("\n")[0] ?? "",
+    front: lineOf(card),
     kind: card.input.kind,
     text: card.text,
     included: card.included,
     takes: card.takes,
     state: card.state,
     why: card.why,
+    type: card.source.type ?? "",
+    check: card.check,
     tags: tags.slice(0, ROW_TAGS),
     tagCount: tags.length,
   };
@@ -323,6 +421,6 @@ export function cardRow(card: MadeCard, chosen: Chosen): CardRow {
 export function cardAs(card: MadeCard): CardAs | null {
   const { kind, front, back, extra, choices, tags = [] } = card.input;
   const stays = card.source.here !== undefined && !card.takes;
-  if (card.why !== null && !stays) return null;
-  return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length };
+  if (card.why !== null && card.check === null && !stays) return null;
+  return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length, lacks: stays ? null : card.why };
 }

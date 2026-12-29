@@ -1,18 +1,19 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- What in the file can't come in as it is, folded under how much of it
-     there is. -->
+<!-- What in the file can't come in as it is, folded under a count of it. -->
 <script lang="ts">
   import type { ImportPlan } from "../core/api";
   import Icon from "../nav/Icon.svelte";
+  import Count from "./Count.svelte";
   import { notKeptWords, plural, skipWords } from "./words";
 
   const { plan }: { plan: ImportPlan } = $props();
+  const onlyFiles = $derived(plan.skipped.length === 0 && plan.content.removed + plan.content.readAsText === 0);
   const count = $derived(plan.skipped.reduce((sum, s) => sum + s.count, 0) + plan.media.notKept.length + plan.content.removed + plan.content.readAsText);
 </script>
 
 {#if count > 0}
   <details data-left-out>
-    <summary><span class="caret"><Icon name="chevron" /></span>{plural(count, "thing")} in the file can't come in as {count === 1 ? "it is" : "they are"}</summary>
+    <summary><span class="caret"><Icon name="chevron" /></span>{onlyFiles ? "Files" : "Things"} that can't come in <Count {count} /></summary>
     <ul>
       {#each plan.skipped as s, i (i)}<li data-skipped={s.why}>{skipWords(s.why, s.count)}</li>{/each}
       {#if plan.content.removed > 0}<li>{plural(plan.content.removed, "card")} with a video, web page or script: the rest of the card comes in without it.</li>{/if}

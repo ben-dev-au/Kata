@@ -44,7 +44,7 @@
   }
 </script>
 
-<PageHead title="Import" sub="Files are read on this device. Nothing is uploaded." back />
+<div class="page-head"><PageHead title="Import" {...(flow.plan !== null && (flow.stage === "plan" || flow.stage === "importing") ? {} : { sub: "Files are read on this device. Nothing is uploaded." })} back /></div>
 
 <div class="import" data-import={flow.stage}>
   {#if flow.stage === "choose"}
@@ -101,8 +101,13 @@
     max-width: 52rem;
   }
 
+  /* On a phone a card open to check has the screen to itself, with its own way back. */
+  :global(.app:not(.wide)) .page-head:has(+ .import :global([data-card-open])) {
+    display: none;
+  }
+
   /* The table has columns to fit. */
-  .import:has(> :global([data-import-foot])) {
+  .import:has(:global([data-import-foot])) {
     max-width: 64rem;
   }
 

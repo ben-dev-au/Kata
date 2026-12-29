@@ -2,7 +2,7 @@
 // One import, from choosing a file to its summary. The core reads and plans
 // it; nothing is written until Import. A plan is built again whenever a
 // choice changes; progress is asked for while it runs.
-import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type RowTag } from "../core/api";
+import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type ImportId, type ImportNotes, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type NotesOf, type RowTag } from "../core/api";
 import { asPlanned, heldBy, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
 import { cameIn, letGo, recall, remember } from "./remember";
 
@@ -260,7 +260,7 @@ export class ImportFlow {
     return this.choose((choices) => ({ ...choices, restore: on }));
   }
 
-  /** The plan whose columns and fields a change starts from: once last time's choices are let go of, as the file has them. */
+  /** The plan whose columns a change starts from: once last time's choices are let go of, as the file has them. */
   get #from(): ImportPlan | null {
     return this.#wanted.recalled ? this.plan : this.#asRead;
   }
@@ -273,16 +273,6 @@ export class ImportFlow {
     });
   }
 
-  /** Where the source type `type`'s field at `at` goes. */
-  field(type: string, at: number, side: FieldSide): Promise<void> {
-    return this.choose((choices) => {
-      const shown = this.#from?.types.find((t) => t.id === type)?.fields.map((f) => f.side) ?? [];
-      const sides = [...(choices.fields[type] ?? shown)];
-      sides[at] = side;
-      return { ...choices, fields: { ...choices.fields, [type]: sides } };
-    });
-  }
-
   /** Cards of the deck at `path` itself, as last planned, from the `from`th. */
   cards(path: readonly string[], from: number, count: number): Promise<CardRow[]> {
     return this.#ask((id) => this.#core.importRows(id, [...path], from, count));
@@ -291,6 +281,11 @@ export class ImportFlow {
   /** The card with this key as it will come in; `null` when it can't. */
   look(path: readonly string[], key: string): Promise<CardAs | null> {
     return this.#ask((id) => this.#core.importCard(id, [...path], key));
+  }
+
+  /** Notes with their fields, as last planned, from the `from`th. */
+  notes(of: NotesOf, from: number, count: number): Promise<ImportNotes> {
+    return this.#ask((id) => this.#core.importNotes(id, of, from, count));
   }
 
   /** Every tag on the row, left out or not. */

@@ -14,6 +14,8 @@ function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPl
     rows: [],
     cardsAt: [],
     types: [],
+    checks: [],
+    inFile: { reviews: 0, images: 0 },
     content: { removed: 0, readAsText: 0 },
     progress: { new: 0, review: 0, learning: 0, suspended: 0, partlySuspended: 0, answers: 0 },
     media: { images: 0, sounds: 0, keptBytes: 0, notKept: [] },

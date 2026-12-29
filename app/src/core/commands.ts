@@ -63,6 +63,8 @@ import {
   type CardRow,
   type RowTag,
   type ImportPlan,
+  type ImportNotes,
+  type NotesOf,
   type ImportRun,
   type PlanOptions,
   type Workload,
@@ -355,6 +357,10 @@ export class CommandCore implements CoreApi {
 
   importCard(id: ImportId, path: string[], key: string): Promise<CardAs | null> {
     return this.send("import_card", { id, path, key });
+  }
+
+  importNotes(id: ImportId, of: NotesOf, from: number, count: number): Promise<ImportNotes> {
+    return this.send("import_notes", { id, of, from, count });
   }
 
   importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]> {

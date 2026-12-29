@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- One line of a menu in the import's table; the one that holds has a tick. -->
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import Icon, { type IconName } from "../nav/Icon.svelte";
 
   interface Props {
@@ -10,14 +11,16 @@
     /** Set apart from the lines above it. */
     apart?: boolean;
     name?: string;
+    /** Drawn at the line's end. */
+    note?: Snippet;
     onpick: () => void;
   }
 
-  const { words, icon, on, apart = false, name, onpick }: Props = $props();
+  const { words, icon, on, apart = false, name, note, onpick }: Props = $props();
 </script>
 
 <button type="button" class="option" class:on class:apart aria-pressed={on} data-option={name ?? words} onclick={onpick}>
-  {#if icon}<Icon name={icon} />{/if}<span dir="auto">{words}</span>{#if on}<span class="tick"><Icon name="tick" /></span>{/if}
+  {#if icon}<Icon name={icon} />{/if}<span class="words" dir="auto">{words}</span>{@render note?.()}{#if on}<span class="tick"><Icon name="tick" /></span>{/if}
 </button>
 
 <style>
@@ -50,7 +53,7 @@
     box-shadow: inset 0 1px 0 var(--rule);
   }
 
-  .option > span:not(.tick) {
+  .words {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;

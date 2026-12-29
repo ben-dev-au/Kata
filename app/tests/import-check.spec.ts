@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The import page's other two views: the file's own types with their fields,
+// and the cards that lack something, settled one by one or together.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { choose, openImport, row, setBy, top } from "./open-import";
+
+const go = (page: Page) => top(page).locator("[data-import-go]");
+const card = (page: Page) => top(page).locator("[data-check-note]");
+const tab = (page: Page, name: string) => top(page).locator(`[data-tab=${name}]`);
+const line = (page: Page, key: string) => top(page).locator(`[data-check-row="anki:gap-${key}"]`);
+const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 700;
+
+async function openChecks(page: Page, file = "gaps.apkg"): Promise<void> {
+  await openImport(page);
+  await choose(page, file);
+  await tab(page, "check").click();
+  await expect(line(page, "back")).toBeVisible();
+}
+
+/** Picks a line of a type's menu. */
+async function pick(page: Page, name: string, option: string): Promise<void> {
+  await top(page).locator(`[data-pick=${name}]`).click();
+  await page.locator(`[data-row-menu=type-${name}] [data-option="${option}"]`).click();
+}
+
+/** What stays out and what comes in, which make up the file. */
+async function expectSum(page: Page, out: number, cards: number): Promise<void> {
+  await expect(go(page)).toHaveText(`Import ${String(cards)} cards`);
+  await expect(top(page).locator("[data-staying-out]")).toHaveText(String(out));
+  expect(out + cards).toBe(41);
+}
+
+/** The words after a card is settled: in the bar, or over the card on a phone. */
+const settled = (page: Page): Locator => top(page).locator("[data-settled]:visible");
+
+test("a_file_with_nothing_to_check_has_no_tab_for_it", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "made-up anatomy.apkg");
+  await expect(tab(page, "types")).toBeVisible();
+  await expect(tab(page, "check")).toHaveCount(0);
+});
+
+test("each_card_that_lacks_something_is_listed_and_settled_one_at_a_time", async ({ page }) => {
+  await openChecks(page);
+  await expect(tab(page, "check")).toContainText("16");
+  await line(page, "word-3").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
+  await expect(card(page).locator("[data-keep]")).toBeDisabled();
+  await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
+  await card(page).locator("[data-keep]").click();
+  // On to the next, with the way back at hand.
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-4");
+  await expect(settled(page)).toContainText("word 4 kept");
+  await card(page).locator("[data-leave]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-5");
+  await expect(settled(page)).toContainText("word 5 left out");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await expect(line(page, "word-3")).toContainText("Kept");
+  await expect(line(page, "word-4")).toContainText("Left out");
+  await expect(tab(page, "check")).toContainText("14");
+  await expectSum(page, 16, 25);
+});
+
+test("a_card_settled_goes_back_to_be_asked_about", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "word-3").click();
+  await card(page).locator("[data-leave]").click();
+  await settled(page).locator("[data-undo]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-3");
+  await expect(card(page)).toHaveAttribute("data-stands", "asks");
+  await expect(settled(page)).toHaveCount(0);
+  // And again later, from the card itself.
+  await card(page).locator("[data-leave]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-4");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await line(page, "word-3").click();
+  await expect(top(page).getByRole("heading", { name: "Left out", exact: true })).toBeVisible();
+  await card(page).locator("[data-undo-one]").click();
+  await expect(card(page)).toHaveAttribute("data-stands", "asks");
+  await expect(tab(page, "check")).toContainText("16");
+});
+
+test("one_field_settles_all_that_have_something_in_it", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "word-3").click();
+  await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
+  await expect(card(page).locator("[data-keep-all]")).toHaveText("Use Meaning (11)");
+  await card(page).locator("[data-keep-all]").click();
+  await expect(settled(page)).toContainText("11 cards kept");
+  // The last has nothing there: it is still to settle.
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-11");
+  await expect(card(page)).toHaveAttribute("data-stands", "asks");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await expectSum(page, 6, 35);
+  await line(page, "word-3").click();
+  await card(page).locator("[data-undo-all]").click();
+  await expect(card(page)).toHaveAttribute("data-stands", "asks");
+  await expect(tab(page, "check")).toContainText("16");
+});
+
+test("words_of_ones_own_stand_in_for_a_side_with_nothing_for_it", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "back").click();
+  await expect(top(page).getByRole("heading", { name: "Write the back" })).toBeVisible();
+  await card(page).locator("[data-own-words]").fill("Made-up answer");
+  await card(page).locator("[data-keep]").click();
+  await expect(settled(page)).toContainText("kept");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await line(page, "back").click();
+  await expect(card(page).locator("[data-card-face]")).toContainText("Made-up answer");
+});
+
+test("a_picture_with_its_hidden_parts_lost_is_kept_whole_or_left_out", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "picture-0").click();
+  await expect(top(page).getByRole("heading", { name: "Whole picture shows" })).toBeVisible();
+  await expect(card(page)).toContainText("Kata can't tell which parts Anki hid.");
+  await card(page).locator("[data-keep-all]").click();
+  await expect(settled(page)).toContainText("2 cards kept");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await expect(top(page).locator("[data-check-group^=imageOcclusion]")).toContainText("All settled");
+});
+
+test("a_long_list_shows_more_and_the_next_to_settle_is_found_past_its_end", async ({ page }) => {
+  await openChecks(page, "large gaps.apkg");
+  const words = top(page).locator('[data-check-row^="anki:gap-word-"]');
+  await expect(words).toHaveCount(8);
+  await line(page, "word-7").click();
+  await card(page).locator("[data-leave]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-8");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await expect(words).toHaveCount(60);
+});
+
+test("a_tab_with_all_settled_stays_with_a_tick", async ({ page }) => {
+  await openChecks(page);
+  for (const key of ["back", "front", "picture-0", "word-1"]) {
+    const list = top(page).locator("[data-check-list]");
+    if (await list.isVisible()) await list.click();
+    await line(page, key).click();
+    const all = card(page).locator("[data-leave-all]");
+    if ((await all.count()) > 0) await all.click();
+    else await card(page).locator("[data-leave]").click();
+    await expect(settled(page).or(tab(page, "check").getByText("all settled"))).not.toHaveCount(0);
+  }
+  await expect(tab(page, "check")).toContainText("all settled");
+  await tab(page, "decks").click();
+  await tab(page, "check").click();
+  await expect(line(page, "back")).toContainText("Left out");
+});
+
+test("a_card_to_check_says_so_in_its_row_and_opens_from_there", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  const flag = top(page).locator('[data-check-card]', { hasText: "No front" });
+  await flag.click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-front");
+  await expect(top(page).getByRole("heading", { name: "Write the front" })).toBeVisible();
+});
+
+test("a_types_fields_are_set_and_its_cards_shown_by_them", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await tab(page, "types").click();
+  await pick(page, "which", "5");
+  await expect(top(page).locator("[data-pick=back]")).toHaveText("Choose a field");
+  const preview = top(page).locator("[data-section=preview]");
+  await expect(preview).toContainText("word 1");
+  await expect(preview).toContainText("Nothing on the back yet");
+  await top(page).locator("[data-pick=back]").click();
+  await page.locator("[data-row-menu=type-back]").getByRole("checkbox", { name: "Meaning" }).check();
+  await page.keyboard.press("Escape");
+  await expect(top(page).locator("[data-pick=back]")).toHaveText("Meaning");
+  await expect(preview).toContainText("meaning 1");
+  await expect(preview).not.toContainText("Nothing on the back yet");
+  await expectSum(page, 6, 35);
+  // Pressing another of its cards shows that one.
+  const cards = top(page).locator("[data-section=type-cards]");
+  await expect(cards.getByRole("columnheader", { name: "Meaning Back" })).toHaveCount(1);
+  await cards.locator('[data-note="anki:gap-word-2"] button').click();
+  await expect(preview).toContainText("meaning 3");
+  await expect(preview).toBeInViewport();
+});
+
+test("a_type_left_out_stays_out_but_for_a_card_ticked_by_itself", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await tab(page, "types").click();
+  await pick(page, "which", "1");
+  await pick(page, "kind", "out");
+  await expect(top(page).locator("[data-pick=kind]")).toHaveText("Left out");
+  const left = Number((await go(page).textContent())?.replace(/\D/g, ""));
+  expect(left).toBeLessThan(24);
+  await tab(page, "decks").click();
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  const first = top(page).locator("[data-card-row]").first().locator("[data-tick-row]");
+  await expect(first).not.toBeChecked();
+  await first.click();
+  await expect(first).toBeChecked();
+  await expect(go(page)).toHaveText(`Import ${String(left + 1)} cards`);
+});
+
+test("a_decks_type_menu_leads_to_its_types_fields", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await setBy(page, row(page, "Made-up anatomy/Bones"), "kind", "type-5");
+  await expect(top(page).locator("[data-pick=which]")).toHaveText("Word list");
+  await expect(top(page).locator("[data-pick=which]")).toBeFocused();
+});
+
+test("what_was_settled_is_remembered_for_the_file", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "word-3").click();
+  await card(page).locator("[data-leave]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-4");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await go(page).click();
+  await top(page).getByRole("button", { name: "Import another file" }).click();
+  await choose(page, "gaps.apkg");
+  await expect(top(page).locator("[data-recalled]")).toBeVisible();
+  await expect(tab(page, "check")).toContainText("15");
+});
+
+test("an_open_card_has_a_phones_screen_to_itself", async ({ page }) => {
+  await openChecks(page);
+  test.skip(!isPhone(page), "The card is beside the list there.");
+  await line(page, "word-1").click();
+  await expect(card(page)).toBeVisible();
+  for (const gone of ["[data-tab=check]", "[data-plan-summary]", "[data-import-go]"]) await expect(top(page).locator(gone)).toBeHidden();
+  await expect(top(page).getByRole("heading", { name: "Import", exact: true })).toBeHidden();
+  await top(page).locator("[data-check-list]").click();
+  await expect(line(page, "word-1")).toBeFocused();
+  await expect(go(page)).toBeVisible();
+});
+
+test("the_views_fit_the_page_and_every_press_is_big_enough", async ({ page }) => {
+  await openChecks(page);
+  for (const name of ["decks", "types", "check"]) {
+    await tab(page, name).click();
+    const { over, small } = await top(page).evaluate((root, least) => {
+      const presses = [...root.querySelectorAll<HTMLElement>("button, summary")].filter((e) => e.checkVisibility() && !e.classList.contains("visually-hidden"));
+      return { over: root.scrollWidth - root.clientWidth, small: presses.filter((e) => e.getBoundingClientRect().height < least).map((e) => `${e.textContent.trim()} ${String(e.getBoundingClientRect().height)}`) };
+    }, isPhone(page) ? 44 : 24);
+    expect(over, name).toBeLessThanOrEqual(0);
+    expect(small, name).toEqual([]);
+  }
+});

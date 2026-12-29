@@ -4,7 +4,7 @@ import { fitting } from "./tag-fit";
 
 test("as many tags show as fit, leaving room for how many more", () => {
   expect(fitting(["verb", "hard"], 2)).toBe(2);
-  expect(fitting(["verb", "hard", "greeting", "irregular"], 4)).toBe(2);
+  expect(fitting(["verb", "hard", "greeting", "irregular"], 4)).toBe(1);
   expect(fitting([], 0)).toBe(0);
 });
 

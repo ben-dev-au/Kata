@@ -52,6 +52,8 @@ import {
   type CardRow,
   type RowTag,
   type ImportPlan,
+  type ImportNotes,
+  type NotesOf,
   type ImportRun,
   type IntoCollection,
   type PlanOptions,
@@ -1857,6 +1859,10 @@ export class FakeCore implements CoreApi {
 
   importCard(id: ImportId, path: string[], key: string): Promise<CardAs | null> {
     return this.#answer(() => this.#imports.card(id, path, key));
+  }
+
+  importNotes(id: ImportId, of: NotesOf, from: number, count: number): Promise<ImportNotes> {
+    return this.#answer(() => this.#imports.notes(id, of, from, count));
   }
 
   importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]> {

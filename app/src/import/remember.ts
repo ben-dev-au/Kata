@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // What was chosen for a file, kept on this device, so importing it again
 // starts from there instead of undoing it.
-import type { ImportPlan, IntoChoice, IntoCollection, RowChoice, WentInto } from "../core/api";
+import type { ImportPlan, IntoChoice, IntoCollection, RowChoice, SettleChoice, WentInto } from "../core/api";
 import { readSetting, writeSetting } from "../settings/stored";
 import { intoNamed, isAny, isNumbered, namedCollections, newName, NONE, rowAt, rowId, type Choices, type RowRef } from "./choices";
+import type { GroupRef, SettledCard } from "./settle";
 
 const KEY = "kata.import.choices";
 /** Files kept, the latest first. */
@@ -14,6 +15,10 @@ interface Kept {
   /** `made`: the name its collection was asked by, for one a stopped import made. */
   rows: (RowRef & { row: RowChoice; made?: string })[];
   fields: Choices["fields"];
+  /** Kept only where chosen, as by an earlier Kata that had none of these. */
+  types?: Choices["types"];
+  settled?: [string, SettledCard][];
+  groups?: Choices["groups"];
   /** What each column holds, by its heading: another file of the same name may have others. */
   columns?: { names: string[]; roles: NonNullable<Choices["roles"]> };
   /** Its import was started and hasn't come in whole: these still count though none of its cards are here. */
@@ -24,6 +29,9 @@ interface Kept {
 function lasting(file: string): string {
   return file.replace(/\d{4}-\d{2}-\d{2}(?:[@ _T-]\d{2}[-.:]?\d{2}[-.:]?\d{2})?/g, "").replace(/ ?\(\d+\)(?=\.[^.]*$|$)/, "");
 }
+
+/** What a card can lack and still be settled. */
+const CAN_SETTLE: ReadonlySet<string> = new Set(["emptyFront", "emptyBack", "noCloze", "imageOcclusion"]);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isWords = (value: unknown): value is string[] => Array.isArray(value) && value.every((one) => typeof one === "string");
@@ -36,11 +44,34 @@ function isRow(value: unknown): boolean {
   return isObject(value) && isWords(value["path"]) && (value["card"] === null || typeof value["card"] === "string") && isObject(value["row"]) && isInto(value["row"]["collection"]) && (value["made"] === undefined || typeof value["made"] === "string");
 }
 
+function isWith(value: unknown): boolean {
+  return value === undefined || (isObject(value) && (typeof value["words"] === "string" || (typeof value["field"] === "number" && Number.isInteger(value["field"]) && value["field"] >= 0)));
+}
+
+function isSettle(value: unknown): value is SettleChoice {
+  if (!isObject(value)) return value === "out" || value === "asked";
+  const keep = value["keep"];
+  return isObject(keep) && isWith(keep["front"]) && isWith(keep["back"]);
+}
+
+/** Whether `value` says what the cards of a type lack, and how that was settled. */
+function isSettled(value: unknown): boolean {
+  return isObject(value) && typeof value["type"] === "string" && typeof value["why"] === "string" && CAN_SETTLE.has(value["why"]) && isSettle(value["settle"]);
+}
+
+const isListOf = (value: unknown, is: (one: unknown) => boolean) => value === undefined || (Array.isArray(value) && value.every(is));
+
+function isTypes(value: unknown): boolean {
+  return value === undefined || (isObject(value) && Object.values(value).every((t) => isObject(t) && (t["kind"] === undefined || typeof t["kind"] === "string") && (t["out"] === undefined || typeof t["out"] === "boolean")));
+}
+
+const isSettledCard = (value: unknown) => Array.isArray(value) && typeof value[0] === "string" && isSettled(value[1]) && isWords((value[1] as Record<string, unknown>)["path"]);
+
 /** Whether `value`, read from the device, is what was kept for a file: it may be damaged. */
 function isKept(value: unknown): value is Kept {
   if (!isObject(value) || typeof value["file"] !== "string") return false;
-  const { rows, fields, columns } = value;
-  return Array.isArray(rows) && rows.every(isRow) && isObject(fields) && Object.values(fields).every(isWords) && (columns === undefined || (isObject(columns) && isWords(columns["names"]) && isWords(columns["roles"])));
+  const { rows, fields, columns, types, settled, groups } = value;
+  return isTypes(types) && isListOf(settled, isSettledCard) && isListOf(groups, isSettled) && Array.isArray(rows) && rows.every(isRow) && isObject(fields) && Object.values(fields).every(isWords) && (columns === undefined || (isObject(columns) && isWords(columns["names"]) && isWords(columns["roles"])));
 }
 
 function all(storage?: Storage): Kept[] {
@@ -66,14 +97,16 @@ export function remember(plan: ImportPlan, choices: Choices, storage?: Storage):
   if (plan.file === "") return;
   const name = lasting(plan.file);
   const others = all(storage).filter((k) => k.file !== name);
-  const { rows, fields, roles } = choices;
+  const { rows, fields, types, settled, groups, roles } = choices;
   const before = new Map(all(storage).find((k) => k.file === name)?.rows.map((r) => [rowId(r), r]));
   const asked = [...rows.values()].map((r) => {
     const was = before.get(rowId(r));
     // Still the collection a stopped import made: what it was asked by is kept.
     return was?.made !== undefined && idOf(was.row) === idOf(r.row) ? { ...r, made: was.made } : r;
   });
-  const mine: Kept = { file: name, begun: true, rows: asked, fields, ...(roles === undefined || plan.columns === null ? {} : { columns: { names: plan.columns.names, roles } }) };
+  // Fields are settled by their places, which another file of the name may have otherwise.
+  const held = roles ?? (settled.size + groups.length > 0 ? plan.columns?.roles : undefined);
+  const mine: Kept = { file: name, begun: true, rows: asked, fields, ...(Object.keys(types).length === 0 ? {} : { types }), ...(settled.size === 0 ? {} : { settled: [...settled] }), ...(groups.length === 0 ? {} : { groups }), ...(held === undefined || plan.columns === null ? {} : { columns: { names: plan.columns.names, roles: held } }) };
   keep(isAny(choices) ? [mine, ...others] : others, storage);
 }
 
@@ -121,7 +154,7 @@ export function cameIn(plan: ImportPlan, went: readonly WentInto[], whole: boole
     const { begun, ...others } = k;
     return { ...others, ...(whole || begun === undefined ? {} : { begun }), rows };
   });
-  keep(kept.filter((k) => k.rows.length > 0 || Object.keys(k.fields).length > 0 || k.columns !== undefined), storage);
+  keep(kept.filter((k) => k.rows.length > 0 || Object.keys(k.fields).length > 0 || [k.columns, k.types, k.settled, k.groups].some((one) => one !== undefined)), storage);
 }
 
 /** The collection a kept row sends its deck to, of those `here`; by name, of those `free`. */
@@ -149,8 +182,14 @@ export function recall(plan: ImportPlan, here: readonly IntoCollection[], storag
       return { path, card, row: into === undefined ? row : { ...row, collection: into } };
     });
   const fields = Object.fromEntries(Object.entries(kept.fields).filter(([id, sides]) => plan.types.find((t) => t.id === id)?.fields.length === sides.length));
+  const hasType = (id: string) => plan.types.some((t) => t.id === id);
   const headings = plan.columns?.names;
   const same = kept.columns?.names.length === headings?.length && kept.columns?.names.every((name, i) => headings?.[i] === name);
-  const choices: Choices = { ...NONE, rows: new Map(rows.map((r) => [rowId(r), r])), fields, ...(same === true && kept.columns !== undefined ? { roles: kept.columns.roles } : {}) };
+  // Its fields are named by their places, so a type or column list that changed since says something else.
+  const fits = ({ type }: GroupRef) => (type === "" ? same : hasType(type));
+  const types = Object.fromEntries(Object.entries(kept.types ?? {}).filter(([id]) => hasType(id)));
+  const settled = new Map((kept.settled ?? []).filter(([, card]) => fits(card)));
+  const groups = (kept.groups ?? []).filter(fits);
+  const choices: Choices = { ...NONE, rows: new Map(rows.map((r) => [rowId(r), r])), fields, types, settled, groups, ...(same === true && kept.columns !== undefined ? { roles: kept.columns.roles } : {}) };
   return isAny(choices) ? choices : null;
 }

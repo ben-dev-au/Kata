@@ -133,6 +133,26 @@ export const SIDE_WORDS: Readonly<Record<FieldSide, string>> = {
   out: "Leave out",
 };
 
+/** What a card to check lacks, over those that lack it. */
+const CHECK_TITLES: Readonly<Partial<Record<SkipWhy, string>>> = {
+  emptyFront: "No front",
+  emptyBack: "No back",
+  noCloze: "Nothing hidden",
+  imageOcclusion: "Hidden parts missing",
+};
+
+export const checkTitle = (why: SkipWhy): string => CHECK_TITLES[why] ?? SHORT_SKIP[why];
+
+/** Where a field goes, under its name. */
+export const WHERE_WORDS: Readonly<Record<FieldSide, string>> = { front: "Front", back: "Back", extra: "Extra", picture: "Picture", tags: "Tags", out: "Left out" };
+
+/** The cards of the file, by what this import does with them: always all of them. */
+export function staying(plan: ImportPlan): { out: number; here: number } {
+  const all = plan.rows[0];
+  if (all === undefined) return { out: 0, here: 0 };
+  return { out: all.total - plan.cards - all.stays, here: all.stays };
+}
+
 /** Why a card can't come in, short enough for its row. */
 const SHORT_SKIP: Readonly<Record<SkipWhy, string>> = {
   imageOcclusion: "Its shapes can't be read",

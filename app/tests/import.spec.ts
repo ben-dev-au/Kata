@@ -3,39 +3,12 @@
 // summary. The stand-in core makes up a package's plan by its file's name
 // and writes one batch each time the screen asks how it's going.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { choose, openImport, row, setBy, top } from "./open-import";
 import { openTopic } from "./open-settings";
 import { setTextSize } from "./text-size";
 
 interface Fake {
   pauseImportAfter(batches: number): void;
-}
-
-function top(page: Page): Locator {
-  return page.locator("[data-page]").last();
-}
-
-async function openImport(page: Page): Promise<void> {
-  await page.goto("/");
-  await expect(page.locator("[data-page=home] [data-deck]").first()).toBeVisible();
-  await page.locator("[data-page=home]").getByRole("button", { name: "New", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Import…" }).click();
-  await expect(top(page)).toHaveAttribute("data-page", "import");
-}
-
-async function choose(page: Page, name: string, text = "made-up bytes"): Promise<void> {
-  await top(page).locator("[data-choose-file]").setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(text) });
-}
-
-/** A deck's row in the import's table; "" is the row for everything. */
-function row(page: Page, path: string): Locator {
-  return top(page).locator(`[data-import-table] [data-row="${path}"]`);
-}
-
-/** Opens a row's menu for `column` and picks a line of it. */
-async function setBy(page: Page, at: Locator, column: string, option: string): Promise<void> {
-  await at.locator(`[data-cell=${column}]`).click();
-  await page.locator(`[data-row-menu=${column}] [data-option="${option}"]`).click();
-  await expect(page.locator("[data-row-menu]")).toHaveCount(0);
 }
 
 /** Names a new collection for a row's decks. */
@@ -56,7 +29,7 @@ test("importing_a_package_shows_its_plan_then_imports", async ({ page }) => {
   await openImport(page);
   await choose(page, "made-up anatomy.apkg");
   const plan = top(page).locator("[data-plan-summary]");
-  await expect(plan.locator("[data-count=cards]")).toHaveText("24");
+  await expect(plan.locator("[data-count=cards]")).toHaveText("25");
   await expect(row(page, "Made-up anatomy")).toBeVisible();
   await expect(row(page, "Made-up anatomy/Bones").locator("[data-row-cards]")).toHaveText("8");
   await top(page).locator("[data-left-out] summary").click();

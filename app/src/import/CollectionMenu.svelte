@@ -50,13 +50,14 @@
 </script>
 
 <Option name="nowhere" words={NO_COLLECTION} on={now?.name === null} onpick={() => pick("nowhere")} />
+{#if path.length === 0 && tops > 1}<Option name="each" words="One for each top deck" onpick={each} />{/if}
 {#if made.length > 0 || offersOwn}
   <p class="group">New</p>
   {#each made as name (name)}<Option icon="folder" words={name} on={now?.id === null && now.name === name} onpick={() => pick({ name })} />{/each}
   {#if offersOwn && own !== undefined}<Option icon="plus" words={own} onpick={() => pick({ name: own })} />{/if}
 {/if}
 {#if here.length > 0}
-  <p class="group">Already here</p>
+  <p class="group">In Kata</p>
   {#each here as c (c.id)}<Option icon="folder" words={c.name} on={now?.id === c.id} onpick={() => pick({ id: c.id })} />{/each}
 {/if}
 <form onsubmit={name}>
@@ -64,7 +65,6 @@
   <button type="submit">Add</button>
 </form>
 {#if refused}<p class="problem" role="alert">{refused}</p>{/if}
-{#if path.length === 0 && tops > 1}<Option name="each" icon="folder" apart words="One for each top deck" onpick={each} />{/if}
 <Follow {flow} row={menu.ref} column="collection" words={nameOf} otherwise="Back to what Kata chose" {done} />
 {#if path.length > 1}<p class="note">A deck with its own collection comes out of {path.at(-2)}.</p>{/if}
 
