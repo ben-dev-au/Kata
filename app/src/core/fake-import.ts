@@ -382,7 +382,7 @@ export class FakeImports {
     for (const { why, included, check } of cards) if (why !== null && included && check === null) skips.set(why, (skips.get(why) ?? 0) + 1);
     const plan: ImportPlan = {
       ...rest,
-      checks: checksOf(cards),
+      checks: checksOf(cards, chosen.options.settled),
       file: found.name,
       collections: places.collections.map((c) => (c === "nowhere" ? { id: null, name: null } : "id" in c ? { id: c.id, name: here.find((h) => h.id === c.id)?.name ?? "" } : { id: null, name: c.name })),
       cards: cards.filter((c) => c.written).length,

@@ -487,7 +487,7 @@ pub fn plan_view(
     name: impl Fn(CollectionId) -> String,
     columns: Option<ColumnsView>,
 ) -> PlanView {
-    let checks = plan.table.checks();
+    let checks = plan.table.checks(choices);
     PlanView {
         version: 0,
         file: file.to_string(),

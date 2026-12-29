@@ -117,11 +117,11 @@
     const from = view.checking;
     if (from === null || note === undefined || list === undefined || settling) return;
     view.settled = null;
-    const { asks } = list.group;
+    const { asks, alone } = list.group;
     const name = nameOf(note);
     const how = choice === "out" ? "left out" : "kept";
     const ref = { path: note.path, card: note.key };
-    const back = await change((c) => (all ? settleAll(c, type, from.group, choice) : settleOne(c, ref, from.group, choice)));
+    const back = await change((c) => (all ? settleAll(c, type, { ...from.group, alone }, choice) : settleOne(c, ref, from.group, choice)));
     const now = flow.plan;
     if (back === null || now === null) {
       settling = false;

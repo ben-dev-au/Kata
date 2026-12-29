@@ -105,7 +105,7 @@ fn came(plan: &ImportPlan) -> Vec<(String, String)> {
 
 /// Each group to check: its type, what it lacks, its cards, and those still asked about.
 fn checks(plan: &ImportPlan) -> Vec<(String, SkipWhy, u32, u32)> {
-    plan.table.checks().into_iter().map(|g| (g.type_id, g.why, g.cards, g.asks)).collect()
+    plan.table.checks(&Choices::default()).into_iter().map(|g| (g.type_id, g.why, g.cards, g.asks)).collect()
 }
 
 /// How the card made from the note `id` stands: whether it was settled with others too.
@@ -318,6 +318,22 @@ fn a_card_waiting_for_one_side_says_what_really_gave_the_other() {
     choices.fields.insert("2".into(), vec![Side::Front, Side::Out, Side::Extra]);
     let plan = planned(&package, &choices);
     assert_eq!((stands(&plan, 1), given(&plan, 1)), (Some((Stands::Asks, false)), None));
+}
+
+#[test]
+fn a_card_settled_by_itself_isnt_left_out_with_the_others() {
+    let package = package(&[(1, VOCAB, &["", "OO-no", "one"]), (1, VOCAB, &["two", "", "2"])]);
+    let mut choices = asking();
+    choices.groups.insert(group(VOCAB, NO_BACK), vec![Settle::Out]);
+    // Given its front since, it is asked about its back.
+    choices.settled.insert(key(1), front(With::Field(2)));
+    let plan = planned(&package, &choices);
+    assert_eq!(
+        (stands(&plan, 1), stands(&plan, 2)),
+        (Some((Stands::Asks, false)), Some((Stands::Left, true)))
+    );
+    let checks = plan.table.checks(&choices);
+    assert_eq!((checks[0].asks, &checks[0].alone[..]), (1, &[key(1)][..]));
 }
 
 #[test]

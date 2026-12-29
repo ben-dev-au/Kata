@@ -168,6 +168,9 @@ pub struct CheckGroup {
     pub cards: u32,
     /// Those still to settle.
     pub asks: u32,
+    /// The keys of those of them that something was said of by themselves:
+    /// leaving the others out leaves them.
+    pub alone: Vec<String>,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
@@ -562,7 +565,7 @@ impl Table {
     /// The cards that lack something, grouped by their type and what that
     /// is, the smallest group first.
     #[must_use]
-    pub fn checks(&self) -> Vec<CheckGroup> {
+    pub fn checks(&self, choices: &Choices) -> Vec<CheckGroup> {
         let mut groups: BTreeMap<(SkipWhy, Option<i64>), CheckGroup> = BTreeMap::new();
         for (card, check) in self.all().filter_map(|(_, card)| Some((card, card.check?))) {
             let why = check.why;
@@ -571,10 +574,16 @@ impl Table {
                 why,
                 cards: 0,
                 asks: 0,
+                alone: Vec::new(),
                 together: 0,
             });
             group.cards += 1;
-            group.asks += u32::from(check.stands == Stands::Asks);
+            if check.stands == Stands::Asks {
+                group.asks += 1;
+                if choices.settled.contains_key(&card.key) {
+                    group.alone.push(card.key.clone());
+                }
+            }
             group.together += u32::from(check.together);
         }
         let mut found: Vec<CheckGroup> = groups.into_values().collect();

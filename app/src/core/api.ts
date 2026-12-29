@@ -839,6 +839,8 @@ export interface CheckGroup {
   cards: number;
   /** Those still to settle. */
   asks: number;
+  /** Those of them something was said of by themselves, by their keys: leaving the others out leaves them. */
+  alone: string[];
   /** Those settled together, not each by itself. */
   together: number;
 }

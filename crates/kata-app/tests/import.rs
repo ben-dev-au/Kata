@@ -713,7 +713,7 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
     };
     let roles = serde_json::json!(["front", "back", "skip"]);
     let plan = imports.plan(id, &options(serde_json::json!({ "roles": roles })), library.as_ref()).unwrap();
-    let group = |asks: u32, together: u32| serde_json::json!([{ "type": "", "why": "emptyBack", "cards": 2, "asks": asks, "together": together }]);
+    let group = |asks: u32, together: u32| serde_json::json!([{ "type": "", "why": "emptyBack", "cards": 2, "asks": asks, "alone": [], "together": together }]);
     assert_eq!(sent(&plan), (1.into(), group(2, 0), serde_json::json!([])));
 
     let of = serde_json::from_value(serde_json::json!({ "type": "", "within": { "lacking": "emptyBack" } }));

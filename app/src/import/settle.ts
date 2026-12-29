@@ -12,8 +12,6 @@ export type GroupRef = Pick<CheckGroup, "type" | "why">;
 export interface SettledCard extends GroupRef {
   readonly path: readonly string[];
   readonly settle: SettleChoice;
-  /** Settled with the rest of its type after it was taken back out of them: it goes back with them too. */
-  readonly withRest?: true;
 }
 
 /** The side a card must be given to be kept; none for one kept as it is. */
@@ -71,24 +69,29 @@ export function askAgain(choices: Choices, ref: RowRef & { card: string }, group
 }
 
 /** Every card of `group` settled that isn't yet, and no other. A field all of the type's cards lack a side for is that side's from now on. */
-export function settleAll(choices: Choices, type: SourceType | undefined, group: GroupRef, settle: SettleChoice): Choices {
-  // Those taken back out of what settled the others are settled as they are now, not as those were.
-  const settled = [...choices.settled].map(([key, card]): [string, SettledCard] => [key, card.settle === "asked" && isOf(group)(card) ? { ...card, settle, withRest: true } : card]);
-  const rest = isCovered(choices, group) ? { ...choices, settled: new Map(settled) } : withoutAsked(choices, group);
+export function settleAll(choices: Choices, type: SourceType | undefined, group: GroupRef & Pick<CheckGroup, "alone">, settle: SettleChoice): Choices {
+  const settled = new Map(choices.settled);
+  // What is said of the others doesn't reach one something was said of by itself.
+  for (const key of group.alone) {
+    const card = settled.get(key);
+    if (card === undefined) continue;
+    if (card.settle === "asked" && !isCovered(choices, group)) settled.delete(key);
+    else settled.set(key, { ...card, settle: both(card.settle, settle) });
+  }
+  const rest = { ...choices, settled };
+  // With the others left out, those were all there were.
+  if (rest.groups.some((g) => g.settle === "out" && isOf(group)(g))) return rest;
   const side = sideOf(group.why);
   const given = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
-  // With the others left out, it is only for those taken back.
-  const isLeft = rest.groups.some((g) => g.settle === "out" && isOf(group)(g));
-  if (!isLeft && type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
+  if (type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
     return setField(rest, type, given.field, side);
   }
   return { ...rest, groups: [...rest.groups, { type: group.type, why: group.why, settle }] };
 }
 
-/** What settled the cards of `group` together, taken back: they are asked about again. */
+/** What settled the cards of `group` together, taken back: they are asked about again, and those settled by themselves stay so. */
 export function undoAll(choices: Choices, type: SourceType | undefined, group: GroupRef): Choices {
-  const alone = withoutAsked(withoutGroup(choices, group), group);
-  const rest: Choices = { ...alone, settled: new Map([...alone.settled].filter(([, card]) => card.withRest !== true || !isOf(group)(card))) };
+  const rest = withoutAsked(withoutGroup(choices, group), group);
   const side = sideOf(group.why);
   if (type === undefined || side === null) return rest;
   // The side is filled by the fields that usually fill it, so no card that never lacked it does now.
@@ -153,13 +156,10 @@ function forced(choices: Choices, ref: RowRef): Choices {
   return { ...choices, rows: new Map(choices.rows).set(rowId(ref), { path: ref.path, card: ref.card, row: { ...setOn(choices, ref), include: true } }) };
 }
 
-/** `choices` with none of `group` left out together; any kept together before that stay so. What was chosen after was only for cards taken back, each of which holds it too. */
-function withoutOut(choices: Choices, group: GroupRef): Choices {
-  const out = choices.groups.findIndex((g) => g.settle === "out" && isOf(group)(g));
-  return out < 0 ? choices : { ...choices, groups: choices.groups.filter((g, at) => at < out || !isOf(group)(g)) };
-}
+/** `choices` with none of `group` left out together; any kept together stay so. */
+const withoutOut = (choices: Choices, group: GroupRef): Choices => ({ ...choices, groups: choices.groups.filter((g) => g.settle !== "out" || !isOf(group)(g)) });
 
-/** A deck's box pressed, or everything's. Ticked, no card inside stays left out by how it was settled: each is asked about again. */
+/** A deck's box pressed, or everything's. Ticked, no card inside stays left out by how it was settled: each is asked about again, or kept as its type's others are. */
 export function tickDeck(choices: Choices, plan: ImportPlan, path: readonly string[], on: boolean): Choices {
   const ref: RowRef = { path, card: null };
   const ticked = tick(choices, ref, on);

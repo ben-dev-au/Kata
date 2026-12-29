@@ -147,6 +147,8 @@ pub struct GroupView {
     pub cards: u32,
     /// Those still to settle.
     pub asks: u32,
+    /// Those of them something was said of by themselves, by their keys.
+    pub alone: Vec<String>,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
@@ -158,6 +160,7 @@ impl From<&CheckGroup> for GroupView {
             why: group.why.into(),
             cards: group.cards,
             asks: group.asks,
+            alone: group.alone.clone(),
             together: group.together,
         }
     }

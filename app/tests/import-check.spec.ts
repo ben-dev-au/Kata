@@ -272,6 +272,19 @@ test("a_card_lacking_both_sides_stays_open_for_the_second", async ({ page }) => 
   await expect(go(page)).toHaveText("Import 25 cards");
 });
 
+test("a_card_given_its_front_stays_open_though_the_others_were_left_out", async ({ page }) => {
+  await openChecks(page, "both gaps.apkg");
+  await line(page, "word-1").click();
+  await card(page).locator("[data-leave-all]").click();
+  await expect(settled(page)).toContainText("12 cards left out");
+  if (isPhone(page) && !(await line(page, "both").isVisible())) await top(page).locator("[data-check-list]").click();
+  await line(page, "both").click();
+  await card(page).locator("[data-use]", { hasText: "Reading" }).click();
+  await card(page).locator("[data-keep]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-both");
+});
+
 test("a_card_no_longer_listed_leaves_the_way_out", async ({ page }) => {
   await openChecks(page);
   await line(page, "word-1").click();
