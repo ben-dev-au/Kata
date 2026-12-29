@@ -125,6 +125,8 @@ pub struct DeckRow {
     /// Those not here yet, which go to its collection; the others stay
     /// where they are.
     pub fresh: u32,
+    /// Those here already that this import doesn't write.
+    pub stays: u32,
     /// Those that take the type, text and tags chosen.
     pub takes: u32,
     pub tick: Tick,
@@ -164,8 +166,8 @@ pub struct CheckGroup {
     pub cards: u32,
     /// Those still to settle.
     pub asks: u32,
-    /// How those settled together stand.
-    pub together: Option<Stands>,
+    /// Those settled together, not each by itself.
+    pub together: u32,
 }
 
 /// How many tags a deck's row names itself.
@@ -315,6 +317,7 @@ struct Sum {
     takes: u32,
     /// Those here already.
     here: u32,
+    stays: u32,
     /// Each source type's cards, and those in no deck inside.
     types: BTreeMap<i64, (u32, u32)>,
     left: BTreeSet<(Option<i64>, SkipWhy)>,
@@ -333,6 +336,7 @@ impl Sum {
         self.fresh += u32::from(card.is_fresh());
         self.takes += u32::from(card.takes);
         self.here += u32::from(card.here.is_some());
+        self.stays += u32::from(card.here.is_some() && !card.written);
         if let Some(id) = card.source_type {
             let held = self.types.entry(id).or_default();
             *held = (held.0 + 1, held.1 + 1);
@@ -354,6 +358,7 @@ impl Sum {
         self.total += other.total;
         self.written += other.written;
         self.here += other.here;
+        self.stays += other.stays;
         self.on += other.on;
         self.fresh += other.fresh;
         self.takes += other.takes;
@@ -443,6 +448,7 @@ impl Table {
             cards: sum.written,
             own: sum.own,
             fresh: sum.fresh,
+            stays: sum.stays,
             takes: sum.takes,
             tick: tick(sum.on, sum.total),
             collection: Cell {
@@ -561,11 +567,11 @@ impl Table {
                 why,
                 cards: 0,
                 asks: 0,
-                together: None,
+                together: 0,
             });
             group.cards += 1;
             group.asks += u32::from(check.stands == Stands::Asks);
-            group.together = group.together.or(check.together.then_some(check.stands));
+            group.together += u32::from(check.together);
         }
         let mut found: Vec<CheckGroup> = groups.into_values().collect();
         found.sort_by_key(|group| group.cards);

@@ -355,6 +355,12 @@ fn a_card_here_is_never_emptied_unasked_and_one_left_as_it_is_isnt_listed() {
     let changed = plan(1);
     assert_eq!(checks(&changed), [("1".into(), NO_BACK, 1, 1)]);
     assert!(changed.cards.iter().all(|c| !c.card.take_fields));
+    // One written brings its review; one to ask about stays as it is here.
+    let stays = |plan: &ImportPlan| {
+        let row = &plan.table.rows(&asking(), &plan.collections)[0];
+        (row.total, row.cards, row.stays)
+    };
+    assert_eq!((stays(&plan(5)), stays(&changed)), ((1, 1, 0), (1, 0, 1)));
 }
 
 #[test]

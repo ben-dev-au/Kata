@@ -712,8 +712,8 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
     };
     let roles = serde_json::json!(["front", "back", "skip"]);
     let plan = imports.plan(id, &options(serde_json::json!({ "roles": roles })), library.as_ref()).unwrap();
-    let group = |asks: u32, together: serde_json::Value| serde_json::json!([{ "type": "", "why": "emptyBack", "cards": 2, "asks": asks, "together": together }]);
-    assert_eq!(sent(&plan), (1.into(), group(2, serde_json::Value::Null), serde_json::json!([])));
+    let group = |asks: u32, together: u32| serde_json::json!([{ "type": "", "why": "emptyBack", "cards": 2, "asks": asks, "together": together }]);
+    assert_eq!(sent(&plan), (1.into(), group(2, 0), serde_json::json!([])));
 
     let of = serde_json::from_value(serde_json::json!({ "type": "", "within": { "lacking": "emptyBack" } }));
     let page = serde_json::to_value(imports.notes(id, &of.unwrap(), 0, 50).unwrap()).unwrap();
@@ -733,7 +733,7 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
         "groups": [{ "type": "", "why": "emptyBack", "settle": "out" }],
     }));
     let plan = imports.plan(id, &settled, library.as_ref()).unwrap();
-    assert_eq!(sent(&plan), (2.into(), group(0, "left".into()), serde_json::json!([])));
+    assert_eq!(sent(&plan), (2.into(), group(0, 1), serde_json::json!([])));
     assert_eq!(
         serde_json::to_value(&plan.rows[0].left).unwrap(),
         serde_json::json!([{ "type": "", "why": "emptyBack" }])

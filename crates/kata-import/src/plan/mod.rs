@@ -22,7 +22,9 @@ use kata_core::ids::CardId;
 use kata_core::model::CardKind;
 use kata_core::store::{ImportCard, ImportCollection};
 
-pub use anki::{FIELD_CHARS, FieldText, Index, Preview, build, build_with, note_fields, note_sides, preview};
+pub use anki::{
+    FIELD_CHARS, FieldText, Index, Preview, build, build_with, in_file, note_fields, note_sides, preview,
+};
 pub use check::{Check, Fill, Settle, Stands, With};
 pub use choices::{Choices, RowChoice, TagChoice, TextAs, TypeChoice};
 pub(crate) use classify::{on_front, plainly_on_front};

@@ -130,8 +130,8 @@ pub struct GroupView {
     pub cards: u32,
     /// Those still to settle.
     pub asks: u32,
-    /// How those settled together stand.
-    pub together: Option<StandsView>,
+    /// Those settled together, not each by itself.
+    pub together: u32,
 }
 
 impl From<&CheckGroup> for GroupView {
@@ -141,7 +141,7 @@ impl From<&CheckGroup> for GroupView {
             why: group.why.into(),
             cards: group.cards,
             asks: group.asks,
-            together: group.together.map(StandsView::from),
+            together: group.together,
         }
     }
 }

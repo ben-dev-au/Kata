@@ -212,6 +212,8 @@ pub struct DeckRowView {
     pub own: u32,
     /// Those not here yet, which go to its collection.
     pub fresh: u32,
+    /// Those here already that this import doesn't write.
+    pub stays: u32,
     /// Those that take the type, text and tags chosen.
     pub takes: u32,
     pub tick: TickView,
@@ -235,6 +237,7 @@ impl From<&DeckRow> for DeckRowView {
             cards: row.cards,
             own: row.own,
             fresh: row.fresh,
+            stays: row.stays,
             takes: row.takes,
             tick: row.tick.into(),
             collection: CellView::of(&row.collection, |c| c),
@@ -283,6 +286,8 @@ pub struct CardRowView {
     pub state: StateView,
     /// Why it can't come in, for one skipped.
     pub why: Option<SkipView>,
+    /// Its source type, as `TypeView::id`; empty for text.
+    pub r#type: String,
     /// What it lacks, or did until it was settled.
     pub check: Option<CheckView>,
     pub tags: Vec<TagView>,
@@ -429,6 +434,7 @@ impl Reading {
                     takes: card.takes,
                     state,
                     why,
+                    r#type: card.type_id(),
                     check: card.check.map(CheckView::from),
                     tag_count: u32::try_from(tags.len()).unwrap_or(u32::MAX),
                     tags: tags.iter().take(ROW_TAGS).map(TagView::from).collect(),

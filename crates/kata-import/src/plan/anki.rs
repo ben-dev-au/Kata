@@ -1186,6 +1186,15 @@ fn media(package: &Package, content: &Changes) -> MediaPlan {
     plan
 }
 
+/// How many answers and pictures `package` holds that Kata would keep,
+/// whatever is chosen.
+#[must_use]
+pub fn in_file(package: &Package) -> (u32, u32) {
+    let answers = package.reviews.iter().filter(|r| grade(r.grade).is_some()).count();
+    let pictures = package.media.keys().filter(|name| kept(package, name).is_ok()).count();
+    (count(answers), count(pictures))
+}
+
 /// The note types in use, most notes first.
 fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType> {
     let mut notes: HashMap<i64, u32> = HashMap::new();
