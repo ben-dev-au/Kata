@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Types that make several cards of a note: which one a Kata card asks as,
-//! which is it turned round, and whose answers come with it.
+//! Types that make several cards of a note, or ask with what a note may
+//! lack: what the one Kata card asks and tells, and whose answers it takes.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -77,108 +77,99 @@ fn one(fields: &[&str], cards: &[(&str, &str)], note: &[&str], ords: &[u32]) -> 
     came(&plan).remove(0)
 }
 
-const WORDS: [&str; 3] = ["Word", "Audio", "Meaning"];
-const INU: [&str; 3] = ["inu", SOUND, "dog"];
-const READ: (&str, &str) = ("{{Word}}", "{{Audio}} {{Meaning}}");
-const HEARD: (&str, &str) = ("{{Audio}}", "{{Word}} {{Meaning}}");
-const SAID: (&str, &str) = ("{{Meaning}}", "{{Word}} {{Audio}}");
-
-#[test]
-fn a_card_asking_with_a_sound_alone_is_neither_way_of_the_pair() {
-    for (cards, front, back) in
-        [([HEARD, READ, SAID], 1, 2), ([READ, HEARD, SAID], 0, 2), ([READ, SAID, HEARD], 0, 1)]
-    {
-        let (kind, asks, tells, answers) = one(&WORDS, &cards, &INU, &[0, 1, 2]);
-        assert_eq!((kind, asks.as_str()), (CardKind::Reversed, "inu"));
-        assert!(tells.contains("dog") && !tells.contains("inu"), "{tells}");
-        let mut want = vec![(PromptKey::Front, front), (PromptKey::Back, back)];
-        want.sort_by_key(|(_, ord)| *ord);
-        assert_eq!(answers, want);
-    }
-}
-
-#[test]
-fn a_pair_of_which_one_only_asks_with_a_sound_is_asked_one_way() {
-    for (cards, front) in [([HEARD, READ], 1), ([READ, HEARD], 0)] {
-        let (kind, asks, _, answers) = one(&WORDS, &cards, &INU, &[0, 1]);
-        assert_eq!((kind, asks.as_str()), (CardKind::Basic, "inu"));
-        assert_eq!(answers, [(PromptKey::Front, front)]);
-    }
-}
-
-#[test]
-fn a_later_card_that_isnt_the_first_turned_round_gives_no_answers() {
-    // Pairs of their own.
-    let fields = ["Q1", "A1", "Q2", "A2", "Q3", "A3"];
-    let cards = [("{{Q1}}", "{{A1}}"), ("{{Q2}}", "{{A2}}"), ("{{Q3}}", "{{A3}}")];
-    let (kind, front, _, answers) = one(&fields, &cards, &["q1", "a1", "q2", "a2", "q3", "a3"], &[0, 1, 2]);
-    assert_eq!((kind, front.as_str(), answers), (CardKind::Basic, "q1", vec![(PromptKey::Front, 0)]));
-    // A word asked again in another setting, before it's asked for.
-    let fields = ["Word", "Picture", "Sentence", "Meaning"];
-    let cards = [
-        ("{{Word}}{{Picture}}", "{{Meaning}}"),
-        ("{{Word}}{{Sentence}}", "{{Meaning}}"),
-        ("{{Meaning}}", "{{Word}}"),
-    ];
-    let (kind, front, back, answers) =
-        one(&fields, &cards, &["inu", "a kennel", "inu da", "dog"], &[0, 1, 2]);
-    assert!(front.contains("inu") && front.contains("a kennel"), "{front}");
-    assert!(back.contains("dog") && !back.contains("kennel"), "{back}");
-    assert_eq!((kind, answers), (CardKind::Reversed, vec![(PromptKey::Front, 0), (PromptKey::Back, 2)]));
-}
-
-#[test]
-fn what_the_source_fills_in_itself_is_no_field() {
-    let cards = [
-        ("{{Deck}}{{Front}}", "{{Back}}"),
-        ("{{Front}}{{Tags}}", "{{Back}}"),
-        ("{{Deck}}{{Back}}", "{{Front}}"),
-    ];
-    let (kind, front, back, answers) = one(&["Front", "Back"], &cards, &["f", "b"], &[0, 1, 2]);
-    assert_eq!((kind, front.as_str(), back.as_str()), (CardKind::Reversed, "f", "b"));
-    assert_eq!(answers, [(PromptKey::Front, 0), (PromptKey::Back, 2)]);
-}
-
 const TERMS: [&str; 3] = ["Picture", "Term", "Definition"];
 const SEEN: (&str, &str) = ("{{#Picture}}{{Picture}}{{/Picture}}", "{{Term}}");
+const TERM: (&str, &str) = ("{{Term}}", "{{Definition}}");
+const TURNED: (&str, &str) = ("{{Definition}}", "{{Term}}");
 
 #[test]
-fn a_note_whose_first_card_has_nothing_to_ask_comes_in_as_one_it_has() {
-    let term = ("{{Term}}", "{{Definition}}");
-    let turned = ("{{Definition}}", "{{Term}}");
+fn a_card_of_many_asks_as_the_first_and_takes_its_answers() {
+    let cards = [TERM, TURNED, SEEN];
+    let came = one(&TERMS, &cards, &["", "leaf", "green"], &[0, 1]);
+    assert_eq!(came, (CardKind::Basic, "leaf".into(), "green".into(), vec![(PromptKey::Front, 0)]));
+}
+
+#[test]
+fn a_note_with_nothing_the_first_card_asks_from_asks_as_the_next_that_can() {
     let typed = ("{{Term}}{{type:Definition}}", "{{Definition}}");
     let beside = ("{{Picture}}{{Term}}", "{{Definition}}");
-    let (front, back) = ((PromptKey::Front, 1), (PromptKey::Back, 2));
-    for (cards, ords, kind, answers) in [
-        (vec![SEEN, term, turned], vec![1, 2], CardKind::Reversed, vec![front, back]),
-        (vec![SEEN, term, turned], vec![1], CardKind::Basic, vec![front]),
-        (vec![SEEN, typed], vec![1], CardKind::Typed, vec![front]),
-        (vec![SEEN, beside, turned], vec![1, 2], CardKind::Reversed, vec![front, back]),
-    ] {
-        let came = one(&TERMS, &cards, &["", "leaf", "green"], &ords);
-        assert_eq!(came, (kind, "leaf".into(), "green".into(), answers), "{cards:?}");
+    // A style is no question, though it's something.
+    for blank in ["", SOUND, "<style>.a { color: red }</style>"] {
+        for (cards, kind) in [
+            (vec![SEEN, TERM, TURNED], CardKind::Basic),
+            (vec![SEEN, beside, TURNED], CardKind::Basic),
+            (vec![SEEN, typed], CardKind::Typed),
+        ] {
+            let came = one(&TERMS, &cards, &[blank, "leaf", "green"], &[1]);
+            assert_eq!(came, (kind, "leaf".into(), "green".into(), vec![]), "{blank:?} {cards:?}");
+        }
     }
-    // One with nothing any of its cards can ask is still left out.
-    let plan = planned(&package(&TERMS, &[SEEN, term], &[(&["", "", "green"], &[1])]));
+    let plan = planned(&package(&TERMS, &[SEEN, TERM, TURNED], &[(&["", "", ""], &[1])]));
     assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::EmptyFront, 1)]));
 }
 
 #[test]
-fn a_notes_preview_is_the_card_it_comes_in_as() {
-    let cards = [SEEN, ("{{Term}}", "{{Definition}}"), ("{{Definition}}", "{{Term}}")];
-    let package = package(&TERMS, &cards, &[(&["", "leaf", "green"], &[1, 2])]);
-    let index = Index::new(&package);
-    let shown = plan::preview(&package, &index, &Choices::default(), 0).unwrap();
-    assert_eq!(shown.new, planned(&package).cards[0].card.new);
+fn a_note_the_first_card_gives_no_answer_is_told_as_another_card_tells_it() {
+    let cards = [("{{Term}}{{Picture}}", ""), TURNED, SEEN];
+    let (_, front, back, answers) = one(&TERMS, &cards, &["", "leaf", "green"], &[0, 1]);
+    assert_eq!((front.as_str(), back.as_str(), answers), ("leaf", "green", vec![(PromptKey::Front, 0)]));
+    // One card asking all it has says nothing back, whichever way it's read.
+    let (_, front, back, _) = one(&TERMS, &[("{{Term}}", "{{Picture}}")], &["", "leaf", "green"], &[0]);
+    assert_eq!((front.as_str(), back.as_str()), ("leaf", ""));
 }
 
 #[test]
-fn a_note_with_nothing_on_the_side_chosen_for_it_isnt_placed_another_way() {
-    let cards = [("{{Term}}", "{{Definition}}"), ("{{Definition}}", "{{Term}}")];
-    let package = package(&TERMS, &cards, &[(&["", "leaf", "green"], &[0, 1])]);
-    let mut choices = Choices::default();
-    choices.fields.insert("8".into(), vec![Side::Front, Side::Back, Side::Back]);
+fn a_first_field_told_with_the_answer_is_asked_only_of_a_note_with_nothing_else() {
+    let cards = [("{{Picture}}{{Audio}}", "{{Word}}<hr>{{Meaning}}")];
+    let fields = ["Word", "Audio", "Picture", "Meaning"];
+    let (_, front, back, _) = one(&fields, &cards, &["inu", SOUND, "", "dog"], &[0]);
+    assert_eq!((front.as_str(), back.as_str()), ("inu", "dog"));
+    let (_, front, back, _) = one(&fields, &cards, &["inu", SOUND, "a kennel", "dog"], &[0]);
+    assert!(front == "a kennel" && back.contains("inu") && back.contains("dog"), "{front} {back}");
+}
+
+#[test]
+fn a_card_heard_asks_with_its_first_answer_if_another_is_left_to_tell() {
+    let cards = [("{{Sound}}", "{{Word}}<hr>{{Meaning}}")];
+    let fields = ["Sound", "Word", "Meaning"];
+    let (_, front, back, answers) = one(&fields, &cards, &[SOUND, "sap", "what a leaf carries"], &[0]);
+    assert_eq!((front.as_str(), back.as_str()), ("sap", "what a leaf carries"));
+    assert_eq!(answers, [(PromptKey::Front, 0)]);
+    // With one answer, or an answer to be typed, it would ask what it tells.
+    let left_out = |cards: &[(&str, &str)], note: &[&str]| {
+        let plan = planned(&package(&fields, cards, &[(note, &[0])]));
+        assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::EmptyFront, 1)]));
+    };
+    left_out(&cards, &[SOUND, "sap", ""]);
+    left_out(&[("{{Sound}}{{type:Word}}", "{{Word}}{{Meaning}}")], &[SOUND, "sap", "what a leaf carries"]);
+}
+
+#[test]
+fn what_a_note_becomes_doesnt_turn_on_the_others_in_its_file() {
+    let heard: (&[&str], &[u32]) = (&[SOUND, "inu"], &[0, 1]);
+    let words: (&[&str], &[u32]) = (&["bird", "tori"], &[0, 1]);
+    for cards in [vec![("{{Front}}", "{{Back}}")], vec![("{{Front}}", "{{Back}}"), ("{{Back}}", "{{Front}}")]]
+    {
+        let last =
+            |notes: &[(&[&str], &[u32])]| came(&planned(&package(&["Front", "Back"], &cards, notes))).pop();
+        let alone = last(&[words]).unwrap();
+        assert_eq!((alone.1.as_str(), alone.2.as_str()), ("bird", "tori"));
+        assert_eq!(last(&[heard, heard, heard, words]), Some(alone), "{cards:?}");
+    }
+}
+
+#[test]
+fn choosing_one_fields_side_leaves_the_others_where_they_were() {
+    let fields = ["Picture", "Term", "Definition", "Source"];
+    let package = package(&fields, &[SEEN, TERM, TURNED], &[(&["", "leaf", "green", "p. 4"], &[1, 2])]);
     let index = Index::new(&package);
-    let got = plan::preview(&package, &index, &choices, 0).map(|p| p.new.front);
-    assert_eq!(got, Err(SkipWhy::EmptyFront));
+    let mut choices = Choices::default();
+    let look = |choices: &Choices| plan::preview(&package, &index, choices, 0).unwrap().new;
+    let before = look(&choices);
+    assert_eq!(before, planned(&package).cards[0].card.new);
+    choices.fields.insert("8".into(), vec![Side::Front, Side::Back, Side::Back, Side::Extra]);
+    let after = look(&choices);
+    assert_eq!((&after.front, &after.back, after.extra.as_str()), (&before.front, &before.back, "p. 4"));
+    let plan = plan::build_with(&package, &index, &HashMap::new(), &choices, NOW);
+    assert_eq!(plan.cards[0].card.new, after);
 }
