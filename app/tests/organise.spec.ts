@@ -215,6 +215,8 @@ test("the_table_s_heads_are_one_size_and_in_line", async ({ page }) => {
       window.dispatchEvent(new Event("focus"));
     });
     await expect(table.locator(`[data-sort-column=${key}]`)).toBeVisible();
+    // The words' widths are the bundled font's once it has loaded.
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const drawn = await table.evaluate((el) => {
       const words = (at: Element): DOMRect => {
         const range = document.createRange();
