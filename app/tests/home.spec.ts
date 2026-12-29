@@ -217,9 +217,10 @@ test("a_deck_put_back_to_its_first_choice_is_shown_there", async ({ page }) => {
 
 test("collections_sit_level_with_the_sort_bar", async ({ page }) => {
   await page.goto("/");
-  const heading = await home(page).getByRole("heading", { level: 2, name: "Collections" }).boundingBox();
-  const sort = await home(page).locator("[data-sort-key]").boundingBox();
-  if (!heading || !sort) throw new Error("not drawn");
+  const sortKey = home(page).locator("[data-sort-key]");
+  await expect(sortKey).toBeVisible();
+  // Both in one frame: the page may still move as it loads.
+  const [heading, sort] = await home(page).getByRole("heading", { level: 2, name: "Collections" }).evaluate((el, other) => [el.getBoundingClientRect().toJSON() as DOMRect, (other as Element).getBoundingClientRect().toJSON() as DOMRect] as const, await sortKey.elementHandle());
   const apart = Math.abs(heading.y + heading.height / 2 - (sort.y + sort.height / 2));
   if (wide(page)) expect(apart).toBeLessThanOrEqual(1);
   else expect(sort.y).toBeGreaterThan(heading.y + heading.height);
