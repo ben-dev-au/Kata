@@ -253,6 +253,10 @@ fn a_picture_asks_only_where_the_card_shows_it() {
         "\u{feff}",
         "\u{200b}",
         "&#8203;&shy;&lrm;",
+        // Letters by their kind, though they leave no mark.
+        "\u{3164}",
+        "\u{115f}\u{1160}",
+        "\u{ffa0}",
         "<ul><li></li></ul>",
         "<h1></h1>",
         "<blockquote></blockquote>",

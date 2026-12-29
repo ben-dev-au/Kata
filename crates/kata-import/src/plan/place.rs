@@ -33,7 +33,9 @@ impl Holds {
         if field.trim().is_empty() {
             return Some(Holds::Nothing);
         }
-        let is_plain = !field.contains(['<', '&', '[', '!']) && field.contains(char::is_alphanumeric);
+        // Some characters count as letters but show nothing.
+        let has_letter = field.contains(|c: char| c.is_alphanumeric() && is_seen(c));
+        let is_plain = has_letter && !field.contains(['<', '&', '[', '!']);
         is_plain.then_some(Holds::Something)
     }
 
