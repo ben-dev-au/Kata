@@ -9,14 +9,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-use std::ops::Range;
 
 use kata_core::event::MAX_FIELD_BYTES;
 
 use super::mask_file::{Mask, read as read_file};
-use crate::convert::escape::decode_uri_component;
-use crate::convert::occlusion;
-use crate::convert::{strip_tags, tag_end};
+use crate::convert::images::{image_name, image_tags};
+use crate::convert::{occlusion, strip_tags};
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
 use crate::plan::{on_front, plainly_on_front};
 
@@ -171,32 +169,6 @@ fn find(note: usize, n: &Note) -> Option<Part> {
     let id = NoteId::read(&named(QUESTION)?)?;
     let drawn = named(DRAWN).map(|name| format!("{name}{DRAWN}"));
     Some(Part { note, id, drawn })
-}
-
-/// Where `what` first is in `html`, in capitals or not.
-fn find_any_case(html: &str, what: &str) -> Option<usize> {
-    html.as_bytes().windows(what.len()).position(|at| at.eq_ignore_ascii_case(what.as_bytes()))
-}
-
-/// Each image tag of `html`, by where it is; one never closed runs to the end.
-fn image_tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        let start = from + find_any_case(&html[from..], "<img")?;
-        from = tag_end(&html[start..]).map_or(html.len(), |end| start + end + 1);
-        Some(start..from)
-    })
-}
-
-/// The name of the image that `tag` shows.
-fn image_name(tag: &str) -> Option<String> {
-    let tag = tag.strip_suffix('>').unwrap_or(tag);
-    let value = &tag[find_any_case(tag, "src=")? + "src=".len()..];
-    let name = match value.chars().next() {
-        Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
-        _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
-    }?;
-    Some(decode_uri_component(name).unwrap_or_else(|| name.to_owned()))
 }
 
 /// The names of the images `html` shows.

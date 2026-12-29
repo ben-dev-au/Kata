@@ -235,10 +235,25 @@ fn a_mask_is_told_however_its_image_is_written() {
         "<img src=\"a1-ao-1-A.svg\" title=\"a > b\">",
         "<IMG SRC=\"a1-ao-1-A.svg\">",
         "<img title='>' src=a1-ao-1-A.svg>",
+        "<img src=a1-ao-1-A.svg/>",
+        "<img src =\n\"a1-ao-1-A.svg\">",
+        "<img data-src=\"x.png\" src=\"a1-ao-1-A.svg\">",
+        "<img alt=\"src=x\" src=\"a1-ao-1-A.svg\">",
+        "<img src=\"&#97;1-ao-1-A.svg\">",
     ] {
         let plan = planned(&package(&[Part { remarks: mask, ..part("a1-ao", 1) }], &files));
         assert_eq!(plan.skipped, [], "{mask}");
         assert_eq!((plan.cards[0].card.new.extra.as_str(), &*plan.cards[0].images), ("", &[CELL.into()][..]));
+    }
+}
+
+#[test]
+fn the_picture_is_found_however_its_tag_is_written() {
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20)))];
+    for image in ["<IMG SRC=\"cell.png\">", "<Img src='cell.png'>", "<img alt=\"<img\" src=\"cell.png\">"] {
+        let plan = planned(&package(&[Part { image: image.into(), ..part("a1-ao", 1) }], &files));
+        assert_eq!((&plan.skipped[..], plan.cards.len()), (&[][..], 1), "{image}");
+        assert_eq!(plan.cards[0].images, [CELL], "{image}");
     }
 }
 

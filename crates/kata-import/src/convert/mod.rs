@@ -7,6 +7,7 @@
 mod code;
 mod dom;
 pub(crate) mod escape;
+pub(crate) mod images;
 mod lines;
 mod maths;
 pub mod mochi;
