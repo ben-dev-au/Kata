@@ -372,6 +372,15 @@ fn counted() -> String {
     )
 }
 
+/// The file's schema version, or an error if a newer Kata has written it.
+fn version_of(conn: &Connection) -> Result<u32> {
+    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
+    }
+    Ok(found)
+}
+
 /// Whether the cards of a version 4 file or later keep no counts, as the
 /// first builds of version 4 left them: they worked a card's progress out
 /// from all its prompts each time.
@@ -386,9 +395,11 @@ fn lacks_counts(conn: &Connection) -> Result<bool> {
 
 /// Give such a file the counts and triggers every other has. Its version
 /// says nothing of this, so it is told by the columns, and read again under
-/// the write lock as another program may have mended it meanwhile.
+/// the write lock as another program may have mended or upgraded it
+/// meanwhile.
 fn add_counts(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    version_of(&tx)?;
     if lacks_counts(&tx)? {
         tx.execute_batch(&format!(
             "DROP TRIGGER IF EXISTS progress_on_prompt_insert;
@@ -407,10 +418,7 @@ fn add_counts(conn: &mut Connection) -> Result<()> {
 /// Checks the schema version and creates the schema in a new database.
 /// A database from a newer Kata is refused before anything is written.
 pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
-    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if found > SCHEMA_VERSION {
-        return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
-    }
+    let found = version_of(conn)?;
     use_wal(conn)?;
     // FULL syncs every commit, so an operating system crash can't lose a
     // review the app already showed as saved. It costs about 0.04 ms a review.
@@ -448,12 +456,8 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
 /// this build knows.
 fn upgrade(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let found: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if found > SCHEMA_VERSION {
-        // A newer Kata upgraded it meanwhile; dropping the transaction
-        // leaves the file untouched.
-        return Err(CoreError::NewerSchema { found, supported: SCHEMA_VERSION });
-    }
+    // Refused, dropping the transaction leaves the file untouched.
+    let found = version_of(&tx)?;
     if found == SCHEMA_VERSION {
         return Ok(());
     }
@@ -570,8 +574,10 @@ mod tests {
         let mut conn = Connection::open(dir.path().join("library.kata")).unwrap();
         prepare(&mut conn).unwrap();
         conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
-        let refused = upgrade(&mut conn);
-        assert!(matches!(refused, Err(CoreError::NewerSchema { .. })), "{refused:?}");
+        for change in [upgrade, add_counts] {
+            let refused = change(&mut conn);
+            assert!(matches!(refused, Err(CoreError::NewerSchema { .. })), "{refused:?}");
+        }
         let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION + 1);
     }
