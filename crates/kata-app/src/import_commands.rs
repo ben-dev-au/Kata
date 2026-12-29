@@ -15,6 +15,7 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{Manager, Runtime, WindowEvent};
 
 use crate::commands::CommandError;
+use crate::import_check::{NotesOf, NotesView};
 use crate::import_session::{ImportId, Imports};
 use crate::import_table::{CardAsView, CardRowView, TagView};
 use crate::import_view::{PlanOptions, PlanView, RunView};
@@ -152,6 +153,20 @@ pub async fn import_cards(
     let imports = Arc::clone(&imports);
     let library = AppLibrary(Arc::clone(&shared));
     blocking(move || imports.cards(id, &path, from, count, &library)).await
+}
+
+/// A page of notes with their fields: a source type's in one deck, or those
+/// that lack the same.
+#[tauri::command]
+pub async fn import_notes(
+    imports: tauri::State<'_, Arc<Imports>>,
+    id: ImportId,
+    of: NotesOf,
+    from: usize,
+    count: usize,
+) -> Result<NotesView, CommandError> {
+    let imports = Arc::clone(&imports);
+    blocking(move || imports.notes(id, &of, from, count)).await
 }
 
 /// One card as it will come in, or as it is here when the import leaves it.

@@ -15,16 +15,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use kata_core::event::EntityRef;
 use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
+use kata_core::store::media::{MEDIA_BYTES, is_image_name, stored_as};
 use kata_core::store::{Library, SourceState};
-use kata_import::apply::{self, LibraryAccess};
+use kata_import::apply::{self, LibraryAccess, link_images};
 use kata_import::file::{self, Format, Source};
 use kata_import::plan::{self, Choices};
 use kata_import::text::{self, TextSource};
 use kata_import::{ImportError, Limits, PackageFiles};
 
 use crate::commands::CommandError;
-use crate::import_table::{CardAsView, CardRowView, Planned, Reading, TagView};
-use crate::import_view::{self, ColumnRole, ColumnsView, PlanOptions, PlanView, RunView};
+use crate::import_check::{NotesOf, NotesView};
+use crate::import_table::{CardAsView, CardRowView, Planned, Reading, Shown, TagView};
+use crate::import_view::{self, ColumnRole, ColumnsView, InFileView, PlanOptions, PlanView, RunView};
 
 /// What an import is known by to the page.
 pub type ImportId = u32;
@@ -111,6 +113,64 @@ struct Session {
     /// Set, under the run lock, once the import is chosen to be let go, so
     /// it never starts after that.
     let_go: AtomicBool,
+}
+
+/// Where an import's scratch folder keeps the pictures shown before it.
+const SHOWN: &str = "shown";
+
+/// The largest picture shown beside a note's words, in bytes.
+const SMALL_PICTURE: u64 = 2 << 20;
+
+/// An import's pictures, made ready to show one at a time.
+struct Pictures<'a> {
+    imports: &'a Imports,
+    session: &'a Session,
+    /// The package, once it's opened for the first picture not ready yet.
+    files: Option<PackageFiles>,
+    /// Opening it was tried: one that can't be isn't tried for each picture.
+    is_tried: bool,
+    largest: u64,
+}
+
+impl<'a> Pictures<'a> {
+    fn new(imports: &'a Imports, session: &'a Session, largest: u64) -> Self {
+        Pictures { imports, session, files: None, is_tried: false, largest }
+    }
+
+    /// The address of the package's picture `name`, as it would be stored;
+    /// none for one it lacks, or Kata wouldn't keep.
+    fn of(&mut self, name: &str) -> Option<String> {
+        if let Some(link) = lock(&self.session.names).get(name).cloned().flatten()
+            && link.strip_prefix("media/").is_some_and(|n| self.session.dir.join(SHOWN).join(n).is_file())
+        {
+            return Some(link);
+        }
+        let entry = lock(&self.session.read).as_ref().and_then(|read| read.picture(name))?;
+        if entry.size > self.largest {
+            return None;
+        }
+        if !self.is_tried {
+            self.is_tried = true;
+            self.files = self.imports.files(self.session).ok().flatten();
+        }
+        let bytes = self.files.as_mut()?.media(&entry.entry, MEDIA_BYTES as u64).ok().flatten()?;
+        let link = show(&self.session.dir, &bytes)?;
+        lock(&self.session.names).insert(name.to_owned(), Some(link.clone()));
+        Some(link)
+    }
+}
+
+/// Keeps `bytes` in an import's scratch folder to be shown from, and gives
+/// the address they would be stored under; none for no picture Kata keeps.
+fn show(dir: &Path, bytes: &[u8]) -> Option<String> {
+    let link = stored_as(bytes)?;
+    let name = link.strip_prefix("media/").filter(|name| is_image_name(name))?;
+    let path = dir.join(SHOWN).join(name);
+    if !path.is_file() {
+        fs::create_dir_all(dir.join(SHOWN)).ok()?;
+        fs::write(&path, bytes).ok()?;
+    }
+    Some(link)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -415,6 +475,13 @@ impl Imports {
                 (plan::build_notes(source, &known, choices.clone()), None)
             }
         };
+        let in_file = match &read.source {
+            Source::Package(package) => {
+                let (reviews, images) = plan::in_file(package);
+                InFileView { reviews, images }
+            }
+            Source::Text(_) | Source::Notes(_) => InFileView::default(),
+        };
         let name = |id| names.get(&id).cloned().unwrap_or_default();
         let view = import_view::plan_view(&plan, &choices, &session.name, options.again, name, columns);
         let comes_back = library
@@ -435,7 +502,7 @@ impl Imports {
             let planned = Some(Arc::new(Planned { plan, choices, roles }));
             *latest = Some(Latest { version, writes, planned });
         }
-        Ok(PlanView { version, comes_back, ..view })
+        Ok(PlanView { version, in_file, comes_back, ..view })
     }
 
     /// What `ask` makes of the file as read and its latest plan.
@@ -465,8 +532,8 @@ impl Imports {
         self.planned(id, |read, plan| read.cards(plan, path, from, count, library))?
     }
 
-    /// One card as the latest plan brings it in, or leaves it here; none if
-    /// it can't come in.
+    /// One card as the latest plan brings it in, or leaves it here, with its
+    /// pictures ready to show; none if it can't come in.
     ///
     /// # Errors
     /// `BadId`; `BadInput` with no plan yet.
@@ -477,7 +544,58 @@ impl Imports {
         key: &str,
         library: &L,
     ) -> Result<Option<CardAsView>, CommandError> {
-        self.planned(id, |read, plan| read.preview(plan, path, key, library))?
+        let shown = self.planned(id, |read, plan| read.preview(plan, path, key, library))??;
+        let Some(Shown { mut card, images, inline }) = shown else { return Ok(None) };
+        if images.is_empty() && inline.is_empty() {
+            return Ok(Some(card));
+        }
+        let session = self.session(id)?;
+        let stored: HashMap<String, String> = {
+            let mut pictures = Pictures::new(self, &session, u64::MAX);
+            images.iter().filter_map(|name| Some((name.clone(), pictures.of(name)?))).collect()
+        };
+        let written: Vec<Option<String>> = inline.iter().map(|bytes| show(&session.dir, bytes)).collect();
+        let lost = images.len() - stored.len() + written.iter().filter(|link| link.is_none()).count();
+        card.images = u32::try_from(lost).unwrap_or(u32::MAX);
+        for side in [&mut card.front, &mut card.back, &mut card.extra] {
+            link_images(side, &stored, &written);
+        }
+        Ok(Some(card))
+    }
+
+    /// The notes `of` names with their fields, from the `from`th, as the
+    /// latest plan has them, their pictures ready to show.
+    ///
+    /// # Errors
+    /// `BadId`; `BadInput` with no plan yet.
+    pub fn notes(
+        &self,
+        id: ImportId,
+        of: &NotesOf,
+        from: usize,
+        count: usize,
+    ) -> Result<NotesView, CommandError> {
+        let mut page = self.planned(id, |read, plan| read.notes(plan, of, from, count))?;
+        let session = self.session(id)?;
+        let mut pictures = Pictures::new(self, &session, SMALL_PICTURE);
+        for field in page.notes.iter_mut().flat_map(|note| &mut note.fields) {
+            if let Some(name) = &field.picture
+                && let Some(link) = pictures.of(name)
+            {
+                field.picture = Some(link);
+            }
+        }
+        Ok(page)
+    }
+
+    /// The file of a picture shown before it's imported, by the name it
+    /// would be kept under.
+    pub fn picture(&self, name: &str) -> Option<PathBuf> {
+        if !is_image_name(name) {
+            return None;
+        }
+        let sessions = lock(&self.sessions);
+        sessions.values().map(|session| session.dir.join(SHOWN).join(name)).find(|path| path.is_file())
     }
 
     /// Every tag on a row of the latest plan's table, left out or not.

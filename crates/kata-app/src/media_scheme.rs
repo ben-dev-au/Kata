@@ -3,12 +3,15 @@
 //! It answers for a stored image's exact file name and nothing else, so no
 //! address a card holds can reach any other file.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kata_core::store::media::is_image_name;
 use kata_core::svg;
+use tauri::Manager;
 use tauri::http::{Response, StatusCode, header};
 
+use crate::import_session::Imports;
 use crate::state::Shared;
 
 /// The scheme's name. The webview reaches it as `kata-media://localhost/<name>`,
@@ -17,13 +20,20 @@ use crate::state::Shared;
 pub const SCHEME: &str = "kata-media";
 
 /// The response to a request for `path`, the address's path (`/<name>`).
+/// `before` finds a picture of a file being imported, by the name it would
+/// be kept under, for one the library doesn't hold.
 #[must_use]
-pub fn respond(shared: &Shared, path: &str) -> Response<Vec<u8>> {
+pub fn respond(
+    shared: &Shared,
+    before: impl FnOnce(&str) -> Option<PathBuf>,
+    path: &str,
+) -> Response<Vec<u8>> {
     let Some(name) = path.strip_prefix('/').filter(|name| is_image_name(name)) else {
         return not_found();
     };
     // Find the file with the library held; read it without.
-    let Ok(Some(file)) = shared.with(|lib| Ok(lib.media_path(name))) else {
+    let kept = shared.with(|lib| Ok(lib.media_path(name))).ok().flatten();
+    let Some(file) = kept.or_else(|| before(name)) else {
         return not_found();
     };
     let Ok(bytes) = std::fs::read(file) else {
@@ -75,9 +85,13 @@ fn not_found() -> Response<Vec<u8>> {
 #[must_use]
 pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, shared: &Arc<Shared>) -> tauri::Builder<R> {
     let shared = Arc::clone(shared);
-    builder.register_asynchronous_uri_scheme_protocol(SCHEME, move |_, request, responder| {
+    builder.register_asynchronous_uri_scheme_protocol(SCHEME, move |context, request, responder| {
         let shared = Arc::clone(&shared);
+        let imports = context.app_handle().try_state::<Arc<Imports>>().map(|i| Arc::clone(&i));
         let path = request.uri().path().to_owned();
-        std::thread::spawn(move || responder.respond(respond(&shared, &path)));
+        std::thread::spawn(move || {
+            let before = |name: &str| imports.and_then(|imports| imports.picture(name));
+            responder.respond(respond(&shared, before, &path));
+        });
     })
 }

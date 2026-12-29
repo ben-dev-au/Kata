@@ -696,3 +696,82 @@ fn a_card_that_stays_as_it_is_shows_what_it_is_here() {
     let card = imports.card(id, &path, &rows[0].key, library.as_ref()).unwrap().unwrap();
     assert_eq!((card.front.as_str(), card.back.as_str(), card.images), ("my own words", "mine", 0));
 }
+
+/// Three rows, the last two with a word and no meaning but a note beside it.
+const LACKING: &[u8] = b"Term,Definition,Note\nsol,sun,\nluna,,moon\nmar,,sea\n";
+
+#[test]
+fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Arc::new(Mutex::new(open(dir.path())));
+    let id = chosen(&imports, "words.csv", LACKING);
+    let sent = |view: &kata_app::import_view::PlanView| {
+        let view = serde_json::to_value(view).unwrap();
+        (view["cards"].clone(), view["checks"].clone(), view["skipped"].clone())
+    };
+    let roles = serde_json::json!(["front", "back", "skip"]);
+    let plan = imports.plan(id, &options(serde_json::json!({ "roles": roles })), library.as_ref()).unwrap();
+    let group = |asks: u32, together: serde_json::Value| serde_json::json!([{ "type": "", "why": "emptyBack", "cards": 2, "asks": asks, "together": together }]);
+    assert_eq!(sent(&plan), (1.into(), group(2, serde_json::Value::Null), serde_json::json!([])));
+
+    let of = serde_json::from_value(serde_json::json!({ "type": "", "within": { "lacking": "emptyBack" } }));
+    let page = serde_json::to_value(imports.notes(id, &of.unwrap(), 0, 50).unwrap()).unwrap();
+    assert_eq!(page["holding"], serde_json::json!([2, 0, 2]));
+    let first = &page["notes"][0];
+    assert_eq!(first["front"], "luna");
+    assert_eq!(first["fields"][2], serde_json::json!({ "text": "moon", "picture": null, "holds": true }));
+    assert_eq!(first["sides"], serde_json::json!(["front", "back", "out"]));
+    let key = first["key"].as_str().unwrap().to_owned();
+    let path = vec!["words".to_string()];
+    let shown = imports.card(id, &path, &key, library.as_ref()).unwrap().unwrap();
+    assert_eq!((&*shown.front, &*shown.back, shown.lacks.is_some()), ("luna", "", true));
+
+    let settled = options(serde_json::json!({
+        "roles": roles,
+        "settled": { &key: { "keep": { "back": { "field": 2 } } } },
+        "groups": [{ "type": "", "why": "emptyBack", "settle": "out" }],
+    }));
+    let plan = imports.plan(id, &settled, library.as_ref()).unwrap();
+    assert_eq!(sent(&plan), (2.into(), group(0, "left".into()), serde_json::json!([])));
+    assert_eq!(
+        serde_json::to_value(&plan.rows[0].left).unwrap(),
+        serde_json::json!([{ "type": "", "why": "emptyBack" }])
+    );
+    assert_eq!(plan.cards_at.iter().map(|at| &at.key).collect::<Vec<_>>(), [&key]);
+    imports.start(id, plan.version, Arc::clone(&library)).unwrap();
+    assert!(matches!(finished(&imports, id), RunView::Done { .. }));
+    assert_eq!(cards_in(&library.lock().unwrap()), 2);
+}
+
+#[test]
+fn a_files_pictures_show_before_they_are_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::new(dir.path().join("scratch"), Limits::DEFAULT);
+    let library = Mutex::new(open(dir.path()));
+    let id = chosen(&imports, "sample.apkg", &fixture("sample-modern.apkg"));
+    let plan = imports.plan(id, &PlanOptions::default(), &library).unwrap();
+    assert!(plan.in_file.images > 0 && plan.in_file.reviews > 0, "{:?}", plan.in_file);
+    let mut seen = 0;
+    for row in plan.rows.iter().filter(|row| row.own > 0) {
+        for card in imports.cards(id, &row.path, 0, 200, &library).unwrap() {
+            let Some(card) = imports.card(id, &row.path, &card.key, &library).unwrap() else { continue };
+            let text = format!("{}{}{}", card.front, card.back, card.extra);
+            for link in text.split("](media/").skip(1) {
+                let name = link.split(')').next().unwrap();
+                assert!(imports.picture(name).is_some(), "{name}");
+                seen += 1;
+            }
+        }
+        for t in &row.types {
+            let of = serde_json::json!({ "type": t.id, "within": { "deck": row.path } });
+            let page = imports.notes(id, &serde_json::from_value(of).unwrap(), 0, 200).unwrap();
+            assert_eq!(page.notes.len(), t.own as usize);
+        }
+    }
+    assert!(seen > 0, "no card showed a picture");
+    assert!(imports.picture("../library.kata").is_none());
+    let scratch = imports.scratch_of(id).unwrap();
+    imports.forget(id);
+    assert!(!scratch.exists(), "they go with the import");
+}

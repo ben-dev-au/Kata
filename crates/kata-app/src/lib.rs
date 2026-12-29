@@ -11,6 +11,7 @@ pub use kata_commands::drafts;
 mod editor_commands;
 pub mod formatter_store;
 mod handlers;
+pub mod import_check;
 mod import_commands;
 pub mod import_session;
 pub mod import_table;
