@@ -176,10 +176,10 @@ fn escaped_where_shown(text: &str, starts: &[usize]) -> String {
 enum Shown {
     /// As Markdown.
     Read,
-    /// As the edge of a block of code or a line of HTML: its signs are its
-    /// own, but indented it would be neither.
+    /// As the edge of a block of code or the first line of one of HTML: its
+    /// signs are its own, but indented it would be neither.
     Kept,
-    /// As code, its indent too.
+    /// As code or HTML, its indent too.
     AsWritten,
 }
 
@@ -193,7 +193,10 @@ fn lines_shown(text: &str) -> HashMap<usize, Shown> {
         let node = node.data();
         let (first, last) = (node.sourcepos.start.line, node.sourcepos.end.line);
         match &node.value {
-            NodeValue::HtmlBlock(_) => shown.extend((first..=last).map(|line| (line, Shown::Kept))),
+            NodeValue::HtmlBlock(_) => {
+                shown.extend((first..=last).map(|line| (line, Shown::AsWritten)));
+                shown.insert(first, Shown::Kept);
+            }
             NodeValue::CodeBlock(code) => {
                 shown.extend((first..=last).map(|line| (line, Shown::AsWritten)));
                 if code.fenced {
@@ -528,6 +531,7 @@ mod tests {
             ("{{c1::    ~~~\nx = 1}}\n{{c2::# note}}\n{{c3::~~~}}", "~~~\nx = 1\n# note\n~~~"),
             ("{{c1::    ```}}\n{{c2::  - a}}", "```\n  - a"),
             ("  {{c1::   ```}}\n{{c2::>5}}", "  ```\n>5"),
+            ("{{c1::<pre>def f():}}\n{{c2::    return 1}}\n</pre>", "<pre>def f():\n    return 1\n</pre>"),
         ] {
             assert_eq!(fill_clozes(field), filled, "{field:?}");
         }

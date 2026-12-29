@@ -3,8 +3,9 @@
 
 use std::ops::Range;
 
+use super::dom::Dom;
 use super::escape::decode_uri_component;
-use super::maths::{decode_entities, tag_end};
+use super::maths::tag_end;
 
 const OPENER: &str = "<img";
 
@@ -22,8 +23,22 @@ pub(crate) fn image_tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ 
 
 /// The name of the image that `tag` shows.
 pub(crate) fn image_name(tag: &str) -> Option<String> {
-    let name = decode_entities(source(tag.strip_suffix('>').unwrap_or(tag))?);
+    let name = decoded(source(tag.strip_suffix('>').unwrap_or(tag))?);
     Some(decode_uri_component(&name).unwrap_or(name))
+}
+
+/// The value of an attribute with its entities read: one with no `;` after
+/// it may be part of a word there, which it never is in text.
+fn decoded(value: &str) -> String {
+    if !value.contains(['&', '\r', '\0']) {
+        return value.to_owned();
+    }
+    let tag = format!("<img src=\"{}\">", value.replace('"', "&quot;"));
+    let read = Dom::parse(&tag).and_then(|dom| {
+        let image = dom.elements(dom.body()).next()?;
+        dom.attr(image, "src").map(str::to_owned)
+    });
+    read.unwrap_or_else(|| value.to_owned())
 }
 
 /// The value of the first `src` of an image tag, as it is written.
@@ -36,6 +51,9 @@ fn source(tag: &str) -> Option<&str> {
         let ends = |c: char| c.is_ascii_whitespace() || matches!(c, '/' | '=');
         let (name, after) = rest.split_at(rest[first..].find(ends).map_or(rest.len(), |end| first + end));
         let Some(value) = after.trim_ascii_start().strip_prefix('=').map(str::trim_ascii_start) else {
+            if name.eq_ignore_ascii_case("src") {
+                return Some("");
+            }
             rest = after;
             continue;
         };

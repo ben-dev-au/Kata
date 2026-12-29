@@ -266,6 +266,16 @@ fn an_image_alone_in_the_remarks_is_kept_however_its_tag_is_written() {
     }
 }
 
+/// In an address a browser reads `&not` as written unless `;` ends it.
+#[test]
+fn an_image_whose_name_only_reads_as_a_masks_with_a_sign_in_it_is_kept() {
+    let name = "R&notes-ao-1-A.svg";
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), (name, file(&rect("x", 20)))];
+    let remarks = "<img src=\"R&notes-ao-1-A.svg\">";
+    let plan = planned(&package(&[Part { remarks, ..part("a1-ao", 1) }], &files));
+    assert_eq!(plan.cards[0].card.new.extra, format!("![]({name})"));
+}
+
 #[test]
 fn a_part_with_another_question_is_a_card_of_its_own() {
     let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60), rect("a1-ao-3", 100)].concat();
