@@ -145,6 +145,67 @@ fn a_first_field_told_with_the_answer_is_asked_only_where_part_of_the_question_i
 }
 
 #[test]
+fn a_question_with_no_letters_beside_its_sound_never_takes_an_answer() {
+    let cards = [("{{Number}}", "{{Reading}}<br>{{Meaning}}")];
+    for asked in ["42", "7 × 8 = ?", "7:45", "🐶"] {
+        let sounded = format!("{asked} {SOUND}");
+        let (_, front, back, _) =
+            one(&["Number", "Reading", "Meaning"], &cards, &[&sounded, "yon", "forty-two"], &[0]);
+        assert_eq!(front, asked);
+        assert!(back.contains("yon") && back.contains("forty-two"), "{back}");
+    }
+}
+
+#[test]
+fn a_question_kata_cant_show_whole_gives_way_to_one_that_tells_no_answer() {
+    let fields = ["Word", "Meaning", "Class", "Audio"];
+    let typed = [
+        ("{{Audio}} {{Class}} {{type:Word}}", "{{Word}} {{Meaning}}"),
+        ("{{Meaning}} {{Class}} {{type:Word}}", "{{Word}}"),
+    ];
+    for lost in [SOUND, "<img src=\"gone.png\">", "<audio src=\"a.mp3\"></audio>"] {
+        let (_, front, back, _) = one(&fields, &typed, &["inu", "dog", "noun", lost], &[0, 1]);
+        assert!(front.contains("dog") && front.contains("noun") && back == "inu", "{front} {back}");
+        // The same of one card alone, whose first field is all there is.
+        let (_, front, back, _) = one(
+            &fields,
+            &[("{{Audio}} {{Class}}", "{{Word}}<br>{{Meaning}}")],
+            &["inu", "dog", "noun", lost],
+            &[0],
+        );
+        assert!(front.contains("inu") && back == "dog", "{front} {back}");
+    }
+    // Where every answer would be asked at once, the first card's words do.
+    let many =
+        [("{{Word}} {{Audio}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}"), ("{{Audio}}", "{{Word}}")];
+    let (_, front, back, _) = one(&fields, &many, &["inu", "dog", "", SOUND], &[0, 1, 2]);
+    assert_eq!((front.as_str(), back.as_str()), ("inu", "dog"));
+}
+
+#[test]
+fn a_type_typed_on_a_later_card_keeps_the_answer_it_asks_for() {
+    let cards = [("{{Word}}", "{{Meaning}}"), ("{{Meaning}}<br>{{type:Word}}", "{{Word}}")];
+    let (kind, front, back, _) = one(&["Word", "Meaning"], &cards, &["inu", "a pet; a dog"], &[0, 1]);
+    assert_eq!((kind, front.as_str(), back.as_str()), (CardKind::Typed, "a pet; a dog", "inu"));
+    // And one only ever typed is still told.
+    let cards =
+        [("{{Country}} {{type:Capital}}", "{{FrontSide}}"), ("{{Country}} {{type:River}}", "{{FrontSide}}")];
+    let note: (&[&str], &[u32]) = (&["France", "Paris", "Seine"], &[0, 1]);
+    let new = planned(&package(&["Country", "Capital", "River"], &cards, &[note])).cards.remove(0).card.new;
+    assert_eq!((new.front.as_str(), new.back.as_str(), new.extra.as_str()), ("France", "Paris", "Seine"));
+}
+
+#[test]
+fn a_question_of_things_kata_drops_is_no_question() {
+    let fields = ["Word", "Diagram", "Meaning"];
+    let cards = [("{{Diagram}}", "{{Word}}<br>{{Meaning}}")];
+    for dropped in ["<svg><text>A</text></svg>", "<SVG><text>A</text></SVG>", "<button>Play</button>"] {
+        let (_, front, back, _) = one(&fields, &cards, &["inu", dropped, "dog"], &[0]);
+        assert_eq!((front.as_str(), back.as_str()), ("inu", "dog"), "{dropped}");
+    }
+}
+
+#[test]
 fn an_answer_to_type_in_is_all_its_back_holds() {
     let cards = [("{{Question}}<br>{{type:Answer}}", "{{Topic}}<hr>{{Answer}}")];
     let fields = ["Topic", "Question", "Answer"];

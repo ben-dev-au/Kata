@@ -8,36 +8,37 @@ use kata_core::prompts::prompt_keys;
 
 use super::Side;
 use super::classify::Classified;
-use crate::convert::{image_names, seen_text, without_pictures};
+use crate::convert::{image_names, plays, seen_text};
 use crate::package::Note;
 
 /// What a field gives a card.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holds {
     Nothing,
-    /// Only a sound, which Kata can't play.
+    /// Only what Kata can't play or show: a sound, or a picture not kept.
     Sound,
-    /// Only a picture Kata can't show.
     LostPicture,
+    /// No letters beside one of those: a sum, or only the sound's length.
+    Signs,
     Something,
 }
 
 impl Holds {
+    const LOST: [Holds; 3] = [Holds::Sound, Holds::LostPicture, Holds::Signs];
+
     fn of(html: &str, is_kept: impl Fn(&str) -> bool) -> Self {
         let pictures = image_names(html);
-        let is_heard = html.contains("[sound:");
         if pictures.iter().any(|name| is_kept(name)) {
             return Holds::Something;
         }
-        // A sound's length or a picture's number asks nothing without it.
-        let words = seen_text(&without_pictures(html));
-        let is_beside = is_heard || !pictures.is_empty();
-        let asks = |c: char| if is_beside { c.is_alphabetic() } else { !c.is_whitespace() };
+        let is_heard = plays(html);
+        let words = seen_text(html);
         match () {
-            () if words.contains(asks) => Holds::Something,
-            () if !pictures.is_empty() => Holds::LostPicture,
-            () if is_heard => Holds::Sound,
-            () => Holds::Nothing,
+            () if words.trim().is_empty() && !pictures.is_empty() => Holds::LostPicture,
+            () if words.trim().is_empty() && is_heard => Holds::Sound,
+            () if words.trim().is_empty() => Holds::Nothing,
+            () if (is_heard || !pictures.is_empty()) && !words.contains(char::is_alphabetic) => Holds::Signs,
+            () => Holds::Something,
         }
     }
 }
@@ -45,12 +46,12 @@ impl Holds {
 /// Where `note`'s fields go. `is_kept` says whether Kata keeps a picture.
 ///
 /// Its type's first way that asks and tells something is taken over the last,
-/// with all the cards' questions at once, but only where that leaves nothing
-/// out: of a type of one card, a question part of which is lost stays with
-/// its first field, as the rest may only be a hint.
+/// with all the cards' questions at once. Where Kata can't show all it asks,
+/// the rest may only be a hint: it is taken then only if the last way would
+/// tell its answer with the question, of a type of several cards.
 pub(super) fn place(t: &Classified, note: &Note, is_kept: impl Fn(&str) -> bool) -> Vec<Side> {
     let Some((together, ways)) = t.ways.split_last() else { return Vec::new() };
-    let is_heard = || note.fields.iter().any(|field| field.contains("[sound:"));
+    let is_heard = || note.fields.iter().any(|field| plays(field));
     if ways.iter().all(|sides| sides == together) && !(t.kind == CardKind::Basic && is_heard()) {
         return together.clone();
     }
@@ -63,19 +64,23 @@ pub(super) fn place(t: &Classified, note: &Note, is_kept: impl Fn(&str) -> bool)
         let mut lost = moved.filter(|((_, was), _)| **was == Side::Front);
         !lost.any(|(_, field)| !prompt_keys(CardKind::Cloze, field).is_empty())
     };
-    let is_whole = |sides: &[Side]| {
-        any(sides, Side::Front, &[Holds::Something])
+    let tells_at_once = |sides: &[Side]| {
+        let mut fields = sides.iter().zip(together).zip(&held);
+        fields.any(|((s, last), held)| (*s, *last, *held) == (Side::Back, Side::Front, Holds::Something))
+    };
+    let is_better = |sides: &[Side]| {
+        any(sides, Side::Front, &[Holds::Something, Holds::Signs])
             && (t.kind == CardKind::Cloze || any(sides, Side::Back, &[Holds::Something]))
-            && !(t.cards == 1 && any(sides, Side::Front, &[Holds::Sound, Holds::LostPicture]))
+            && (!any(sides, Side::Front, &Holds::LOST) || t.cards > 1 && tells_at_once(sides))
             && keeps_clozes(sides)
     };
-    if let Some(sides) = ways.iter().find(|sides| is_whole(sides)) {
+    if let Some(sides) = ways.iter().find(|sides| is_better(sides)) {
         return sides.clone();
     }
     let mut sides = together.clone();
     // One that asks with a sound alone asks with the first of its answers
     // instead, if another is left to tell.
-    let asks = [Holds::Something, Holds::LostPicture];
+    let asks = [Holds::Something, Holds::Signs, Holds::LostPicture];
     if t.kind == CardKind::Basic
         && any(&sides, Side::Front, &[Holds::Sound])
         && !any(&sides, Side::Front, &asks)

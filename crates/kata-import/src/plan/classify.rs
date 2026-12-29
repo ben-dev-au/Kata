@@ -134,13 +134,19 @@ pub(crate) fn only_on_answer(t: &NoteType) -> Vec<usize> {
 
 /// Where a type's fields go when the front asks only from what its card at
 /// `card` does: another card's question is that one's answer. None when that
-/// card's question names no field.
+/// card's question names no field, or only another's has the answer typed in,
+/// and that is what this one asks.
 fn as_asked(t: &NoteType, card: usize, shown: &HashSet<String>) -> Option<Vec<Side>> {
     let front = || refs(&t.templates[card].front).filter(|r| !r.section);
     let asked: HashSet<String> = front().filter(|r| !r.typed).map(|r| r.field).collect();
     let mut typed: HashSet<String> = front().filter(|r| r.typed).map(|r| r.field).collect();
     if typed.is_empty() {
-        typed = typed_in(t).difference(&asked).cloned().collect();
+        let elsewhere = typed_in(t);
+        typed = elsewhere.difference(&asked).cloned().collect();
+        // A card typed must have what is typed on its back, not here.
+        if typed.is_empty() && !elsewhere.is_empty() {
+            return None;
+        }
     }
     let side = |f: &String| match f {
         f if typed.contains(f) => Side::Back,
@@ -318,7 +324,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         }
         tag_fields(&t.fields, &mut sides);
     }
-    let named: HashSet<String> = on_question.union(&on_answer).cloned().collect();
+    let named: HashSet<String> = on_question.iter().chain(&on_answer).chain(&typed).cloned().collect();
     let said = reads_markdown(t);
     let code = code_fields(t, &notes, said);
     // A damaged note may hold more fields than its type has.
