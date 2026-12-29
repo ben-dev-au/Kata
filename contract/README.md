@@ -22,7 +22,7 @@ day's real edges.
 | `{"edit": {"card": 0, "kind": "cloze", "front": "..."}}` | Edit a card from a fresh read, as the editor saves: any of `kind`, `front` and `back`. The save must go through. |
 | `{"read": {"card": 0, "as": "mine"}}` | Read a card to edit, as an editor page does, and keep its stamp as `mine`. |
 | `{"editFrom": {"card": 0, "read": "mine", "back": "...", "outcome": "saved", "as": "mine"}}` | Edit a card from the read kept as `read`, setting any of `kind`, `front` and `back`. What came of it is `outcome`: `saved`, `changedElsewhere` or `gone`. A saved edit's new stamp is kept as `as`, if given. |
-| `{"suspend": 2}` / `{"delete": 2}` | Suspend or delete a card. |
+| `{"suspend": 2}` / `{"delete": 2}` / `{"restoreCard": 2}` | Suspend, delete or bring back a card. |
 | `{"addDraft": {"deck": "A", "kind": "basic", "count": 2}}` | Add cards as an assistant's drafts, numbered as `add` numbers them. |
 | `{"suggest": {"card": 0, "front": "..."}}` | An assistant suggests a change to a card: any of `front` and `back`. |
 | `{"keep": [2, 0]}` / `{"discard": [3]}` | Keep or discard these cards' drafts and suggested changes. |
@@ -34,7 +34,14 @@ day's real edges.
 | `{"zone": "America/New_York"}` | From now on, ask for days in this zone, as a device flown there would. |
 | `{"mark": "before"}` | Keep the newest rewind point under this name. |
 | `{"rewindTo": "before"}` | Rewind to the point kept under this name. |
-| `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values. |
+| `{"collection": "Uni"}` | Make a collection called Uni. |
+| `{"moveDecks": {"decks": ["A", "B"], "collection": "Uni"}}` | Move decks together: to the top of `collection`, inside the deck `parent`, to a `newCollection` made for them, or, with none of these, to the top of no collection. `refused` when it must be refused, and nothing move. |
+| `{"renameCollection": {"collection": "Uni", "to": "University"}}` | Rename a collection; the story goes by the new name after. |
+| `{"archiveDecks": ["A", "B"]}` | Archive decks together. |
+| `{"deleteDecks": {"names": ["A", "B"], "decks": 3, "cards": 4}}` | Delete decks together, taking this many decks and cards. |
+| `{"deleteCollection": {"collection": "Uni", "keepDecks": false, "decks": 2, "cards": 1}}` | Delete a collection, with its decks or without, taking this many. |
+| `{"restoreCollection": "Uni"}` | Bring a deleted collection back, with what its delete took. |
+| `{"decks": {"A": {"newCards": 15}}}` | The deck list's row for A has these values; `parent` and `collection` are given by name. |
 | `{"study": {"deck": "A", "mode": "flip", "cards": null, "asks": 20}}` | The session asks this many prompts (`deck` null for the whole library). Read in pages of 4; each counted page says what's left. |
 | `"cardsAsked": [0, 2]` (in `study`) | Optional: the card numbers asked, as a sorted set. |
 | `"ask": "allDue"` (in `study`) | Optional: what Flip asks, `today` (the default), `allDue` or `early`. |

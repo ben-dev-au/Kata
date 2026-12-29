@@ -222,7 +222,7 @@ Two devices can disagree: one deletes a card while the other, not yet synced, ed
 
 **Archiving** sets the deck's or collection's own `archived` flag (decision 118). Restoring clears only that flag: a deck archived on its own inside an archived collection stays archived. `Library::archived()` lists what was archived itself, with the decks and cards each holds.
 
-**Collections only group decks.** Deleting a collection never deletes its decks; they show as not in any collection.
+**Collections only group decks.** Deleting a collection leaves its decks, which show as not in any collection, unless they are deleted with it: then one `batch` holds them all, and Recently deleted lists the collection alone.
 
 ## Rewind
 

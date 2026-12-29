@@ -30,7 +30,7 @@ test("a deleted deck is gone to naming, moving and adding, as in the core", asyn
   core.deleteDeck(deck.id);
   const kind = (p: Promise<unknown>) => p.then(() => "saved", (e: { detail?: { kind?: string } }) => e.detail?.kind);
   expect(await kind(core.renameDeck(deck.id, "Elsewhere"))).toBe("gone");
-  expect(await kind(core.moveDeck(deck.id, null, null))).toBe("gone");
+  expect(await kind(core.moveDecks([deck.id], null, null))).toBe("gone");
   expect(await kind(core.setDeckLanguage(deck.id, "rust"))).toBe("gone");
   expect(await kind(core.addCards(deck.id, [{ kind: "basic", front: "a", back: "b", extra: "", choices: [] }]))).toBe("gone");
 });
@@ -417,5 +417,20 @@ test("scrolling on in a sorted list keeps the order it began with, as in the cor
     expect((await core.browse(query, null, 2)).total).toBe(0);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test("decks deleted together share one time, however long it takes", async () => {
+  const core = new FakeCore();
+  const ids = [await core.createDeck("Beta", null), await core.createDeck("Alpha", null)];
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 1));
+  try {
+    await core.deleteDecks(ids);
+    const kept = await core.recentlyDeleted();
+    expect(kept.map((d) => d.name)).toEqual(["Alpha", "Beta"]);
+    expect(new Set(kept.map((d) => d.at)).size).toBe(1);
+  } finally {
+    clock.mockRestore();
   }
 });

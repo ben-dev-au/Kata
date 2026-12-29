@@ -18,7 +18,7 @@ import {
   type ImportPlan,
   type ImportRun,
   type ImportSummary,
-  type IntoChoice,
+  type IntoCollection,
   type WentInto,
   type NotKept,
   type PlanOptions,
@@ -26,7 +26,7 @@ import {
   type SkipWhy,
   type SourceType,
 } from "./api";
-import { cardAs, cardRow, cardsIn, Chosen, freeName, make, placed, placeOf, rowsOf, tagsOf, type MadeCard, type Places, type SourceCard, type Spot, type CardHere, type Takes } from "./fake-import-table";
+import { cardAs, cardRow, cardsIn, Chosen, freeName, intoAt, make, placed, placeOf, rowsOf, tagsOf, type MadeCard, type Places, type SourceCard, type Spot, type CardHere, type Takes } from "./fake-import-table";
 
 /** Cards written in one batch, as the core writes them. */
 export const IMPORT_BATCH = 500;
@@ -40,8 +40,10 @@ export interface ImportTarget {
   collections(): Promise<CollectionSummary[]>;
   createCollection(name: string): Promise<string>;
   createDeck(name: string, collection: string | null): Promise<string>;
-  moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
+  moveDecks(ids: string[], parent: string | null, collection: string | null): Promise<void>;
   addCards(deck: string, cards: CardInput[]): Promise<string[]>;
+  /** The collections now holding `decks`, each once, leaving out those deleted. */
+  homesOf(decks: Iterable<string>): IntoCollection[];
 }
 
 /** A plan with what it was built from, for the table's pages and the import. */
@@ -65,6 +67,8 @@ interface FakeImport {
   /** The library's ids for the plan's collections and decks, as they are made. */
   collections: Map<number, WentInto>;
   decks: Map<string, string>;
+  /** The decks that took a card. */
+  took: Set<string>;
   /** The cards written, by their keys, as the library has them. */
   made: Map<string, CardInput>;
   summary: ImportSummary | null;
@@ -162,6 +166,12 @@ const TAKES: Readonly<Record<AgainChoice, Takes>> = {
   addNewOnly: () => false,
 };
 
+/** What a plan needs of the library, as `plan` says. */
+interface Library {
+  here: readonly CollectionSummary[];
+  loose: ReadonlySet<string>;
+}
+
 /** How many imports may be open at once, as the core allows. */
 const MAX_OPEN = 8;
 
@@ -185,7 +195,7 @@ export class FakeImports {
       this.forget(oldest);
     }
     const id = this.#next++;
-    this.#imports.set(id, { name, text, planned: null, versions: 0, run: { state: "waiting" }, written: 0, stop: false, collections: new Map(), decks: new Map(), made: new Map(), summary: null });
+    this.#imports.set(id, { name, text, planned: null, versions: 0, run: { state: "waiting" }, written: 0, stop: false, collections: new Map(), decks: new Map(), took: new Set(), made: new Map(), summary: null });
     return id;
   }
 
@@ -224,24 +234,24 @@ export class FakeImports {
     return this.#add("", text);
   }
 
-  /** `here`: every collection in the library, archived ones too. */
-  plan(id: ImportId, options: PlanOptions, here: readonly CollectionSummary[]): ImportPlan {
+  /** `here`: every collection in the library, archived ones too; `loose`: the names of the top decks in none that hold cards. */
+  plan(id: ImportId, options: PlanOptions, here: readonly CollectionSummary[], loose: ReadonlySet<string>): ImportPlan {
     const found = this.#get(id);
     const version = ++found.versions;
     // A collection gone since it was chosen is no choice, and a new one takes a name none here has.
     const free = (name: string) => freeName(name, (n) => here.some((c) => c.name === n));
     const decks = (options.decks ?? []).map(({ path, row }) => {
       const { collection, ...rest } = row;
-      const gone = collection !== undefined && "id" in collection && !here.some((c) => c.id === collection.id);
-      const into = collection !== undefined && "name" in collection ? { name: free(collection.name) } : collection;
+      const gone = collection !== undefined && collection !== "nowhere" && "id" in collection && !here.some((c) => c.id === collection.id);
+      const into = collection !== undefined && collection !== "nowhere" && "name" in collection ? { name: free(collection.name) } : collection;
       return { path, row: into === undefined || gone ? rest : { ...rest, collection: into } };
     });
     const chosen = new Chosen({ ...options, decks });
-    found.planned = found.text === null ? this.#package(found, chosen, version, here) : this.#text(found, found.text, chosen, version, here);
+    found.planned = found.text === null ? this.#package(found, chosen, version, { here, loose }) : this.#text(found, found.text, chosen, version, { here, loose });
     return found.planned.plan;
   }
 
-  #package(found: FakeImport, chosen: Chosen, version: number, here: readonly CollectionSummary[]): Planned {
+  #package(found: FakeImport, chosen: Chosen, version: number, library: Library): Planned {
     const name = found.name.toLowerCase();
     if (name.includes("damaged")) {
       throw unreadable("This file is damaged and can't be read (the package's list of cards is cut short).");
@@ -268,7 +278,7 @@ export class FakeImports {
     const taking = (way: AgainChoice) => included.filter((c) => (c.state === "changed" || c.state === "same") && TAKES[way](c.state, c.source.edited === true)).length;
     const written = cards.filter((c) => c.written).length;
     const answers = matched ? 0 : Math.min(60, 3 * written);
-    return this.#planned(found, chosen, cards, here, {
+    return this.#planned(found, chosen, cards, library, {
       version,
       source: "Anki",
       types,
@@ -281,7 +291,7 @@ export class FakeImports {
     });
   }
 
-  #text(found: FakeImport, text: string, chosen: Chosen, version: number, here: readonly CollectionSummary[]): Planned {
+  #text(found: FakeImport, text: string, chosen: Chosen, version: number, library: Library): Planned {
     const notes = extension(found.name) === "md";
     const all = notes ? text.split(/\r?\n/).filter((l) => l.includes("::")).map((l) => l.split("::").map((c) => c.trim())) : rowsOfText(text);
     const header = !notes && hasHeader(all);
@@ -321,7 +331,7 @@ export class FakeImports {
     });
     const written = cards.filter((c) => c.written).length;
     const names = header ? (all[0] ?? []) : Array.from({ length: width }, (_, i) => `Column ${String(i + 1)}`);
-    return this.#planned(found, chosen, cards, here, {
+    return this.#planned(found, chosen, cards, library, {
       version,
       source: notes ? "Markdown notes" : found.name === "" ? "Text" : extension(found.name) === "csv" ? "Spreadsheet" : "Text",
       types: [],
@@ -335,19 +345,18 @@ export class FakeImports {
   }
 
   /** The plan and its table, from its cards. */
-  #planned(found: FakeImport, chosen: Chosen, cards: MadeCard[], here: readonly CollectionSummary[], rest: Omit<ImportPlan, "file" | "collections" | "cards" | "rows" | "cardsAt" | "skipped" | "comesBack">, skipped: readonly [SkipWhy, number][] = []): Planned {
-    const name = found.name === "" ? "Text" : stem(found.name);
-    const spots = new Map([...(this.#imported.get(found.name) ?? [])].filter(([, spot]) => here.some((c) => c.id === spot.id)));
-    const joined = [...spots.values()][0];
-    const usual: IntoChoice = joined === undefined ? { name: freeName(name, (n) => here.some((c) => c.name === n)) } : { id: joined.id };
-    const places = placed(cards.map((c) => c.source.path), chosen, usual, spots);
+  #planned(found: FakeImport, chosen: Chosen, cards: MadeCard[], { here, loose }: Library, rest: Omit<ImportPlan, "file" | "collections" | "cards" | "rows" | "cardsAt" | "skipped" | "comesBack">, skipped: readonly [SkipWhy, number][] = []): Planned {
+    // A deck whose collection is gone is in none.
+    const spots = new Map([...(this.#imported.get(found.name) ?? [])].map(([deck, spot]): [string, Spot] => [deck, here.some((c) => c.id === spot.id) ? spot : { ...spot, id: null }]));
+    const usual = intoAt([...spots.values()][0]?.id ?? null);
+    const places = placed(cards.map((c) => c.source.path), chosen, usual, spots, loose);
     const rows = rowsOf(cards, places, chosen, spots);
     const skips = new Map<SkipWhy, number>(skipped.filter(([, count]) => count > 0));
     for (const { why, included } of cards) if (why !== null && included) skips.set(why, (skips.get(why) ?? 0) + 1);
     const plan: ImportPlan = {
       ...rest,
       file: found.name,
-      collections: places.collections.map((c) => ("id" in c ? { id: c.id, name: here.find((h) => h.id === c.id)?.name ?? "" } : { id: null, name: c.name })),
+      collections: places.collections.map((c) => (c === "nowhere" ? { id: null, name: null } : "id" in c ? { id: c.id, name: here.find((h) => h.id === c.id)?.name ?? "" } : { id: null, name: c.name })),
       cards: cards.filter((c) => c.written).length,
       rows,
       cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined).map((c) => ({ key: c.source.key, path: c.source.path })),
@@ -363,9 +372,9 @@ export class FakeImports {
     const spots = this.#imported.get(this.#get(id).name);
     const ids = cards.filter((c) => c.written).map((c) => {
       const into = places.collections[placeOf(places, c.source.path).into];
-      return c.state === "new" ? (into !== undefined && "id" in into ? into.id : undefined) : spots?.get(c.source.path.join("\u0000"))?.id;
+      return c.state === "new" ? (into !== undefined && into !== "nowhere" && "id" in into ? into.id : null) : (spots?.get(c.source.path.join("\u0000"))?.id ?? null);
     });
-    return new Set(ids.filter((at) => at !== undefined));
+    return new Set(ids.filter((at) => at !== null));
   }
 
   #asPlanned(id: ImportId): Planned {
@@ -407,7 +416,7 @@ export class FakeImports {
     const total = this.#asPlanned(id).plan.cards;
     const batches = found.written / IMPORT_BATCH;
     if (found.stop || found.written >= total) {
-      this.#finish(found, found.written < total ? found.written : null);
+      this.#finish(found, found.written < total ? found.written : null, target);
     } else if (this.#pauseAfter === null || batches < this.#pauseAfter) {
       await this.#writeBatch(found, target);
       found.run = { state: "running", done: found.written, total, stage: "cards" };
@@ -429,17 +438,21 @@ export class FakeImports {
       found.made.set(source.key, card);
       byDeck.set(deck, [...(byDeck.get(deck) ?? []), card]);
     }
-    for (const [deck, cards] of byDeck) await target.addCards(deck, cards);
+    for (const [deck, cards] of byDeck) {
+      await target.addCards(deck, cards);
+      found.took.add(deck);
+    }
     found.written += batch.length;
   }
 
-  /** The library's id for the plan's collection at `into`, made the first time it's needed. */
-  async #collection(found: FakeImport, into: number, target: ImportTarget): Promise<string> {
+  /** The library's id for the plan's collection at `into`, made the first time it's needed; `null` for no collection. */
+  async #collection(found: FakeImport, into: number, target: ImportTarget): Promise<string | null> {
     const known = found.collections.get(into);
     if (known !== undefined) return known.id;
     const planned = found.planned?.plan.collections[into];
-    const id = planned?.id ?? (await target.createCollection(planned?.name ?? ""));
-    found.collections.set(into, { id, name: planned?.name ?? "", at: into });
+    const name = planned?.name ?? null;
+    const id = planned?.id ?? (name === null ? null : await target.createCollection(name));
+    found.collections.set(into, { id, name, at: into });
     return id;
   }
 
@@ -459,7 +472,7 @@ export class FakeImports {
       let id = found.decks.get(key);
       if (id === undefined) {
         id = await target.createDeck(path[depth - 1] ?? "", collection);
-        if (parent !== null) await target.moveDeck(id, parent, null);
+        if (parent !== null) await target.moveDecks([id], parent, null);
         found.decks.set(key, id);
       }
       parent = id;
@@ -467,7 +480,7 @@ export class FakeImports {
     return parent ?? "";
   }
 
-  #finish(found: FakeImport, stoppedAt: number | null): void {
+  #finish(found: FakeImport, stoppedAt: number | null, target: ImportTarget): void {
     if (found.planned === null) return;
     const { plan, cards } = found.planned;
     const added = cards.filter((c) => c.written).slice(0, found.written).filter((c) => c.state === "new").length;
@@ -487,6 +500,7 @@ export class FakeImports {
       updated: found.written - added,
       answers: found.text === null && stoppedAt === null ? plan.progress.answers : 0,
       collections: [...found.collections.values()],
+      nowIn: target.homesOf(found.took),
       movedFromFuture: 0,
       notKept: plan.media.notKept,
       skipped: plan.skipped,

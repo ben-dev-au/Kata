@@ -23,7 +23,7 @@
   import StackPage from "./StackPage.svelte";
   import { onBackSwipe } from "./swipe";
   import Tabs from "./Tabs.svelte";
-  import { roomForSidebar, roomForTopics } from "./wide";
+  import { roomForSidebar, roomForSide, roomForTopics } from "./wide";
 
   const { library }: { library: Library } = $props();
 
@@ -46,6 +46,8 @@
   // svelte-ignore state_referenced_locally
   provideApp({ router, library, motion, review, browse, study, editor, home, workload, cardLists });
 
+  /** Decks are being chosen on the page shown, and what to do with them stands where the tabs do. */
+  const choosing = $derived(home.choosing.has(router.current.key));
   /** The window's width, kept up to date as it is resized. */
   let width = $state(window.innerWidth);
   /** One rem in px, measured, so a change of text size is seen at once. */
@@ -58,6 +60,8 @@
   const wide = $derived(roomForSidebar(width, remPx));
   /** Settings' list beside the page open, rather than before it. */
   const besideList = $derived(roomForTopics(width, remPx));
+  /** A deck's progress and actions beside its decks and cards, rather than among them. */
+  const sided = $derived(roomForSide(width, remPx));
   let pages: HTMLElement;
   /** How tall the column of notices is now (0 with none showing), so each page's end can scroll clear of it. */
   let noticesPx = $state(0);
@@ -169,7 +173,7 @@
       event.preventDefault();
       browse.askFocus();
       router.go("browse");
-    } else if ((event.key === "Escape" && !command && !typing(event.target)) || (command && event.key === "[")) {
+    } else if ((event.key === "Escape" && !command && !typing(event.target) && !choosing && !event.defaultPrevented) || (command && event.key === "[")) {
       if (back()) {
         event.preventDefault();
       }
@@ -180,7 +184,7 @@
 <svelte:window {onkeydown} bind:innerWidth={width} />
 
 <span class="rem" aria-hidden="true" bind:clientWidth={remPx}></span>
-<div class="app" class:wide={wide} data-shell inert={review.isOpen}>
+<div class="app" class:wide={wide} class:sided={sided} data-shell inert={review.isOpen}>
   {#if wide}<Sidebar />{/if}
   <main class="pages" class:noticed={noticesPx > 0} style:--notices="{noticesPx}px" data-pages bind:this={pages}>
     {#each router.rendered as entry (entry.key)}
@@ -203,7 +207,7 @@
       <ZoneNotice {library} />
     </div>
   </main>
-  {#if !wide}<Tabs />{/if}
+  {#if !wide && !choosing}<Tabs />{/if}
 </div>
 {#if review.isOpen}<Review />{/if}
 

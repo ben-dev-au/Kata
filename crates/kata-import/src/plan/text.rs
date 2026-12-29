@@ -440,6 +440,7 @@ impl<'a> TextPlan<'a> {
             take_fields: true,
             keep_edits: false,
             deck: self.deck.clone(),
+            here: Vec::new(),
             new,
             source: kept.then_some(SourceMark { id: key, version: 0 }),
             added: None,
@@ -458,11 +459,12 @@ impl<'a> TextPlan<'a> {
 
     fn finish(self) -> ImportPlan {
         let TextPlan { source, deck, skips, mut content, mut cards, here, table, choices, .. } = self;
-        let mut places = Places::new([deck.as_slice()], choices, &here, &deck[0]);
+        let mut places = Places::new([deck.as_slice()], choices, &here);
         if let Some(place) = places.decks.get(&deck) {
             for planned in &mut cards {
                 planned.into = Some(place.into);
                 planned.card.deck.clone_from(&place.path);
+                planned.card.here.clone_from(&place.here);
             }
         }
         let table = table.finish(&mut places);

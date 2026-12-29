@@ -8,6 +8,7 @@
   import type { CardRow, DeckRow, ImportPlan, RowTag, TableCell, Tick } from "../core/api";
   import { kindOf } from "../editor/draft";
   import Icon from "../nav/Icon.svelte";
+  import { NO_COLLECTION } from "../nav/page-names";
   import CardLook from "./CardLook.svelte";
   import CardPages from "./CardPages.svelte";
   import { EVERYTHING, rowId, setOn, tick, type RowRef } from "./choices";
@@ -133,8 +134,8 @@
   {@const name = full(row)}
   {@const own = setOn(flow.choices, ref)}
   {@const into = row.collection.value === null ? null : plan.collections[row.collection.value]}
-  {@const isNew = into?.id === null && (row.collection.set || deck === null)}
-  {@const intoWords = into?.name ?? "Mixed"}
+  {@const isNew = into?.id === null && into.name !== null && (row.collection.set || deck === null)}
+  {@const intoWords = into ? (into.name ?? NO_COLLECTION) : "Mixed"}
   {@const kindWords = row.kind.value === null ? "Mixed" : kindOf(row.kind.value).name}
   {@const tagWords = row.tags.map((t) => t.name).join(", ")}
   <div class="row" class:all={deck === null} class:top={row.path.length === 1} class:deep={row.path.length > 3} class:off role="row" data-row={row.path.join("/")}>
@@ -148,7 +149,7 @@
       {:else}<b class="open">{named(row)}</b>{/if}
     </div>
     <div class="cell number" role="cell" title="{n(row.cards)} of {plural(row.total, "card")} come in" data-row-cards>{n(row.cards)}</div>
-    {#snippet collection()}<Icon name="folder" />{@render value(row.collection, into?.name ?? "")}{#if isNew && row.collection.differ === 0}<em>New</em>{/if}{/snippet}
+    {#snippet collection()}{#if into?.name !== null}<Icon name="folder" />{/if}{@render value(row.collection, intoWords)}{#if isNew && row.collection.differ === 0}<em>New</em>{/if}{/snippet}
     {@render cell(ref, "collection", name, null, off || row.fresh === 0, own.collection !== undefined, spoken(intoWords, isNew ? "New" : "", differs(row.collection)), collection)}
     {#snippet kind()}{@render value(row.kind, row.kind.value === null ? "" : kindOf(row.kind.value).name)}{/snippet}
     {@render cell(ref, "kind", name, null, stays, own.kind !== undefined, spoken(kindWords, differs(row.kind)), kind)}

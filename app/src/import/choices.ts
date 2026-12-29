@@ -132,10 +132,14 @@ export function intoNamed(name: string, here: readonly IntoCollection[]): IntoCh
   return found !== undefined && found.id !== null ? { id: found.id } : { name };
 }
 
+/** The name of the new collection `into` asks for, if it asks for one. */
+export function newName(into: IntoChoice | undefined): string | null {
+  return typeof into === "object" && "name" in into ? into.name : null;
+}
+
 /** The new collections named on any of `rows`, once each. */
 export function namedCollections(rows: Iterable<{ readonly row: RowChoice }>): string[] {
-  const names = [...rows].flatMap(({ row }) => (row.collection !== undefined && "name" in row.collection ? [row.collection.name] : []));
-  return [...new Set(names)];
+  return [...new Set([...rows].map(({ row }) => newName(row.collection)).filter((name) => name !== null))];
 }
 
 /** The deck's row at `path`. */
@@ -155,11 +159,11 @@ export function asPlanned(choices: Choices, plan: ImportPlan): Choices {
     if (ref.card !== null) {
       return [{ ...ref, path: at.get(ref.card) ?? ref.path }];
     }
-    const { collection } = ref.row;
+    const asked = newName(ref.row.collection);
     const shown = rowAt(plan.rows, ref.path);
-    if (collection === undefined || !("name" in collection) || shown === undefined || shown.fresh === 0) return [ref];
+    if (asked === null || shown === undefined || shown.fresh === 0) return [ref];
     const into = shown.collection.value === null ? undefined : plan.collections[shown.collection.value];
-    return into?.id === null && isNumbered(into.name, collection.name) ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
+    return into?.id === null && into.name !== null && isNumbered(into.name, asked) ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
   });
   return { ...choices, rows: new Map(rows.map((ref) => [rowId(ref), ref])) };
 }

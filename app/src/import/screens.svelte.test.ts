@@ -22,6 +22,8 @@ const SUMMARY: ImportSummary = {
   updated: 0,
   answers: 12,
   collections: [{ id: "1", name: "Languages", at: 0 }, { id: "2", name: "Rust", at: 1 }],
+  // Languages' deck was moved during the import.
+  nowIn: [{ id: "3", name: "Uni" }, { id: "2", name: "Rust" }],
   movedFromFuture: 4,
   notKept: TWICE,
   skipped: [
@@ -54,7 +56,7 @@ test("the summary shows names given twice, and answers moved from the future", (
   expect(target.querySelector("[data-moved-from-future]")?.textContent).toContain("4 answers were dated in the future");
   // Each collection cards went to has a button to open it.
   const open = [...target.querySelectorAll<HTMLButtonElement>("[data-open-collection]")];
-  expect(open.map((b) => b.getAttribute("aria-label"))).toEqual(["Open Languages", "Open Rust"]);
+  expect(open.map((b) => b.getAttribute("aria-label"))).toEqual(["Open Uni", "Open Rust"]);
   open[1]?.click();
   expect(opened).toEqual(["2"]);
   void unmount(view);

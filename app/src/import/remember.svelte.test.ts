@@ -59,6 +59,28 @@ test("a file stopped part way goes on to the collections it was sent to", async 
   expect(setOn(again.choices, BONES).collection).toBeDefined();
 });
 
+test("no collection chosen for a deck holds after a stop, and is let go once the file is in", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "large.apkg");
+  await flow.choose((c) => set(set(c, EVERYTHING, "collection", { name: "Study" }), BONES, "collection", "nowhere"));
+  core.pauseImportAfter(1);
+  await flow.start();
+  await vi.waitFor(() => expect(flow.run?.state === "running" && flow.run.done).toBe(500), { timeout: 5_000 });
+  await flow.stop();
+  await vi.waitFor(() => expect(flow.stage).toBe("done"), { timeout: 5_000 });
+  const again = await choosing(core, "large.apkg");
+  expect(setOn(again.choices, BONES)).toEqual({ collection: "nowhere" });
+
+  const other = new FakeCore();
+  const whole = await choosing(other);
+  await whole.choose((c) => set(set(c, EVERYTHING, "collection", "nowhere"), BONES, "kind", "typed"));
+  await importing(whole);
+  expect(whole.summary?.collections).toMatchObject([{ id: null, name: null }]);
+  const later = await choosing(other);
+  expect(setOn(later.choices, EVERYTHING)).toEqual({});
+  expect(setOn(later.choices, BONES)).toEqual({ kind: "typed" });
+});
+
 test("a new export of the same collection is known by its name without the date", async () => {
   const core = new FakeCore();
   const flow = await choosing(core, "collection-2026-01-02@03-04-05.colpkg");

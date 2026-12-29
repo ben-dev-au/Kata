@@ -86,12 +86,14 @@ mirror!(
     Above
 );
 
-/// A collection to import into: one already here by its id, or a new one.
+/// Where to import into: a collection already here by its id, a new one, or
+/// none.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum IntoOption {
     Id(CollectionId),
     Name(String),
+    Nowhere,
 }
 
 /// What was chosen on a row.
@@ -120,6 +122,7 @@ impl RowOptions {
                     let name = name.trim();
                     (!name.is_empty()).then(|| ImportCollection::New(free_name(name, taken)))
                 }
+                IntoOption::Nowhere => Some(ImportCollection::Nowhere),
             }),
             kind: self.kind,
             text: self.text.map(TextAs::from),

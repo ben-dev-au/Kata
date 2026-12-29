@@ -3,10 +3,13 @@
      column only, expanded as the piles are. Beside the names stand as many
      of Due, New, Mastered and Learn by as there is room for, the sorted
      column before any other: on a phone Due and New, or Due and the sorted
-     one. Each column's head sorts by it. -->
+     one. Each column's head sorts by it. While decks are being chosen, a
+     tick leads each row, and the arrow follows the name. -->
 <script lang="ts">
   import Icon from "../nav/Icon.svelte";
   import { agoWords } from "./ago";
+  import { ticked } from "../list/ticked";
+  import type { Choosing } from "./choosing.svelte";
   import { columnsFor, WIDTH_REM, type Column } from "./columns";
   import ProgressBar from "./ProgressBar.svelte";
   import { SORT_KEYS, type SortChoice, type SortKey } from "./sort";
@@ -25,9 +28,11 @@
     dated: boolean;
     /** Now, in ms: "Today" and "Yesterday" count from its day. */
     now: number;
+    /** Decks are being chosen: a press ticks one instead of opening it. */
+    choosing?: Choosing | null;
   }
 
-  const { nodes, label, sort, onsort, isExpanded, ontoggle, onopen, dated, now }: Props = $props();
+  const { nodes, label, sort, onsort, isExpanded, ontoggle, onopen, dated, now, choosing = null }: Props = $props();
 
   /**
    * A tree grid's keys, on a row's buttons: Up and Down go row to row, Home
@@ -69,7 +74,7 @@
         return;
     }
     event.preventDefault();
-    to?.querySelector<HTMLElement>("button[data-deck]")?.focus();
+    to?.querySelector<HTMLElement>("[data-deck], [data-choose]")?.focus();
   }
   const HEADS: Record<Column, string> = { due: "Due", new: "New", cards: "Cards", mastered: "Mastered", studied: "Last studied", changed: "Last changed", learnBy: "Learn by" };
   /** The table's width and ten rem, in px, kept up to date as the window or the text size changes. */
@@ -124,6 +129,11 @@
   }
 </script>
 
+{#snippet arrow(node: TreeNode, open: boolean)}
+  {@const kids = node.children.length}
+  <button class="expand" data-expand={node.deck.id} aria-expanded={open} aria-label="{node.deck.name}: {kids === 1 ? "1 deck" : `${n(kids)} decks`} inside" onclick={() => ontoggle(node.deck.id)}><Icon name="chevron" /></button>
+{/snippet}
+
 {#snippet head(key: SortKey, text: string)}
   {@const on = sort.key === key}
   {@const ways = SORT_KEYS[key].ways}
@@ -144,13 +154,18 @@
     {@const kids = node.children.length}
     {@const open = isExpanded(node.deck.id)}
     <div class="trow" role="row" data-row={node.deck.id} aria-level={depth + 1} aria-posinset={at} aria-setsize={of} aria-expanded={kids > 0 ? open : undefined}>
-      <div class="tname" role="gridcell" style:--indent="{indent(depth).toFixed(2)}rem">
-        {#if kids > 0}
-          <button class="expand" data-expand={node.deck.id} aria-expanded={open} aria-label="{node.deck.name}: {kids === 1 ? "1 deck" : `${n(kids)} decks`} inside" onclick={() => ontoggle(node.deck.id)}><Icon name="chevron" /></button>
+      <div class="tname" class:choosing role="gridcell" style:--indent="{indent(depth).toFixed(2)}rem">
+        {#if choosing}
+          {@const mark = choosing.mark(node.deck.id)}
+          <label class="choose" title={mark.goesWith === null ? node.deck.name : `${node.deck.name} goes with ${mark.goesWith}`}>
+            <input use:ticked={{ tick: mark.tick, waiting: false }} class="tick-box" type="checkbox" aria-disabled={mark.goesWith !== null} onclick={(e) => mark.goesWith !== null && e.preventDefault()} aria-label={node.deck.name} data-choose={node.deck.id} onchange={(e) => choosing.choose([node.deck.id], e.currentTarget.checked)} />
+            <span class="name" data-name dir="auto">{node.deck.name}</span>
+          </label>
+          {#if kids > 0}{@render arrow(node, open)}{/if}
         {:else}
-          <span></span>
+          {#if kids > 0}{@render arrow(node, open)}{:else}<span></span>{/if}
+          <button class="open" data-deck={node.deck.id} title={node.deck.name} onclick={(e) => onopen(node.deck.id, e.currentTarget)}><span class="name" data-name dir="auto">{node.deck.name}</span></button>
         {/if}
-        <button class="open" data-deck={node.deck.id} title={node.deck.name} onclick={(e) => onopen(node.deck.id, e.currentTarget)}><span class="name" data-name dir="auto">{node.deck.name}</span></button>
       </div>
       {#each columns as key (key)}
         <span class="tnum" class:muted={!(key === "due" && node.totals.dueCards > 0) && key !== sort.key} class:sorted={key === sort.key} role="gridcell" data-cell={key}>
@@ -254,6 +269,31 @@
     align-items: stretch;
     min-height: 2.875rem;
     padding-inline-start: var(--indent, 0);
+  }
+
+  .tname.choosing {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .choose {
+    display: grid;
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+    align-items: center;
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .choose .tick-box {
+    justify-self: center;
+  }
+
+  .choose .tick-box[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .choosing .expand {
+    width: 2.75rem;
   }
 
   .expand {

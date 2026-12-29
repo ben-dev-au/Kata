@@ -365,17 +365,31 @@ fn on_library(lib: &mut Library, name: &str, value: Value) -> Result<Value, Comm
             let (id, name) = take!(value, { id: String, name: String });
             answer(crate::rename_deck(lib, &id, &name)?)
         }
-        "move_deck" => {
-            let (id, parent, collection) =
-                take!(value, { id: String, parent: Option<String>, collection: Option<String> });
-            answer(crate::move_deck(lib, &id, parent.as_deref(), collection.as_deref())?)
+        "rename_collection" => {
+            let (id, name) = take!(value, { id: String, name: String });
+            answer(crate::rename_collection(lib, &id, &name)?)
         }
+        "move_decks" => {
+            let (ids, parent, collection) =
+                take!(value, { ids: Vec<String>, parent: Option<String>, collection: Option<String> });
+            answer(crate::move_decks(lib, &ids, parent.as_deref(), collection.as_deref())?)
+        }
+        "move_decks_to_new" => {
+            let (ids, name) = take!(value, { ids: Vec<String>, name: String });
+            answer(crate::move_decks_to_new(lib, &ids, &name)?)
+        }
+        "archive_decks" => answer(crate::archive_decks(lib, &take!(value, { ids: Vec<String> }))?),
         "set_archived" => {
             let (kind, id, archived) = take!(value, { kind: String, id: String, archived: bool });
             answer(crate::set_archived(lib, &kind, &id, archived)?)
         }
-        "delete_counts" => answer(crate::delete_counts(lib, &take!(value, { id: String }))?),
-        "delete_tree" => answer(crate::delete_tree(lib, &take!(value, { id: String }))?),
+        "delete_counts" => answer(crate::delete_counts(lib, &take!(value, { ids: Vec<String> }))?),
+        "delete_decks" => answer(crate::delete_decks(lib, &take!(value, { ids: Vec<String> }))?),
+        "collection_counts" => answer(crate::collection_counts(lib, &take!(value, { id: String }))?),
+        "delete_collection" => {
+            let (id, keep_decks) = take!(value, { id: String, keep_decks: bool });
+            answer(crate::delete_collection(lib, &id, keep_decks)?)
+        }
         "archived" => answer(crate::archived(lib)?),
         "recently_deleted" => answer(crate::recently_deleted(lib)?),
         "restore_deleted" => {

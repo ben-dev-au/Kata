@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// When the sidebar fits, and Settings' list beside its pages: the desktop
-// breakpoint and the room each needs, at the current root text size.
+// When the sidebar fits, Settings' list beside its pages, and a deck's side
+// beside its decks and cards: the desktop breakpoint and the room each needs,
+// at the current root text size.
 
 /** Below this window width, always tabs. */
 export const BREAKPOINT_PX = 760;
@@ -23,4 +24,14 @@ export const TOPIC_MIN_REM = 24;
 /** Whether a window has room for Settings' list and a page beside it, after the sidebar. */
 export function roomForTopics(width: number, rootPx: number): boolean {
   return roomForSidebar(width, rootPx) && width >= (SIDEBAR_REM + PAGE_SIDES_REM + TOPICS_REM + TOPIC_MIN_REM) * rootPx;
+}
+
+/** A deck's side and the gap before it (`Deck.svelte`). */
+export const SIDE_REM = 18 + 2;
+/** The narrowest column of decks and cards worth showing beside it. */
+export const DECK_MIN_REM = 22;
+
+/** Whether a window has room for a deck's side beside its decks and cards, after the sidebar. */
+export function roomForSide(width: number, rootPx: number): boolean {
+  return roomForSidebar(width, rootPx) && width >= (SIDEBAR_REM + PAGE_SIDES_REM + SIDE_REM + DECK_MIN_REM) * rootPx;
 }

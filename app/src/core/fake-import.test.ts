@@ -4,6 +4,7 @@
 import { expect, test } from "vitest";
 import type { ImportId, PlanOptions } from "./api";
 import { FakeCore } from "./fake";
+import { type Chosen, placed } from "./fake-import-table";
 
 const words = (text: string) => new File([text], "words.csv");
 const rowsOf = (core: FakeCore, id: ImportId) => core.importRows(id, ["words"], 0, 10);
@@ -92,4 +93,28 @@ test("a row the same as another still is, whatever is chosen for it", async () =
   expect((await core.importPlan(id, { roles })).cards).toBe(1);
   const key = (await rowsOf(core, id))[0]?.key ?? "";
   expect((await core.importPlan(id, { roles, cards: { [key]: { kind: "basic" } } })).cards).toBe(1);
+});
+
+test("a deck in no collection joins one of its name only if the file's cards there came from it", () => {
+  const nothing = { collection: () => undefined } as unknown as Chosen;
+  const at = (path: string[]) => path.join("\u0000");
+  const goes = (paths: string[][], from: string[], there: string[]) => placed(paths, nothing, "nowhere", new Map([[at(from), { id: null, there }]]), new Set(["A"])).decks.get(at(["A"]))?.there;
+  // The cards in "A" here came from another of the file's decks.
+  expect(goes([["A"], ["X", "Y"]], ["X", "Y"], ["A", "Y"])).toEqual(["A 2"]);
+  // They came from one inside it.
+  expect(goes([["A", "C"]], ["A", "C"], ["A"])).toEqual(["A"]);
+});
+
+test("an import says where its decks are as it ends, not only where they were sent", async () => {
+  const core = new FakeCore();
+  const elsewhere = await core.createCollection("Elsewhere");
+  const id = await core.importFile(words("Term,Definition\nhola,hello\n"));
+  const plan = await core.importPlan(id, { decks: [{ path: [], row: { collection: { name: "Spanish" } } }] });
+  await core.importStart(id, plan.version);
+  await core.importProgress(id);
+  await core.moveDecks([core.deckNamed("words") ?? ""], null, elsewhere);
+  const run = await core.importProgress(id);
+  if (run.state !== "done") throw new Error(run.state);
+  expect(run.summary.nowIn).toEqual([{ id: elsewhere, name: "Elsewhere" }]);
+  expect(run.summary.collections.map((c) => c.id)).not.toContain(elsewhere);
 });

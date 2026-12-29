@@ -12,7 +12,7 @@ use kata_core::clock::WallClock;
 use kata_core::day::Day;
 use kata_core::event::EntityRef;
 use kata_core::model::{CardKind, Grade, NewCard, StudyMode};
-use kata_core::store::{Ask, BrowseQuery, CardSort, CardState, Library, SortKey};
+use kata_core::store::{Ask, BrowseQuery, CardSort, CardState, DeleteCounts, Library, SortKey};
 
 const T0: i64 = 1_764_800_000_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -217,14 +217,14 @@ fn each_new_command_matches_the_library() {
     assert_eq!(deck_named(&lib, "Kanji").id.to_string(), deck);
     let collection = commands::create_collection(&mut lib, "Japanese").unwrap();
     assert_eq!(lib.collections().unwrap().iter().filter(|c| c.id.to_string() == collection).count(), 1);
-    commands::move_deck(&mut lib, &deck, None, Some(&collection)).unwrap();
+    commands::move_decks(&mut lib, std::slice::from_ref(&deck), None, Some(&collection)).unwrap();
     commands::rename_deck(&mut lib, &deck, "Kana").unwrap();
     let kana = deck_named(&lib, "Kana");
     assert_eq!(
         (kana.id.to_string(), kana.collection.map(|c| c.to_string())),
         (deck.clone(), Some(collection.clone()))
     );
-    commands::move_deck(&mut lib, &deck, None, None).unwrap();
+    commands::move_decks(&mut lib, std::slice::from_ref(&deck), None, None).unwrap();
     assert_eq!(deck_named(&lib, "Kana").collection, None);
     let filed = commands::create_deck(&mut lib, "Kanji 2", Some(&collection)).unwrap();
     assert_eq!(deck_named(&lib, "Kanji 2").collection.map(|c| c.to_string()), Some(collection));
@@ -240,11 +240,11 @@ fn naming_or_moving_a_deleted_deck_is_gone() {
     let collection = commands::create_collection(&mut lib, "Japanese").unwrap();
     let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
     lib.delete(EntityRef::Collection(collection.parse().unwrap())).unwrap();
-    assert!(gone(commands::move_deck(&mut lib, &deck, None, Some(&collection))));
+    assert!(gone(commands::move_decks(&mut lib, std::slice::from_ref(&deck), None, Some(&collection))));
     assert!(gone(commands::create_deck(&mut lib, "Kana", Some(&collection)).map(|_| ())));
     lib.delete(EntityRef::Deck(deck.parse().unwrap())).unwrap();
     assert!(gone(commands::rename_deck(&mut lib, &deck, "Kana")));
-    assert!(gone(commands::move_deck(&mut lib, &deck, None, None)));
+    assert!(gone(commands::move_decks(&mut lib, std::slice::from_ref(&deck), None, None)));
     assert!(gone(commands::set_deck_language(&mut lib, &deck, "rust")));
 }
 
@@ -288,8 +288,8 @@ fn bad_ids_cursors_and_days_are_errors() {
     let bad_id = |r: Result<_, CommandError>| matches!(r, Err(CommandError::BadId { .. }));
     assert!(bad_id(commands::card(&lib, "x").map(|_| ())));
     assert!(bad_id(commands::rename_deck(&mut lib, "x", "Name")));
-    assert!(bad_id(commands::move_deck(&mut lib, "x", None, None)));
-    assert!(bad_id(commands::move_deck(&mut lib, &deck, None, Some("x"))));
+    assert!(bad_id(commands::move_decks(&mut lib, &["x".into()], None, None)));
+    assert!(bad_id(commands::move_decks(&mut lib, std::slice::from_ref(&deck), None, Some("x"))));
     assert!(bad_id(commands::create_deck(&mut lib, "Name", Some("x")).map(|_| ())));
     assert!(bad_id(
         commands::browse(&lib, BrowseInput { deck: Some("x".into()), ..all_cards() }, None, 10).map(|_| ())
@@ -861,10 +861,10 @@ fn organising_commands_move_archive_delete_and_restore() {
     let mut lib = library();
     let course = commands::create_deck(&mut lib, "Course", None).unwrap();
     let topic = commands::create_deck(&mut lib, "Topic", None).unwrap();
-    commands::move_deck(&mut lib, &topic, Some(&course), None).unwrap();
+    commands::move_decks(&mut lib, std::slice::from_ref(&topic), Some(&course), None).unwrap();
     assert_eq!(deck_named(&lib, "Topic").parent.map(|p| p.to_string()), Some(course.clone()));
     assert!(matches!(
-        commands::move_deck(&mut lib, &course, Some(&topic), None),
+        commands::move_decks(&mut lib, std::slice::from_ref(&course), Some(&topic), None),
         Err(CommandError::BadInput { .. })
     ));
     commands::set_archived(&mut lib, "deck", &course, true).unwrap();
@@ -877,7 +877,7 @@ fn organising_commands_move_archive_delete_and_restore() {
         commands::set_archived(&mut lib, "card", &course, true),
         Err(CommandError::BadId { .. })
     ));
-    let counts = commands::delete_tree(&mut lib, &course).unwrap();
+    let counts = commands::delete_decks(&mut lib, std::slice::from_ref(&course)).unwrap();
     assert_eq!((counts.decks, counts.cards), (2, 0));
     let deleted = commands::recently_deleted(&lib).unwrap();
     assert_eq!(deleted.len(), 1);
@@ -885,4 +885,43 @@ fn organising_commands_move_archive_delete_and_restore() {
     assert_eq!(json["what"], serde_json::json!({ "kind": "deck", "id": course }));
     commands::restore_deleted(&mut lib, "deck", &course).unwrap();
     assert_eq!(deck_named(&lib, "Topic").parent.map(|p| p.to_string()), Some(course));
+}
+
+/// Several decks at once, and a collection renamed and deleted, as the
+/// webview asks (decisions 194 and 195).
+#[test]
+fn sorting_commands_take_several_decks_and_whole_collections() {
+    let mut lib = library();
+    let [one, two] = ["One", "Two"].map(|name| commands::create_deck(&mut lib, name, None).unwrap());
+    let both = [one.clone(), two.clone()];
+    let place = |lib: &Library, name: &str| deck_named(lib, name).collection.map(|c| c.to_string());
+
+    assert!(matches!(commands::move_decks_to_new(&mut lib, &both, " "), Err(CommandError::BadName { .. })));
+    let made = commands::move_decks_to_new(&mut lib, &both, " Languages ").unwrap();
+    assert_eq!(["One", "Two"].map(|n| place(&lib, n)), [Some(made.clone()), Some(made.clone())]);
+    commands::rename_collection(&mut lib, &made, "Tongues").unwrap();
+    assert!(lib.collections().unwrap().iter().any(|c| c.name == "Tongues"));
+
+    commands::archive_decks(&mut lib, &both).unwrap();
+    let counts = |c: DeleteCounts| (c.decks, c.cards);
+    assert_eq!(counts(commands::collection_counts(&lib, &made).unwrap()), (2, 0), "archived ones too");
+    assert_eq!(counts(commands::delete_collection(&mut lib, &made, true).unwrap()), (0, 0));
+    for id in &both {
+        commands::set_archived(&mut lib, "deck", id, false).unwrap();
+    }
+    assert_eq!(["One", "Two"].map(|n| place(&lib, n)), [None, None], "its decks were kept");
+    let gone = |r: Result<_, CommandError>| matches!(r, Err(CommandError::Gone));
+    assert!(gone(commands::rename_collection(&mut lib, &made, "Name")));
+    assert!(gone(commands::delete_collection(&mut lib, &made, false).map(|_| ())));
+
+    let again = commands::move_decks_to_new(&mut lib, &both, "Again").unwrap();
+    assert_eq!(counts(commands::delete_collection(&mut lib, &again, false).unwrap()), (2, 0));
+    let deleted = commands::recently_deleted(&lib).unwrap();
+    assert_eq!((deleted[0].name.as_str(), deleted[0].decks), ("Again", 2));
+    commands::restore_deleted(&mut lib, "collection", &again).unwrap();
+    assert_eq!(counts(commands::delete_counts(&lib, &both).unwrap()), (2, 0));
+    assert_eq!(counts(commands::delete_decks(&mut lib, &both).unwrap()), (2, 0));
+    let bad_id = |r: Result<_, CommandError>| matches!(r, Err(CommandError::BadId { .. }));
+    assert!(bad_id(commands::archive_decks(&mut lib, &["x".into()])));
+    assert!(bad_id(commands::delete_collection(&mut lib, "x", true).map(|_| ())));
 }

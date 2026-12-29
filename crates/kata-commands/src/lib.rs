@@ -19,7 +19,7 @@ pub use editing::{checked_edit, write_edit};
 use kata_core::CoreError;
 use kata_core::answer::{Accents, answer_of, typed_matches};
 use kata_core::day::Day;
-use kata_core::event::{DeckField, EntityRef};
+use kata_core::event::{CollectionField, DeckField, EntityRef};
 use kata_core::ids::{CardId, CollectionId, DeckId, EventId, PromptKey, PromptRef};
 use kata_core::model::{CardKind, Grade, StudyMode};
 use kata_core::settings::{FinalCards, Holiday, Setting};
@@ -427,22 +427,55 @@ pub fn rename_deck(lib: &mut Library, id: &str, name: &str) -> Result<(), Comman
     lib.set_deck(id, vec![DeckField::Name(name)]).map_err(CommandError::or_gone)
 }
 
-/// Put the deck inside `parent`, or at the top of `collection` (or of no
-/// collection) when `parent` is `None`.
+/// Give the collection a checked name.
+///
+/// # Errors
+/// `BadId`, `BadName`; the library's own errors (a deleted collection).
+pub fn rename_collection(lib: &mut Library, id: &str, name: &str) -> Result<(), CommandError> {
+    let id = collection_id(id)?;
+    let name = checked_name(name)?;
+    lib.set_collection(id, vec![CollectionField::Name(name)]).map_err(CommandError::or_gone)
+}
+
+/// The decks sent, each a deck's id.
+fn deck_ids(ids: &[String]) -> Result<Vec<DeckId>, CommandError> {
+    ids.iter().map(|id| deck_id(id)).collect()
+}
+
+/// Put the decks inside `parent`, or at the top of `collection` (or of no
+/// collection) when `parent` is `None`: all of them, or none.
 ///
 /// # Errors
 /// `BadId`; the library's own errors (a deleted deck or collection, or a
 /// move into the deck itself or a deck inside it).
-pub fn move_deck(
+pub fn move_decks(
     lib: &mut Library,
-    id: &str,
+    ids: &[String],
     parent: Option<&str>,
     collection: Option<&str>,
 ) -> Result<(), CommandError> {
-    let id = deck_id(id)?;
+    let ids = deck_ids(ids)?;
     let parent = parent.map(deck_id).transpose()?;
     let collection = collection.map(collection_id).transpose()?;
-    lib.move_deck(id, parent, collection).map_err(CommandError::or_gone)
+    lib.move_decks(&ids, parent, collection).map_err(CommandError::or_gone)
+}
+
+/// Put the decks at the top of a new collection with a checked name; its id.
+///
+/// # Errors
+/// `BadId`, `BadName`; the library's own errors, and then none is made.
+pub fn move_decks_to_new(lib: &mut Library, ids: &[String], name: &str) -> Result<String, CommandError> {
+    let ids = deck_ids(ids)?;
+    let name = checked_name(name)?;
+    lib.move_decks_to_new(&ids, &name).map(|id| id.to_string()).map_err(CommandError::or_gone)
+}
+
+/// Archive the decks: all of them, or none.
+///
+/// # Errors
+/// `BadId`; the library's own errors (one deleted).
+pub fn archive_decks(lib: &mut Library, ids: &[String]) -> Result<(), CommandError> {
+    lib.archive_decks(&deck_ids(ids)?).map_err(CommandError::or_gone)
 }
 
 /// A deck or collection named by its kind and id.
@@ -475,22 +508,49 @@ pub fn hidden_decks(lib: &Library, day: &DayInput) -> Result<Vec<DeckSummary>, C
     Ok(lib.hidden_decks(&day)?)
 }
 
-/// What deleting a deck would take, for the question before it.
+/// What deleting the decks would take, for the question before it.
 ///
 /// # Errors
 /// `BadId`; the library's own errors (a deleted deck).
-pub fn delete_counts(lib: &Library, id: &str) -> Result<DeleteCounts, CommandError> {
-    let id = deck_id(id)?;
-    lib.delete_counts(id).map_err(CommandError::or_gone)
+pub fn delete_counts(lib: &Library, ids: &[String]) -> Result<DeleteCounts, CommandError> {
+    lib.deck_counts(&deck_ids(ids)?).map_err(CommandError::or_gone)
 }
 
-/// Delete a deck with everything inside it; says how much it took.
+/// Delete the decks with everything inside them, all or none; says how much
+/// it took.
 ///
 /// # Errors
 /// `BadId`; the library's own errors (a deleted deck).
-pub fn delete_tree(lib: &mut Library, id: &str) -> Result<DeleteCounts, CommandError> {
-    let id = deck_id(id)?;
-    lib.delete_tree(id).map_err(CommandError::or_gone)
+pub fn delete_decks(lib: &mut Library, ids: &[String]) -> Result<DeleteCounts, CommandError> {
+    lib.delete_decks(&deck_ids(ids)?).map_err(CommandError::or_gone)
+}
+
+/// What a collection holds, archived decks too, for the question before
+/// deleting it.
+///
+/// # Errors
+/// `BadId`; the library's own errors (a deleted collection).
+pub fn collection_counts(lib: &Library, id: &str) -> Result<DeleteCounts, CommandError> {
+    lib.collection_counts(collection_id(id)?).map_err(CommandError::or_gone)
+}
+
+/// Delete a collection, with its decks or (`keep_decks`) leaving them in no
+/// collection; says how much went with it (decision 195).
+///
+/// # Errors
+/// `BadId`; the library's own errors (a deleted collection).
+pub fn delete_collection(
+    lib: &mut Library,
+    id: &str,
+    keep_decks: bool,
+) -> Result<DeleteCounts, CommandError> {
+    let id = collection_id(id)?;
+    if keep_decks {
+        lib.delete(EntityRef::Collection(id)).map(|()| DeleteCounts::default())
+    } else {
+        lib.delete_collection(id)
+    }
+    .map_err(CommandError::or_gone)
 }
 
 /// The decks and collections archived themselves, by name (decision 118).

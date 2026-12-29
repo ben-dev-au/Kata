@@ -13,10 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::{basic_package, basic_package_answered, fixture, numbered, read, write};
 use kata_core::clock::ManualClock;
 use kata_core::day::Day;
-use kata_core::event::EntityRef;
+use kata_core::event::{CardField, DeckField, EntityRef, SourceMark};
 use kata_core::store::{Library, SourceState};
 use kata_import::apply::{ImportSummary, LibraryAccess, Progress, Stage, apply, puts_back};
-use kata_import::plan::{self, Again, ImportPlan, SkipWhy, Why};
+use kata_import::plan::{self, Again, Choices, ImportPlan, RowChoice, SkipWhy, Why};
 use kata_import::{Limits, PackageFiles, anki};
 
 /// 1 March 2027, after every answer in the fixtures.
@@ -112,6 +112,19 @@ fn a_stop_between_batches_leaves_whole_batches() {
     assert_eq!(summary.answers, 500, "each card came with its answer");
 }
 
+/// Everything in a file going to one new collection.
+fn into_one() -> Choices {
+    let row = RowChoice {
+        collection: Some(kata_core::store::ImportCollection::New("One".into())),
+        ..RowChoice::default()
+    };
+    Choices { decks: BTreeMap::from([(Vec::new(), row)]), ..Choices::default() }
+}
+
+fn decks_in(lib: &Mutex<Library>) -> usize {
+    lib.lock().unwrap().decks(&kata_core::day::Day::utc(NOW)).unwrap().len()
+}
+
 #[test]
 fn importing_again_after_a_stop_finishes() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,7 +137,7 @@ fn importing_again_after_a_stop_finishes() {
     assert_eq!((summary.added, summary.stopped_at), (700, None));
     assert_eq!(cards_in(&lib), 1_200, "no card twice");
     assert_eq!(known(&lib).len(), 1_200);
-    assert_eq!(lib.lock().unwrap().collections().unwrap().len(), 1, "the rest join the same collection");
+    assert_eq!(decks_in(&lib), 1, "the rest join the same deck");
 }
 
 /// The answers in the library that aren't undone.
@@ -189,7 +202,7 @@ fn progress_reaches_the_total() {
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
     let (package, mut files) = package(dir.path(), &basic_package(&numbered(1_200)));
-    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let plan = plan::build(&package, &HashMap::new(), into_one(), NOW);
     let seen = Mutex::new(Vec::new());
     let stop = AtomicBool::new(false);
     apply(&plan, Some(&mut files), &lib, &|p| seen.lock().unwrap().push(p), &stop).unwrap();
@@ -198,11 +211,8 @@ fn progress_reaches_the_total() {
     assert!(seen.iter().all(|p| p.total == 1_200));
     let cards: Vec<u32> = seen.iter().filter(|p| p.stage == Stage::Cards).map(|p| p.done).collect();
     assert_eq!(cards, [500, 1_000, 1_200]);
-    assert_eq!(
-        lib.lock().unwrap().collections().unwrap().len(),
-        1,
-        "later batches join the first's collection"
-    );
+    let lib = lib.lock().unwrap();
+    assert_eq!(lib.collections().unwrap().len(), 1, "later batches join the first's collection");
 }
 
 /// A library that records how many cards each hold of it wrote.
@@ -382,7 +392,7 @@ fn reading_again_says_it_restores_only_what_it_writes_to() {
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
     let (whole, mut files) = package(dir.path(), &pictured(true));
-    run(&plan::build(&whole, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    run(&plan::build(&whole, &HashMap::new(), into_one(), NOW), Some(&mut files), &lib, None);
     let collection = lib.lock().unwrap().collections().unwrap()[0].id;
     let archive = |lib: &Mutex<Library>| {
         lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
@@ -467,7 +477,7 @@ fn twice(
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
     let (package_one, mut files) = package(dir.path(), before);
-    run(&plan::build(&package_one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    run(&plan::build(&package_one, &HashMap::new(), into_one(), NOW), Some(&mut files), &lib, None);
     let was = first(&lib);
     let collection = lib.lock().unwrap().collections().unwrap()[0].id;
     lib.lock().unwrap().set_archived(EntityRef::Collection(collection), true).unwrap();
@@ -1057,6 +1067,7 @@ fn answers_for_a_side_left_out_for_want_of_a_picture_come_back_with_it() {
         take_fields: false,
         keep_edits: true,
         deck: Vec::new(),
+        here: Vec::new(),
         new: NewCard {
             kind: kata_core::model::CardKind::Reversed,
             front: "a".into(),
@@ -1083,4 +1094,155 @@ fn answers_for_a_side_left_out_for_want_of_a_picture_come_back_with_it() {
     let whole = kata_core::store::ImportCard { take_fields: true, reviews: Vec::new(), ..left };
     lib.import_batch(&batch(whole)).unwrap();
     assert_eq!(prompts(&lib), [(PromptKey::Front, 1), (PromptKey::Back, 1)]);
+}
+
+/// Each deck's name and how many cards it holds itself, by name.
+fn held_by_deck(lib: &Mutex<Library>) -> Vec<(String, u32)> {
+    let mut held: Vec<(String, u32)> =
+        lib.lock().unwrap().decks(&Day::utc(NOW)).unwrap().into_iter().map(|d| (d.name, d.total)).collect();
+    held.sort_unstable();
+    held
+}
+
+fn one_card(front: &str) -> kata_core::model::NewCard {
+    kata_core::model::NewCard {
+        kind: kata_core::model::CardKind::Basic,
+        front: front.into(),
+        back: "a back".into(),
+        extra: String::new(),
+        tags: Vec::new(),
+    }
+}
+
+/// A deck in no collection with one card made by hand.
+fn by_hand(lib: &Mutex<Library>, name: &str) -> kata_core::ids::DeckId {
+    let mut lib = lib.lock().unwrap();
+    let deck = lib.create_deck(name, None).unwrap();
+    lib.add_card(deck, one_card("mine")).unwrap();
+    deck
+}
+
+#[test]
+fn new_cards_join_the_file_s_own_deck_beside_another_of_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    // Made first, so it is the first found by name, and from another file.
+    let mine = by_hand(&lib, "Mine");
+    let other = SourceMark { id: "anki:other".into(), version: 1 };
+    let made = lib.lock().unwrap().add_card(mine, one_card("theirs")).unwrap();
+    lib.lock().unwrap().edit_card(made, vec![CardField::Source(other)]).unwrap();
+    let (one, mut files) = package(dir.path(), &basic_package(&numbered(1)));
+    let plan = plan::build(&one, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    run(&plan, Some(&mut files), &lib, None);
+    lib.lock().unwrap().set_deck(mine, vec![DeckField::Name(name.clone())]).unwrap();
+    let (more, mut files) = package(dir.path(), &basic_package(&numbered(3)));
+    let taken = lib.lock().unwrap().loose_decks_in_use().unwrap();
+    let choices = Choices { taken, ..Choices::from(Again::AddNewOnly) };
+    run(&plan::build(&more, &known(&lib), choices, NOW), Some(&mut files), &lib, None);
+    assert_eq!(held_by_deck(&lib), [(name.clone(), 2), (name, 3)]);
+    assert_eq!(lib.lock().unwrap().deck_counts(&[mine]).unwrap().cards, 2);
+}
+
+#[test]
+fn a_deck_made_here_since_the_plan_keeps_to_its_own_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (package, mut files) = package(dir.path(), &basic_package(&numbered(600)));
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    by_hand(&lib, &name);
+    run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(held_by_deck(&lib), [(name.clone(), 1), (format!("{name} 2"), 600)]);
+}
+
+/// Runs `plan`, and `then` once its first 500 cards are in.
+fn run_and(
+    plan: &ImportPlan,
+    files: &mut PackageFiles,
+    lib: &Mutex<Library>,
+    then: &dyn Fn(&mut Library),
+) -> ImportSummary {
+    let progress = |p: Progress| {
+        if p.stage == Stage::Cards && p.done == 500 {
+            then(&mut lib.lock().unwrap());
+        }
+    };
+    apply(plan, Some(files), lib, &progress, &AtomicBool::new(false)).unwrap()
+}
+
+#[test]
+fn a_deck_moved_or_renamed_during_its_import_still_takes_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (package, mut files) = package(dir.path(), &basic_package(&numbered(1_100)));
+    let plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    let only = |lib: &Library| lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+    let moved = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
+    let summary = run_and(&plan, &mut files, &moved, &|lib| {
+        lib.move_decks_to_new(&[only(lib)], "Uni").unwrap();
+    });
+    let uni = moved.lock().unwrap().collections().unwrap()[0].id;
+    assert_eq!(summary.collections, [(0, None)], "where they were sent");
+    assert_eq!(Vec::from_iter(summary.now_in), [Some(uni)], "where they are");
+    assert_eq!(held_by_deck(&moved), [(name, 1_100)]);
+    let renamed = Mutex::new(Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap());
+    run_and(&plan, &mut files, &renamed, &|lib| {
+        lib.set_deck(only(lib), vec![DeckField::Name("Mine".into())]).unwrap();
+    });
+    assert_eq!(held_by_deck(&renamed), [("Mine".to_owned(), 1_100)]);
+}
+
+#[test]
+fn a_deck_renamed_since_the_plan_takes_its_new_cards_not_one_of_its_old_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (one, mut files) = package(dir.path(), &basic_package(&numbered(1)));
+    run(&plan::build(&one, &HashMap::new(), Again::Update, NOW), Some(&mut files), &lib, None);
+    let own = lib.lock().unwrap().decks(&Day::utc(NOW)).unwrap()[0].clone();
+    let (more, mut files) = package(dir.path(), &basic_package(&numbered(3)));
+    let plan = plan::build(&more, &known(&lib), Again::AddNewOnly, NOW);
+    lib.lock().unwrap().set_deck(own.id, vec![DeckField::Name("Renamed".into())]).unwrap();
+    by_hand(&lib, &own.name);
+    run(&plan, Some(&mut files), &lib, None);
+    assert_eq!(held_by_deck(&lib), [(own.name, 1), ("Renamed".to_owned(), 3)]);
+}
+
+#[test]
+fn of_two_decks_of_one_name_new_cards_join_the_one_with_most_of_the_file_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let fewer = by_hand(&lib, "Mine");
+    let (some, mut files) = package(dir.path(), &basic_package(&numbered(3)));
+    let plan = plan::build(&some, &HashMap::new(), Again::Update, NOW);
+    let name = plan.cards[0].card.deck[0].clone();
+    run(&plan, Some(&mut files), &lib, None);
+    // The file's first card, made before its others.
+    let first = known(&lib).values().map(|state| state.card).min().unwrap();
+    lib.lock().unwrap().edit_card(first, vec![CardField::Deck(fewer)]).unwrap();
+    lib.lock().unwrap().set_deck(fewer, vec![DeckField::Name(name)]).unwrap();
+    let (more, mut files) = package(dir.path(), &basic_package(&numbered(6)));
+    run(&plan::build(&more, &known(&lib), Again::AddNewOnly, NOW), Some(&mut files), &lib, None);
+    assert_eq!(lib.lock().unwrap().deck_counts(&[fewer]).unwrap().cards, 2);
+}
+
+#[test]
+fn a_deck_moved_while_another_collection_s_cards_come_in_is_named_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let (package, mut files) = package(dir.path(), &basic_package(&numbered(1_100)));
+    let mut plan = plan::build(&package, &HashMap::new(), Again::Update, NOW);
+    plan.collections =
+        ["First", "Second"].map(|name| kata_core::store::ImportCollection::New(name.into())).to_vec();
+    for (i, planned) in plan.cards.iter_mut().enumerate() {
+        planned.into = Some(usize::from(i >= 500));
+    }
+    let summary = run_and(&plan, &mut files, &lib, &|lib| {
+        let first = lib.decks(&Day::utc(NOW)).unwrap()[0].id;
+        lib.move_decks_to_new(&[first], "Uni").unwrap();
+    });
+    let lib = lib.lock().unwrap();
+    let id = |name: &str| lib.collections().unwrap().into_iter().find(|c| c.name == name).map(|c| c.id);
+    assert_eq!(summary.collections, [(0, id("First")), (1, id("Second"))], "each sent to once");
+    assert_eq!(summary.now_in, [id("Second"), id("Uni")].into());
 }

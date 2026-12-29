@@ -83,3 +83,7 @@ export function fold(text: string): string {
 
 /** The core's `sort_key`, for ordering names (unlike `fold`, which drops only the index's marks). */
 export { sortKey } from "./sort-key";
+
+export function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}

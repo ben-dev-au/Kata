@@ -53,6 +53,7 @@ import {
   type RowTag,
   type ImportPlan,
   type ImportRun,
+  type IntoCollection,
   type PlanOptions,
   type Day,
   type DeckList,
@@ -82,7 +83,7 @@ import { pictureNumbers, readPicture } from "../card/picture";
 import { clozeNumbers } from "../editor/cloze";
 import { answerOf, typedMatches } from "./fake-answers";
 import { checkCard, checkEdit, checkLanguage, mediaPath, metBy, parsedSeen, seenOf, STAMPED, UNCHANGED, type Changes } from "./fake-editing";
-import { fold, sortKey } from "./fake-fold";
+import { compare, fold, sortKey } from "./fake-fold";
 import { listedFront } from "./fake-fronts";
 import { pictureHtml, pictureWords } from "./fake-picture";
 import { eachTagOnce, passes, readRowPosition, rowPosition, sorted, type Listed } from "./fake-lists";
@@ -309,11 +310,6 @@ interface FakeDeck {
 function id(space: number, n: number): string {
   const hex = (space * 1_000_003 + n).toString(16).padStart(12, "0");
   return `00000000-0000-4000-8000-${hex}`;
-}
-
-
-function compare(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** The first non-empty line, trimmed and cut short, as a row shows it. */
@@ -1103,55 +1099,85 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  moveDeck(deckId: string, parent: string | null, collection: string | null): Promise<void> {
+  renameCollection(collectionId: string, name: string): Promise<void> {
     this.#beforeWrite();
-    if (this.#writeDelay > 0) {
-      const ms = this.#writeDelay;
-      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#moveDeck(deckId, parent, collection));
-    }
-    return this.#moveDeck(deckId, parent, collection);
+    return this.#answer(() => {
+      parsedId(collectionId);
+      const checked = checkedName(name);
+      const live = this.#liveCollection(collectionId, true);
+      const found = this.#collections.find((c) => c.id === live);
+      if (found) found.name = checked;
+      this.#sortCollections();
+    });
   }
 
-  #moveDeck(deckId: string, parent: string | null, collection: string | null): Promise<void> {
-    return this.#answer(() => {
+  moveDecks(ids: readonly string[], parent: string | null, collection: string | null): Promise<void> {
+    this.#beforeWrite();
+    return this.#slowly(() => {
       // As the command: every id, then whether each is there.
-      parsedId(deckId);
+      for (const deckId of ids) parsedId(deckId);
       if (parent !== null) parsedId(parent);
       if (collection !== null) parsedId(collection);
-      const deck = this.#liveDeck(deckId, true);
-      if (parent !== null) {
-        const into = this.#liveDeck(parent, true);
-        if (subtree(this.#places(), deck.id).includes(into.id)) throw badInput("A deck can't go inside itself.");
-        deck.parent = into.id;
-      } else {
-        // Checked before anything changes, so a refused move leaves the deck where it was.
-        const into = collection === null ? null : this.#liveCollection(collection, true);
-        deck.parent = null;
+      this.#moveAll(ids, parent, () => (collection === null ? null : this.#liveCollection(collection, true)));
+    });
+  }
+
+  moveDecksToNew(ids: readonly string[], name: string): Promise<string> {
+    this.#beforeWrite();
+    return this.#slowly(() => {
+      for (const deckId of ids) parsedId(deckId);
+      if (ids.length === 0) throw new CoreError({ kind: "badInput", message: "no decks to move" });
+      const checked = checkedName(name);
+      this.#made += 1;
+      const made = id(5, this.#made);
+      this.#moveAll(ids, null, () => made);
+      this.#collections.push({ id: made, name: checked });
+      this.#sortCollections();
+      return made;
+    });
+  }
+
+  /** `run` once the set delay for writes has passed. */
+  #slowly<T>(run: () => T): Promise<T> {
+    if (this.#writeDelay === 0) return this.#answer(run);
+    const ms = this.#writeDelay;
+    return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#answer(run));
+  }
+
+  /** Those of `ids` not inside another of them, each once; every one must be live. */
+  #outermost(ids: readonly string[]): FakeDeck[] {
+    const decks = [...new Set(ids)].map((deckId) => this.#liveDeck(deckId, true));
+    const places = this.#places();
+    const inside = new Set(decks.flatMap((d) => subtree(places, d.id).filter((held) => held !== d.id)));
+    return decks.filter((d) => !inside.has(d.id));
+  }
+
+  /** Move decks, all or none: everything is checked before anything changes. */
+  #moveAll(ids: readonly string[], parent: string | null, collection: () => string | null): void {
+    const under = parent === null ? null : this.#liveDeck(parent, true).id;
+    const decks = this.#outermost(ids);
+    if (under !== null) {
+      const places = this.#places();
+      if (decks.some((d) => subtree(places, d.id).includes(under))) throw badInput("A deck can't go inside itself.");
+    }
+    const into = under === null ? collection() : null;
+    for (const deck of decks) {
+      deck.parent = under;
+      if (under === null) {
         deck.collection = into;
         // Its collection is chosen now, so a deleted one it was in no longer takes it back.
-        for (const binned of this.#bin) {
-          const member = binned.members.indexOf(deck.id);
-          if (member >= 0) binned.members.splice(member, 1);
-        }
+        for (const binned of this.#bin) binned.members = binned.members.filter((member) => member !== deck.id);
       }
       this.#moves += 1;
       deck.parentSet = this.#moves;
       deck.edited = Date.now();
-      this.#sortDecks();
-    });
+    }
+    this.#sortDecks();
   }
 
   setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
     this.#beforeWrite();
-    if (this.#writeDelay > 0) {
-      const ms = this.#writeDelay;
-      return new Promise((resolve) => setTimeout(resolve, ms)).then(() => this.#setArchived(kind, targetId, archived));
-    }
-    return this.#setArchived(kind, targetId, archived);
-  }
-
-  #setArchived(kind: "deck" | "collection", targetId: string, archived: boolean): Promise<void> {
-    return this.#answer(() => {
+    return this.#slowly(() => {
       this.#writable();
       if (kind !== "deck" && kind !== "collection") throw new CoreError({ kind: "badId", id: [...String(kind)].slice(0, 64).join("") });
       parsedId(targetId);
@@ -1167,22 +1193,79 @@ export class FakeCore implements CoreApi {
     });
   }
 
-  deleteCounts(deckId: string): Promise<DeleteCounts> {
-    return this.#answer(() => {
-      if (this.#deleteCountsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
-      parsedId(deckId);
-      const deck = this.#liveDeck(deckId, true);
-      const decks = subtree(this.#places(), deck.id);
-      return { decks: decks.length, cards: this.#cardsIn(decks) };
+  archiveDecks(ids: readonly string[]): Promise<void> {
+    this.#beforeWrite();
+    return this.#slowly(() => {
+      this.#writable();
+      for (const deckId of ids) parsedId(deckId);
+      for (const deck of this.#outermost(ids)) {
+        deck.archived = true;
+        deck.edited = Date.now();
+      }
     });
   }
 
-  deleteTree(deckId: string): Promise<DeleteCounts> {
-    this.#beforeWrite();
+  deleteCounts(ids: readonly string[]): Promise<DeleteCounts> {
     return this.#answer(() => {
-      parsedId(deckId);
-      const deck = this.#liveDeck(deckId, true);
-      const taken = this.#take(subtree(this.#places(), deck.id), { kind: "deck", id: deck.id }, deck.name);
+      if (this.#deleteCountsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
+      for (const deckId of ids) parsedId(deckId);
+      const places = this.#places();
+      return this.#countsOf(this.#outermost(ids).flatMap((d) => subtree(places, d.id)));
+    });
+  }
+
+  collectionCounts(collectionId: string): Promise<DeleteCounts> {
+    return this.#answer(() => {
+      if (this.#deleteCountsFail) throw new CoreError({ kind: "failed", message: "database is locked" });
+      parsedId(collectionId);
+      return this.#countsOf(this.#decksIn(this.#liveCollection(collectionId, true)));
+    });
+  }
+
+  #countsOf(decks: readonly string[]): DeleteCounts {
+    return { decks: decks.length, cards: this.#cardsIn(decks) };
+  }
+
+  /** The decks in a collection, archived ones too, each before what it holds. */
+  #decksIn(collection: string): string[] {
+    const places = this.#places();
+    const tops = this.#decks.filter((d) => places.get(d.id)?.collection === collection && places.get(d.id)?.parent === null);
+    return tops.flatMap((d) => subtree(places, d.id));
+  }
+
+  deleteDecks(ids: readonly string[]): Promise<DeleteCounts> {
+    this.#beforeWrite();
+    return this.#slowly(() => {
+      for (const deckId of ids) parsedId(deckId);
+      const total = { decks: 0, cards: 0 };
+      // One time for them all, as the core's one write has.
+      const at = Date.now();
+      for (const deck of this.#outermost(ids)) {
+        const taken = this.#take(subtree(this.#places(), deck.id), { kind: "deck", id: deck.id }, deck.name, at);
+        total.decks += taken.decks.length;
+        total.cards += taken.cards.length;
+      }
+      return total;
+    });
+  }
+
+  deleteCollection(collectionId: string, keepDecks: boolean): Promise<DeleteCounts> {
+    this.#beforeWrite();
+    return this.#slowly(() => {
+      parsedId(collectionId);
+      const found = this.#liveCollection(collectionId, true);
+      const name = this.#collections.find((c) => c.id === found)?.name ?? "";
+      const taken = this.#take(keepDecks ? [] : this.#decksIn(found), { kind: "collection", id: found }, name);
+      this.#collections.splice(this.#collections.findIndex((c) => c.id === found), 1);
+      taken.archived = this.#archivedCollections.delete(found);
+      // What it named stays named, so bringing it back takes back those not moved since.
+      for (const deck of this.#decks) {
+        if (deck.collection !== found) continue;
+        deck.collection = null;
+        taken.members.push(deck.id);
+      }
+      // Those deleted before it name it too.
+      for (const deck of this.#bin.flatMap((b) => (b === taken ? [] : b.decks))) if (deck.collection === found) taken.members.push(deck.id);
       return { decks: taken.decks.length, cards: taken.cards.length };
     });
   }
@@ -1197,7 +1280,7 @@ export class FakeCore implements CoreApi {
           return { what: { kind: "deck", id: d.id }, name: d.name, decks: held.length, cards: this.#cardsIn(held) };
         });
       for (const c of this.#collections.filter((c) => this.#archivedCollections.has(c.id))) {
-        const held = this.#decks.filter((d) => places.get(d.id)?.collection === c.id).map((d) => d.id);
+        const held = this.#decksIn(c.id);
         rows.push({ what: { kind: "collection", id: c.id }, name: c.name, decks: held.length, cards: this.#cardsIn(held) });
       }
       return rows.sort((a, b) => compare(sortKey(a.name), sortKey(b.name)) || compare(`${a.what.kind}${a.what.id}`, `${b.what.kind}${b.what.id}`));
@@ -1218,11 +1301,14 @@ export class FakeCore implements CoreApi {
       const liveCollections = new Set(this.#collections.map((c) => c.id));
       if (what.kind === "collection") {
         this.#collections.push({ id: what.id, name: binned.name });
+        if (binned.archived) this.#archivedCollections.add(what.id);
         this.#sortCollections();
         liveCollections.add(what.id);
         for (const deck of this.#decks) {
           if (binned.members.includes(deck.id) && deck.collection === null) deck.collection = what.id;
         }
+        // Those kept and deleted since name it still.
+        for (const deck of this.#bin.flatMap((b) => b.decks)) if (binned.members.includes(deck.id)) deck.collection = what.id;
       }
       // A card brings its deleted deck back with it, as in the core; the deck's other cards stay with their delete.
       const card = binned.cards[0];
@@ -1233,6 +1319,8 @@ export class FakeCore implements CoreApi {
       if (holder && carried) holder.decks.splice(holder.decks.indexOf(carried), 1);
       for (const deck of decks) {
         if (deck.collection !== null && !liveCollections.has(deck.collection)) deck.collection = null;
+        // Back in no collection, it isn't taken by one that comes back later; one a card carries back still names it.
+        for (const other of this.#bin) if (other !== binned && !carried) other.members = other.members.filter((member) => member !== deck.id);
         this.#decks.push(deck);
         this.#cards.set(deck.id, []);
       }
@@ -1264,13 +1352,13 @@ export class FakeCore implements CoreApi {
   }
 
   /** Delete these decks (each before what it holds) and their cards, as one delete. */
-  #take(decks: readonly string[], what: EntityRef, name: string): Binned<FakeDeck, FakeCard> {
-    const binned: Binned<FakeDeck, FakeCard> = { what, at: Date.now(), name, decks: [], cards: [], members: [] };
+  #take(decks: readonly string[], what: EntityRef, name: string, at = Date.now()): Binned<FakeDeck, FakeCard> {
+    const binned: Binned<FakeDeck, FakeCard> = { what, at, name, decks: [], cards: [], members: [] };
     for (const deckId of decks) {
-      const at = this.#decks.findIndex((d) => d.id === deckId);
-      const deck = this.#decks[at];
+      const place = this.#decks.findIndex((d) => d.id === deckId);
+      const deck = this.#decks[place];
       if (!deck) continue;
-      this.#decks.splice(at, 1);
+      this.#decks.splice(place, 1);
       binned.decks.push(deck);
       for (const card of this.#cards.get(deckId) ?? []) {
         this.#cardsById.delete(card.id);
@@ -1743,9 +1831,16 @@ export class FakeCore implements CoreApi {
     }
   }
 
+  /** The names of the top decks in no collection that hold a card, in them or inside. */
+  #looseInUse(): Set<string> {
+    const places = this.#places();
+    const tops = this.#decks.filter((d) => places.get(d.id)?.parent === null && places.get(d.id)?.collection === null);
+    return new Set(tops.filter((d) => this.#cardsIn(subtree(places, d.id)) > 0).map((d) => d.name));
+  }
+
   importPlan(id: ImportId, options: PlanOptions): Promise<ImportPlan> {
     try {
-      const plan = this.#imports.plan(id, options, this.#collections);
+      const plan = this.#imports.plan(id, options, this.#collections, this.#looseInUse());
       // Joining an archived collection with cards to write restores it, as the core does.
       const joined = this.#imports.joins(id);
       const restores = plan.cards === 0 ? [] : this.#collections.filter((c) => joined.has(c.id) && this.#archivedCollections.has(c.id));
@@ -1776,6 +1871,13 @@ export class FakeCore implements CoreApi {
     } catch (error) {
       return Promise.reject(error as Error);
     }
+  }
+
+  /** The collections now holding `decks`, each once, none for no collection; those deleted are left out. */
+  homesOf(decks: Iterable<string>): IntoCollection[] {
+    const places = this.#places();
+    const homes = new Set([...decks].flatMap((deck) => places.get(deck)?.collection ?? (places.has(deck) ? [null] : [])));
+    return [...homes].map((home) => ({ id: home, name: this.#collections.find((c) => c.id === home)?.name ?? null }));
   }
 
   importProgress(id: ImportId): Promise<ImportRun> {
@@ -2677,26 +2779,6 @@ export class FakeCore implements CoreApi {
     const deck = this.#decks.find((d) => d.id === deckId);
     if (deck) {
       this.#take([deckId], { kind: "deck", id: deckId }, deck.name);
-    }
-  }
-
-  /** For tests: delete a collection, as another device would; its decks are left in none. */
-  deleteCollection(collectionId: string): void {
-    this.#beforeWrite();
-    const at = this.#collections.findIndex((c) => c.id === collectionId);
-    const name = this.#collections[at]?.name ?? "";
-    if (at >= 0) {
-      this.#collections.splice(at, 1);
-    }
-    const members: string[] = [];
-    for (const deck of this.#decks) {
-      if (deck.collection === collectionId) {
-        deck.collection = null;
-        members.push(deck.id);
-      }
-    }
-    if (at >= 0) {
-      this.#bin.push({ what: { kind: "collection", id: collectionId }, at: Date.now(), name, decks: [], cards: [], members });
     }
   }
 

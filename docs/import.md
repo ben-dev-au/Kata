@@ -44,7 +44,7 @@ Planning writes nothing. It is built again whenever a choice changes. The plan i
 |---|---|
 | The box | Whether its cards come in. A line in it means some do |
 | Cards | How many come in |
-| Collection | Where its decks go: a new collection, or one already here. At first, a new one named after the file (with " 2" when that name is taken), or the one the file's cards are already in. "One for each top deck" on the first row gives each its own |
+| Collection | Where its decks go: no collection, a new one, or one already here. At first, none, or wherever the file's cards already are. "One for each top deck" on the first row gives each its own |
 | Card type | Basic, Reversed, Typed or Cloze; and, for a deck, which part of the card each field of its types goes to (Front, Back, Extra, Tags or Leave out) |
 | Text | Whether typed signs such as `**bold**` are read as Markdown or shown as they are. Only for files that can hold either |
 | Tags | The tags its cards come in with. Add one to them all, or untick those you don't want |
@@ -54,7 +54,7 @@ Planning writes nothing. It is built again whenever a choice changes. The plan i
 - A tag added on a row and left out further in is left out there.
 - Fields are chosen once for each card type, for the whole file.
 - Only a card with a cloze in it can be Cloze. Others keep their own type.
-- A deck sent to a different collection from the deck it is in comes out of it, as a top deck. If the collection holds another of its name from the same file, it is told apart by a number ("Verbs 2").
+- A deck sent to a different collection from the deck it is in comes out of it, as a top deck. If the collection holds another of its name from the same file, it is told apart by a number ("Verbs 2"). A deck in no collection is told apart in the same way from one here of its name that the file has no cards in, even one made after the table was shown. Of two here with one name, new cards join the one holding the file's others.
 - A card already here stays in its deck. It takes a type, text or tag chosen only when this import writes its fields; until then its row shows it as it is here, with the tags it has here, and can't be set.
 
 Press a card to see how it will look with things as they are chosen. Its pictures show once it is imported: until then they are only in the file.
@@ -63,7 +63,7 @@ Above the table are the counts: cards, reviews, images and suspended cards, or, 
 
 **Your choices are remembered** on the device, by the file's name without its date, for the last 20 files. Importing that file again starts from them, and "Start fresh" lets them go. Where decks were sent is only remembered until the file has come in whole. From then on, cards go wherever the ones already here are.
 
-When the import is done, each collection the cards went to has a button to open it.
+When the import is done, each collection the cards went to has a button to open it, as do the decks in none.
 
 ## What's kept and what isn't
 

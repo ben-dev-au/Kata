@@ -9,10 +9,10 @@ import { openTopic } from "./open-settings";
 interface Fake {
   createDeck(name: string, collection: string | null): Promise<string>;
   deckNamed(name: string): string;
-  moveDeck(id: string, parent: string | null, collection: string | null): Promise<void>;
+  moveDecks(ids: string[], parent: string | null, collection: string | null): Promise<void>;
   setArchived(kind: "deck" | "collection", id: string, archived: boolean): Promise<void>;
   slowWrites(ms: number): void;
-  deleteTree(id: string): Promise<unknown>;
+  deleteDecks(ids: string[]): Promise<unknown>;
   failDeleteCounts(fail: boolean): void;
   failWrites(fail: boolean): void;
 }
@@ -40,8 +40,8 @@ async function nest(page: Page): Promise<void> {
   await expect(home(page).locator("[data-deck]").first()).toBeVisible();
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    await fake.moveDeck(fake.deckNamed("Five due"), fake.deckNamed("None due"), null);
-    await fake.moveDeck(fake.deckNamed("Nine due"), fake.deckNamed("Five due"), null);
+    await fake.moveDecks([fake.deckNamed("Five due")], fake.deckNamed("None due"), null);
+    await fake.moveDecks([fake.deckNamed("Nine due")], fake.deckNamed("Five due"), null);
     window.dispatchEvent(new Event("focus"));
   });
   await expect(deck(home(page), "Five due")).toHaveCount(0);
@@ -54,8 +54,8 @@ test("review_due_on_a_deck_of_decks_asks_what_they_have_due", async ({ page }) =
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
     const course = await fake.createDeck("Course", null);
-    await fake.moveDeck(fake.deckNamed("Five due"), course, null);
-    await fake.moveDeck(fake.deckNamed("Nine due"), course, null);
+    await fake.moveDecks([fake.deckNamed("Five due")], course, null);
+    await fake.moveDecks([fake.deckNamed("Nine due")], course, null);
     window.dispatchEvent(new Event("focus"));
   });
   await deck(home(page), "Course").click();
@@ -215,6 +215,8 @@ test("the_table_s_heads_are_one_size_and_in_line", async ({ page }) => {
       window.dispatchEvent(new Event("focus"));
     });
     await expect(table.locator(`[data-sort-column=${key}]`)).toBeVisible();
+    // The words' widths are the bundled font's once it has loaded.
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const drawn = await table.evaluate((el) => {
       const words = (at: Element): DOMRect => {
         const range = document.createRange();
@@ -322,8 +324,8 @@ async function crowd(page: Page, ninth: boolean): Promise<void> {
   await page.evaluate(async (ninth) => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
     const parent = await fake.createDeck("Parent", null);
-    for (let i = 1; i <= 8; i += 1) await fake.moveDeck(await fake.createDeck(`A${String(i)}`, null), parent, null);
-    if (ninth) await fake.moveDeck(fake.deckNamed("One due"), parent, null);
+    for (let i = 1; i <= 8; i += 1) await fake.moveDecks([await fake.createDeck(`A${String(i)}`, null)], parent, null);
+    if (ninth) await fake.moveDecks([fake.deckNamed("One due")], parent, null);
     window.dispatchEvent(new Event("focus"));
   }, ninth);
   await expect(deck(home(page), "A1")).toHaveCount(0);
@@ -347,7 +349,7 @@ test("a_deck_moved_under_a_parent_past_its_levels_first_eight_still_shows", asyn
   // "Zed" is the ninth deck in "Parent", hidden behind Show more.
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    await fake.moveDeck(await fake.createDeck("Zed", null), fake.deckNamed("Parent"), null);
+    await fake.moveDecks([await fake.createDeck("Zed", null)], fake.deckNamed("Parent"), null);
     window.dispatchEvent(new Event("focus"));
   });
   await deck(home(page), "One due").click();
@@ -394,7 +396,7 @@ test("move_to_keeps_cancel_inside_the_dialog_with_a_long_list_and_a_problem_show
   await expect(picks.nth(100)).toBeAttached();
   // Deleted meanwhile, as on another device: the move is refused and says so.
   await page.evaluate(async (id) => {
-    await (window as unknown as { kataFake: Fake }).kataFake.deleteTree(id ?? "");
+    await (window as unknown as { kataFake: Fake }).kataFake.deleteDecks([id ?? ""]);
   }, moving);
   await picks.nth(1).click();
   await expect(dialog.getByRole("alert")).toHaveText("That deck has been deleted, perhaps on another device.");
@@ -639,8 +641,8 @@ test("restoring_a_row_moves_focus_to_the_next_rows_restore", async ({ page }) =>
   await expect(home(page).locator("[data-deck]").first()).toBeVisible();
   await page.evaluate(async () => {
     const fake = (window as unknown as { kataFake: Fake }).kataFake;
-    await fake.deleteTree(fake.deckNamed("One due"));
-    await fake.deleteTree(fake.deckNamed("Five due"));
+    await fake.deleteDecks([fake.deckNamed("One due")]);
+    await fake.deleteDecks([fake.deckNamed("Five due")]);
     window.dispatchEvent(new Event("focus"));
   });
   await openKept(page, "deleted");
@@ -712,7 +714,7 @@ test("a_deck_of_decks_lists_all_its_cards_or_its_own", async ({ page }) => {
   await nest(page);
   await deck(home(page), "None due").click();
   const scope = top(page).getByRole("group", { name: "Which cards" });
-  const all = scope.getByRole("button", { name: "Everything inside None due, 150 cards" });
+  const all = scope.getByRole("button", { name: "All 150 cards, everything inside None due" });
   const own = scope.getByRole("button", { name: "None due only, 50 cards" });
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(all).toHaveText("All 150");

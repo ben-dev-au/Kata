@@ -7,6 +7,9 @@
   import CollectionHead from "../home/CollectionHead.svelte";
   import Joining from "../home/Joining.svelte";
   import { dayText } from "../home/card";
+  import ChooseRow from "../home/ChooseRow.svelte";
+  import ChosenBar from "../home/ChosenBar.svelte";
+  import { Choosing } from "../home/choosing.svelte";
   import NewMenu, { type NewKind } from "../home/NewMenu.svelte";
   import ReadyBar from "../home/ReadyBar.svelte";
   import SortControl from "../home/SortControl.svelte";
@@ -45,6 +48,10 @@
     const loose = library.decksIn(null);
     return loose.length > 0 ? [...list, group("none", NO_COLLECTION, loose)] : list;
   });
+
+  /** Decks being chosen, to move, archive or delete together (decision 194). */
+  const choosing = new Choosing(() => tree);
+  const choosers = $derived(choosing.on ? choosing : null);
 
   /** Whether the table has a learn-by date to show; a top deck's is the soonest of any inside it. */
   const dated = $derived(tree.some((node) => node.totals.learnBy !== null));
@@ -175,14 +182,16 @@
 <ReadyBar decks={library.decks} {today} {waiting} onretry={saveThenRead} main={home.main} {joining}>{@render newMenu()}</ReadyBar>
 <CatchingUp {today} days={catchingUp} />
 
-{#if groups.length > 0}
-  <div class="viewbar">
+{#if groups.length > 0 || choosing.on}
+  <ChooseRow {choosing} can={library.decks.length > 1} under="panel">
     <h2 id="decks">{library.collections.length > 0 ? "Collections" : "Decks"}</h2>
-    {#if library.decks.length > 1}
-      <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
-      <ViewToggle layout={home.layout} onchange={(layout) => (home.layout = layout)} />
-    {/if}
-  </div>
+    {#snippet after()}
+      {#if library.decks.length > 1}
+        <SortControl choice={home.sort} onchange={(choice) => (home.sort = choice)} />
+        <ViewToggle layout={home.layout} onchange={(layout) => (home.layout = layout)} />
+      {/if}
+    {/snippet}
+  </ChooseRow>
 {/if}
 
 <div class="sections" class:table={home.layout === "table"}>
@@ -199,6 +208,8 @@
           {folded}
           onfold={() => home.fold(group.key)}
           onopen={(from) => router.push("collection", { id: group.key }, from)}
+          chosen={choosers !== null && group.tops.length > 0 ? choosers.among(group.tops) : null}
+          onchoose={(on) => choosing.choose(group.tops.map((node) => node.deck.id), on)}
         />
       {/if}
       {#if folded}
@@ -216,6 +227,7 @@
           onopen={(id, from) => router.push("deck", { id }, from)}
           {dated}
           {now}
+          choosing={choosers}
         />
       {:else}
         <StackTree
@@ -227,11 +239,14 @@
           onopen={(id, from) => router.push("deck", { id }, from)}
           reduced={motion.reduced}
           revealed={home.revealed}
+          choosing={choosers}
         />
       {/if}
     </section>
   {/each}
 </div>
+
+{#if choosing.on}<ChosenBar {choosing} />{/if}
 
 {#if making}
   <NameDialog
@@ -265,15 +280,6 @@
     font-size: 2.125rem;
   }
 
-  .viewbar {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 0.5rem 0.75rem;
-    margin-top: var(--space-part);
-  }
-
   /* Over its collections' names, so larger than they are. On a phone it has
      its own line; the bar under it fills the next. */
   h2 {
@@ -287,6 +293,11 @@
 
   :global(.wide) h2 {
     flex: 1 0 auto;
+  }
+
+  /* On a phone it stands on the heading's line, and the sort bar under it. */
+  :global(.app:not(.wide)) h2 {
+    flex: 1 0 calc(100% - 6rem);
   }
 
   .plain {

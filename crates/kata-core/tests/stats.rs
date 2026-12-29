@@ -325,6 +325,7 @@ fn imported_history_fills_mastered_over_time() {
         take_fields: true,
         keep_edits: false,
         deck: vec!["Imported".into()],
+        here: Vec::new(),
         new: card(CardKind::Basic, "Q"),
         source: None,
         added: Some(NOW - 301 * DAY_MS),

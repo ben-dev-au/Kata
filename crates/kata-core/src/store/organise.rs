@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Organising decks: moving one inside another, archiving, deleting a deck
-//! with everything inside it, and Recently deleted (decisions 115 to 118
-//! and 122).
+//! Organising decks: archiving, and Recently deleted (decisions 115 to 118
+//! and 122). Moving and deleting them is in `several.rs`.
 //!
 //! Recently deleted needs no events of its own. Every row keeps the clock of
-//! its latest delete, and one delete writes all its events in one go, from
-//! one device at one wall time. So what one delete took is every row deleted
-//! with the same device and wall time as the thing deleted, and inside it.
+//! its latest delete, and the id that delete's events share. So what one
+//! delete took is every row last deleted with the same id as the thing
+//! deleted, and inside it. Deletes from before they carried an id are told
+//! apart by their device and wall time instead.
 //! Every device works that out the same way from the same rows.
 
 use kata_render::{blank_clozes, without_boxes};
@@ -26,8 +26,8 @@ use crate::scheduler::DAY_MS;
 /// How long Recently deleted keeps a delete (decision 122).
 pub const KEPT_DAYS: i64 = 30;
 
-/// What deleting a deck takes: it and every deck inside it, and their cards.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+/// What a delete takes: decks with every deck inside them, and their cards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
 pub struct DeleteCounts {
     pub decks: u32,
     pub cards: u32,
@@ -87,32 +87,6 @@ impl Batch {
 }
 
 impl Library {
-    /// Moves a deck inside `parent`, or to the top of `collection` when
-    /// `parent` is `None`. Inside a deck it takes that deck's collection.
-    ///
-    /// # Errors
-    /// `NotFound` if a deck or the collection isn't live; `InvalidInput` for
-    /// a move into the deck itself or a deck inside it.
-    pub fn move_deck(
-        &mut self,
-        id: DeckId,
-        parent: Option<DeckId>,
-        collection: Option<CollectionId>,
-    ) -> Result<()> {
-        self.require_live(Table::Decks, id.as_uuid(), "deck")?;
-        let fields = match parent {
-            Some(parent) => {
-                self.require_live(Table::Decks, parent.as_uuid(), "deck")?;
-                if super::tree::subtree(&self.conn, id.as_uuid())?.contains(&parent.as_uuid()) {
-                    return Err(CoreError::InvalidInput("A deck can't go inside itself.".into()));
-                }
-                vec![DeckField::Parent(Some(parent))]
-            }
-            None => vec![DeckField::Parent(None), DeckField::Collection(collection)],
-        };
-        self.set_deck(id, fields)
-    }
-
     /// Archives or restores a deck or a collection. Each keeps its own flag:
     /// restoring one never restores what was archived inside it.
     ///
@@ -124,54 +98,6 @@ impl Library {
             EntityRef::Collection(c) => self.set_collection(c, vec![CollectionField::Archived(archived)]),
             EntityRef::Card(_) => Err(CoreError::InvalidInput("a card can't be archived".into())),
         }
-    }
-
-    /// What [`Library::delete_tree`] would take: the deck, every deck inside
-    /// it (archived ones too) and their live cards. Changes nothing.
-    ///
-    /// # Errors
-    /// `NotFound` if the deck isn't live.
-    pub fn delete_counts(&self, id: DeckId) -> Result<DeleteCounts> {
-        self.require_live(Table::Decks, id.as_uuid(), "deck")?;
-        let decks = self.live_subtree(id.as_uuid())?;
-        Ok(DeleteCounts { decks: count(decks.len()), cards: self.live_cards_in(&decks)? })
-    }
-
-    /// Deletes a deck with every deck inside it and all their cards, in one
-    /// go, and says how many of each it took (counted first).
-    ///
-    /// # Errors
-    /// `NotFound` if the deck isn't live.
-    pub fn delete_tree(&mut self, id: DeckId) -> Result<DeleteCounts> {
-        // Under the write lock, so what is chosen is still the tree when written.
-        self.in_write(|lib| {
-            lib.require_live(Table::Decks, id.as_uuid(), "deck")?;
-            let decks = lib.live_subtree(id.as_uuid())?;
-            let mut ops = Vec::new();
-            let mut cards = 0u32;
-            let mut stmt = lib.conn.prepare_cached(
-                // Every card with activity since its last delete, as `delete` takes.
-                "SELECT id, live FROM cards WHERE deck = ?1 AND touch IS NOT NULL
-                 AND (deleted IS NULL OR touch > deleted) ORDER BY id",
-            )?;
-            for &deck in &decks {
-                for row in
-                    stmt.query_map(params![deck], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, bool>(1)?)))?
-                {
-                    let (card, live) = row?;
-                    cards += u32::from(live);
-                    ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card)), batch: None });
-                }
-            }
-            drop(stmt);
-            // Inner decks first, so the parent goes last.
-            for &deck in decks.iter().rev() {
-                ops.push(Op::Delete { target: EntityRef::Deck(DeckId::from_uuid(deck)), batch: None });
-            }
-            let counts = DeleteCounts { decks: u32::try_from(decks.len()).unwrap_or(u32::MAX), cards };
-            lib.commit(ops)?;
-            Ok(counts)
-        })
     }
 
     /// The deletes of the last 30 days before `now_ms`, newest first.
@@ -224,7 +150,8 @@ impl Library {
                 });
             }
         }
-        found.sort_by_key(|d| std::cmp::Reverse(d.at));
+        // Decks deleted together, A to Z.
+        found.sort_by_cached_key(|d| (std::cmp::Reverse(d.at), super::fold::sort_key(&d.name), d.what));
         Ok(found)
     }
 
@@ -259,16 +186,8 @@ impl Library {
             .prepare_cached("SELECT id, name FROM collections WHERE archived = 1 AND live = 1")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let in_collection_sql = format!(
-            "SELECT d.id FROM decks d WHERE d.tree_collection = ?1 AND {}",
-            super::apply::DECK_IS_LIVE
-        );
         for (collection, name) in collections {
-            let held: Vec<Uuid> = self
-                .conn
-                .prepare_cached(&in_collection_sql)?
-                .query_map(params![collection], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+            let held = self.decks_in(CollectionId::from_uuid(collection))?;
             found.push(Archived {
                 what: EntityRef::Collection(CollectionId::from_uuid(collection)),
                 name,
@@ -319,7 +238,7 @@ impl Library {
 
 impl Library {
     /// The deck and every live deck inside it, each before what it holds.
-    fn live_subtree(&self, deck: Uuid) -> Result<Vec<Uuid>> {
+    pub(super) fn live_subtree(&self, deck: Uuid) -> Result<Vec<Uuid>> {
         let sql = format!(
             "SELECT d.id FROM decks d WHERE d.id IN ({}) AND {} ORDER BY d.path_key, d.id",
             super::tree::subtree_sql("?1"),
@@ -353,13 +272,13 @@ impl Library {
     }
 
     /// Whether a bigger delete in the same batch took this one: a deck whose
-    /// parent went with it, or a card whose deck did. Decks are followed up
+    /// parent or collection went with it, or a card whose deck did. Decks are followed up
     /// by the parent as written, past any brought back since by an edit, so
     /// what one delete took stays one entry. Two devices can leave a loop as
     /// written: a deleted loop back to this deck is listed once, under its
     /// smallest id.
     fn taken_with_another(&self, target: EntityRef, batch: &Batch, loose: &mut Loose) -> Result<bool> {
-        if self.taken_by_deck(target, batch)? {
+        if self.taken_by_deck(target, batch)? || self.taken_by_collection(target, batch)?.is_some() {
             return Ok(true);
         }
         // Loose cards deleted together (drafts discarded at once) are one
@@ -385,15 +304,13 @@ impl Library {
     }
 
     fn loose_cards_worked_out(&self, shared: &str, batch: &Batch) -> Result<Vec<Uuid>> {
-        let ids: Vec<Uuid> = self
-            .conn
-            .prepare_cached("SELECT id FROM cards WHERE live = 0 AND delete_batch = ?1 ORDER BY id")?
-            .query_map(params![shared], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
         let mut loose = Vec::new();
-        for id in ids {
+        for id in self.in_batch(Table::Cards, shared)? {
             let card = EntityRef::Card(CardId::from_uuid(id));
-            if self.deleted_in(Table::Cards, id, batch)? && !self.taken_by_deck(card, batch)? {
+            if self.deleted_in(Table::Cards, id, batch)?
+                && !self.taken_by_deck(card, batch)?
+                && self.taken_by_collection(card, batch)?.is_none()
+            {
                 loose.push(id);
             }
         }
@@ -479,8 +396,99 @@ impl Library {
                 let together = self.loose_cards_in(batch, loose)?;
                 Ok((decks, if together.is_empty() { vec![card.as_uuid()] } else { together.to_vec() }))
             }
-            EntityRef::Collection(_) => Ok((decks, Vec::new())),
+            EntityRef::Collection(collection) => self.taken_with_collection(collection, batch),
         }
+    }
+
+    /// The collection deleted in the same batch that this deck or card went
+    /// with: the one its top deck names.
+    fn taken_by_collection(&self, target: EntityRef, batch: &Batch) -> Result<Option<CollectionId>> {
+        let deck = match target {
+            EntityRef::Deck(deck) => Some(deck.as_uuid()),
+            EntityRef::Card(card) => self
+                .conn
+                .prepare_cached("SELECT deck FROM cards WHERE id = ?1")?
+                .query_row(params![card.as_uuid()], |r| r.get(0))
+                .optional()?
+                .flatten(),
+            EntityRef::Collection(_) => None,
+        };
+        let Some(deck) = deck else { return Ok(None) };
+        let top = *self.above(deck, batch)?.last().unwrap_or(&deck);
+        let Some(collection) = self.raw_collection(DeckId::from_uuid(top))? else { return Ok(None) };
+        Ok(self
+            .deleted_in(Table::Collections, collection, batch)?
+            .then(|| CollectionId::from_uuid(collection)))
+    }
+
+    /// The deck and those it was in when `batch` was written, by the parent
+    /// as written, top last. A parent deleted before then held nothing. In a
+    /// loop, the top is the deck moved last, where the tree cuts it.
+    fn above(&self, deck: Uuid, batch: &Batch) -> Result<Vec<Uuid>> {
+        let mut parent = self.conn.prepare_cached("SELECT parent FROM decks WHERE id = ?1")?;
+        let mut chain = vec![deck];
+        let mut at = deck;
+        while let Some(up) = parent.query_row(params![at], |r| r.get(0)).optional()?.flatten() {
+            if let Some(from) = chain.iter().position(|d| *d == up) {
+                let top = super::tree::moved_last(&self.conn, &chain[from..])?;
+                chain.push(top);
+                break;
+            }
+            if !self.live(Table::Decks, up)? && !self.deleted_in(Table::Decks, up, batch)? {
+                break;
+            }
+            chain.push(up);
+            at = up;
+        }
+        Ok(chain)
+    }
+
+    /// The decks (each before what it holds) and cards deleted with a collection.
+    fn taken_with_collection(
+        &self,
+        collection: CollectionId,
+        batch: &Batch,
+    ) -> Result<(Vec<Uuid>, Vec<Uuid>)> {
+        // A delete from before deletes shared an id never took a collection's decks.
+        let Batch::Shared(shared) = batch else { return Ok((Vec::new(), Vec::new())) };
+        let mut decks: Vec<(usize, Uuid)> = Vec::new();
+        for deck in self.in_batch(Table::Decks, shared)? {
+            if self.deleted_in(Table::Decks, deck, batch)?
+                && self.taken_by_collection(EntityRef::Deck(DeckId::from_uuid(deck)), batch)?
+                    == Some(collection)
+            {
+                decks.push((self.above(deck, batch)?.len(), deck));
+            }
+        }
+        decks.sort_unstable();
+        // Asked once for each deck: many cards share one.
+        let mut held: std::collections::HashMap<Option<Uuid>, bool> = std::collections::HashMap::new();
+        let mut cards = Vec::new();
+        let mut deck_of = self.conn.prepare_cached("SELECT deck FROM cards WHERE id = ?1")?;
+        for card in self.in_batch(Table::Cards, shared)? {
+            let deck: Option<Uuid> = deck_of.query_row(params![card], |r| r.get(0))?;
+            let taken = if let Some(&known) = held.get(&deck) {
+                known
+            } else {
+                let from = self.taken_by_collection(EntityRef::Card(CardId::from_uuid(card)), batch)?;
+                held.insert(deck, from == Some(collection));
+                from == Some(collection)
+            };
+            if taken {
+                cards.push(card);
+            }
+        }
+        Ok((decks.into_iter().map(|(_, deck)| deck).collect(), cards))
+    }
+
+    /// The rows last deleted by the delete whose events share `shared`, by id.
+    fn in_batch(&self, table: Table, shared: &str) -> Result<Vec<Uuid>> {
+        let sql = format!("SELECT id FROM {} WHERE live = 0 AND delete_batch = ?1 ORDER BY id", table.name());
+        Ok(self
+            .conn
+            .prepare_cached(&sql)?
+            .query_map(params![shared], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// The cards in `decks` that `batch` deleted.
@@ -563,7 +571,7 @@ impl Library {
     }
 
     /// The live cards in these decks.
-    fn live_cards_in(&self, decks: &[Uuid]) -> Result<u32> {
+    pub(super) fn live_cards_in(&self, decks: &[Uuid]) -> Result<u32> {
         let mut in_deck =
             self.conn.prepare_cached("SELECT COUNT(*) FROM cards WHERE deck = ?1 AND live = 1")?;
         let mut total = 0u32;

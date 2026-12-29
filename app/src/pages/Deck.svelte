@@ -2,7 +2,7 @@
 <!-- A deck: its figures, ways to study it, its cards, and its progress. -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
+  import { isGone, answersWaiting, type Ask, type BrowseRow, type StudyMode, type Today, type Waiting } from "../core/api";
   import { notSavedYet, SAVING_FIRST } from "../nav/answers-waiting";
   import CardList from "../list/CardList.svelte";
   import { askedSort } from "../list/card-sort";
@@ -16,12 +16,16 @@
   import { ALL_SUSPENDED, whyNot, type Reasons } from "../review/suits";
   import type { Params } from "../nav/router.svelte";
   import { useApp } from "../nav/context";
+  import { covered } from "../nav/covered";
   import { allSuspended, readyIn, reviewDueLine } from "../home/ready";
   import PageHead from "./PageHead.svelte";
   import AskDialog, { type Answer } from "../names/AskDialog.svelte";
   import DeckPath from "../names/DeckPath.svelte";
   import MoveDialog from "../names/MoveDialog.svelte";
   import { dayText } from "../home/card";
+  import ChooseRow from "../home/ChooseRow.svelte";
+  import ChosenBar from "../home/ChosenBar.svelte";
+  import { Choosing } from "../home/choosing.svelte";
   import StackTree from "../home/StackTree.svelte";
   import { buildTree, decksInside, findNode, idsIn, sortTree, wholeDeck } from "../home/tree";
   import { longDate } from "../settings/time";
@@ -51,6 +55,12 @@
   const whole = $derived(found ? wholeDeck(found.node) : deck);
   const above = $derived(found ? found.path.slice(0, -1).map((n) => n.deck) : []);
   const inside = $derived(found ? sortTree(found.node.children, home.sort) : []);
+  /** The decks inside being chosen, to move, archive or delete together (decision 194). */
+  const choosing = new Choosing(() => inside);
+  let chooseRow = $state<ReturnType<typeof ChooseRow>>();
+  $effect.pre(() => {
+    if (deck?.hidden) chooseRow?.close();
+  });
   const collection = $derived(deck?.collection ? (library.collection(deck.collection) ?? null) : null);
   let asking = $state<"move" | "archive" | "delete" | null>(null);
   let asker: HTMLElement | null = null;
@@ -68,12 +78,23 @@
   /** The count failed: Delete doesn't ask on a guess, which could leave archived decks out. */
   let countFailed = $state(false);
 
+  /** Counts the asks, so a count that comes after another was made is left. */
+  let asks = 0;
+
   async function ask(what: "move" | "archive" | "delete", from: HTMLElement) {
+    asks += 1;
+    const mine = asks;
     asker = from;
     countFailed = false;
     restoreFailed = false;
     if (what === "delete") {
-      const counted = await library.core.deleteCounts(id).catch(() => null);
+      const counted = await library.core.deleteCounts([id]).catch(async (error: unknown) => {
+        // The page says so once it's read again.
+        if (isGone(error)) await library.settle();
+        return null;
+      });
+      // Asked over another page, it would be there unseen.
+      if (mine !== asks || router.current.key !== entryKey || covered(review)) return;
       countFailed = counted === null;
       if (counted === null) return;
       deleting = counted;
@@ -105,7 +126,7 @@
       label: "Delete",
       kind: "danger",
       act: async () => {
-        await library.core.deleteTree(id);
+        await library.core.deleteDecks([id]);
         await library.settle();
         leave();
       },
@@ -486,7 +507,8 @@
           </dl>
         </div>
       </section>
-      <section aria-labelledby="more-{id}">
+      <!-- Not beside the same words for the decks chosen. -->
+      {#if !choosing.on}<section aria-labelledby="more-{id}">
         <h2 class="head" id="more-{id}">More</h2>
         <div class="modes">
           <button class="mode" data-deck-settings onclick={(e) => router.push("deck-settings", { id }, e.currentTarget)}>
@@ -498,12 +520,15 @@
           <button class="mode" data-delete-deck onclick={(e) => void ask("delete", e.currentTarget)}><span><b>Delete</b></span></button>
         </div>
         {#if countFailed}<p class="problem" data-count-failed role="alert">Kata couldn't count what deleting {deck.name} takes, so it hasn't asked. Try again.</p>{/if}
-      </section>
+      </section>{/if}
     </aside>
 
-    {#if inside.length > 0}
+    {#if inside.length > 0 || choosing.on}
       <section class="inside" data-decks-inside aria-labelledby="inside-{id}">
-        <div class="head row-head"><h2 id="inside-{id}">Decks inside</h2><span>{n(inside.length)}</span></div>
+        <ChooseRow bind:this={chooseRow} {choosing} can={!deck.hidden && found !== null && decksInside(found.node) > 1} under="part">
+          <div class="row-head"><h2 id="inside-{id}">Decks inside</h2><span>{n(inside.length)}</span></div>
+        </ChooseRow>
+        {#if inside.length === 0}<p class="empty">No decks inside now.</p>{/if}
         <StackTree
           nodes={inside}
           main={home.main}
@@ -513,6 +538,7 @@
           ontoggle={(d) => home.toggle(d)}
           onopen={(d, from) => router.push("deck", { id: d }, from)}
           reduced={motion.reduced}
+          choosing={choosing.on ? choosing : null}
         />
       </section>
     {/if}
@@ -529,7 +555,7 @@
         {#if inside.length > 0}
           <!-- With decks inside: everything, or this deck's own cards (decision 126). -->
           <div class="scope" role="group" aria-label="Which cards">
-            <button data-scope="all" aria-pressed={!own} aria-label="Everything inside {deck.name}, {n(browsed)} cards" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
+            <button data-scope="all" aria-pressed={!own} aria-label="All {n(browsed)} cards, everything inside {deck.name}" onclick={() => choose(false)}><Icon name="stack" />All {n(browsed)}</button>
             <button data-scope="own" aria-pressed={own} aria-label="{deck.name} only, {n(ownTotal)} cards" onclick={() => choose(true)}
               ><Icon name="deck" /><span class="scope-label"><span class="scope-name" dir="auto">{deck.name}</span>&nbsp;only {n(ownTotal)}</span></button
             >
@@ -559,15 +585,21 @@
       {/if}
     </section>
   </div>
+  {#if choosing.on}<ChosenBar {choosing} />{/if}
   {#if asking === "move"}
     <MoveDialog
-      moving={deck}
+      moving={[deck]}
       decks={library.decks}
       collections={library.collections}
       move={async (parent, into) => {
-        await library.core.moveDeck(id, parent, into);
+        await library.core.moveDecks([id], parent, into);
         await library.settle();
         home.reveal(parent === null ? [] : (findNode(buildTree(library.decks, learnDay), parent)?.path.map((p) => p.deck.id) ?? []), id, (parent === null ? into : library.deck(parent)?.collection) ?? "none");
+      }}
+      create={async (name) => {
+        const into = await library.core.moveDecksToNew([id], name);
+        await library.settle();
+        home.reveal([], id, into);
       }}
       onclose={asked}
     />
@@ -636,7 +668,8 @@
     align-items: start;
   }
 
-  :global(.wide) .layout {
+  /* Only with room for both (`wide.ts`). */
+  :global(.sided) .layout {
     grid-template-columns: minmax(0, 1fr) 18rem;
     grid-template-areas: "figures side" "study side" "inside side" "cards side";
     column-gap: 2rem;
@@ -794,6 +827,11 @@
 
   .inside {
     grid-area: inside;
+    min-width: 0;
+  }
+
+  .inside .row-head {
+    flex: 1;
   }
 
   .head {
@@ -822,7 +860,7 @@
     font-weight: 400;
   }
 
-  :global(.wide) .side > section:first-child .head {
+  :global(.sided) .side > section:first-child .head {
     margin-top: 0;
   }
 
@@ -986,8 +1024,14 @@
 
   .tools {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     margin-bottom: 0.75rem;
+  }
+
+  /* The search takes its own line before there is no room to type in it. */
+  .tools > :global(.search) {
+    flex-basis: 9rem;
   }
 
   .add {

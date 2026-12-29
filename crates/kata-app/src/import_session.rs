@@ -18,7 +18,7 @@ use kata_core::model::CardKind;
 use kata_core::store::{Library, SourceState};
 use kata_import::apply::{self, LibraryAccess};
 use kata_import::file::{self, Format, Source};
-use kata_import::plan;
+use kata_import::plan::{self, Choices};
 use kata_import::text::{self, TextSource};
 use kata_import::{ImportError, Limits, PackageFiles};
 
@@ -390,8 +390,10 @@ impl Imports {
                 latest.planned = None;
             }
         }
-        let names = library.with(|lib| collection_names(lib)).map_err(CommandError::from)?;
-        let choices = options.choices(&names);
+        let (names, taken) = library
+            .with(|lib| Ok((collection_names(lib)?, lib.loose_decks_in_use()?)))
+            .map_err(CommandError::from)?;
+        let choices = Choices { taken, ..options.choices(&names) };
         let mut roles = Vec::new();
         let (plan, columns) = match &read.source {
             Source::Package(package) => {
@@ -812,6 +814,7 @@ mod tests {
             take_fields: true,
             keep_edits: true,
             deck: cells.to_vec(),
+            here: Vec::new(),
             new: NewCard {
                 kind: CardKind::Picture,
                 front: format!("![](cell.png)\n\n{}\n{}", BOXES[0], BOXES[1]),

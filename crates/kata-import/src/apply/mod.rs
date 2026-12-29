@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Applying a confirmed plan: 500 cards at a time, each batch storing its
 //! images and long fields first, links rewritten to the stored files, then
-//! written whole with one `import_batch`. The library is held for one file
+//! written whole with one `import_next`. The library is held for one file
 //! or one batch at a time, never across the import, so the app stays
 //! usable; Stop is read between files and between batches, and a stop
 //! leaves whole batches only.
@@ -11,7 +11,7 @@ mod parts;
 mod pictures;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,7 +20,9 @@ use kata_core::event::{EntityRef, MAX_FIELD_BYTES};
 use kata_core::ids::CollectionId;
 use kata_core::model::{CardKind, NewCard};
 use kata_core::store::media::stored_as;
-use kata_core::store::{ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack};
+use kata_core::store::{
+    FileDecks, ImportBatch, ImportCard, ImportCollection, Library, MEDIA_BYTES, PutBack, free_name,
+};
 
 use self::parts::{Here, Words};
 use crate::convert::escape::encode_uri;
@@ -73,9 +75,13 @@ pub struct ImportSummary {
     pub updated: u32,
     /// Answers that came in.
     pub answers: u32,
-    /// The collections new cards went to, each with its place in the plan's
-    /// list: one made may have another name than it was asked by.
-    pub collections: Vec<(usize, CollectionId)>,
+    /// The collections new cards were sent to, none for no collection, each
+    /// with its place in the plan's list, once: one made may have another name
+    /// than it was asked by.
+    pub collections: Vec<(usize, Option<CollectionId>)>,
+    /// The collections the decks that took them are in as the import ends,
+    /// none for no collection: a deck moved meanwhile takes its cards along.
+    pub now_in: BTreeSet<Option<CollectionId>>,
     /// Answers dated after the import began, moved back to it.
     pub moved_from_future: u32,
     /// Media the plan listed, and any found unusable while storing.
@@ -102,7 +108,9 @@ pub fn apply<L: LibraryAccess>(
     stop: &AtomicBool,
 ) -> Result<ImportSummary, ImportError> {
     let total = u32::try_from(plan.cards.len()).unwrap_or(u32::MAX);
-    let started_ms = library.with(|lib| Ok(lib.now_ms())).map_err(core_error)?;
+    let (started_ms, taken) =
+        library.with(|lib| Ok((lib.now_ms(), lib.loose_decks_in_use()?))).map_err(core_error)?;
+    let apart = apart(plan, &taken);
     let mut summary = ImportSummary { not_kept: plan.media.not_kept.clone(), ..ImportSummary::default() };
     let mut store = Store { plan, files, stored: HashMap::new(), library, stop };
     let mut collections = plan.collections.clone();
@@ -110,7 +118,11 @@ pub fn apply<L: LibraryAccess>(
     summary.skipped = plan.skipped.iter().copied().filter(|&(why, _)| is_left_out(why)).collect();
     let (mut skipped, mut left, mut bare) = (0, 0, 0);
     let mut done = 0_u32;
+    let (mut to, mut decks) = (None, FileDecks::default());
     for (into, batch) in batches(plan) {
+        if to.replace(into) != Some(into) {
+            decks.next_collection();
+        }
         if stop.load(Ordering::SeqCst) {
             summary.stopped_at = Some(done);
             break;
@@ -118,7 +130,13 @@ pub fn apply<L: LibraryAccess>(
         let mut cards = Vec::with_capacity(batch.len());
         let mut stopped = false;
         for planned in &batch {
-            match store.card(planned, &mut summary.not_kept)? {
+            let mut ready = store.card(planned, &mut summary.not_kept)?;
+            if let Ready::Card(card) | Ready::Left(card) = &mut ready
+                && let Some(name) = made_new(plan, planned).and_then(|top| apart.get(top))
+            {
+                card.deck[0].clone_from(name);
+            }
+            match ready {
                 Ready::Card(card) => cards.push(*card),
                 Ready::Left(card) => {
                     left += 1;
@@ -140,11 +158,11 @@ pub fn apply<L: LibraryAccess>(
         if !cards.is_empty() {
             let collection = into.map_or(ImportCollection::Nowhere, |at| collections[at].clone());
             let batch = ImportBatch { collection, cards, started_ms };
-            let report = library.with(|lib| lib.import_batch(&batch)).map_err(core_error)?;
-            if let (Some(at), Some(made)) = (into, report.collection) {
-                collections[at] = ImportCollection::Existing(made);
-                if !summary.collections.contains(&(at, made)) {
-                    summary.collections.push((at, made));
+            let report = library.with(|lib| lib.import_next(&batch, &mut decks)).map_err(core_error)?;
+            if let Some(at) = into.filter(|_| report.collection.is_some() || report.added > 0) {
+                collections[at] = report.collection.into();
+                if !summary.collections.contains(&(at, report.collection)) {
+                    summary.collections.push((at, report.collection));
                 }
             }
             summary.added += report.added;
@@ -155,6 +173,8 @@ pub fn apply<L: LibraryAccess>(
         done += u32::try_from(batch.len()).unwrap_or(u32::MAX);
         progress(Progress { done, total, stage: Stage::Cards });
     }
+    // The cards are in whether or not this can be read.
+    summary.now_in = library.with(|lib| lib.import_went_to(&decks)).unwrap_or_default();
     for (why, more) in
         [(SkipWhy::TooLarge, skipped), (SkipWhy::ImageOcclusion, bare), (SkipWhy::Pictures, left)]
     {
@@ -165,6 +185,26 @@ pub fn apply<L: LibraryAccess>(
         }
     }
     Ok(summary)
+}
+
+/// The top deck a new card goes to in no collection, when none of the
+/// file's cards were there as the plan was made.
+fn made_new<'p>(plan: &ImportPlan, planned: &'p PlannedCard) -> Option<&'p str> {
+    let is_nowhere = planned.into.is_none_or(|at| plan.collections[at] == ImportCollection::Nowhere);
+    let is_new = planned.card.matched.is_none() && planned.card.here.is_empty();
+    planned.card.deck.first().filter(|_| is_nowhere && is_new).map(String::as_str)
+}
+
+/// New names for the plan's new top decks in no collection that a deck here
+/// has `taken` the name of since: that one holds other cards.
+fn apart<'p>(plan: &'p ImportPlan, taken: &HashSet<String>) -> HashMap<&'p str, String> {
+    let tops: HashSet<&str> =
+        plan.cards.iter().filter_map(|c| c.card.deck.first()).map(String::as_str).collect();
+    let new: HashSet<&str> = plan.cards.iter().filter_map(|planned| made_new(plan, planned)).collect();
+    new.into_iter()
+        .filter(|top| taken.contains(*top))
+        .map(|top| (top, free_name(top, |name| taken.contains(name) || tops.contains(name))))
+        .collect()
 }
 
 /// The plan's cards, up to [`BATCH`] at a time, each batch's new cards all

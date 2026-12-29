@@ -69,14 +69,24 @@ function tauriOver(fake: FakeCore): TauriCore {
           return await fake.createCollection(text("name"));
         case "rename_deck":
           return await fake.renameDeck(text("id"), text("name"));
-        case "move_deck":
-          return await fake.moveDeck(text("id"), maybe("parent"), maybe("collection"));
+        case "rename_collection":
+          return await fake.renameCollection(text("id"), text("name"));
+        case "move_decks":
+          return await fake.moveDecks(a["ids"] as string[], a["parent"] as string | null, a["collection"] as string | null);
+        case "move_decks_to_new":
+          return await fake.moveDecksToNew(a["ids"] as string[], text("name"));
+        case "archive_decks":
+          return await fake.archiveDecks(a["ids"] as string[]);
         case "set_archived":
           return await fake.setArchived(text("kind") as "deck" | "collection", text("id"), a["archived"] as boolean);
         case "delete_counts":
-          return await fake.deleteCounts(text("id"));
-        case "delete_tree":
-          return await fake.deleteTree(text("id"));
+          return await fake.deleteCounts(a["ids"] as string[]);
+        case "delete_decks":
+          return await fake.deleteDecks(a["ids"] as string[]);
+        case "collection_counts":
+          return await fake.collectionCounts(text("id"));
+        case "delete_collection":
+          return await fake.deleteCollection(text("id"), a["keepDecks"] as boolean);
         case "archived":
           return await fake.archived();
         case "recently_deleted":
@@ -457,7 +467,7 @@ describe.each(implementations)("%s", (_, make) => {
     expect((await failure(core.browse(ALL, null, MAX_PAGE + 1))).kind).toBe("badInput");
     expect((await failure(core.browse({ ...ALL, text: "x".repeat(201) }, null, 10))).kind).toBe("badInput");
     expect((await failure(core.renameDeck("x", "Name"))).kind).toBe("badId");
-    expect((await failure(core.moveDeck("x", null, null))).kind).toBe("badId");
+    expect((await failure(core.moveDecks(["x"], null, null))).kind).toBe("badId");
   });
 
   test("decks and collections are made, named and moved", async () => {
@@ -469,13 +479,40 @@ describe.each(implementations)("%s", (_, make) => {
     let found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kanji", collection, total: 0, due: 0 });
     await core.renameDeck(deck, "Kana");
-    await core.moveDeck(deck, null, null);
+    await core.moveDecks([deck], null, null);
     found = (await core.decks(today())).decks.find((d) => d.id === deck);
     expect(found).toMatchObject({ name: "Kana", collection: null });
     const names = (await core.decks(today())).decks.map((d) => d.name);
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
     const twin = await core.createDeck("Kana", null);
     expect(twin).not.toBe(deck);
+  });
+
+  test("a refused change to several decks changes none, and says why", async () => {
+    const core = make();
+    const [one, two] = [await core.createDeck("One", null), await core.createDeck("Two", null)];
+    const uni = await core.createCollection("Uni");
+    await core.deleteDecks([two]);
+    const both = [one, two];
+    for (const refused of [core.moveDecks(both, null, uni), core.moveDecksToNew(both, "Made"), core.archiveDecks(both), core.deleteDecks(both), core.deleteCounts(both)]) {
+      expect((await failure(refused)).kind).toBe("gone");
+    }
+    expect((await failure(core.moveDecksToNew([one], " "))).kind).toBe("badName");
+    expect((await failure(core.archiveDecks(["x"]))).kind).toBe("badId");
+    expect((await failure(core.renameCollection("x", "Name"))).kind).toBe("badId");
+    expect((await core.collections()).map((c) => c.name)).not.toContain("Made");
+    expect((await core.decks(today())).decks.find((d) => d.id === one)).toMatchObject({ collection: null });
+    await core.renameCollection(uni, " University ");
+    expect((await core.collections()).find((c) => c.id === uni)?.name).toBe("University");
+    await core.setArchived("collection", uni, true);
+    await core.moveDecks([one], null, uni);
+    expect(await core.collectionCounts(uni)).toEqual({ decks: 1, cards: 0 });
+    expect(await core.deleteCollection(uni, false)).toEqual({ decks: 1, cards: 0 });
+    for (const missing of [core.renameCollection(uni, "Name"), core.collectionCounts(uni), core.deleteCollection(uni, true)]) {
+      expect((await failure(missing)).kind).toBe("gone");
+    }
+    await core.restoreDeleted({ kind: "collection", id: uni });
+    expect((await core.archived()).map((a) => a.name)).toContain("University");
   });
 
   test("bad names are refused with the reason", async () => {
@@ -689,9 +726,15 @@ test("each argument reaches its command by name", async () => {
   await core.createDeck("n", "c");
   await core.createCollection("n");
   await core.renameDeck("i", "n");
-  await core.moveDeck("i", "p", null);
+  await core.renameCollection("i", "n");
+  await core.moveDecks(["i", "j"], "p", null);
+  await core.moveDecksToNew(["i"], "n");
+  await core.archiveDecks(["i"]);
   await core.setArchived("collection", "i", true);
-  await core.deleteTree("i");
+  await core.deleteCounts(["i"]);
+  await core.deleteDecks(["i"]);
+  await core.collectionCounts("i");
+  await core.deleteCollection("i", true);
   await core.archived();
   await core.recentlyDeleted();
   await core.restoreDeleted({ kind: "card", id: "i" });
@@ -751,9 +794,15 @@ test("each argument reaches its command by name", async () => {
     ["create_deck", { name: "n", collection: "c" }],
     ["create_collection", { name: "n" }],
     ["rename_deck", { id: "i", name: "n" }],
-    ["move_deck", { id: "i", parent: "p", collection: null }],
+    ["rename_collection", { id: "i", name: "n" }],
+    ["move_decks", { ids: ["i", "j"], parent: "p", collection: null }],
+    ["move_decks_to_new", { ids: ["i"], name: "n" }],
+    ["archive_decks", { ids: ["i"] }],
     ["set_archived", { kind: "collection", id: "i", archived: true }],
-    ["delete_tree", { id: "i" }],
+    ["delete_counts", { ids: ["i"] }],
+    ["delete_decks", { ids: ["i"] }],
+    ["collection_counts", { id: "i" }],
+    ["delete_collection", { id: "i", keepDecks: true }],
     ["archived", {}],
     ["recently_deleted", {}],
     ["restore_deleted", { kind: "card", id: "i" }],
@@ -1365,8 +1414,8 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
     await core.setArchived("deck", deck, true);
     expect((await core.archived())[0]?.cards).toBe(1);
-    expect(await core.deleteCounts(deck)).toEqual({ decks: 1, cards: 1 });
-    expect(await core.deleteTree(deck)).toEqual({ decks: 1, cards: 1 });
+    expect(await core.deleteCounts([deck])).toEqual({ decks: 1, cards: 1 });
+    expect(await core.deleteDecks([deck])).toEqual({ decks: 1, cards: 1 });
   });
 
   test("a draft goes with its deck, and comes back with it", async () => {
@@ -1374,7 +1423,7 @@ describe.each(studyCores)("%s drafts and connections", (_, over) => {
     const core = over(fake);
     const deck = await core.createDeck("Cells", null);
     const draft = fake.addDraftCard(deck, "basic", "Ribosome", "Protein", note);
-    await core.deleteTree(deck);
+    await core.deleteDecks([deck]);
     expect(await core.draftIds()).toEqual([]);
     expect(await core.keepCards([draft], {})).toEqual({ drafts: 0, suggestions: 0, gone: 1 });
     const [binned] = await core.recentlyDeleted();

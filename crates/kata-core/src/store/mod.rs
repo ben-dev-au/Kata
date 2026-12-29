@@ -24,6 +24,7 @@ mod rewind;
 mod schema;
 mod search;
 mod settings;
+mod several;
 mod snapshot;
 mod state;
 mod stats;
@@ -60,8 +61,8 @@ pub use self::edit::{CardPreview, EditOutcome, EditStamp, EditableCard};
 pub use self::export::EXPORT_FORMAT;
 pub use self::fold::lower_text;
 pub use self::import::{
-    BatchReport, HeldAnswers, ImportBatch, ImportCard, ImportCollection, ImportReview, MAX_SOURCE_ID_BYTES,
-    PutBack, SourceState, free_name,
+    BatchReport, FileDecks, HeldAnswers, ImportBatch, ImportCard, ImportCollection, ImportReview,
+    MAX_SOURCE_ID_BYTES, PutBack, SourceState, free_name,
 };
 pub use self::matching::{CardMatch, MatchField};
 pub use self::media::{ImageKind, MEDIA_BYTES};
@@ -869,7 +870,8 @@ impl Library {
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         let mut pending = Pending::default();
-        // One write is one change: its deletes are one delete.
+        // One write is one change: its deletes are one delete, unless they
+        // say which they are part of.
         let first = EventId { device: self.device, seq };
         for mut op in ops {
             if let Op::Delete { batch: batch @ None, .. } = &mut op {

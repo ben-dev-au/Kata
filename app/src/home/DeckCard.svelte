@@ -10,7 +10,7 @@
   import ProgressBar from "./ProgressBar.svelte";
   import { cardWords, comesRound, mainNumber, newWords, type MainNumber } from "./card";
   import Stack from "./Stack.svelte";
-  import { stackOf } from "./stack";
+  import { roomFor, stackOf, turned } from "./stack";
   import type { Totals } from "./totals";
 
   interface Props {
@@ -44,9 +44,9 @@
 
 <!-- The sheets sit beside the card, under it: the card is the top sheet alone.
      Every card keeps the expand column, so names line up (decision 127). -->
-<div class="item" style:margin-bottom="{(stack.pad + 10).toFixed(0)}px">
+<div class="item" style:margin={roomFor(stack)}>
   <Stack {stack} />
-  <div class="card" style:transform={stack.tilt === 0 || expanded ? undefined : `rotate(${stack.tilt.toFixed(2)}deg)`}>
+  <div class="card" style:transform={stack.tilt === 0 || expanded ? undefined : turned(stack.tilt)}>
     {#if inside > 0 && ontoggle}
       <button class="expand" data-expand={deck.id} aria-expanded={expanded ?? false} aria-label="{deck.name}: {inside === 1 ? "1 deck" : `${n(inside)} decks`} inside" onclick={ontoggle}><Icon name="chevron" /></button>
     {:else}
@@ -100,6 +100,7 @@
 
 <style>
   .item {
+    container-type: inline-size;
     position: relative;
   }
 

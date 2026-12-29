@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
-import { stackOf } from "./stack";
+import { roomFor, stackOf } from "./stack";
 
 const ID = "00000000-0000-4000-8000-000000000001";
 
@@ -26,7 +26,7 @@ test("the same deck stacks the same way every time", () => {
 test("a mastered deck stacks neatly, an unmastered one loosely", () => {
   const spread = (mastered: number) => {
     const stack = stackOf(ID, { due: 16, mastered, total: 40 });
-    return Math.max(...stack.sheets.map((s) => Math.abs(s.x) + Math.abs(s.turn)), Math.abs(stack.tilt));
+    return Math.max(...stack.sheets.map((s) => Math.abs(s.x) + Math.abs(s.lift)), Math.abs(stack.tilt));
   };
   expect(spread(40)).toBe(0);
   expect(spread(0)).toBeGreaterThan(spread(30));
@@ -37,9 +37,15 @@ test("offsets stay small enough not to cover a neighbour", () => {
     const stack = stackOf(`deck-${String(n)}`, { due: 40, mastered: 0, total: 40 });
     for (const sheet of stack.sheets) {
       expect(Math.abs(sheet.x)).toBeLessThanOrEqual(8);
-      expect(Math.abs(sheet.turn)).toBeLessThanOrEqual(3.6);
+      expect(Math.abs(sheet.lift)).toBeLessThanOrEqual(9);
       expect(sheet.y).toBeLessThanOrEqual(stack.pad);
     }
-    expect(Math.abs(stack.tilt)).toBeLessThanOrEqual(1.4);
+    expect(Math.abs(stack.tilt)).toBeLessThanOrEqual(3.5);
   }
+});
+
+test("a pile's room holds its furthest corner each way", () => {
+  expect(roomFor({ sheets: [], pad: 0, tilt: 0 })).toBe("0.0px 0 calc(0.0px + var(--space-head))");
+  expect(roomFor({ sheets: [{ x: 0, y: 6, lift: -8 }, { x: 0, y: 3, lift: 4 }], pad: 6, tilt: 1 })).toBe("2.0px 0 calc(14.0px + var(--space-head))");
+  expect(roomFor({ sheets: [{ x: 0, y: 6, lift: 1 }], pad: 6, tilt: -3 })).toBe("3.0px 0 calc(7.0px + var(--space-head))");
 });

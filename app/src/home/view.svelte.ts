@@ -4,6 +4,7 @@
 // expanded (decision 113) and which collections are folded (decision 175),
 // shared by both views. Read once at start;
 // each change is kept at once.
+import { SvelteSet } from "svelte/reactivity";
 import { readSetting, writeSetting } from "../settings/stored";
 import { MAIN_NUMBER_KEY, readMain, type MainNumber } from "./card";
 import { readSort, writeSort, type SortChoice } from "./sort";
@@ -28,6 +29,8 @@ export class HomeView {
   #main = $state<MainNumber>("cards");
   #sort = $state<SortChoice>(readSort(null));
   #layout = $state<Layout>("stacks");
+  /** The pages decks are being chosen on, by their keys: a bar then stands where a phone's tabs do (decision 194). */
+  readonly choosing = new SvelteSet<number>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- replaced whole, never changed in place
   #expanded = $state.raw<ReadonlySet<string>>(new Set());
   /** Kept as those folded, so a collection is open until someone folds it. */

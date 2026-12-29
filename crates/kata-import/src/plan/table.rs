@@ -153,7 +153,7 @@ pub struct Table {
 pub(super) struct Filling {
     table: Table,
     ids: HashMap<String, u32>,
-    stay: BTreeMap<Vec<String>, Vec<CollectionId>>,
+    stay: BTreeMap<Vec<String>, Vec<Option<CollectionId>>>,
 }
 
 /// A card before its tags are numbered.
@@ -192,7 +192,7 @@ impl Filling {
                 (id, kept)
             })
             .collect();
-        if let Some(here) = row.here.and_then(|state| state.collection) {
+        if let Some(here) = row.here.map(|state| state.collection) {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
         let Row { key, note, source_type, kind, state, written, takes, .. } = row;
@@ -209,7 +209,7 @@ impl Filling {
 
     pub fn finish(mut self, places: &mut Places) -> Table {
         for (path, ids) in self.stay {
-            let at = |id| place_in(&mut places.collections, &ImportCollection::Existing(id));
+            let at = |id| place_in(&mut places.collections, &ImportCollection::from(id));
             self.table.stay.insert(path, ids.into_iter().map(at).collect());
         }
         self.table.into = places.decks.iter().map(|(path, place)| (path.clone(), place.into)).collect();

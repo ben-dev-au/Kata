@@ -5,6 +5,7 @@
 use super::*;
 
 /// The page's commands.
+#[allow(clippy::too_many_lines, reason = "a list, a line for each command")]
 pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         app_info,
@@ -17,11 +18,16 @@ pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool +
         create_deck,
         create_collection,
         rename_deck,
-        move_deck,
+        rename_collection,
+        move_decks,
+        move_decks_to_new,
+        archive_decks,
         set_archived,
         delete_counts,
         hidden_decks,
-        delete_tree,
+        delete_decks,
+        collection_counts,
+        delete_collection,
         archived,
         recently_deleted,
         restore_deleted,
