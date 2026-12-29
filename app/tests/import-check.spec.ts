@@ -285,6 +285,23 @@ test("a_card_given_its_front_stays_open_though_the_others_were_left_out", async 
   await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-both");
 });
 
+test("all_given_their_front_are_asked_for_their_back_and_not_said_to_be_kept", async ({ page }) => {
+  await openChecks(page, "two both gaps.apkg");
+  await line(page, "word-1").click();
+  await card(page).locator("[data-leave-all]").click();
+  await expect(settled(page)).toContainText("12 cards left out");
+  if (isPhone(page) && !(await line(page, "both").isVisible())) await top(page).locator("[data-check-list]").click();
+  await line(page, "both").click();
+  await card(page).locator("[data-use]", { hasText: "Reading" }).click();
+  await card(page).locator("[data-keep-all]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
+  await expect(settled(page)).toHaveCount(0);
+  await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
+  await card(page).locator("[data-keep-all]").click();
+  await expect(settled(page)).toContainText("2 cards kept");
+  await expect(go(page)).toHaveText("Import 26 cards");
+});
+
 test("a_card_no_longer_listed_leaves_the_way_out", async ({ page }) => {
   await openChecks(page);
   await line(page, "word-1").click();

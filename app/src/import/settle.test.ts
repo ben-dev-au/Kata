@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 import type { ImportPlan, SettleChoice, SkipWhy } from "../core/api";
 import { FakeCore } from "../core/fake";
-import type { Choices, RowRef } from "./choices";
+import { NONE, type Choices, type RowRef } from "./choices";
 import { ImportFlow } from "./flow.svelte";
 import { askAgain, kept, settleAll as settleGroup, settleOne, setTypeKind, takeBack, tickCard, tickDeck, toggleField, undoAll } from "./settle";
 
@@ -155,6 +155,38 @@ test("a card given its front isn't left out with the others that lack a back, an
   await flow.choose((c) => askAgain(c, both, { type: "5", why: row?.check?.why ?? "emptyBack" }));
   await flow.choose((c) => settleAll(plan())(c, type(), { type: "5", why: "emptyFront" }, "out"));
   expect([ask("5", "emptyFront"), plan().cards]).toEqual(["0 of 1 1", 24]);
+});
+
+test("cards given their front together aren't left out with those that lack a back, and can be", async () => {
+  const { flow, plan, type, ask } = await gaps("two both gaps.apkg");
+  const FRONT = { type: "5", why: "emptyFront" } as const;
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  await flow.choose((c) => settleAll(plan())(c, type(), FRONT, kept("emptyFront", { field: 1 })));
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["2 of 14 12", 24]);
+  const back = flow.choices;
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, kept("emptyBack", { field: MEANING })));
+  expect(plan().cards).toBe(26);
+  await flow.choose(() => back);
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  expect([plan().checks.filter((g) => g.type === "5").reduce((all, g) => all + g.asks, 0), plan().cards]).toEqual([0, 24]);
+});
+
+test("a deck ticked brings back what was left out by itself there, and nothing in another", async () => {
+  const { flow, plan, type } = await gaps();
+  const muscles = { path: ["Made-up anatomy", "Muscles"], card: "anki:made-up" };
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  const ticked = tickDeck(settleOne(flow.choices, muscles, WORDS, "out"), plan(), muscles.path, true);
+  // Asked about by itself: with no choice of its own it would be left out with those of the other deck.
+  expect([ticked.settled.get(muscles.card)?.settle, ticked.groups]).toEqual(["asked", flow.choices.groups]);
+  const alone = tickDeck(settleOne(NONE, muscles, WORDS, "out"), plan(), muscles.path, true);
+  expect(alone.settled.size).toBe(0);
+});
+
+test("a field chosen for one card takes the place of its type's", async () => {
+  const { flow, plan, type } = await gaps();
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, kept("emptyBack", { field: MEANING })));
+  await flow.choose((c) => settleOne(askAgain(c, card("word-0"), WORDS), card("word-0"), WORDS, kept("emptyBack", { field: 1 })));
+  expect((await flow.look(BONES, "anki:gap-word-0"))?.back).toBe("wurd 1");
 });
 
 /** Made-up numbers, the same each time. */

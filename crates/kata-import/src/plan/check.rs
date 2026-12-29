@@ -189,12 +189,13 @@ impl Asking<'_> {
         // A card may lack one side, then the other once the first is given:
         // each time round gives a side, so there are few.
         'sides: loop {
+            // The others were left out, not one that was given something.
+            let is_other = together && fill == Fill::default();
             for settle in self.groups(lacking) {
                 let given = match settle {
-                    Settle::Out if together => {
+                    Settle::Out if is_other => {
                         return Settled { fill, ..as_is(Err(lacking), lacking, Stands::Left, true) };
                     }
-                    // The others were left out, not one said something of.
                     Settle::Out | Settle::Asked => continue,
                     Settle::Keep(given) => fill.or(given),
                 };

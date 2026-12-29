@@ -168,9 +168,10 @@ pub struct CheckGroup {
     pub cards: u32,
     /// Those still to settle.
     pub asks: u32,
-    /// The keys of those of them that something was said of by themselves:
-    /// leaving the others out leaves them.
-    pub alone: Vec<String>,
+    /// Those of them that something was said of by themselves, or that were
+    /// given their other side, each with its deck: leaving the others out
+    /// leaves them.
+    pub alone: Vec<(String, Vec<String>)>,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
@@ -567,7 +568,7 @@ impl Table {
     #[must_use]
     pub fn checks(&self, choices: &Choices) -> Vec<CheckGroup> {
         let mut groups: BTreeMap<(SkipWhy, Option<i64>), CheckGroup> = BTreeMap::new();
-        for (card, check) in self.all().filter_map(|(_, card)| Some((card, card.check?))) {
+        for (path, card, check) in self.all().filter_map(|(path, card)| Some((path, card, card.check?))) {
             let why = check.why;
             let group = groups.entry((why, card.source_type)).or_insert_with(|| CheckGroup {
                 type_id: card.type_id(),
@@ -580,8 +581,8 @@ impl Table {
             group.cards += 1;
             if check.stands == Stands::Asks {
                 group.asks += 1;
-                if choices.settled.contains_key(&card.key) {
-                    group.alone.push(card.key.clone());
+                if card.given.is_some() || choices.settled.contains_key(&card.key) {
+                    group.alone.push((card.key.clone(), path.to_vec()));
                 }
             }
             group.together += u32::from(check.together);

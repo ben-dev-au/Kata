@@ -10,7 +10,7 @@ use kata_import::plan::{
 use serde::{Deserialize, Serialize};
 
 use crate::import_table::{FieldSide, MAX_CARDS, Planned, Reading, TagView};
-use crate::import_view::SkipView;
+use crate::import_view::{CardAt, SkipView};
 
 /// What a source type's cards were chosen to come in as.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -147,8 +147,8 @@ pub struct GroupView {
     pub cards: u32,
     /// Those still to settle.
     pub asks: u32,
-    /// Those of them something was said of by themselves, by their keys.
-    pub alone: Vec<String>,
+    /// Those of them settled by themselves, or given their other side.
+    pub alone: Vec<CardAt>,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
@@ -160,7 +160,7 @@ impl From<&CheckGroup> for GroupView {
             why: group.why.into(),
             cards: group.cards,
             asks: group.asks,
-            alone: group.alone.clone(),
+            alone: group.alone.iter().cloned().map(|(key, path)| CardAt { key, path }).collect(),
             together: group.together,
         }
     }

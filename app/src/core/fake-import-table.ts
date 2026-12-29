@@ -136,8 +136,11 @@ type Made = { why: SkipWhy | null; input: CardInput; tags: MadeCard["tags"] };
 function written(source: SourceCard, given: readonly FieldSide[], said: Said, how: How): Made {
   const sides = [...given];
   const at = (withThis: WithChoice | undefined) => (withThis !== undefined && "field" in withThis ? withThis.field : -1);
-  if (at(how.fill.front) >= 0) sides[at(how.fill.front)] = "front";
-  if (at(how.fill.back) >= 0) sides[at(how.fill.back)] = "back";
+  for (const to of ["front", "back"] as const) {
+    if (how.fill[to] === undefined) continue;
+    // What filled the side before gives way.
+    sides.forEach((now, i) => (sides[i] = i === at(how.fill[to]) && now !== "picture" ? to : now === to ? "out" : now));
+  }
   const side = (wanted: FieldSide) => source.fields.filter((text, i) => sides[i] === wanted && text !== "").join("\n\n");
   const words = (withThis: WithChoice | undefined, else_: string) => (withThis !== undefined && "words" in withThis ? withThis.words : else_);
   const input: CardInput = { kind: source.kind, front: words(how.fill.front, side("front")), back: words(how.fill.back, side("back")), extra: side("extra"), choices: [] };
@@ -191,8 +194,8 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
   for (let again = true; again; ) {
     again = false;
     for (const { settle } of (chosen.options.groups ?? []).filter((g) => g.type === (source.type ?? "") && g.why === lacking)) {
-      // The others were left out, not one said something of.
-      if (settle === "asked" || (settle === "out" && own !== undefined)) continue;
+      // The others were left out, not one that was given something.
+      if (settle === "asked" || (settle === "out" && (own !== undefined || Object.keys(fill).length > 0))) continue;
       if (settle === "out") return stands(made, "left", true, lacking);
       const given = { ...settle.keep, ...fill };
       const next = keep(given);
@@ -234,11 +237,11 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
 /** The cards of each type that lack the same, the smallest group first. */
 export function checksOf(cards: readonly MadeCard[], settled: PlanOptions["settled"] = {}): CheckGroup[] {
   const groups = new Map<string, CheckGroup>();
-  for (const { source, check } of cards) {
+  for (const { source, check, given } of cards) {
     if (check === null) continue;
     const id = `${check.why} ${source.type ?? ""}`;
     const group = groups.get(id) ?? { type: source.type ?? "", why: check.why, cards: 0, asks: 0, alone: [], together: 0 };
-    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && settled[source.key] !== undefined ? [...group.alone, source.key] : group.alone, together: group.together + (check.together ? 1 : 0) });
+    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path }] : group.alone, together: group.together + (check.together ? 1 : 0) });
   }
   return [...groups.values()].sort((a, b) => a.cards - b.cards);
 }

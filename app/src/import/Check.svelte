@@ -117,7 +117,10 @@
     const from = view.checking;
     if (from === null || note === undefined || list === undefined || settling) return;
     view.settled = null;
-    const { asks, alone } = list.group;
+    const { alone } = list.group;
+    /** Given one side, a card may wait under what else it lacks: still to settle. */
+    const waiting = (of: ImportPlan) => of.checks.reduce((all, g) => all + (g.type === from.group.type ? g.asks : 0), 0);
+    const asks = waiting(plan);
     const name = nameOf(note);
     const how = choice === "out" ? "left out" : "kept";
     const ref = { path: note.path, card: note.key };
@@ -128,8 +131,8 @@
       return;
     }
     view.drafts.delete(draftId(from.key, from.group.why));
-    const left = now.checks.find((g) => groupId(g) === groupId(from.group))?.asks ?? 0;
-    const it = all ? null : await checks.find(from, now).catch(() => null);
+    const count = asks - waiting(now);
+    const it = await checks.find(from, now).catch(() => null);
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
     const next = isHalfway ? it.card : await checks.after(from, now).catch(() => null);
@@ -139,7 +142,7 @@
     const isStill = view.checking === from;
     if (isStill && next !== null) view.checking = next;
     if (isStill && next === null) view.isCardOpen = false;
-    if (!isHalfway) view.settled = { words: `${all ? plural(asks - left, "card") : name} ${how}`, back, card: from };
+    if (all ? count > 0 : !isHalfway) view.settled = { words: `${all ? plural(count, "card") : name} ${how}`, back, card: from };
     settling = false;
     if (!isStill) return;
     if (next === null && isPhone()) await toRow();

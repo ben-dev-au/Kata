@@ -333,7 +333,16 @@ fn a_card_settled_by_itself_isnt_left_out_with_the_others() {
         (Some((Stands::Asks, false)), Some((Stands::Left, true)))
     );
     let checks = plan.table.checks(&choices);
-    assert_eq!((checks[0].asks, &checks[0].alone[..]), (1, &[key(1)][..]));
+    assert_eq!((checks[0].asks, &checks[0].alone[..]), (1, &[(key(1), vec!["Words".to_string()])][..]));
+    // The same when its front came with its type's others.
+    choices.settled.clear();
+    choices.groups.insert(group(VOCAB, SkipWhy::EmptyFront), vec![front(With::Field(2))]);
+    let plan = planned(&package, &choices);
+    assert_eq!(
+        (stands(&plan, 1), stands(&plan, 2)),
+        (Some((Stands::Asks, false)), Some((Stands::Left, true)))
+    );
+    assert_eq!(plan.table.checks(&choices)[0].alone.len(), 1);
 }
 
 #[test]

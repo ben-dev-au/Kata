@@ -71,16 +71,18 @@ export function askAgain(choices: Choices, ref: RowRef & { card: string }, group
 /** Every card of `group` settled that isn't yet, and no other. A field all of the type's cards lack a side for is that side's from now on. */
 export function settleAll(choices: Choices, type: SourceType | undefined, group: GroupRef & Pick<CheckGroup, "alone">, settle: SettleChoice): Choices {
   const settled = new Map(choices.settled);
-  // What is said of the others doesn't reach one something was said of by itself.
-  for (const key of group.alone) {
+  const isLeft = choices.groups.some((g) => g.settle === "out" && isOf(group)(g));
+  // What is said of the others doesn't reach one settled by itself, and leaving them out reaches none given its other side.
+  for (const { key, path } of group.alone) {
     const card = settled.get(key);
-    if (card === undefined) continue;
-    if (card.settle === "asked" && !isCovered(choices, group)) settled.delete(key);
+    if (card === undefined) {
+      if (isLeft || settle === "out") settled.set(key, { path, type: group.type, why: group.why, settle });
+    } else if (card.settle === "asked" && !isCovered(choices, group)) settled.delete(key);
     else settled.set(key, { ...card, settle: both(card.settle, settle) });
   }
   const rest = { ...choices, settled };
   // With the others left out, those were all there were.
-  if (rest.groups.some((g) => g.settle === "out" && isOf(group)(g))) return rest;
+  if (isLeft) return rest;
   const side = sideOf(group.why);
   const given = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
   if (type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
@@ -167,8 +169,11 @@ export function tickDeck(choices: Choices, plan: ImportPlan, path: readonly stri
   const row = rowAt(plan.rows, path);
   const hasTypeOut = plan.types.some((t) => t.out && row?.types.some(({ id }) => id === t.id));
   const isInside = (deck: readonly string[]) => path.every((name, i) => deck[i] === name);
-  const settled = new Map([...ticked.settled].filter(([, card]) => card.settle !== "out" || !isInside(card.path)));
-  return (row?.left ?? []).reduce(withoutOut, { ...(hasTypeOut ? forced(ticked, ref) : ticked), settled });
+  const now = (row?.left ?? []).reduce(withoutOut, hasTypeOut ? forced(ticked, ref) : ticked);
+  const isStillOut = (type: string) => now.groups.some((g) => g.type === type && g.settle === "out");
+  // One left out by itself isn't left out with those of another deck instead.
+  const settled = [...now.settled].flatMap(([key, card]): [string, SettledCard][] => (card.settle !== "out" || !isInside(card.path) ? [[key, card]] : isStillOut(card.type) ? [[key, { ...card, settle: "asked" }]] : []));
+  return { ...now, settled: new Map(settled) };
 }
 
 /** A card's box pressed. Ticked, one left out by how it was settled is asked about again. */
