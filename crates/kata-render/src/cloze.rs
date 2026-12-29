@@ -146,7 +146,43 @@ pub fn fill_clozes(text: &str) -> Cow<'_, str> {
         }
     }
     out.push_str(&text[at..]);
-    Cow::Owned(escaped_from(&out, &opened))
+    Cow::Owned(escaped_where_shown(&out, opened))
+}
+
+/// [`escaped_from`], but for the lines an answer has made code or HTML: a
+/// `\` there shows as it is written.
+fn escaped_where_shown(text: &str, mut starts: Vec<usize>) -> String {
+    let escaped = escaped_from(text, &starts);
+    if escaped == text {
+        return escaped;
+    }
+    let literal = literal_lines(&escaped);
+    if literal.is_empty() {
+        return escaped;
+    }
+    let bytes = text.as_bytes();
+    let ends_line = |&i: &usize| bytes[i] == b'\n' || bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n');
+    let (mut line, mut at) = (1, 0);
+    starts.retain(|&start| {
+        line += (at..start).filter(ends_line).count();
+        at = start;
+        !literal.contains(&line)
+    });
+    escaped_from(text, &starts)
+}
+
+/// The lines of `text`, from 1, in its blocks of code and of HTML.
+fn literal_lines(text: &str) -> HashSet<usize> {
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, text, &markdown::options());
+    root.descendants()
+        .filter_map(|node| {
+            let node = node.data();
+            let is_literal = matches!(node.value, NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_));
+            is_literal.then(|| node.sourcepos.start.line..=node.sourcepos.end.line)
+        })
+        .flatten()
+        .collect()
 }
 
 /// `text` with the sign escaped that would open a block at each of `starts`,
@@ -436,6 +472,26 @@ mod tests {
             ("{{c1::::organ\n}} beats", "beats"),
             ("{{c1::\n- a\n- b}}", "\n- a\n- b"),
             ("| a |\n| - |\n| {{c1::- b}} |", "| a |\n| - |\n| - b |"),
+        ] {
+            assert_eq!(fill_clozes(field), filled);
+        }
+    }
+
+    /// Code and HTML show a `\` as it is written.
+    #[test]
+    fn a_line_an_answer_makes_code_is_filled_as_written() {
+        for (field, filled) in [
+            ("{{c1::~~~}}\n{{c2::>5}}", "~~~\n>5"),
+            ("{{c1::```}}\n{{c2::    - b}}\n{{c3::```}}\n{{c4::- c}}", "```\n    - b\n```\n\\- c"),
+            ("a\r\n\r\n{{c1::~~~}}\r\n{{c2::>5}}", "a\r\n\r\n~~~\r\n>5"),
+            ("- {{c1::~~~}}\n  {{c2::>5}}\n\n{{c3::>6}}", "- ~~~\n  >5\n\n\\>6"),
+            ("> {{c1::~~~}}\n> {{c2::>5}}", "> ~~~\n> >5"),
+            ("{{c1::<div>}}\n{{c2::>5}}", "<div>\n>5"),
+            ("{{c1::<!-- a -->}}\n{{c2::>5}}", "<!-- a -->\n\\>5"),
+            // A quote's fence ends with it, and one after an escaped sign opens nothing.
+            ("> {{c1::~~~}}\n{{c2::>5}}", "> ~~~\n\\>5"),
+            ("{{c1::- ~~~}}\n{{c2::>5}}", "\\- ~~~\n\\>5"),
+            ("{{c1::text}}\n{{c2::>5}}", "text\n\\>5"),
         ] {
             assert_eq!(fill_clozes(field), filled);
         }
