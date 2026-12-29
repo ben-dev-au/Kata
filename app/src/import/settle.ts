@@ -2,7 +2,7 @@
 // Cards that lack something: how one is settled, alone or with every other
 // of its type that lacks the same, and how that is taken back. A type's
 // fields and kind are chosen here too: filling a side settles its cards.
-import type { CardKind, CardRow, CheckGroup, FieldSide, ImportPlan, SettleChoice, SkipWhy, SourceType, WithChoice } from "../core/api";
+import type { CardKind, CardRow, CheckGroup, FieldSide, GroupChoice, ImportPlan, SettleChoice, SkipWhy, SourceType, WithChoice } from "../core/api";
 import { rowAt, rowId, setOn, tick, type Choices, type RowRef } from "./choices";
 
 /** Cards of one type that lack the same. */
@@ -72,17 +72,18 @@ export function askAgain(choices: Choices, ref: RowRef & { card: string }, group
 export function settleAll(choices: Choices, type: SourceType | undefined, group: GroupRef & Pick<CheckGroup, "alone">, settle: SettleChoice): Choices {
   const settled = new Map(choices.settled);
   const isLeft = choices.groups.some((g) => g.settle === "out" && isOf(group)(g));
-  // What is said of the others doesn't reach one settled by itself, and leaving them out reaches none given its other side.
+  // What is said of the others doesn't reach one settled by itself.
   for (const { key, path } of group.alone) {
     const card = settled.get(key);
     if (card === undefined) {
-      if (isLeft || settle === "out") settled.set(key, { path, type: group.type, why: group.why, settle });
+      // Given its other side since the others were left out: kept, it is so by itself.
+      if (isLeft && settle !== "out") settled.set(key, { path, type: group.type, why: group.why, settle });
     } else if (card.settle === "asked" && !isCovered(choices, group)) settled.delete(key);
     else settled.set(key, { ...card, settle: both(card.settle, settle) });
   }
   const rest = { ...choices, settled };
   // With the others left out, those were all there were.
-  if (isLeft) return rest;
+  if (isLeft && settle !== "out") return rest;
   const side = sideOf(group.why);
   const given = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
   if (type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
@@ -115,7 +116,17 @@ function entriesBack<K, V>(now: ReadonlyMap<K, V>, before: ReadonlyMap<K, V>, af
   return back;
 }
 
-const byGroup = ({ groups }: Choices) => new Map([...new Set(groups.map(({ type, why }) => `${type} ${why}`))].map((id) => [id, groups.filter((g) => `${g.type} ${g.why}` === id)]));
+/** The same for groups, each where it was among them: their order says what was settled when. */
+function groupsBack(now: Choices["groups"], before: Choices["groups"], after: Choices["groups"]): GroupChoice[] {
+  const of = (groups: Choices["groups"], group: GroupRef) => groups.filter(isOf(group));
+  const isChanged = (group: GroupRef) => !isSame(of(before, group), of(after, group));
+  const back = now.filter((g) => !isChanged(g));
+  before.forEach((g, at) => {
+    if (isChanged(g)) back.splice(at, 0, g);
+  });
+  return back;
+}
+
 const entries = <V>(record: Readonly<Record<string, V>>) => new Map(Object.entries(record));
 
 /** Takes back what settling cards changed `before` to `after`; anything chosen since stays. */
@@ -125,7 +136,7 @@ export function takeBack(before: Choices, after: Choices): (now: Choices) => Cho
     settled: entriesBack(now.settled, before.settled, after.settled),
     rows: entriesBack(now.rows, before.rows, after.rows),
     fields: Object.fromEntries(entriesBack(entries(now.fields), entries(before.fields), entries(after.fields))),
-    groups: [...entriesBack(byGroup(now), byGroup(before), byGroup(after)).values()].flat(),
+    groups: groupsBack(now.groups, before.groups, after.groups),
   });
 }
 

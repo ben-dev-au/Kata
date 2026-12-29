@@ -295,7 +295,13 @@ test("all_given_their_front_are_asked_for_their_back_and_not_said_to_be_kept", a
   await card(page).locator("[data-use]", { hasText: "Reading" }).click();
   await card(page).locator("[data-keep-all]").click();
   await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
-  await expect(settled(page)).toHaveCount(0);
+  // Not kept yet, but the front can be taken back.
+  await expect(settled(page)).toContainText("2 cards given a front");
+  await settled(page).locator("[data-undo]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the front" })).toBeVisible();
+  await card(page).locator("[data-use]", { hasText: "Reading" }).click();
+  await card(page).locator("[data-keep-all]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
   await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
   await card(page).locator("[data-keep-all]").click();
   await expect(settled(page)).toContainText("2 cards kept");

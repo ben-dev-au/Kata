@@ -191,17 +191,19 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
     lacking = made.why;
   }
   // One side may be lacking, then the other once the first is given.
+  let since = -1;
   for (let again = true; again; ) {
     again = false;
-    for (const { settle } of (chosen.options.groups ?? []).filter((g) => g.type === (source.type ?? "") && g.why === lacking)) {
-      // The others were left out, not one that was given something.
-      if (settle === "asked" || (settle === "out" && (own !== undefined || Object.keys(fill).length > 0))) continue;
+    for (const [at, { type, why: lacks, settle }] of (chosen.options.groups ?? []).entries()) {
+      if (type !== (source.type ?? "") || lacks !== lacking || settle === "asked") continue;
+      // Those left out were the ones waiting then: none settled by itself, nor given its other side only later.
+      if (settle === "out" && (own !== undefined || at < since)) continue;
       if (settle === "out") return stands(made, "left", true, lacking);
       const given = { ...settle.keep, ...fill };
       const next = keep(given);
       if (next.why === null) return stands(next, "kept", own === undefined);
       if (next.why === lacking) continue;
-      [made, lacking, fill, again] = [next, next.why, given, true];
+      [made, lacking, fill, again, since] = [next, next.why, given, true, at];
       break;
     }
   }

@@ -168,7 +168,13 @@ test("cards given their front together aren't left out with those that lack a ba
   expect(plan().cards).toBe(26);
   await flow.choose(() => back);
   await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
-  expect([plan().checks.filter((g) => g.type === "5").reduce((all, g) => all + g.asks, 0), plan().cards]).toEqual([0, 24]);
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["0 of 14 14", 24]);
+  // Taken back, the order they were said in is too.
+  await flow.choose(takeBack(back, flow.choices));
+  expect([flow.choices.groups, ask("5", "emptyBack")]).toEqual([back.groups, "2 of 14 12"]);
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  await flow.choose((c) => undoAll(c, type(), WORDS));
+  expect(ask("5", "emptyBack")).toBe("14 of 14 0");
 });
 
 test("a deck ticked brings back what was left out by itself there, and nothing in another", async () => {

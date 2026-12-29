@@ -139,7 +139,7 @@ const fn can_be_settled(why: SkipWhy) -> bool {
 }
 
 impl Asking<'_> {
-    fn groups(&self, why: SkipWhy) -> impl Iterator<Item = &Settle> {
+    fn groups(&self, why: SkipWhy) -> impl Iterator<Item = &(usize, Settle)> {
         self.choices.groups.get(&(self.type_id.clone(), why)).into_iter().flatten()
     }
 
@@ -188,12 +188,14 @@ impl Asking<'_> {
         }
         // A card may lack one side, then the other once the first is given:
         // each time round gives a side, so there are few.
+        // Where among them its first side was given with the others.
+        let mut since = None;
         'sides: loop {
-            // The others were left out, not one that was given something.
-            let is_other = together && fill == Fill::default();
-            for settle in self.groups(lacking) {
+            for (at, settle) in self.groups(lacking) {
                 let given = match settle {
-                    Settle::Out if is_other => {
+                    // Those left out were the ones waiting then: none settled
+                    // by itself, nor given its other side only later.
+                    Settle::Out if together && since.is_none_or(|since| since < at) => {
                         return Settled { fill, ..as_is(Err(lacking), lacking, Stands::Left, true) };
                     }
                     Settle::Out | Settle::Asked => continue,
@@ -204,7 +206,7 @@ impl Asking<'_> {
                         return Settled { fill: given, ..as_is(Ok(card), why, Stands::Kept, together) };
                     }
                     Err(still) if still != lacking && given != fill => {
-                        (fill, lacking) = (given, still);
+                        (fill, lacking, since) = (given, still, Some(at));
                         continue 'sides;
                     }
                     Err(_) => {}

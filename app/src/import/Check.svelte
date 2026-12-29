@@ -10,7 +10,7 @@
   import type { Choices } from "./choices";
   import Count from "./Count.svelte";
   import type { ImportFlow } from "./flow.svelte";
-  import { askAgain, settleAll, settleOne, takeBack, undoAll } from "./settle";
+  import { askAgain, settleAll, settleOne, sideOf, takeBack, undoAll } from "./settle";
   import { draftId, type ImportView } from "./view.svelte";
   import { checkTitle, n, plural } from "./words";
 
@@ -117,7 +117,7 @@
     const from = view.checking;
     if (from === null || note === undefined || list === undefined || settling) return;
     view.settled = null;
-    const { alone } = list.group;
+    const { alone, asks: listed } = list.group;
     /** Given one side, a card may wait under what else it lacks: still to settle. */
     const waiting = (of: ImportPlan) => of.checks.reduce((all, g) => all + (g.type === from.group.type ? g.asks : 0), 0);
     const asks = waiting(plan);
@@ -132,6 +132,10 @@
     }
     view.drafts.delete(draftId(from.key, from.group.why));
     const count = asks - waiting(now);
+    const side = sideOf(from.group.why);
+    // Those that wait for their other side were given this one, and can be taken back too.
+    const given = listed - (now.checks.find((g) => groupId(g) === groupId(from.group))?.asks ?? 0);
+    const words = !all ? `${name} ${how}` : count > 0 || side === null ? `${plural(count, "card")} ${how}` : `${plural(given, "card")} given a ${side}`;
     const it = await checks.find(from, now).catch(() => null);
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
@@ -142,7 +146,7 @@
     const isStill = view.checking === from;
     if (isStill && next !== null) view.checking = next;
     if (isStill && next === null) view.isCardOpen = false;
-    if (all ? count > 0 : !isHalfway) view.settled = { words: `${all ? plural(count, "card") : name} ${how}`, back, card: from };
+    if (all ? count > 0 || given > 0 : !isHalfway) view.settled = { words, back, card: from };
     settling = false;
     if (!isStill) return;
     if (next === null && isPhone()) await toRow();
