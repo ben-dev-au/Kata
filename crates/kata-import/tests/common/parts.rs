@@ -37,6 +37,10 @@ pub struct Part {
     pub tags: &'static str,
     /// Its picture's field.
     pub image: String,
+    /// What is typed after the mask over the question, and after the one
+    /// over the answer.
+    pub by_question: &'static str,
+    pub by_answer: &'static str,
     /// When it was changed and when it was answered; in the notes' order
     /// where it doesn't say.
     pub modified_s: Option<i64>,
@@ -51,6 +55,8 @@ pub fn part(set: &'static str, number: u32) -> Part {
         remarks: "From a <b>leaf</b>",
         tags: "cells",
         image: format!("<img src=\"{CELL}\" />"),
+        by_question: "",
+        by_answer: "",
         modified_s: None,
         answered_ms: None,
     }
@@ -58,19 +64,19 @@ pub fn part(set: &'static str, number: u32) -> Part {
 
 impl Part {
     fn fields(&self) -> [String; 11] {
-        let Part { set, number, header, remarks, .. } = self;
+        let Part { set, number, header, remarks, by_question, by_answer, .. } = self;
         let image = |name: String| format!("<img src=\"{name}\" />");
         [
             format!("{set}-{number}"),
             (*header).into(),
             self.image.clone(),
-            image(format!("{set}-{number}-Q.svg")),
+            image(format!("{set}-{number}-Q.svg")) + by_question,
             String::new(),
             (*remarks).into(),
             String::new(),
             String::new(),
             String::new(),
-            image(format!("{set}-{number}-A.svg")),
+            image(format!("{set}-{number}-A.svg")) + by_answer,
             image(format!("{set}-O.svg")),
         ]
     }
