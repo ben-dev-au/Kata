@@ -5,6 +5,7 @@
 
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
+use kata_render::{hides, plain_text, unseen};
 
 use super::Side;
 use super::classify::Classified;
@@ -41,29 +42,26 @@ impl Holds {
         if shows_picture {
             return Holds::Something;
         }
-        let words = strip_tags(&without_pictures(markdown));
         let (is_heard, lacks_picture) = (changes.sounds + changes.removed > 0, changes.images > 0);
+        let mut words = plain_text(markdown).text;
+        // Those of HTML kept as it is, a table say, are left out of it.
+        if changes.kept_html > 0 {
+            words.push_str(&plain_text(&strip_tags(markdown)).text);
+        }
+        let is_blank = !words.contains(is_seen);
         match () {
-            () if words.trim().is_empty() && lacks_picture => Holds::LostPicture,
-            () if words.trim().is_empty() && is_heard => Holds::Sound,
-            () if words.trim().is_empty() => Holds::Nothing,
+            () if is_blank && lacks_picture => Holds::LostPicture,
+            () if is_blank && is_heard => Holds::Sound,
+            () if is_blank => Holds::Nothing,
             () if (is_heard || lacks_picture) && !words.contains(char::is_alphabetic) => Holds::Signs,
             () => Holds::Something,
         }
     }
 }
 
-/// `markdown` without its pictures and what describes them.
-fn without_pictures(markdown: &str) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    let mut rest = markdown;
-    while let Some((before, picture)) = rest.split_once("![") {
-        let after = picture.split_once("](").and_then(|(_, address)| address.split_once(')'));
-        let Some((_, after)) = after else { break };
-        out.push_str(before);
-        rest = after;
-    }
-    out + rest
+/// Whether a character leaves a mark on the card.
+fn is_seen(c: char) -> bool {
+    !(c.is_whitespace() || c.is_control() || unseen(c) || hides(c))
 }
 
 /// Where `note`'s fields go. `held` says what each gives a card, by place.

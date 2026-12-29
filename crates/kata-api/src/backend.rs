@@ -38,14 +38,10 @@ impl Caller {
         // Control characters and those that reorder text out first, so a
         // name of nothing else, or of nothing that shows, falls back.
         let plain = |name: &str| -> String {
-            let kept: String = name.chars().filter(|&c| !c.is_control() && !crate::names::hides(c)).collect();
+            let kept: String = name.chars().filter(|&c| !c.is_control() && !kata_render::hides(c)).collect();
             let cut: String = kept.trim().chars().take(kata_core::event::DRAFT_BY_CHARS).collect();
             // What shows after the cut, not before it, decides.
-            if cut.chars().all(|c| c.is_whitespace() || crate::names::unseen(c)) {
-                String::new()
-            } else {
-                cut
-            }
+            if cut.chars().all(|c| c.is_whitespace() || kata_render::unseen(c)) { String::new() } else { cut }
         };
         let (given, fallback) = match self {
             Self::Cli => return "the kata command".to_string(),

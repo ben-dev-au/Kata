@@ -2,6 +2,7 @@
 //! The rule for a name the user types for a deck or collection. Names from
 //! other devices are taken as they come; this guards what this app writes.
 
+use kata_render::{hides, unseen};
 use serde::Serialize;
 
 /// The longest name, in characters.
@@ -41,40 +42,6 @@ pub fn checked_name(text: &str) -> Result<String, NameProblem> {
         return Err(NameProblem::Long);
     }
     Ok(name.to_owned())
-}
-
-/// The bidirectional embeddings, overrides and isolates, and the
-/// invisible U+FEFF (which `trim` keeps, as it isn't whitespace).
-/// Right-to-left letters, and the plain direction marks, are fine.
-pub(crate) const fn hides(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-}
-
-/// Characters that show nothing (Unicode's default ignorables, less those
-/// [`hides`] refuses). Fine inside a name (joiners make emoji and Persian
-/// words), but a name of only these looks empty. The form holds the same
-/// list.
-pub(crate) const fn unseen(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{17B4}'
-            | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2060}'..='\u{2065}'
-            | '\u{206A}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FFA0}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E0FFF}'
-    )
 }
 
 #[cfg(test)]

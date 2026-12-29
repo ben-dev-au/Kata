@@ -141,6 +141,13 @@ fn a_first_field_told_with_the_answer_is_asked_only_where_part_of_the_question_i
             "{lost}: {front} {back}"
         );
     }
+    // An address is words too, and so is maths and a table kept as HTML.
+    for words in
+        ["https://example.com/x", "\\(x^2\\)", "<table><tr><td colspan=\"2\">Which?</td></tr></table>"]
+    {
+        let (front, back) = sides("{{Audio}}", &["inu", &format!("{words} {SOUND}"), "", "dog"]);
+        assert!(!front.contains("inu") && back.contains("inu") && back.contains("dog"), "{front} {back}");
+    }
     // Spoken by the source, a word is asked as if it were shown.
     let (front, back) = sides("{{Hint}} {{tts ja_JP voices=Kyoko:Word}}", &["inu", "", "N5", "dog"]);
     assert!(front.contains("inu") && back == "dog", "{front} {back}");
@@ -244,9 +251,25 @@ fn a_picture_asks_only_where_the_card_shows_it() {
         "<noscript><img src=\"ok.png\"></noscript>",
         "<img src=\"data:image/png;base64,\">",
         "\u{feff}",
+        "\u{200b}",
+        "&#8203;&shy;&lrm;",
+        "<ul><li></li></ul>",
+        "<h1></h1>",
+        "<blockquote></blockquote>",
+        "<table><tr><td></td></tr></table>",
+        "<hr>",
     ] {
         let (_, front, back, _) = sides(hidden);
-        assert_eq!((front.as_str(), back.as_str()), ("leaf", "green"), "{hidden}");
+        assert!(front.starts_with("leaf") && back == "green", "{hidden}: {front} {back}");
+    }
+    for lost in [
+        "<img src=\"image (1).png\">",
+        "<img src=\"https://example.com/File_(x).png\">",
+        "<img alt=\"a](b\" src=\"gone.png\">",
+        "<a href=\"https://example.com/leaf\"><img src=\"gone.png\"></a>",
+    ] {
+        let (_, front, back, _) = sides(lost);
+        assert!(front.starts_with("leaf") && back == "green", "{lost}: {front} {back}");
     }
     for shown in [
         "<img src=\"ok.png\">",
@@ -258,6 +281,12 @@ fn a_picture_asks_only_where_the_card_shows_it() {
         let (_, front, back, _) = sides(shown);
         assert!(front.contains("(ok.png)") && !front.contains("leaf"), "{shown}: {front}");
         assert!(back.contains("leaf") && back.contains("green"), "{shown}: {back}");
+    }
+    // Words beside a lost picture still ask, in a table kept as HTML too.
+    for words in ["Which tree?", "<table><tr><td colspan=\"2\">Which tree?</td></tr></table>"] {
+        let (_, front, back, _) = sides(&format!("{words}<img src=\"gone.png\">"));
+        assert!(front.contains("Which tree?") && !front.contains("leaf"), "{words}: {front}");
+        assert!(back.contains("leaf") && back.contains("green"), "{words}: {back}");
     }
 }
 
