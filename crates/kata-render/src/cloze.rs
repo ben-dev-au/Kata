@@ -5,7 +5,7 @@
 //! two always agree.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
 use comrak::Arena;
@@ -146,57 +146,86 @@ pub fn fill_clozes(text: &str) -> Cow<'_, str> {
         }
     }
     out.push_str(&text[at..]);
-    Cow::Owned(escaped_where_shown(&out, opened))
+    Cow::Owned(escaped_where_shown(&out, &opened))
 }
 
 /// [`escaped_from`], but for the lines an answer has made code or HTML: a
 /// `\` there shows as it is written.
-fn escaped_where_shown(text: &str, mut starts: Vec<usize>) -> String {
-    let escaped = escaped_from(text, &starts);
+fn escaped_where_shown(text: &str, starts: &[usize]) -> String {
+    let escaped = escaped_from(text, starts.iter().map(|&start| (start, Shown::Read)));
     if escaped == text {
         return escaped;
     }
-    let literal = literal_lines(&escaped);
-    if literal.is_empty() {
+    let shown = lines_shown(&escaped);
+    if shown.is_empty() {
         return escaped;
     }
     let bytes = text.as_bytes();
     let ends_line = |&i: &usize| bytes[i] == b'\n' || bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n');
     let (mut line, mut at) = (1, 0);
-    starts.retain(|&start| {
+    let starts = starts.iter().map(|&start| {
         line += (at..start).filter(ends_line).count();
         at = start;
-        !literal.contains(&line)
+        (start, shown.get(&line).copied().unwrap_or(Shown::Read))
     });
-    escaped_from(text, &starts)
+    escaped_from(text, starts)
 }
 
-/// The lines of `text`, from 1, in its blocks of code and of HTML.
-fn literal_lines(text: &str) -> HashSet<usize> {
+/// How a line of a field is shown.
+#[derive(Clone, Copy)]
+enum Shown {
+    /// As Markdown.
+    Read,
+    /// As the edge of a block of code or a line of HTML: its signs are its
+    /// own, but indented it would be neither.
+    Kept,
+    /// As code, its indent too.
+    AsWritten,
+}
+
+/// How the lines of `text`, from 1, in its blocks of code and of HTML are
+/// shown.
+fn lines_shown(text: &str) -> HashMap<usize, Shown> {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, text, &markdown::options());
-    root.descendants()
-        .filter_map(|node| {
-            let node = node.data();
-            let is_literal = matches!(node.value, NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_));
-            is_literal.then(|| node.sourcepos.start.line..=node.sourcepos.end.line)
-        })
-        .flatten()
-        .collect()
+    let mut shown = HashMap::new();
+    for node in root.descendants() {
+        let node = node.data();
+        let (first, last) = (node.sourcepos.start.line, node.sourcepos.end.line);
+        match &node.value {
+            NodeValue::HtmlBlock(_) => shown.extend((first..=last).map(|line| (line, Shown::Kept))),
+            NodeValue::CodeBlock(code) => {
+                shown.extend((first..=last).map(|line| (line, Shown::AsWritten)));
+                if code.fenced {
+                    shown.insert(first, Shown::Kept);
+                    if code.closed {
+                        shown.insert(last, Shown::Kept);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    shown
 }
 
 /// `text` with the sign escaped that would open a block at each of `starts`,
-/// which are in order and each start a line. Spaces there show nowhere, but
-/// could make the line code.
-fn escaped_from(text: &str, starts: &[usize]) -> String {
-    let mut out = String::with_capacity(text.len() + starts.len());
+/// which are in order and each start a line, by how it is shown. Spaces there
+/// show nowhere but in code, and could make the line code.
+fn escaped_from(text: &str, starts: impl Iterator<Item = (usize, Shown)>) -> String {
+    let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for &start in starts {
+    for (start, shown) in starts {
+        if matches!(shown, Shown::AsWritten) {
+            continue;
+        }
         let line = &text[start..];
         let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
         out.push_str(&text[at..start]);
         at = start + indent;
-        if let Some(sign) = block_marker(&text[at..]).map(|sign| at + sign) {
+        if matches!(shown, Shown::Read)
+            && let Some(sign) = block_marker(&text[at..]).map(|sign| at + sign)
+        {
             out.push_str(&text[at..sign]);
             out.push('\\');
             at = sign;
@@ -492,8 +521,15 @@ mod tests {
             ("> {{c1::~~~}}\n{{c2::>5}}", "> ~~~\n\\>5"),
             ("{{c1::- ~~~}}\n{{c2::>5}}", "\\- ~~~\n\\>5"),
             ("{{c1::text}}\n{{c2::>5}}", "text\n\\>5"),
+            // An indent that would undo a fence or HTML goes; one in code stays.
+            ("{{c1::~~~}}\n{{c2::    ~~~}}\n{{c3::>5}}", "~~~\n~~~\n\\>5"),
+            ("{{c1::    ~~~}}\n{{c2::>5}}", "~~~\n>5"),
+            ("a:\n{{c1::    <div>}}\n{{c2::>5}}", "a:\n<div>\n>5"),
+            ("{{c1::    ~~~\nx = 1}}\n{{c2::# note}}\n{{c3::~~~}}", "~~~\nx = 1\n# note\n~~~"),
+            ("{{c1::    ```}}\n{{c2::  - a}}", "```\n  - a"),
+            ("  {{c1::   ```}}\n{{c2::>5}}", "  ```\n>5"),
         ] {
-            assert_eq!(fill_clozes(field), filled);
+            assert_eq!(fill_clozes(field), filled, "{field:?}");
         }
     }
 
