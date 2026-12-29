@@ -2,7 +2,7 @@
 //! Cards that lack something: each waits to be settled, on its own or with
 //! the others of its type that lack the same, and what's settled is kept.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kata_core::ids::{CardId, DeckId, PromptKey};
 use kata_core::model::CardKind;
@@ -442,6 +442,25 @@ fn a_row_of_text_that_lacks_a_side_is_asked_about_too() {
     let plan = planned(&choices);
     assert_eq!((plan.cards.len(), checks(&plan)[0].3), (2, 0));
     assert_eq!(plan.table.cards(&["words".to_string()])[2].state, CardState::New);
+}
+
+#[test]
+fn a_column_of_tags_given_to_a_side_is_no_tags_of_its_row() {
+    let read = text::read(b"sol\tsun\tsky\nluna\t\tmoon\n", "words.tsv");
+    let roles = [Role::Front, Role::Back, Role::Tags];
+    let deck = ["words".to_string()];
+    let planned = |choices: &Choices| {
+        plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let tags = |choices: &Choices| {
+        let tags = planned(choices).table.tags(choices, &deck);
+        tags.into_iter().map(|t| t.name).collect::<BTreeSet<_>>()
+    };
+    let mut choices = asking();
+    assert_eq!(tags(&choices), ["moon".into(), "sky".into()].into());
+    let luna = planned(&choices).table.cards(&deck)[1].key.clone();
+    choices.settled.insert(luna, back(With::Field(2)));
+    assert_eq!(tags(&choices), ["sky".into()].into());
 }
 
 #[test]

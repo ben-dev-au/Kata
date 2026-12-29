@@ -140,14 +140,14 @@ impl<'a> Pictures<'a> {
     /// The address of the package's picture `name`, as it would be stored;
     /// none for one it lacks, or Kata wouldn't keep.
     fn of(&mut self, name: &str) -> Option<String> {
+        let entry = lock(&self.session.read).as_ref().and_then(|read| read.picture(name))?;
+        if entry.size > self.largest {
+            return None;
+        }
         if let Some(link) = lock(&self.session.names).get(name).cloned().flatten()
             && link.strip_prefix("media/").is_some_and(|n| self.session.dir.join(SHOWN).join(n).is_file())
         {
             return Some(link);
-        }
-        let entry = lock(&self.session.read).as_ref().and_then(|read| read.picture(name))?;
-        if entry.size > self.largest {
-            return None;
         }
         if !self.is_tried {
             self.is_tried = true;

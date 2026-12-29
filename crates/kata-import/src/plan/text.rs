@@ -91,8 +91,12 @@ pub fn build_text(
         let said = plan.said(&key.key);
         let read = |said: &Said, how: &How| read_row(text, roles, kind, at, said, how);
         let as_deck = plan.as_deck(&key, |said| read(said, &How::default()));
-        let row = read(&said, &How::default());
+        let mut row = read(&said, &How::default());
         let (made, check) = settled(&choices, &key.key, &said, |how| read(&said, how));
+        if let Ok((new, _)) = &made {
+            // A column of tags given to a side holds none now.
+            row.tags.retain(|t| new.tags.contains(t) || said.tags.leaves_out(t));
+        }
         plan.card(at, row, (made, check), as_deck, key, &said);
     }
     plan.finish()
