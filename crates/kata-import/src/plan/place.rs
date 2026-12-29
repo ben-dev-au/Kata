@@ -51,7 +51,11 @@ impl Holds {
             () if is_blank && lacks_picture => Holds::LostPicture,
             () if is_blank && is_heard => Holds::Sound,
             () if is_blank => Holds::Nothing,
-            () if (is_heard || lacks_picture) && !words.contains(char::is_alphabetic) => Holds::Signs,
+            () if (is_heard || lacks_picture)
+                && !words.contains(|c: char| c.is_alphabetic() && is_seen(c)) =>
+            {
+                Holds::Signs
+            }
             () => Holds::Something,
         }
     }

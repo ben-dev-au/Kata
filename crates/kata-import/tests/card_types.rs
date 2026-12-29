@@ -220,7 +220,7 @@ fn a_mark_left_beside_a_sound_gives_way_to_a_card_that_asks_in_words() {
     let fields = ["Word", "Audio", "Meaning"];
     let cards =
         [("{{Audio}}", "{{Word}}<br>{{Meaning}}"), ("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
-    for mark in ["", " 0:03", ".", "&#x200b;", " 🔊"] {
+    for mark in ["", " 0:03", ".", "&#x200b;", " 🔊", "\u{3164}."] {
         let (_, front, back, _) =
             one(&fields, &cards, &["inu", &format!("{SOUND}{mark}"), "dog"], &[0, 1, 2]);
         assert!(front == "inu" && back.contains("dog"), "{mark:?}: {front} {back}");
