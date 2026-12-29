@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_import::plan::{self, Again, Choices, ImportPlan, Index, Side, SkipWhy};
-use kata_import::{Note, NoteType, Package, SourceCard, SourceKind, SourceReview, SourceState, Template};
+use kata_import::{
+    MediaEntry, Note, NoteType, Package, SourceCard, SourceKind, SourceReview, SourceState, Template,
+};
 
 const NOW: i64 = 1_803_945_600_000;
 const ANSWERED: i64 = 1_700_000_000_000;
@@ -166,6 +168,7 @@ fn a_question_kata_cant_show_whole_gives_way_to_one_that_tells_no_answer() {
     for lost in [SOUND, "<img src=\"gone.png\">", "<audio src=\"a.mp3\"></audio>"] {
         let (_, front, back, _) = one(&fields, &typed, &["inu", "dog", "noun", lost], &[0, 1]);
         assert!(front.contains("dog") && front.contains("noun") && back == "inu", "{front} {back}");
+        assert!(!front.contains("inu"), "{front}");
         // The same of one card alone, whose first field is all there is.
         let (_, front, back, _) = one(
             &fields,
@@ -202,6 +205,59 @@ fn a_question_of_things_kata_drops_is_no_question() {
     for dropped in ["<svg><text>A</text></svg>", "<SVG><text>A</text></SVG>", "<button>Play</button>"] {
         let (_, front, back, _) = one(&fields, &cards, &["inu", dropped, "dog"], &[0]);
         assert_eq!((front.as_str(), back.as_str()), ("inu", "dog"), "{dropped}");
+    }
+}
+
+#[test]
+fn a_mark_left_beside_a_sound_gives_way_to_a_card_that_asks_in_words() {
+    let fields = ["Word", "Audio", "Meaning"];
+    let cards =
+        [("{{Audio}}", "{{Word}}<br>{{Meaning}}"), ("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    for mark in ["", " 0:03", ".", "&#x200b;", " 🔊"] {
+        let (_, front, back, _) =
+            one(&fields, &cards, &["inu", &format!("{SOUND}{mark}"), "dog"], &[0, 1, 2]);
+        assert!(front == "inu" && back.contains("dog"), "{mark:?}: {front} {back}");
+    }
+    // A number is an answer, with its sound or without.
+    for number in ["42", "42 [sound:a.mp3]"] {
+        let (_, front, back, _) =
+            one(&["Number", "Word"], &[("{{Word}}", "{{Number}}")], &[number, "forty-two"], &[0]);
+        assert_eq!((front.as_str(), back.as_str()), ("forty-two", "42"));
+    }
+}
+
+/// A picture is there to ask with just when the card would show it.
+#[test]
+fn a_picture_asks_only_where_the_card_shows_it() {
+    let fields = ["Word", "Picture", "Meaning"];
+    let card = [("{{Picture}}", "{{Word}}<br>{{Meaning}}")];
+    let sides = |picture: &str| {
+        let mut package = package(&fields, &card, &[(&["leaf", picture, "green"], &[0])]);
+        package.media.insert("ok.png".into(), MediaEntry { entry: "0".into(), size: 9 });
+        let plan = planned(&package);
+        assert_eq!(plan.skipped, [], "{picture}");
+        came(&plan).remove(0)
+    };
+    for hidden in [
+        "<!-- <img src=\"ok.png\"> -->",
+        "<button><img src=\"ok.png\"></button>",
+        "<noscript><img src=\"ok.png\"></noscript>",
+        "<img src=\"data:image/png;base64,\">",
+        "\u{feff}",
+    ] {
+        let (_, front, back, _) = sides(hidden);
+        assert_eq!((front.as_str(), back.as_str()), ("leaf", "green"), "{hidden}");
+    }
+    for shown in [
+        "<img src=\"ok.png\">",
+        "<IMG SRC=\"ok.png\">",
+        "<img src = 'ok.png'>",
+        "<img data-src=\"x.png\" src=\"ok.png\">",
+        "<img alt=\"a > b\" src=\"ok.png\">",
+    ] {
+        let (_, front, back, _) = sides(shown);
+        assert!(front.contains("(ok.png)") && !front.contains("leaf"), "{shown}: {front}");
+        assert!(back.contains("leaf") && back.contains("green"), "{shown}: {back}");
     }
 }
 

@@ -13,8 +13,9 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use kata_core::event::MAX_FIELD_BYTES;
 
 use super::mask_file::{Mask, read as read_file};
+use crate::convert::escape::decode_uri_component;
 use crate::convert::occlusion;
-use crate::convert::{image_names, strip_tags};
+use crate::convert::strip_tags;
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
 use crate::plan::{on_front, plainly_on_front};
 
@@ -164,14 +165,26 @@ fn find(note: usize, n: &Note) -> Option<Part> {
         return None;
     }
     let named = |end: &str| {
-        n.fields
-            .iter()
-            .flat_map(|f| image_names(f))
-            .find_map(|name| name.strip_suffix(end).map(str::to_owned))
+        n.fields.iter().flat_map(|f| images(f)).find_map(|name| name.strip_suffix(end).map(str::to_owned))
     };
     let id = NoteId::read(&named(QUESTION)?)?;
     let drawn = named(DRAWN).map(|name| format!("{name}{DRAWN}"));
     Some(Part { note, id, drawn })
+}
+
+/// The names of the images `html` shows.
+fn images(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in html.split("<img").skip(1) {
+        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+        let Some((_, value)) = tag.split_once("src=") else { continue };
+        let name = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
+            _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
+        };
+        out.extend(name.map(|n| decode_uri_component(n).unwrap_or_else(|| n.to_owned())));
+    }
+    out
 }
 
 /// Whether an image is one of the add-on's masks, by its name: a note's own
@@ -193,7 +206,7 @@ fn words<'t>(field: &'t str, id: &NoteId) -> Cow<'t, str> {
         let mut out = tags.next().unwrap_or_default().to_owned();
         for tag in tags {
             let image = format!("<img{tag}");
-            if image_names(&image).iter().any(|name| is_mask(name)) {
+            if images(&image).iter().any(|name| is_mask(name)) {
                 out.push_str(tag.split_once('>').map_or("", |(_, after)| after));
             } else {
                 out.push_str(&image);
@@ -440,6 +453,6 @@ mod tests {
     #[test]
     fn an_image_is_named_however_it_is_quoted() {
         let html = "x <img src=\"a b.svg\"><img alt='' src='c%20d.svg' /> <img src=e.svg> <img>";
-        assert_eq!(image_names(html), ["a b.svg", "c d.svg", "e.svg"]);
+        assert_eq!(images(html), ["a b.svg", "c d.svg", "e.svg"]);
     }
 }

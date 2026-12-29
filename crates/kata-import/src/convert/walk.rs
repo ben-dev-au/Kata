@@ -38,7 +38,7 @@ const BLOCK: [&str; 17] = [
 ];
 
 /// Elements never shown: anything that runs, plays or takes input.
-pub(super) const DROP: [&str; 14] = [
+const DROP: [&str; 14] = [
     "script", "style", "iframe", "object", "embed", "video", "audio", "input", "button", "select",
     "textarea", "canvas", "svg", "noscript",
 ];

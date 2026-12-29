@@ -22,10 +22,10 @@ pub(crate) use typed::Signs;
 pub use walk::decode_base64;
 
 use dom::Dom;
-use escape::{decode_uri_component, space, trim};
+use escape::{space, trim};
 use lines::{Fences, Place};
 pub(crate) use maths::strip_tags;
-use maths::{Kept, decode_entities, protect, tag_end, unmark, without_sounds};
+use maths::{Kept, protect, tag_end, unmark, without_sounds};
 use walk::{Walker, stated_language};
 
 /// The most one image written into a field may hold.
@@ -221,70 +221,12 @@ pub(crate) fn markdown_signs(html: &str) -> Signs {
     ))
 }
 
-/// The names of the images `html` shows.
-pub(crate) fn image_names(html: &str) -> Vec<String> {
-    let lower = html.to_ascii_lowercase();
-    let mut out = Vec::new();
-    for (at, _) in lower.match_indices("<img") {
-        let end = lower[at..].find('>').map_or(html.len(), |end| at + end);
-        let Some(src) = lower[at..end].find("src=") else { continue };
-        let value = &html[at + src + "src=".len()..end];
-        let name = match value.chars().next() {
-            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
-            _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
-        };
-        let decoded = name.map(decode_entities);
-        out.extend(decoded.map(|name| decode_uri_component(&name).unwrap_or(name)));
-    }
-    out
-}
-
-/// Whether `html` holds something to play, which Kata can't.
-pub(crate) fn plays(html: &str) -> bool {
-    let html = html.to_ascii_lowercase();
-    ["[sound:", "<audio", "<video", "<iframe", "<object", "<embed"].iter().any(|tag| html.contains(tag))
-}
-
-/// The words a field shows, without reading it all: its sounds, comments and
-/// the elements never kept are dropped with what they hold.
-pub(crate) fn seen_text(html: &str) -> String {
-    strip_tags(&without_dropped(&without_sounds(html, &mut Changes::default())))
-}
-
-/// `html` without its comments and the elements in [`walk::DROP`]. One never
-/// closed is left, as its tag alone.
-fn without_dropped(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len());
-    let mut unclosed: Vec<&str> = Vec::new();
-    let mut at = 0;
-    while let Some(tag) = lower[at..].find('<').map(|found| at + found) {
-        out.push_str(&html[at..tag]);
-        let inside = &lower[tag + 1..];
-        let name = &inside[..inside.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(inside.len())];
-        let close = match name {
-            "" if inside.starts_with("!--") => Some("-->".to_string()),
-            _ if walk::DROP.contains(&name) && !unclosed.contains(&name) => Some(format!("</{name}>")),
-            _ => None,
-        };
-        let end = close.as_ref().and_then(|close| Some(lower[tag..].find(close.as_str())? + close.len()));
-        at = tag + end.unwrap_or(1);
-        if end.is_none() {
-            out.push('<');
-            if close.is_some() {
-                unclosed.push(name);
-            }
-        }
-    }
-    out.push_str(&html[at..]);
-    out
-}
-
 /// Whether a field has words or a picture, without reading it all: an
-/// editor leaves a break or a space in one emptied.
+/// editor leaves a break or a space in one emptied, and sounds are dropped.
 pub(crate) fn shows_something(html: &str) -> bool {
+    let html = without_sounds(html, &mut Changes::default());
     let picture = html.as_bytes().windows(4).any(|tag| tag.eq_ignore_ascii_case(b"<img"));
-    picture || !seen_text(html).trim().is_empty()
+    picture || !strip_tags(&html).trim().is_empty()
 }
 
 /// Whether a field a note type shows as code reads as Markdown all the same,

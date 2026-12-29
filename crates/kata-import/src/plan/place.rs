@@ -8,12 +8,12 @@ use kata_core::prompts::prompt_keys;
 
 use super::Side;
 use super::classify::Classified;
-use crate::convert::{image_names, plays, seen_text};
+use crate::convert::{Changes, strip_tags};
 use crate::package::Note;
 
 /// What a field gives a card.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Holds {
+pub(super) enum Holds {
     Nothing,
     /// Only what Kata can't play or show: a sound, or a picture not kept.
     Sound,
@@ -26,36 +26,60 @@ enum Holds {
 impl Holds {
     const LOST: [Holds; 3] = [Holds::Sound, Holds::LostPicture, Holds::Signs];
 
-    fn of(html: &str, is_kept: impl Fn(&str) -> bool) -> Self {
-        let pictures = image_names(html);
-        if pictures.iter().any(|name| is_kept(name)) {
+    /// Of a field that is its own words, or blank; none of one to be read
+    /// first, as it may hold a tag, a sound or a character never shown.
+    pub fn of_plain(field: &str) -> Option<Self> {
+        if field.trim().is_empty() {
+            return Some(Holds::Nothing);
+        }
+        let is_plain = !field.contains(['<', '&', '[', '!']) && field.contains(char::is_alphanumeric);
+        is_plain.then_some(Holds::Something)
+    }
+
+    /// Of a field read as `markdown`, with what that `changes` of it.
+    pub fn of(markdown: &str, changes: &Changes, shows_picture: bool) -> Self {
+        if shows_picture {
             return Holds::Something;
         }
-        let is_heard = plays(html);
-        let words = seen_text(html);
+        let words = strip_tags(&without_pictures(markdown));
+        let (is_heard, lacks_picture) = (changes.sounds + changes.removed > 0, changes.images > 0);
         match () {
-            () if words.trim().is_empty() && !pictures.is_empty() => Holds::LostPicture,
+            () if words.trim().is_empty() && lacks_picture => Holds::LostPicture,
             () if words.trim().is_empty() && is_heard => Holds::Sound,
             () if words.trim().is_empty() => Holds::Nothing,
-            () if (is_heard || !pictures.is_empty()) && !words.contains(char::is_alphabetic) => Holds::Signs,
+            () if (is_heard || lacks_picture) && !words.contains(char::is_alphabetic) => Holds::Signs,
             () => Holds::Something,
         }
     }
 }
 
-/// Where `note`'s fields go. `is_kept` says whether Kata keeps a picture.
+/// `markdown` without its pictures and what describes them.
+fn without_pictures(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some((before, picture)) = rest.split_once("![") {
+        let after = picture.split_once("](").and_then(|(_, address)| address.split_once(')'));
+        let Some((_, after)) = after else { break };
+        out.push_str(before);
+        rest = after;
+    }
+    out + rest
+}
+
+/// Where `note`'s fields go. `held` says what each gives a card, by place.
 ///
 /// Its type's first way that asks and tells something is taken over the last,
-/// with all the cards' questions at once. Where Kata can't show all it asks,
+/// with all the cards' questions at once; one that asks in words, before one
+/// of only a number or a mark. Where Kata can't show all it asks,
 /// the rest may only be a hint: it is taken then only if the last way would
 /// tell its answer with the question, of a type of several cards.
-pub(super) fn place(t: &Classified, note: &Note, is_kept: impl Fn(&str) -> bool) -> Vec<Side> {
+pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) -> Vec<Side> {
     let Some((together, ways)) = t.ways.split_last() else { return Vec::new() };
-    let is_heard = || note.fields.iter().any(|field| plays(field));
-    if ways.iter().all(|sides| sides == together) && !(t.kind == CardKind::Basic && is_heard()) {
+    let asks = || (0..together.len()).any(|i| together[i] == Side::Front && held(i) == Holds::Something);
+    if ways.iter().all(|sides| sides == together) && (t.kind != CardKind::Basic || asks()) {
         return together.clone();
     }
-    let held: Vec<Holds> = note.fields.iter().map(|field| Holds::of(field, &is_kept)).collect();
+    let held: Vec<Holds> = (0..note.fields.len()).map(held).collect();
     let any = |sides: &[Side], side: Side, held_as: &[Holds]| {
         sides.iter().zip(&held).any(|(s, held)| *s == side && held_as.contains(held))
     };
@@ -66,16 +90,18 @@ pub(super) fn place(t: &Classified, note: &Note, is_kept: impl Fn(&str) -> bool)
     };
     let tells_at_once = |sides: &[Side]| {
         let mut fields = sides.iter().zip(together).zip(&held);
-        fields.any(|((s, last), held)| (*s, *last, *held) == (Side::Back, Side::Front, Holds::Something))
+        fields.any(|((s, last), held)| (*s, *last) == (Side::Back, Side::Front) && *held != Holds::Nothing)
     };
     let is_better = |sides: &[Side]| {
-        any(sides, Side::Front, &[Holds::Something, Holds::Signs])
-            && (t.kind == CardKind::Cloze || any(sides, Side::Back, &[Holds::Something]))
+        (t.kind == CardKind::Cloze || any(sides, Side::Back, &[Holds::Something, Holds::Signs]))
             && (!any(sides, Side::Front, &Holds::LOST) || t.cards > 1 && tells_at_once(sides))
             && keeps_clozes(sides)
     };
-    if let Some(sides) = ways.iter().find(|sides| is_better(sides)) {
-        return sides.clone();
+    for asked in [Holds::Something, Holds::Signs] {
+        let found = ways.iter().find(|sides| any(sides, Side::Front, &[asked]) && is_better(sides));
+        if let Some(sides) = found {
+            return sides.clone();
+        }
     }
     let mut sides = together.clone();
     // One that asks with a sound alone asks with the first of its answers
