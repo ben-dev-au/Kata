@@ -9,13 +9,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::ops::Range;
 
 use kata_core::event::MAX_FIELD_BYTES;
 
 use super::mask_file::{Mask, read as read_file};
 use crate::convert::escape::decode_uri_component;
 use crate::convert::occlusion;
-use crate::convert::strip_tags;
+use crate::convert::{strip_tags, tag_end};
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
 use crate::plan::{on_front, plainly_on_front};
 
@@ -172,19 +173,35 @@ fn find(note: usize, n: &Note) -> Option<Part> {
     Some(Part { note, id, drawn })
 }
 
+/// Where `what` first is in `html`, in capitals or not.
+fn find_any_case(html: &str, what: &str) -> Option<usize> {
+    html.as_bytes().windows(what.len()).position(|at| at.eq_ignore_ascii_case(what.as_bytes()))
+}
+
+/// Each image tag of `html`, by where it is; one never closed runs to the end.
+fn image_tags(html: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let start = from + find_any_case(&html[from..], "<img")?;
+        from = tag_end(&html[start..]).map_or(html.len(), |end| start + end + 1);
+        Some(start..from)
+    })
+}
+
+/// The name of the image that `tag` shows.
+fn image_name(tag: &str) -> Option<String> {
+    let tag = tag.strip_suffix('>').unwrap_or(tag);
+    let value = &tag[find_any_case(tag, "src=")? + "src=".len()..];
+    let name = match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
+        _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
+    }?;
+    Some(decode_uri_component(name).unwrap_or_else(|| name.to_owned()))
+}
+
 /// The names of the images `html` shows.
-fn images(html: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for tag in html.split("<img").skip(1) {
-        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        let Some((_, value)) = tag.split_once("src=") else { continue };
-        let name = match value.chars().next() {
-            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
-            _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
-        };
-        out.extend(name.map(|n| decode_uri_component(n).unwrap_or_else(|| n.to_owned())));
-    }
-    out
+fn images(html: &str) -> impl Iterator<Item = String> + '_ {
+    image_tags(html).filter_map(|at| image_name(&html[at]))
 }
 
 /// Whether an image is one of the add-on's masks, by its name: a note's own
@@ -200,21 +217,17 @@ fn is_mask(name: &str) -> bool {
 /// `field` of the note `id` without the add-on's own things, its masks and
 /// the note's name: only what a person put there, or nothing.
 fn words<'t>(field: &'t str, id: &NoteId) -> Cow<'t, str> {
-    let mut rest = Cow::Borrowed(field);
-    if ENDS.iter().any(|end| field.contains(end)) {
-        let mut tags = field.split("<img");
-        let mut out = tags.next().unwrap_or_default().to_owned();
-        for tag in tags {
-            let image = format!("<img{tag}");
-            if images(&image).iter().any(|name| is_mask(name)) {
-                out.push_str(tag.split_once('>').map_or("", |(_, after)| after));
-            } else {
-                out.push_str(&image);
-            }
+    let (mut out, mut from, mut has_image) = (String::new(), 0, false);
+    for tag in image_tags(field) {
+        if image_name(&field[tag.clone()]).is_some_and(|name| is_mask(&name)) {
+            out.push_str(&field[from..tag.start]);
+            from = tag.end;
+        } else {
+            has_image = true;
         }
-        rest = Cow::Owned(out);
     }
-    if rest.contains("<img") {
+    let rest = if from == 0 { Cow::Borrowed(field) } else { Cow::Owned(out + &field[from..]) };
+    if has_image {
         return rest;
     }
     let text = strip_tags(&rest);
@@ -453,6 +466,6 @@ mod tests {
     #[test]
     fn an_image_is_named_however_it_is_quoted() {
         let html = "x <img src=\"a b.svg\"><img alt='' src='c%20d.svg' /> <img src=e.svg> <img>";
-        assert_eq!(images(html), ["a b.svg", "c d.svg", "e.svg"]);
+        assert_eq!(images(html).collect::<Vec<_>>(), ["a b.svg", "c d.svg", "e.svg"]);
     }
 }

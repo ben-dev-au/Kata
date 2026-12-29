@@ -228,6 +228,30 @@ fn a_picture_of_the_owners_named_like_a_mask_is_kept() {
 }
 
 #[test]
+fn a_mask_is_told_however_its_image_is_written() {
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("a1-ao-1-A.svg", file(&rect("a1-ao-1", 20)))];
+    for mask in [
+        "<img src=\"a1-ao-1-A%2Esvg\">",
+        "<img src=\"a1-ao-1-A.svg\" title=\"a > b\">",
+        "<IMG SRC=\"a1-ao-1-A.svg\">",
+        "<img title='>' src=a1-ao-1-A.svg>",
+    ] {
+        let plan = planned(&package(&[Part { remarks: mask, ..part("a1-ao", 1) }], &files));
+        assert_eq!(plan.skipped, [], "{mask}");
+        assert_eq!((plan.cards[0].card.new.extra.as_str(), &*plan.cards[0].images), ("", &[CELL.into()][..]));
+    }
+}
+
+#[test]
+fn an_image_alone_in_the_remarks_is_kept_however_its_tag_is_written() {
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("extra.svg", file(&rect("x", 20)))];
+    for remarks in ["<img src=\"extra.svg\">", "<IMG src=\"extra.svg\">", "<Img SRC='extra.svg'>"] {
+        let plan = planned(&package(&[Part { remarks, ..part("a1-ao", 1) }], &files));
+        assert_eq!(plan.cards[0].card.new.extra, "![](extra.svg)", "{remarks}");
+    }
+}
+
+#[test]
 fn a_part_with_another_question_is_a_card_of_its_own() {
     let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60), rect("a1-ao-3", 100)].concat();
     let parts = [part("a1-ao", 1), Part { header: "And this?", ..part("a1-ao", 2) }, part("a1-ao", 3)];
