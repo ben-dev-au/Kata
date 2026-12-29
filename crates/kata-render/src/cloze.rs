@@ -140,7 +140,8 @@ pub fn fill_clozes(text: &str) -> Cow<'_, str> {
         let end = c.hint.filter(|_| kept.contains(&occurrence)).unwrap_or(c.close_start);
         out.push_str(&text[c.content_start..end]);
         at = c.close_start + 2;
-        if openers.contains(&Marker::Close(occurrence)) {
+        // Its line may break in the hint, which is gone now.
+        if end == c.close_start && openers.contains(&Marker::Close(occurrence)) {
             opened.push(out.len());
         }
     }
@@ -183,7 +184,7 @@ fn line_openers(text: &str) -> HashSet<Marker> {
         })
         .filter_map(|node| match &node.data().value {
             NodeValue::Text(text) => match next_marker(text)? {
-                ("", marker, _) => Some(marker),
+                ("", first, _) => Some(first),
                 _ => None,
             },
             _ => None,
@@ -429,6 +430,10 @@ mod tests {
             ("{{c1::a\n}}- b", "a\n\\- b"),
             ("{{c1::a\n}}{{c2::- b}}", "a\n\\- b"),
             ("x\n\n{{c1::    - a}}", "x\n\n\\- a"),
+            // A line that breaks only inside a hint starts nowhere once it's gone.
+            ("The {{c1::heart::organ\n}} beats", "The heart beats"),
+            ("{{c1::19::digits\n}}45. The end", "1945\\. The end"),
+            ("{{c1::::organ\n}} beats", "beats"),
             ("{{c1::\n- a\n- b}}", "\n- a\n- b"),
             ("| a |\n| - |\n| {{c1::- b}} |", "| a |\n| - |\n| - b |"),
         ] {
