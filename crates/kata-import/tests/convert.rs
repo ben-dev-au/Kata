@@ -920,3 +920,22 @@ fn a_line_that_starts_like_markdown_shows_as_it_was_typed() {
         assert_eq!(convert(text).markdown, text);
     }
 }
+
+/// A list inside a numbered item stays inside it, with its own numbers, and
+/// so does the item's next paragraph.
+#[test]
+fn a_list_inside_a_numbered_item_stays_inside() {
+    for (html, markdown) in [
+        ("<ol><li>a<ol><li>b</li></ol></li><li>c</li></ol>", "1. a\n   1. b\n2. c"),
+        ("<ol><li>a<ul><li>b</li></ul></li></ol>", "1. a\n   - b"),
+        ("<ol start=10><li>a<ol><li>b</li></ol></li></ol>", "10. a\n    1. b"),
+        ("<ul><li>a<ol><li>b<br><br>&gt;5 mm</li></ol></li></ul>", "- a\n  1. b\n\n     \\>5 mm"),
+    ] {
+        let read = convert(html).markdown;
+        assert_eq!(read, markdown);
+        let shown = kata_render::Renderer::new().render(&read, false);
+        assert_eq!(shown.matches("<li>").count(), html.matches("<li>").count(), "{shown}");
+        assert!(shown.contains("</li>\n</ol>\n</li>") || shown.contains("</li>\n</ul>\n</li>"), "{shown}");
+        assert!(!shown.contains("<pre>"), "{shown}");
+    }
+}

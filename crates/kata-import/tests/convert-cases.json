@@ -939,7 +939,7 @@
    "html": "<ul><li>one<ul><li>inner <b>bold</b></li></ul></li><li>two</li></ul><ol><li>first</li><li>second<br>line</li></ol>",
    "code_field": false,
    "language_hint": "",
-   "markdown": "- one\n  - inner **bold**\n- two\n\n1. first\n2. second\n  line",
+   "markdown": "- one\n  - inner **bold**\n- two\n\n1. first\n2. second\n   line",
    "changes": {
     "code": 0,
     "codeLang": 0,

@@ -5,6 +5,8 @@
 
 use std::fmt::Write;
 
+use kata_render::inside_a_line;
+
 /// White space as JavaScript's `\s` and `trim` see it.
 pub(crate) fn space(c: char) -> bool {
     matches!(
@@ -253,57 +255,7 @@ pub(crate) fn entity_like(after: &str) -> bool {
 /// A list, heading or quote marker at a line's start, escaped. `s` may start
 /// inside a line: a marker escaped there shows the same.
 fn escape_markers(s: &str) -> String {
-    let c: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len() + 4);
-    let mut i = 0;
-    let mut line_start = true;
-    while i < c.len() {
-        if !line_start {
-            line_start = line_end(c[i]);
-            out.push(c[i]);
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        while j < c.len() && space(c[j]) {
-            j += 1;
-        }
-        // A line of only `-` or `=` would underline the line above into a
-        // heading. (A `~~~` fence can't open: its tildes are escaped.)
-        let line_end_at = c[j..].iter().position(|&x| line_end(x)).map_or(c.len(), |p| j + p);
-        let only = |m: char| c[j..line_end_at].iter().all(|&x| x == m || space(x));
-        if j < line_end_at && ((c[j] == '-' && only('-')) || (c[j] == '=' && only('='))) {
-            out.extend(&c[i..j]);
-            out.push('\\');
-            i = j;
-            line_start = false;
-            continue;
-        }
-        out.extend(&c[i..j]);
-        i = j;
-        line_start = false;
-        let run = |of: fn(char) -> bool| c[j..].iter().take_while(|&&x| of(x)).count();
-        // A marker with nothing after it opens an empty list or heading.
-        let ends = |at: usize| c.get(at).is_none_or(|&x| space(x) || line_end(x));
-        let (digits, hashes) = (run(|x| x.is_ascii_digit()), run(|x| x == '#'));
-        // What to escape, after the number of a numbered list.
-        let sign = match c.get(j) {
-            Some('>') => Some(j),
-            Some('+' | '-') if ends(j + 1) => Some(j),
-            Some('#') if hashes <= 6 && ends(j + hashes) => Some(j),
-            _ if digits > 0 && matches!(c.get(j + digits), Some('.' | ')')) && ends(j + digits + 1) => {
-                Some(j + digits)
-            }
-            _ => None,
-        };
-        if let Some(at) = sign {
-            out.extend(&c[j..at]);
-            out.push('\\');
-            out.push(c[at]);
-            i = at + 1;
-        }
-    }
-    out
+    s.split_inclusive(line_end).map(inside_a_line).collect()
 }
 
 /// A name as JavaScript's `encodeURI` writes it, except that a name

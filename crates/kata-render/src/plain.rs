@@ -2,6 +2,8 @@
 //! A field as plain text: what a person would type or pick as its answer,
 //! with the Markdown removed.
 
+use std::borrow::Cow;
+
 use comrak::Arena;
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{AstNode, NodeValue};
@@ -99,6 +101,44 @@ fn all_code<'a>(root: &'a AstNode<'a>) -> bool {
     }
     let mut inline = paragraph.children();
     matches!((inline.next().map(|n| n.data().value.clone()), inline.next()), (Some(NodeValue::Code(_)), None))
+}
+
+/// Where the first line of `text` has the character that would open a list,
+/// a heading or a quote, or underline the line above into a heading: escaped,
+/// the line shows as it is written.
+fn block_marker(text: &str) -> Option<usize> {
+    let line = text.split(['\n', '\r', '\u{2028}', '\u{2029}']).next().unwrap_or("");
+    let start = line.len() - line.trim_start().len();
+    let line = &line[start..];
+    let after_run = |of: fn(char) -> bool| line.trim_start_matches(of);
+    // A marker with nothing after it opens an empty list or heading.
+    let ends = |rest: &str| rest.chars().next().is_none_or(char::is_whitespace);
+    let only = |m: char| line.chars().all(|c| c == m || c.is_whitespace());
+    let at = match line.chars().next()? {
+        '>' => 0,
+        sign @ ('-' | '=') if only(sign) => 0,
+        '-' | '+' | '*' if ends(&line[1..]) => 0,
+        '#' => {
+            let rest = after_run(|c| c == '#');
+            (line.len() - rest.len() <= 6 && ends(rest)).then_some(0)?
+        }
+        '0'..='9' => {
+            let rest = after_run(|c| c.is_ascii_digit());
+            (rest.starts_with(['.', ')']) && ends(&rest[1..])).then_some(line.len() - rest.len())?
+        }
+        _ => return None,
+    };
+    Some(start + at)
+}
+
+/// `text` as Markdown that shows it as it does inside a line, where nothing
+/// opens a list, a heading or a quote.
+#[must_use]
+pub fn inside_a_line(text: &str) -> Cow<'_, str> {
+    match block_marker(text) {
+        Some(at) => Cow::Owned(format!("{}\\{}", &text[..at], &text[at..])),
+        None => Cow::Borrowed(text),
+    }
 }
 
 /// The bidirectional embeddings, overrides and isolates, and the

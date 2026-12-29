@@ -22,7 +22,7 @@ use super::search::{MAX_PAGE, from_hex, to_hex};
 use super::settings::workload_of;
 use super::state::{CardState, STATE_OF_K};
 use super::today;
-use crate::answer::{Answer, answer_key, answer_of, named, short_answer};
+use crate::answer::{Answer, answer_key, answer_of, cloze_answer, named, short_answer};
 use crate::day::Day;
 use crate::error::{CoreError, Result};
 use crate::ids::PromptRef;
@@ -897,7 +897,7 @@ fn answers_like(key: PromptKey, kind: CardKind, front: &str, back: &str) -> Vec<
         (PromptKey::Cloze(_), CardKind::Cloze) => kata_render::all_cloze_answers(front)
             .values()
             .take(CLOZES_LOOKED_AT)
-            .filter_map(|fields| short_answer(fields))
+            .filter_map(|places| cloze_answer(places))
             .collect(),
         (PromptKey::Cloze(_), CardKind::Picture) => {
             names_in(front).into_iter().take(CLOZES_LOOKED_AT).collect()
