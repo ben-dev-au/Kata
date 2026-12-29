@@ -507,3 +507,23 @@ test("leaving before a choice is planned keeps it, and Start fresh too", async (
   await again.leave();
   expect((await choosing(core)).recalled).toBe(false);
 });
+
+test("choices that couldn't be read back once aren't lost by leaving with none", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await flow.leave();
+  const real = core.importPlan.bind(core);
+  // The first plan made with them fails.
+  core.importPlan = (id: ImportId, options: PlanOptions) => {
+    if ((options.decks ?? []).length === 0) return real(id, options);
+    core.importPlan = real;
+    return Promise.reject(new CoreError({ kind: "badInput", message: "no" }));
+  };
+  const again = await choosing(core);
+  expect(again.recalled).toBe(false);
+  await again.choose((c) => tick(c, BONES, false));
+  await again.choose(() => NONE);
+  await again.leave();
+  expect((await choosing(core)).recalled).toBe(true);
+});

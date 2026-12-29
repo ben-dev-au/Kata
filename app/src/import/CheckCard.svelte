@@ -48,9 +48,8 @@
   const word = $derived(side === null ? "" : SIDE_WORDS[side].toLowerCase());
   /** The side it doesn't lack now, and what that was given if it lacked it too: for this card, or with the others. */
   const other = $derived(side === null ? null : side === "front" ? "back" : "front");
-  const mine = $derived(typeof own === "object" && other !== null ? own.keep[other] : undefined);
-  const theirs = $derived(other === null || showing(other).length > 0 ? undefined : flow.choices.groups.flatMap(({ type: of, settle }) => (of === list.group.type && typeof settle === "object" ? [settle.keep[other]] : [])).find((it) => it !== undefined));
-  const before = $derived(mine ?? theirs);
+  const before = $derived(other === null ? undefined : note.given?.[other]);
+  const isMine = $derived(typeof own === "object" && other !== null && own.keep[other] !== undefined);
   /** Fields with something in them that no side but Extra shows. */
   const free = $derived(note.fields.map((field, at) => ({ field, at })).filter(({ field, at }) => field.holds && !(before !== undefined && "field" in before && before.field === at) && (note.sides[at] === "out" || note.sides[at] === "extra")));
   const isOwn = $derived(picked === "own" || free.length === 0);
@@ -70,7 +69,7 @@
     <h4 id="{id}-{at}">{SIDE_WORDS[at]}</h4>
     {#if at !== side}
       {#if before !== undefined && "words" in before}<p dir="auto">{before.words}</p>{:else}{#each before === undefined ? showing(at) : note.fields.slice(before.field, before.field + 1) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}{/if}
-      {#if mine !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
+      {#if isMine}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
     {:else if free.length > 0}
       <div class="ways" role="radiogroup" aria-label="Choose the {word}">
         {#each free as { field, at: place } (place)}

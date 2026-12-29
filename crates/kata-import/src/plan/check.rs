@@ -116,6 +116,12 @@ impl<T> Settled<T> {
     pub fn plain(made: Result<T, SkipWhy>) -> Self {
         Settled { made, check: None, fill: Fill::default() }
     }
+
+    /// What it was given for one side while it waits for the other.
+    pub fn given(&self) -> Option<Box<Fill>> {
+        let is_asked = self.check.is_some_and(|c| c.stands == Stands::Asks);
+        (is_asked && self.fill != Fill::default()).then(|| Box::new(self.fill.clone()))
+    }
 }
 
 /// What the choices say of one card that may lack something.

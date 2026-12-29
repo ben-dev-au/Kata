@@ -739,6 +739,8 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
     let shown = imports.card(id, &path, &key, library.as_ref()).unwrap().unwrap();
     assert_eq!((&*shown.front, &*shown.back, shown.lacks.is_some()), ("luna", "", true));
 
+    assert_eq!(first["given"], serde_json::Value::Null);
+
     let settled = options(serde_json::json!({
         "roles": roles,
         "settled": { &key: { "keep": { "back": { "field": 2 } } } },

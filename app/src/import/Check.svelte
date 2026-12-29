@@ -94,7 +94,9 @@
 
   async function toRow() {
     await tick();
-    root?.querySelector<HTMLElement>("[data-check-row][aria-current]")?.focus();
+    const row = root?.querySelector<HTMLElement>("[data-check-row][aria-current]");
+    // With nothing listed, the tab is what is left.
+    (row ?? root?.closest("[data-page]")?.querySelector<HTMLElement>("[data-tab=check]"))?.focus();
   }
 
   /** Makes a choice about the card open. What takes it back, or `null` when it can't be planned. */
@@ -149,6 +151,7 @@
     if (from === null || note === undefined || settling) return;
     view.settled = null;
     const ref = { path: note.path, card: note.key };
+    let isListed = true;
     const back = await change((c) => (all ? undoAll(c, type, from.group) : askAgain(c, ref, from.group)));
     const now = flow.plan;
     if (back !== null && now !== null) {
@@ -160,12 +163,14 @@
       if (isGone) return;
       if (found === null && view.checking === from) {
         // Listed no more, as when its type is left out: on to another.
+        isListed = false;
         view.isCardOpen = false;
         await show();
       }
     }
     settling = false;
-    await toHeading();
+    if (!isListed && (isPhone() || lists.length === 0)) await toRow();
+    else await toHeading();
   }
 </script>
 

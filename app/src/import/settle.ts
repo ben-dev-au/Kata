@@ -77,7 +77,9 @@ export function settleAll(choices: Choices, type: SourceType | undefined, group:
   const rest = isCovered(choices, group) ? { ...choices, settled: new Map(settled) } : withoutAsked(choices, group);
   const side = sideOf(group.why);
   const given = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
-  if (type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
+  // With the others left out, it is only for those taken back.
+  const isLeft = rest.groups.some((g) => g.settle === "out" && isOf(group)(g));
+  if (!isLeft && type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
     return setField(rest, type, given.field, side);
   }
   return { ...rest, groups: [...rest.groups, { type: group.type, why: group.why, settle }] };
@@ -151,8 +153,11 @@ function forced(choices: Choices, ref: RowRef): Choices {
   return { ...choices, rows: new Map(choices.rows).set(rowId(ref), { path: ref.path, card: ref.card, row: { ...setOn(choices, ref), include: true } }) };
 }
 
-/** `choices` with none of `group` left out together; any kept together stay so. */
-const withoutOut = (choices: Choices, group: GroupRef): Choices => ({ ...choices, groups: choices.groups.filter((g) => g.settle !== "out" || !isOf(group)(g)) });
+/** `choices` with none of `group` left out together; any kept together before that stay so. What was chosen after was only for cards taken back, each of which holds it too. */
+function withoutOut(choices: Choices, group: GroupRef): Choices {
+  const out = choices.groups.findIndex((g) => g.settle === "out" && isOf(group)(g));
+  return out < 0 ? choices : { ...choices, groups: choices.groups.filter((g, at) => at < out || !isOf(group)(g)) };
+}
 
 /** A deck's box pressed, or everything's. Ticked, no card inside stays left out by how it was settled: each is asked about again. */
 export function tickDeck(choices: Choices, plan: ImportPlan, path: readonly string[], on: boolean): Choices {

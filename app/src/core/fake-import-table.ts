@@ -2,7 +2,7 @@
 // The stand-in core's import table: what each of a file's cards becomes as
 // things are chosen, and the row each deck shows for it. The rules are the
 // importer's (`crates/kata-import/src/plan`), kept simple.
-import type { CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
+import type { CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
 
 /** Tags a deck's row names itself. */
 const ROW_TAGS = 8;
@@ -41,6 +41,8 @@ export interface MadeCard {
   state: CardRow["state"];
   why: SkipWhy | null;
   check: CardCheck | null;
+  /** What it was given for one side, while it waits for the other. */
+  given: SidesGiven | null;
   /** Its tags, those left out included. */
   tags: { name: string; kept: boolean }[];
   /** Whether it takes what is chosen; one that doesn't stays as it is here. */
@@ -165,13 +167,13 @@ function written(source: SourceCard, given: readonly FieldSide[], said: Said, ho
 }
 
 /** A card as it is settled, alone or with its type's others, and how it stands if it lacks something. */
-function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: (how: How, sides?: readonly FieldSide[]) => Made): Pick<MadeCard, "why" | "check"> & { made: Made } {
+function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: (how: How, sides?: readonly FieldSide[]) => Made): Pick<MadeCard, "why" | "check" | "given"> & { made: Made } {
   const first = make(AS_IS);
   const isChanged = chosen.options.fields?.[source.type ?? ""] !== undefined;
   const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null);
-  if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null };
+  if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null, given: null };
   const own = chosen.card(source.key)?.include === false ? "out" : chosen.options.settled?.[source.key];
-  const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together } });
+  const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together }, given: null });
   if (own === "out") return stands(first, "left", false);
   if (own === "asked") {
     const was = make(AS_IS, usual);
@@ -199,7 +201,7 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
       break;
     }
   }
-  return stands(made, "asks", false, lacking);
+  return { ...stands(made, "asks", false, lacking), given: Object.keys(fill).length === 0 ? null : fill };
 }
 
 /** `source` as `chosen` makes it, its fields going to `sides`, or to `usual` unless chosen. One that takes none of it stays as it is here. */
@@ -225,7 +227,7 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const check = found?.check ?? null;
   const included = include && check?.stands !== "left";
   const state = why === null || check !== null ? (back ? "new" : source.state) : "skipped";
-  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, tags, takes, written: included && takes && why === null };
+  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, given: found?.given ?? null, tags, takes, written: included && takes && why === null };
 }
 
 /** The cards of each type that lack the same, the smallest group first. */
@@ -257,9 +259,9 @@ function lineOf(card: MadeCard): string {
 }
 
 export function noteOf(card: MadeCard, sides: readonly FieldSide[], chosen: Chosen): ImportNote {
-  const { source, check } = card;
+  const { source, check, given } = card;
   const { tags } = cardRow(card, chosen);
-  return { key: source.key, path: source.path, front: lineOf(card), fields: fieldsOf(card), sides: [...sides], check, tags };
+  return { key: source.key, path: source.path, front: lineOf(card), fields: fieldsOf(card), sides: [...sides], check, given, tags };
 }
 
 function same(a: IntoChoice, b: IntoChoice): boolean {

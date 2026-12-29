@@ -9,7 +9,7 @@ use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
 use kata_core::store::{ImportCollection, SourceState};
 
-use super::check::{Check, Stands};
+use super::check::{Check, Fill, Stands};
 use super::choices::{Choices, RowChoice, Said, TagChoice, TagRules, TextAs};
 use super::places::{Places, place_in};
 use super::{SkipWhy, count};
@@ -50,6 +50,8 @@ pub struct TableCard {
     pub takes: bool,
     /// What it lacks, and how that stands.
     pub check: Option<Check>,
+    /// What it was given for one side, still lacking the other.
+    pub given: Option<Box<Fill>>,
     /// The card it is here, if it's here and not deleted.
     here: Option<CardId>,
     /// Its tags, those left out included, by place in the table's names.
@@ -204,6 +206,7 @@ pub(super) struct Row<'a> {
     pub takes: bool,
     pub included: bool,
     pub check: Option<Check>,
+    pub given: Option<Box<Fill>>,
     /// The card it is here, if it's here and not deleted.
     pub here: Option<&'a SourceState>,
     /// The tags the file gives it.
@@ -233,7 +236,7 @@ impl Filling {
         if let Some(here) = row.here.map(|state| state.collection) {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
-        let Row { key, note, source_type, kind, state, written, takes, included, check, .. } = row;
+        let Row { key, note, source_type, kind, state, written, takes, included, check, given, .. } = row;
         let here = row.here.map(|state| state.card);
         let card = TableCard {
             key,
@@ -246,6 +249,7 @@ impl Filling {
             written,
             takes,
             check,
+            given,
             here,
             tags,
         };

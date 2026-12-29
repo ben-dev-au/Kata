@@ -237,7 +237,7 @@ export class ImportFlow {
       return false;
     } finally {
       // After one that failed, an earlier one may still change what is shown.
-      if (current()) this.#setPlanning([...this.#asks.values()].some((one) => one.plan === null));
+      if (id === this.#id) this.#setPlanning([...this.#asks.values()].some((one) => one.plan === null));
     }
   }
 
@@ -476,8 +476,9 @@ export class ImportFlow {
     if (this.stage === "plan" && this.#changed && this.plan !== null) {
       // The last asked for, though its plan may not have come yet.
       const { choices, recalled } = this.#wanted;
-      if (this.recalled && !recalled) letGo(this.plan.file);
-      remember(this.plan, choices);
+      const isKept = isAny(choices);
+      if (this.recalled && !(recalled && isKept)) letGo(this.plan.file);
+      if (isKept) remember(this.plan, choices);
     }
     this.#changed = false;
     this.#generation += 1;

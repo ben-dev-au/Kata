@@ -13,7 +13,7 @@ use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
-use super::check::{Asking, Check, How, Settle, Settled, Stands, lacks_answer};
+use super::check::{Asking, Check, Fill, How, Settle, Settled, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::place::{Holds, place, usual};
@@ -276,6 +276,8 @@ struct Read<'a> {
     included: bool,
     /// What it lacks, or did until it was settled.
     check: Option<Check>,
+    /// What it was given for one side, still lacking the other.
+    given: Option<Box<Fill>>,
     /// What the card here takes of it.
     take: Take,
     /// The questions it asks that the picture's card here doesn't.
@@ -384,7 +386,7 @@ impl<'a> Reader<'a> {
         let kind = made_kind(t.kind, &cards);
         let included = said.include && !is_out;
         let choices = self.choices;
-        let (fields, check) = (None, None);
+        let (fields, check, given) = (None, None, None);
         let mut read = Read {
             note,
             t,
@@ -397,6 +399,7 @@ impl<'a> Reader<'a> {
             choices,
             included,
             check,
+            given,
             take,
             gains,
             fields,
@@ -405,11 +408,13 @@ impl<'a> Reader<'a> {
             return Ok(read);
         }
         let from = read.from();
-        let Settled { made, check, .. } = if take == Take::Fields {
+        let settled = if take == Take::Fields {
             from.settled(self.package, self.index, &read.id)
         } else {
             Settled::plain(self::fields(self.package, self.index, &from, &How::default()))
         };
+        read.given = settled.given();
+        let Settled { made, check, .. } = settled;
         read.check = check;
         read.included &= check.is_none_or(|c| c.stands != Stands::Left);
         read.fields = read.included.then_some(made);
@@ -564,6 +569,7 @@ impl<'a> Planner<'a> {
             takes,
             included: read.included,
             check: read.check,
+            given: read.given.clone(),
             here: state.filter(|state| !state.deleted),
             tags: &tags,
         };

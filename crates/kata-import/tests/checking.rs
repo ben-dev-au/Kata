@@ -296,6 +296,30 @@ fn a_card_lacking_both_sides_is_asked_about_one_then_the_other() {
     assert_eq!(checks(&plan), [("2".into(), SkipWhy::EmptyFront, 1, 0)]);
 }
 
+/// What the card made from the note `id` was given, while it waits for its other side.
+fn given(plan: &ImportPlan, id: i64) -> Option<Fill> {
+    let (_, card) = plan.table.all().find(|(_, card)| card.key == key(id)).unwrap();
+    card.given.as_deref().cloned()
+}
+
+#[test]
+fn a_card_waiting_for_one_side_says_what_really_gave_the_other() {
+    let package = package(&[(1, VOCAB, &["", "OO-no", "one"])]);
+    let mut choices = asking();
+    assert_eq!(given(&planned(&package, &choices), 1), None);
+    // The first of these has nothing for it.
+    choices
+        .groups
+        .insert(group(VOCAB, SkipWhy::EmptyFront), vec![front(With::Field(9)), front(With::Field(2))]);
+    let meaning = Fill { front: Some(With::Field(2)), ..Fill::default() };
+    assert_eq!(given(&planned(&package, &choices), 1), Some(meaning));
+    // Answered by its extra, it takes no back given to its type's others.
+    choices.groups = [(group(VOCAB, NO_BACK), vec![back(With::Field(1))])].into();
+    choices.fields.insert("2".into(), vec![Side::Front, Side::Out, Side::Extra]);
+    let plan = planned(&package, &choices);
+    assert_eq!((stands(&plan, 1), given(&plan, 1)), (Some((Stands::Asks, false)), None));
+}
+
 #[test]
 fn a_cloze_note_that_hides_nothing_comes_in_as_a_question_once_answered() {
     let package = package(&[(1, CLOZE, &["Who wrote it?", "in 1843"]), (1, CLOZE, &["{{c1::Ada}} did", ""])]);

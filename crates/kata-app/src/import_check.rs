@@ -29,7 +29,7 @@ impl From<TypeOptions> for TypeChoice {
 }
 
 /// What stands in for a side: a field by its place, or words.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum WithOption {
     Field(usize),
@@ -45,12 +45,29 @@ impl From<&WithOption> for With {
     }
 }
 
+impl From<&With> for WithOption {
+    fn from(with: &With) -> WithOption {
+        match with {
+            With::Field(at) => WithOption::Field(*at),
+            With::Words(words) => WithOption::Words(words.clone()),
+        }
+    }
+}
+
 /// What a card settled is given for each side it lacked.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FillOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub front: Option<WithOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub back: Option<WithOption>,
+}
+
+impl From<&Fill> for FillOptions {
+    fn from(Fill { front, back }: &Fill) -> FillOptions {
+        FillOptions { front: front.as_ref().map(WithOption::from), back: back.as_ref().map(WithOption::from) }
+    }
 }
 
 /// How a card that lacks something was settled.
@@ -209,6 +226,8 @@ pub struct NoteRowView {
     /// Where each field goes, as its type says.
     pub sides: Vec<FieldSide>,
     pub check: Option<CheckView>,
+    /// What it was given for one side, while it waits for the other.
+    pub given: Option<FillOptions>,
     pub tags: Vec<TagView>,
 }
 
@@ -261,6 +280,7 @@ impl Reading {
             fields: self.fields(card).into_iter().map(FieldTextView::from).collect(),
             sides: self.sides(planned, choices, card),
             check: card.check.map(CheckView::from),
+            given: card.given.as_deref().map(FillOptions::from),
             tags: tags.iter().map(TagView::from).collect(),
         }
     }

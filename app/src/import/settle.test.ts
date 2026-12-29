@@ -113,6 +113,18 @@ test("ticking a deck brings back what was left out, not what was kept", async ()
   expect([ask("5", "emptyBack"), plan().cards]).toEqual(["1 of 12 11", 35]);
 });
 
+test("cards left out stay to be settled though some taken back were kept", async () => {
+  const { flow, plan, type, ask } = await gaps();
+  const use = kept("emptyBack", { field: MEANING });
+  await flow.choose((c) => settleAll(c, type(), WORDS, "out"));
+  await flow.choose((c) => askAgain(askAgain(c, card("word-0"), WORDS), card("word-1"), WORDS));
+  // Kept for those two alone, though the whole type lacks a back.
+  await flow.choose((c) => settleAll(c, type(), WORDS, use));
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["0 of 12 10", 26]);
+  await flow.choose((c) => tickDeck(c, plan(), BONES, true));
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["10 of 12 0", 26]);
+});
+
 test("a card lacking both sides is kept once it's given each", async () => {
   const { flow, plan, ask } = await gaps("both gaps.apkg");
   expect(ask("5", "emptyFront")).toBe("1 of 1 0");

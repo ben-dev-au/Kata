@@ -286,8 +286,11 @@ test("a_card_no_longer_listed_leaves_the_way_out", async ({ page }) => {
   await line(page, "word-1").click();
   await card(page).locator("[data-undo-one]").click();
   await expect(line(page, "word-1")).toHaveCount(0);
-  if (isPhone(page)) await expect(tab(page, "check")).toBeVisible();
-  else await expect(card(page)).toBeVisible();
+  // Another takes its place, and the focus.
+  if (isPhone(page)) {
+    await expect(tab(page, "check")).toBeVisible();
+    await expect(top(page).locator("[data-check-row][aria-current]")).toBeFocused();
+  } else await expect(top(page).locator("[data-section=check-card] h3")).toBeFocused();
 });
 
 test("undo_goes_back_to_a_card_far_down_its_list", async ({ page }) => {

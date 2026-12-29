@@ -737,8 +737,14 @@ export interface TypeChoice {
 /** What stands in for a side a card lacks: one of its fields by its place, or words of your own. */
 export type WithChoice = { field: number } | { words: string };
 
+/** What stands in for each side a card lacks. */
+export interface SidesGiven {
+  front?: WithChoice;
+  back?: WithChoice;
+}
+
 /** How a card that lacks something is settled: kept, with what stands in for each side it lacks; left out; or asked about again, whatever its type settles. */
-export type SettleChoice = { keep: { front?: WithChoice; back?: WithChoice } } | "out" | "asked";
+export type SettleChoice = { keep: SidesGiven } | "out" | "asked";
 
 /** How the cards of a type that lack the same are settled together. */
 export interface GroupChoice {
@@ -942,6 +948,8 @@ export interface ImportNote {
   /** Where each field goes, as its type says. */
   sides: FieldSide[];
   check: CardCheck | null;
+  /** What it was given for one side, while it waits for the other. */
+  given: SidesGiven | null;
   tags: RowTag[];
 }
 

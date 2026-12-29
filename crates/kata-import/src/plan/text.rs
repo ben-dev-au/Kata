@@ -16,7 +16,7 @@ use kata_core::store::{ImportCard, SourceState};
 use sha2::{Digest, Sha256};
 
 use super::anki::Preview;
-use super::check::{Asking, Check, How, Settle, Settled, Stands, With};
+use super::check::{Asking, How, Settle, Settled, Stands, With};
 use super::choices::{Choices, Said, TextAs};
 use super::places::{Here, Places};
 use super::shape::Shape;
@@ -92,12 +92,12 @@ pub fn build_text(
         let read = |said: &Said, how: &How| read_row(text, roles, kind, at, said, how);
         let as_deck = plan.as_deck(&key, |said| read(said, &How::default()));
         let mut row = read(&said, &How::default());
-        let Settled { made, check, .. } = settled(&choices, &key.key, &said, |how| read(&said, how));
-        if let Ok((new, _)) = &made {
+        let settled = settled(&choices, &key.key, &said, |how| read(&said, how));
+        if let Ok((new, _)) = &settled.made {
             // A column of tags given to a side holds none now.
             row.tags.retain(|t| new.tags.contains(t) || said.tags.leaves_out(t));
         }
-        plan.card(at, row, (made, check), as_deck, key, &said);
+        plan.card(at, row, settled, as_deck, key, &said);
     }
     plan.finish()
 }
@@ -243,7 +243,7 @@ pub fn build_notes(
         let said = plan.said(&key.key);
         let as_deck = plan.as_deck(&key, |_| read_note(note));
         let made = read_note(note).card(&said).map(|new| (new, Vec::new()));
-        plan.card(at, read_note(note), (made, None), as_deck, key, &said);
+        plan.card(at, read_note(note), Settled::plain(made), as_deck, key, &said);
     }
     // Paragraphs that held no card are prose, not cards left out.
     plan.finish()
@@ -451,12 +451,14 @@ impl<'a> TextPlan<'a> {
         &mut self,
         at: usize,
         mut read: Read,
-        (made, check): (Result<Made, SkipWhy>, Option<Check>),
+        settled: Settled<Made>,
         as_deck: Option<Same>,
         key: RowKey,
         said: &Said,
     ) {
         let RowKey { key, again, kept } = key;
+        let given = settled.given();
+        let Settled { made, check, .. } = settled;
         let changes = std::mem::take(&mut read.changes);
         let (tags, text) = (read.tags.clone(), read.text);
         let file_kind = read.shape.as_ref().map_or(CardKind::Basic, |s| s.kind);
@@ -505,6 +507,7 @@ impl<'a> TextPlan<'a> {
             takes,
             included,
             check,
+            given,
             here,
             tags: &tags,
         };

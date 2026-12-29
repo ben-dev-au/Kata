@@ -372,3 +372,20 @@ test("another tab opened while a card is being settled has no word of it", async
   window.removeEventListener("unhandledrejection", onfail);
   close();
 });
+
+test("a card waiting for its back shows the front it was really given", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { flow, target, close } = await shown(new File(["made-up"], "both gaps.apkg"));
+  const group = { type: "5", why: "emptyFront" } as const;
+  // Level holds nothing for it, so its front is its meaning.
+  await flow.choose((c) => ({ ...c, groups: [{ ...group, settle: { keep: { front: { field: 3 } } } }, { ...group, settle: { keep: { front: { field: 2 } } } }] }));
+  target.querySelector<HTMLElement>("[data-tab=check]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-check-more]")).not.toBeNull());
+  target.querySelector<HTMLElement>("[data-check-more]")?.click();
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-both"]')).not.toBeNull());
+  target.querySelector<HTMLElement>('[data-check-row="anki:gap-both"]')?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-both"));
+  expect(target.querySelector(".half")?.textContent).toContain("made-up meaning");
+  expect([...target.querySelectorAll("[data-use]")].map((it) => it.getAttribute("data-use"))).toEqual(["1"]);
+  close();
+});
