@@ -305,6 +305,38 @@ CREATE INDEX strong_spans_by_prompt ON strong_spans (card, key);";
 /// writes `live` back unchanged, and must not re-index the whole card. All
 /// are projection only, rebuilt with it.
 fn v4() -> String {
+    format!(
+        "ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
+         {COUNT_COLUMNS}
+         CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
+         CREATE INDEX cards_by_state ON cards (progress, deck, id) WHERE live = 1;
+         CREATE INDEX reviews_by_time ON reviews (at);
+         CREATE VIRTUAL TABLE card_text USING fts5(
+           front, back, extra, content = 'cards', content_rowid = 'rowid',
+           tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
+         );
+         INSERT INTO card_text (rowid, front, back, extra)
+           SELECT rowid, front, back, extra FROM cards WHERE live = 1;
+         CREATE TRIGGER card_text_on_insert AFTER INSERT ON cards WHEN NEW.live = 1 BEGIN
+           INSERT INTO card_text (rowid, front, back, extra) VALUES (NEW.rowid, NEW.front, NEW.back, NEW.extra);
+         END;
+         CREATE TRIGGER card_text_on_delete AFTER DELETE ON cards WHEN OLD.live = 1 BEGIN
+           INSERT INTO card_text (card_text, rowid, front, back, extra)
+             VALUES ('delete', OLD.rowid, OLD.front, OLD.back, OLD.extra);
+         END;
+         {}",
+        counted()
+    )
+}
+
+/// The counts of its prompts a card keeps.
+const COUNT_COLUMNS: &str = "ALTER TABLE cards ADD COLUMN asked INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE cards ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE cards ADD COLUMN strong INTEGER NOT NULL DEFAULT 0;";
+
+/// SQL that works out every card's counts and progress, and makes the
+/// triggers that keep them, and the text index, in step from then on.
+fn counted() -> String {
     let [asked, reviewed, strong] = super::state::counts_of("p");
     let [new_asked, new_reviewed, new_strong] = super::state::counts_of("NEW");
     let [old_asked, old_reviewed, old_strong] = super::state::counts_of("OLD");
@@ -320,31 +352,15 @@ fn v4() -> String {
          UPDATE cards SET progress = ({progress}) WHERE id = OLD.card AND progress IS NOT ({progress});"
     );
     format!(
-        "ALTER TABLE cards ADD COLUMN asked INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE cards ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE cards ADD COLUMN strong INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE cards ADD COLUMN progress TEXT NOT NULL DEFAULT 'new';
-         UPDATE cards SET
+        "UPDATE cards SET
            asked = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {asked}),
            reviewed = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {reviewed}),
            strong = (SELECT COUNT(*) FROM prompts p WHERE p.card = cards.id AND {strong});
          UPDATE cards SET progress = ({progress});
-         CREATE INDEX cards_by_progress ON cards (deck, suspended, progress) WHERE live = 1;
-         CREATE INDEX cards_by_state ON cards (progress, deck, id) WHERE live = 1;
-         CREATE INDEX reviews_by_time ON reviews (at);
          CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN {add} END;
          CREATE TRIGGER progress_on_prompt_update
            AFTER UPDATE OF card, active, last_review, stability ON prompts BEGIN {take} {add} END;
          CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN {take} END;
-         CREATE VIRTUAL TABLE card_text USING fts5(
-           front, back, extra, content = 'cards', content_rowid = 'rowid',
-           tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
-         );
-         INSERT INTO card_text (rowid, front, back, extra)
-           SELECT rowid, front, back, extra FROM cards WHERE live = 1;
-         CREATE TRIGGER card_text_on_insert AFTER INSERT ON cards WHEN NEW.live = 1 BEGIN
-           INSERT INTO card_text (rowid, front, back, extra) VALUES (NEW.rowid, NEW.front, NEW.back, NEW.extra);
-         END;
          CREATE TRIGGER card_text_on_update AFTER UPDATE OF front, back, extra, live ON cards
            WHEN OLD.live IS NOT NEW.live OR OLD.front IS NOT NEW.front
              OR OLD.back IS NOT NEW.back OR OLD.extra IS NOT NEW.extra BEGIN
@@ -352,12 +368,40 @@ fn v4() -> String {
              SELECT 'delete', OLD.rowid, OLD.front, OLD.back, OLD.extra WHERE OLD.live = 1;
            INSERT INTO card_text (rowid, front, back, extra)
              SELECT NEW.rowid, NEW.front, NEW.back, NEW.extra WHERE NEW.live = 1;
-         END;
-         CREATE TRIGGER card_text_on_delete AFTER DELETE ON cards WHEN OLD.live = 1 BEGIN
-           INSERT INTO card_text (card_text, rowid, front, back, extra)
-             VALUES ('delete', OLD.rowid, OLD.front, OLD.back, OLD.extra);
-         END;",
+         END;"
     )
+}
+
+/// Whether the cards of a version 4 file or later keep no counts, as the
+/// first builds of version 4 left them: they worked a card's progress out
+/// from all its prompts each time.
+fn lacks_counts(conn: &Connection) -> Result<bool> {
+    let counts: u32 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('cards') WHERE name IN ('asked', 'reviewed', 'strong')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(counts == 0)
+}
+
+/// Give such a file the counts and triggers every other has. Its version
+/// says nothing of this, so it is told by the columns, and read again under
+/// the write lock as another program may have mended it meanwhile.
+fn add_counts(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if lacks_counts(&tx)? {
+        tx.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS progress_on_prompt_insert;
+             DROP TRIGGER IF EXISTS progress_on_prompt_update;
+             DROP TRIGGER IF EXISTS progress_on_prompt_delete;
+             DROP TRIGGER IF EXISTS card_text_on_update;
+             {COUNT_COLUMNS}
+             {}",
+            counted()
+        ))?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Checks the schema version and creates the schema in a new database.
@@ -383,6 +427,9 @@ pub(crate) fn prepare(conn: &mut Connection) -> Result<()> {
     // thirds of applying a large sync (2.7 times slower). In memory, it is
     // bounded by one statement's changes.
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    if found >= 4 && lacks_counts(conn)? {
+        add_counts(conn)?;
+    }
     if found < SCHEMA_VERSION {
         upgrade(conn)?;
     }
