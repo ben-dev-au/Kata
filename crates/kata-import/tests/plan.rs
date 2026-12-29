@@ -1282,7 +1282,8 @@ fn a_row_for_everything_and_each_deck_adds_up() {
     assert_eq!(row(&rows, "Rust").kind.value, Some(CardKind::Basic));
     let names: Vec<&str> = row(&rows, "Spanish").tags.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["verb", "greeting", "hard"], "most used first");
-    let types = ["", "Spanish", "Spanish/Verbs", "Rust"].map(|at| row(&rows, at).types.join(" "));
+    let types = ["", "Spanish", "Spanish/Verbs", "Rust"]
+        .map(|at| row(&rows, at).types.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" "));
     assert_eq!(types, ["1 2 3", "1 2", "1 2", "3"], "the source types of the cards inside");
 }
 

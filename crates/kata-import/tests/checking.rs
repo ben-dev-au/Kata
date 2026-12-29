@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Cards that lack something: each waits to be settled, on its own or with
+//! the others of its type that lack the same, and what's settled is kept.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use kata_core::ids::{CardId, DeckId, PromptKey};
+use kata_core::model::CardKind;
+use kata_core::store::{HeldAnswers, SourceState as Here};
+use kata_import::plan::{
+    self, CardState, Choices, FieldText, Fill, ImportPlan, Index, RowChoice, Settle, Side, SkipWhy, Stands,
+    Tick, TypeChoice, With,
+};
+use kata_import::text::{self, Role};
+use kata_import::{
+    MediaEntry, Note, NoteType, Package, SourceCard, SourceKind, SourceReview, SourceState, Template,
+};
+
+const NOW: i64 = 1_803_945_600_000;
+const BASIC: i64 = 1;
+const VOCAB: i64 = 2;
+const CLOZE: i64 = 3;
+const LEAF: i64 = 4;
+
+fn note_type(name: &str, fields: &[&str], front: &str, back: &str, cloze: bool) -> NoteType {
+    NoteType {
+        name: name.into(),
+        fields: fields.iter().map(ToString::to_string).collect(),
+        templates: vec![Template { name: "Card".into(), front: front.into(), back: back.into() }],
+        css: String::new(),
+        cloze,
+    }
+}
+
+/// Two decks and four types, one of which shows nothing on its back, and
+/// these notes: each its deck, its type and its fields.
+fn package(notes: &[(i64, i64, &[&str])]) -> Package {
+    let hidden = "{{Header}}<div>{{cloze:Occlusion}}</div>{{Image}}";
+    let mut package = Package {
+        source: SourceKind::Anki,
+        name: "made up".into(),
+        decks: [(1, vec!["Words".to_string()]), (2, vec!["Words".to_string(), "Verbs".to_string()])].into(),
+        types: [
+            (BASIC, note_type("Basic", &["Front", "Back"], "{{Front}}", "{{FrontSide}}<hr>{{Back}}", false)),
+            (VOCAB, note_type("Vocab", &["word", "reading", "meaning"], "{{word}}", "{{FrontSide}}", false)),
+            (
+                CLOZE,
+                note_type("Cloze", &["Text", "More"], "{{cloze:Text}}", "{{cloze:Text}}<br>{{More}}", true),
+            ),
+            (
+                LEAF,
+                note_type(
+                    "Leaves",
+                    &["Occlusion", "Image", "Header", "Remarks"],
+                    hidden,
+                    &format!("{hidden}{{{{Remarks}}}}"),
+                    true,
+                ),
+            ),
+        ]
+        .into(),
+        notes: vec![],
+        cards: vec![],
+        reviews: vec![],
+        media: BTreeMap::from([("leaf.png".into(), MediaEntry { entry: "0".into(), size: 9 })]),
+        skipped: vec![],
+    };
+    for (id, (deck, mid, fields)) in (1..).zip(notes) {
+        let fields = fields.iter().map(ToString::to_string).collect();
+        package.notes.push(Note {
+            id,
+            guid: format!("g{id}"),
+            mid: *mid,
+            modified_s: 5,
+            fields,
+            tags: vec![],
+        });
+        let state = SourceState::Review;
+        package.cards.push(SourceCard {
+            id: id * 10,
+            note: id,
+            deck: *deck,
+            ord: 0,
+            state,
+            suspended: false,
+        });
+        let at_ms = 1_700_000_000_000 + id;
+        package.reviews.push(SourceReview { card: id * 10, at_ms, grade: 3, duration_ms: 4000, kind: 1 });
+    }
+    package
+}
+
+fn asking() -> Choices {
+    Choices { asks: true, ..Choices::default() }
+}
+
+fn planned(package: &Package, choices: &Choices) -> ImportPlan {
+    plan::build(package, &HashMap::new(), choices.clone(), NOW)
+}
+
+/// The front and back of each card that comes in.
+fn came(plan: &ImportPlan) -> Vec<(String, String)> {
+    plan.cards.iter().map(|c| (c.card.new.front.clone(), c.card.new.back.clone())).collect()
+}
+
+/// Each group to check: its type, what it lacks, its cards, and those still asked about.
+fn checks(plan: &ImportPlan) -> Vec<(String, SkipWhy, u32, u32)> {
+    plan.table.checks().into_iter().map(|g| (g.type_id, g.why, g.cards, g.asks)).collect()
+}
+
+/// How the card made from the note `id` stands: whether it was settled with others too.
+fn stands(plan: &ImportPlan, id: i64) -> Option<(Stands, bool)> {
+    let key = format!("anki:g{id}");
+    let (_, card) = plan.table.all().find(|(_, card)| card.key == key).unwrap();
+    card.check.map(|c| (c.stands, c.together))
+}
+
+fn is_ticked(plan: &ImportPlan, id: i64) -> bool {
+    let key = format!("anki:g{id}");
+    plan.table.all().any(|(_, card)| card.key == key && card.included)
+}
+
+fn back(with: With) -> Settle {
+    Settle::Keep(Fill { back: Some(with), ..Fill::default() })
+}
+
+fn front(with: With) -> Settle {
+    Settle::Keep(Fill { front: Some(with), ..Fill::default() })
+}
+
+fn vocab() -> Package {
+    package(&[
+        (1, VOCAB, &["uno", "OO-no", "one"]),
+        (2, VOCAB, &["ir", "eer", "to go"]),
+        (1, VOCAB, &["dos", "dohs", ""]),
+        (1, BASIC, &["sol", "sun"]),
+    ])
+}
+
+fn key(id: i64) -> String {
+    format!("anki:g{id}")
+}
+
+const NO_BACK: SkipWhy = SkipWhy::EmptyBack;
+
+fn group(mid: i64, why: SkipWhy) -> (String, SkipWhy) {
+    (mid.to_string(), why)
+}
+
+#[test]
+fn a_card_with_no_back_waits_and_every_card_is_counted_once() {
+    let plan = planned(&vocab(), &asking());
+    assert_eq!(came(&plan), [("sol".into(), "sun".into())]);
+    assert_eq!(checks(&plan), [("2".into(), NO_BACK, 3, 3)]);
+    assert_eq!(stands(&plan, 1), Some((Stands::Asks, false)));
+    assert_eq!(stands(&plan, 4), None);
+    assert!(is_ticked(&plan, 1), "one still asked about is not left out");
+    assert_eq!(plan.skipped, [(NO_BACK, 3)]);
+    let all = &plan.table.rows(&asking(), &plan.collections)[0];
+    assert_eq!((all.total, all.cards, all.tick), (4, 1, Tick::On));
+}
+
+#[test]
+fn with_no_one_to_ask_a_card_with_no_back_comes_in_without() {
+    let plan = planned(&vocab(), &Choices::default());
+    assert_eq!((plan.cards.len(), checks(&plan)), (4, vec![]));
+}
+
+#[test]
+fn a_card_with_only_its_extra_to_show_has_an_answer() {
+    let mut package = package(&[(1, BASIC, &["sol", "sun"])]);
+    let choices = Choices { fields: [("1".into(), vec![Side::Front, Side::Extra])].into(), ..asking() };
+    assert_eq!((planned(&package, &choices).cards.len(), checks(&planned(&package, &choices))), (1, vec![]));
+    package.notes[0].fields[1] = "[sound:a.mp3]".into();
+    assert_eq!(checks(&planned(&package, &choices)), [("1".into(), NO_BACK, 1, 1)], "a sound isn't kept");
+}
+
+#[test]
+fn a_card_is_settled_with_a_field_with_words_or_left_out() {
+    let mut choices = asking();
+    choices.settled.insert(key(1), back(With::Field(2)));
+    choices.settled.insert(key(2), back(With::Words("a*b* to go".into())));
+    choices.settled.insert(key(3), Settle::Out);
+    let plan = planned(&vocab(), &choices);
+    let came = came(&plan);
+    assert_eq!(came[0], ("uno".into(), "one".into()));
+    assert_eq!(came[1], ("ir".into(), "a\\*b\\* to go".into()), "shown as it was written");
+    assert_eq!(came.len(), 3);
+    assert_eq!(checks(&plan), [("2".into(), NO_BACK, 3, 0)]);
+    assert_eq!(
+        [1, 2, 3].map(|id| stands(&plan, id).unwrap()),
+        [(Stands::Kept, false), (Stands::Kept, false), (Stands::Left, false)]
+    );
+    assert_eq!([1, 2, 3].map(|id| is_ticked(&plan, id)), [true, true, false]);
+    assert_eq!(plan.skipped, [], "one left out was a choice");
+}
+
+#[test]
+fn a_field_with_nothing_in_it_settles_nothing() {
+    let mut choices = asking();
+    choices.settled.insert(key(3), back(With::Field(2)));
+    choices.settled.insert(key(1), back(With::Field(9)));
+    choices.settled.insert(key(2), back(With::Words("  ".into())));
+    let plan = planned(&vocab(), &choices);
+    assert_eq!(checks(&plan), [("2".into(), NO_BACK, 3, 3)]);
+}
+
+#[test]
+fn cards_lacking_the_same_are_settled_together_but_for_those_settled_alone() {
+    let mut choices = asking();
+    choices.groups.insert(group(VOCAB, NO_BACK), back(With::Field(2)));
+    choices.settled.insert(key(2), back(With::Field(1)));
+    let plan = planned(&vocab(), &choices);
+    assert_eq!(came(&plan)[..2], [("uno".into(), "one".into()), ("ir".into(), "eer".into())]);
+    assert_eq!(stands(&plan, 1), Some((Stands::Kept, true)));
+    assert_eq!(stands(&plan, 2), Some((Stands::Kept, false)));
+    assert_eq!(stands(&plan, 3), Some((Stands::Asks, false)), "it has no meaning to use");
+
+    choices.groups.insert(group(VOCAB, NO_BACK), Settle::Out);
+    let plan = planned(&vocab(), &choices);
+    assert_eq!(
+        [1, 2, 3].map(|id| stands(&plan, id).unwrap()),
+        [(Stands::Left, true), (Stands::Kept, false), (Stands::Left, true)]
+    );
+    let rows = plan.table.rows(&choices, &plan.collections);
+    assert_eq!(rows[0].tick, Tick::Some);
+    assert_eq!(rows[0].left, [group(VOCAB, NO_BACK)]);
+    assert_eq!(rows[2].left, [], "the only one in Verbs was settled alone");
+}
+
+#[test]
+fn a_field_chosen_for_the_type_settles_its_cards_and_one_can_be_taken_back_out() {
+    let mut choices = asking();
+    choices.fields.insert("2".into(), vec![Side::Front, Side::Out, Side::Back]);
+    let plan = planned(&vocab(), &choices);
+    assert_eq!(checks(&plan), [("2".into(), NO_BACK, 3, 1)], "those settled stay listed");
+    assert_eq!(stands(&plan, 1), Some((Stands::Kept, true)));
+    choices.settled.insert(key(1), Settle::Asked);
+    let plan = planned(&vocab(), &choices);
+    assert_eq!(stands(&plan, 1), Some((Stands::Asks, false)));
+    assert_eq!(came(&plan)[0], ("ir".into(), "to go".into()));
+}
+
+#[test]
+fn a_card_settled_alone_keeps_that_whatever_its_type_does() {
+    let mut choices = asking();
+    choices.settled.insert(key(1), back(With::Words("mine".into())));
+    choices.fields.insert("2".into(), vec![Side::Front, Side::Out, Side::Back]);
+    assert_eq!(came(&planned(&vocab(), &choices))[0], ("uno".into(), "mine".into()));
+}
+
+#[test]
+fn a_card_lacking_both_sides_is_asked_about_one_then_the_other() {
+    let package = package(&[(1, VOCAB, &["", "OO-no", "one"])]);
+    let mut choices = asking();
+    assert_eq!(checks(&planned(&package, &choices)), [("2".into(), SkipWhy::EmptyFront, 1, 1)]);
+    choices.settled.insert(key(1), front(With::Field(2)));
+    assert_eq!(checks(&planned(&package, &choices)), [("2".into(), NO_BACK, 1, 1)]);
+    let both = Fill { front: Some(With::Field(2)), back: Some(With::Field(1)) };
+    choices.settled.insert(key(1), Settle::Keep(both));
+    let plan = planned(&package, &choices);
+    assert_eq!(came(&plan), [("one".into(), "OO-no".into())]);
+    assert_eq!(checks(&plan), [("2".into(), SkipWhy::EmptyFront, 1, 0)]);
+}
+
+#[test]
+fn a_cloze_note_that_hides_nothing_comes_in_as_a_question_once_answered() {
+    let package = package(&[(1, CLOZE, &["Who wrote it?", "in 1843"]), (1, CLOZE, &["{{c1::Ada}} did", ""])]);
+    let mut choices = asking();
+    let plan = planned(&package, &choices);
+    assert_eq!((checks(&plan), plan.cards.len()), (vec![("3".into(), SkipWhy::NoCloze, 1, 1)], 1));
+    choices.settled.insert(key(1), back(With::Words("Ada".into())));
+    let plan = planned(&package, &choices);
+    let card = &plan.cards[0].card;
+    assert_eq!((card.new.kind, &*card.new.back, &*card.new.extra), (CardKind::Basic, "Ada", "in 1843"));
+    assert_eq!(card.reviews[0].key, PromptKey::Front, "its answers come with it");
+}
+
+const LEAF_IMAGE: &str = "<img src=\"leaf.png\">";
+
+#[test]
+fn a_picture_whose_hidden_parts_are_lost_comes_in_whole_once_kept() {
+    let package = package(&[
+        (1, LEAF, &["{{c1::image-occlusion:blob:x=1}}", LEAF_IMAGE, "Which vein?", "The midrib"]),
+        (1, LEAF, &["{{c1::image-occlusion:blob:x=1}}", "<img src=\"gone.png\">", "Which?", "None"]),
+    ]);
+    let mut choices = asking();
+    let plan = planned(&package, &choices);
+    assert_eq!(checks(&plan), [("4".into(), SkipWhy::ImageOcclusion, 1, 1)]);
+    assert_eq!(stands(&plan, 2), None, "a picture the file lacks can't be shown whole");
+    choices.settled.insert(key(1), Settle::Keep(Fill::default()));
+    let plan = planned(&package, &choices);
+    let card = &plan.cards[0].card;
+    assert_eq!(card.new.kind, CardKind::Basic);
+    assert_eq!(card.new.front, "Which vein?\n\n![](leaf.png)");
+    assert_eq!(card.new.back, "The midrib");
+    assert_eq!(card.reviews[0].key, PromptKey::Front);
+    assert_eq!(plan.cards[0].images, ["leaf.png"]);
+    choices.settled.clear();
+    choices.groups.insert(group(LEAF, SkipWhy::ImageOcclusion), Settle::Keep(Fill::default()));
+    assert_eq!(stands(&planned(&package, &choices), 1), Some((Stands::Kept, true)));
+}
+
+#[test]
+fn an_unticked_card_is_left_out_and_an_unticked_deck_asks_nothing() {
+    let mut choices = asking();
+    let out = || RowChoice { include: Some(false), ..RowChoice::default() };
+    choices.cards.insert(key(1), out());
+    let plan = planned(&vocab(), &choices);
+    assert_eq!(stands(&plan, 1), Some((Stands::Left, false)));
+    choices.decks.insert(vec!["Words".into()], out());
+    assert_eq!(checks(&planned(&vocab(), &choices)), []);
+}
+
+#[test]
+fn a_types_kind_gives_way_to_a_decks_and_a_type_left_out_to_what_is_ticked() {
+    let package = package(&[(1, BASIC, &["sol", "sun"]), (2, BASIC, &["ir", "go"])]);
+    let verbs = vec!["Words".to_string(), "Verbs".to_string()];
+    let mut choices = asking();
+    choices.types.insert("1".into(), TypeChoice { kind: Some(CardKind::Typed), out: false });
+    choices.decks.insert(verbs.clone(), RowChoice { kind: Some(CardKind::Reversed), ..RowChoice::default() });
+    let plan = planned(&package, &choices);
+    let kinds: Vec<_> = plan.cards.iter().map(|c| c.card.new.kind).collect();
+    assert_eq!(kinds, [CardKind::Typed, CardKind::Reversed]);
+    assert_eq!(plan.types[0].kind, CardKind::Typed);
+
+    choices.types.insert("1".into(), TypeChoice { kind: None, out: true });
+    let plan = planned(&package, &choices);
+    assert_eq!((plan.cards.len(), plan.types[0].out), (0, true));
+    assert_eq!(plan.table.rows(&choices, &plan.collections)[0].tick, Tick::Off);
+    choices.decks.insert(verbs, RowChoice { include: Some(true), ..RowChoice::default() });
+    assert_eq!(came(&planned(&package, &choices)), [("ir".into(), "go".into())]);
+}
+
+#[test]
+fn a_card_here_is_never_emptied_unasked_and_one_left_as_it_is_isnt_listed() {
+    let package = package(&[(1, BASIC, &["sol", ""])]);
+    let here = |version| Here {
+        card: CardId::new(),
+        kind: CardKind::Basic,
+        collection: None,
+        path: ["Words".to_string()].into(),
+        decks: [DeckId::new()].into(),
+        version,
+        answers_to: 0,
+        edited_since: false,
+        deleted: false,
+        tags: vec![],
+        asks: vec![],
+        undone: HashSet::new(),
+        held: HeldAnswers::default(),
+    };
+    let plan = |version| plan::build(&package, &[(key(1), here(version))].into(), asking(), NOW);
+    assert_eq!(checks(&plan(5)), [], "the file hasn't changed it");
+    let changed = plan(1);
+    assert_eq!(checks(&changed), [("1".into(), NO_BACK, 1, 1)]);
+    assert!(changed.cards.iter().all(|c| !c.card.take_fields));
+}
+
+#[test]
+fn a_type_says_what_it_lacks_and_a_decks_row_how_many_of_each_it_holds() {
+    let plan = planned(&vocab(), &asking());
+    let lacks: Vec<_> = plan.types.iter().map(|t| (&*t.name, t.lacks)).collect();
+    assert_eq!(lacks, [("Vocab", Some(Side::Back)), ("Basic", None)]);
+    let rows = plan.table.rows(&asking(), &plan.collections);
+    let held = |at: usize| rows[at].types.iter().map(|t| (&*t.id, t.cards, t.own)).collect::<Vec<_>>();
+    assert_eq!(held(1), [("1", 1, 1), ("2", 3, 2)]);
+    assert_eq!(held(2), [("2", 1, 1)]);
+}
+
+#[test]
+fn a_preview_shows_what_a_card_has_so_far_and_what_it_lacks() {
+    let package = vocab();
+    let index = Index::new(&package);
+    let seen = |choices: &Choices, at| plan::preview(&package, &index, choices, at).unwrap();
+    let found = seen(&asking(), 0);
+    assert_eq!((&*found.new.front, &*found.new.back, found.lacks), ("uno", "", Some(NO_BACK)));
+    let mut choices = asking();
+    choices.settled.insert(key(1), back(With::Field(2)));
+    let found = seen(&choices, 0);
+    assert_eq!((&*found.new.back, found.lacks), ("one", None));
+    choices.settled.insert(key(1), Settle::Out);
+    assert_eq!(seen(&choices, 0).lacks, Some(NO_BACK), "one left out shows as it was");
+}
+
+#[test]
+fn a_row_of_text_that_lacks_a_side_is_asked_about_too() {
+    let read = text::read(b"sol\tsun\t\nluna\t\tmoon\nmar\t\tsea\n", "words.tsv");
+    let roles = [Role::Front, Role::Back, Role::Skip];
+    let planned = |choices: &Choices| {
+        plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let mut choices = asking();
+    let plan = planned(&choices);
+    assert_eq!((checks(&plan), plan.cards.len()), (vec![(String::new(), NO_BACK, 2, 2)], 1));
+    let key = plan.table.cards(&["words".to_string()])[1].key.clone();
+    choices.settled.insert(key.clone(), back(With::Field(2)));
+    let plan = planned(&choices);
+    assert_eq!(came(&plan)[1], ("luna".into(), "moon".into()));
+    let seen = plan::preview_text(&read, &roles, CardKind::Basic, &choices, 1, &key).unwrap();
+    assert_eq!((&*seen.new.back, seen.lacks), ("moon", None));
+    choices.groups.insert((String::new(), NO_BACK), Settle::Out);
+    let plan = planned(&choices);
+    assert_eq!((plan.cards.len(), checks(&plan)[0].3), (2, 0));
+    assert_eq!(plan.table.cards(&["words".to_string()])[2].state, CardState::New);
+}
+
+#[test]
+fn a_cards_fields_are_read_as_words_to_choose_between() {
+    let package = package(&[
+        (1, LEAF, &["{{c1::image-occlusion:blob:x=1}}", LEAF_IMAGE, "<b>Which</b> vein?", ""]),
+        (1, CLOZE, &["{{c1::Ada}} wrote<br>it", "[sound:a.mp3]"]),
+    ]);
+    let index = Index::new(&package);
+    let read = |at| plan::note_fields(&package, &index, at);
+    let texts = |at| read(at).into_iter().map(|f| (f.text, f.holds)).collect::<Vec<_>>();
+    assert_eq!(texts(0)[2..], [("Which vein?".into(), true), (String::new(), false)]);
+    assert_eq!(read(0)[1].picture.as_deref(), Some("leaf.png"));
+    assert_eq!(read(0)[0], FieldText::default(), "shapes are no words");
+    assert_eq!(texts(1), [("[…] wrote\nit".into(), true), (String::new(), false)]);
+    let leaves = &planned(&package, &asking()).types.into_iter().find(|t| t.name == "Leaves").unwrap();
+    assert_eq!(leaves.shapes, Some(0));
+}

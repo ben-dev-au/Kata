@@ -13,6 +13,7 @@ use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
+use super::check::{Asking, Check, How, Settle, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::place::{Holds, place, usual};
@@ -158,13 +159,17 @@ fn as_chosen(t: &Classified, choices: &Choices, mid: i64, placed: &[Side]) -> Ve
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub new: NewCard,
+    /// Why it doesn't come in as it is: what it still lacks, or lacked when
+    /// it was left out.
+    pub lacks: Option<SkipWhy>,
     /// The file's images its fields link, by name.
     pub images: Vec<String>,
     /// Images written into its fields, linked as `inline:<n>`.
     pub inline: Vec<Vec<u8>>,
 }
 
-/// The card the note `at` makes with these choices.
+/// The card the note `at` makes with these choices. One that waits to be
+/// settled is shown as far as it goes.
 ///
 /// # Errors
 /// Why it can't be made into a card.
@@ -173,15 +178,27 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     let t = index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
     let cards = index.cards(package, note.id);
     let path = deck_of(package, &cards);
+    let id = source_id(package.source, &note.guid);
     let mut said = choices.at(&path);
-    if let Some(row) = choices.cards.get(&source_id(package.source, &note.guid)) {
+    if let Some(row) = choices.cards.get(&id) {
         said = said.then(row);
     }
-    let sides = as_chosen(t, choices, note.mid, index.placed.get(at).map_or(&[], Vec::as_slice));
-    let from = From { note, t, kind: made_kind(t.kind, &cards), sides: &sides, path: &path, said: &said };
-    let mut fields = fields(package, index, &from)?;
+    let (said, _) = said.of_type(choices.types.get(&note.mid.to_string()));
+    let placed = index.placed.get(at).map_or(&[][..], Vec::as_slice);
+    let kind = made_kind(t.kind, &cards);
+    let from = From { note, t, kind, placed, path: &path, said: &said, choices };
+    let (made, check) = from.settled(package, index, &id);
+    let lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
+    let mut fields = match (made, lacks) {
+        (Err(_), Some(why)) => {
+            let whole = why == SkipWhy::ImageOcclusion;
+            let as_file = choices.settled.get(&id) == Some(&Settle::Asked);
+            fields(package, index, &from, &How { whole, as_file, bare: true, ..How::default() })?
+        }
+        (made, _) => made?,
+    };
     dedupe(&mut fields.changes.linked);
-    Ok(Preview { new: fields.new, images: fields.changes.linked, inline: fields.inline })
+    Ok(Preview { new: fields.new, lacks, images: fields.changes.linked, inline: fields.inline })
 }
 
 /// The kind a note's type makes: an optional reverse the note never made
@@ -197,12 +214,40 @@ struct From<'n> {
     note: &'n Note,
     t: &'n Classified,
     kind: CardKind,
-    sides: &'n [Side],
+    /// Where its fields go before any choice.
+    placed: &'n [Side],
     path: &'n [String],
     said: &'n Said,
+    choices: &'n Choices,
 }
 
 impl From<'_> {
+    /// Where its fields go, made as `how` says.
+    fn sides(&self, how: &How) -> Vec<Side> {
+        if how.as_file {
+            self.placed.to_vec()
+        } else {
+            how.fill.placed(&as_chosen(self.t, self.choices, self.note.mid, self.placed))
+        }
+    }
+
+    /// The card it makes as settled, or why it doesn't come in, and how it
+    /// stands if it lacks something.
+    fn settled(
+        &self,
+        package: &Package,
+        index: &Index,
+        id: &str,
+    ) -> (Result<Fields, SkipWhy>, Option<Check>) {
+        let make = |how: &How| fields(package, index, self, how);
+        if !self.choices.asks {
+            return (make(&How::default()), None);
+        }
+        let is_out = self.choices.cards.get(id).is_some_and(|row| row.include == Some(false));
+        let own = if is_out { Some(&Settle::Out) } else { self.choices.settled.get(id) };
+        Asking { choices: self.choices, own, type_id: self.note.mid.to_string() }.settle(make)
+    }
+
     /// Whether its type is a cloze, whatever kind is made of it.
     fn is_cloze(&self) -> bool {
         self.kind == CardKind::Cloze
@@ -227,10 +272,15 @@ struct Read<'a> {
     t: &'a Classified,
     id: String,
     kind: CardKind,
-    sides: Vec<Side>,
+    placed: &'a [Side],
     cards: Vec<&'a SourceCard>,
     path: Vec<String>,
     said: Said,
+    choices: &'a Choices,
+    /// Whether the choices bring it in, though it may lack something.
+    included: bool,
+    /// What it lacks, or did until it was settled.
+    check: Option<Check>,
     /// What the card here takes of it.
     take: Take,
     /// The questions it asks that the picture's card here doesn't.
@@ -242,8 +292,8 @@ struct Read<'a> {
 
 impl Read<'_> {
     fn from(&self) -> From<'_> {
-        let Read { note, t, kind, sides, path, said, .. } = self;
-        From { note, t, kind: *kind, sides, path, said }
+        let Read { note, t, kind, placed, path, said, choices, .. } = self;
+        From { note, t, kind: *kind, placed, path, said, choices }
     }
 }
 
@@ -313,7 +363,7 @@ impl<'a> Reader<'a> {
         shared_out(&self.package.notes, |at, note| self.read(note, &self.index.placed[at]))
     }
 
-    fn read(&'a self, note: &'a Note, placed: &[Side]) -> Result<Read<'a>, SkipWhy> {
+    fn read(&'a self, note: &'a Note, placed: &'a [Side]) -> Result<Read<'a>, SkipWhy> {
         let t = self.index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
         let cards = self.index.cards(self.package, note.id);
         if cards.is_empty() {
@@ -325,19 +375,47 @@ impl<'a> Reader<'a> {
         }
         let path = deck_of(self.package, &cards);
         let deck = self.said.get(&path).cloned().unwrap_or_default();
-        let said = match self.choices.cards.get(&id) {
-            Some(row) => deck.then(row),
-            None => deck,
-        };
+        let own = self.choices.cards.get(&id);
+        // A card unticked itself may be one that lacks something: it stays
+        // listed as left out, unless its deck is too.
+        let is_asked_in = self.choices.asks && deck.include;
+        let said = own.map_or_else(|| deck.clone(), |row| deck.clone().then(row));
+        let (said, is_out) = said.of_type(self.choices.types.get(&note.mid.to_string()));
         let state = self.known.get(&id);
         let gains = state.map_or_else(Vec::new, |state| gains(note, state));
         let take = self.take(note, state, &gains);
         let kind = made_kind(t.kind, &cards);
-        let sides = as_chosen(t, self.choices, note.mid, placed);
-        let mut read = Read { note, t, id, kind, sides, cards, path, said, take, gains, fields: None };
-        if read.said.include && take != Take::Nothing {
-            read.fields = Some(fields(self.package, self.index, &read.from()));
+        let included = said.include && !is_out;
+        let choices = self.choices;
+        let (fields, check) = (None, None);
+        let mut read = Read {
+            note,
+            t,
+            id,
+            kind,
+            placed,
+            cards,
+            path,
+            said,
+            choices,
+            included,
+            check,
+            take,
+            gains,
+            fields,
+        };
+        if take == Take::Nothing || is_out || !(included || is_asked_in) {
+            return Ok(read);
         }
+        let from = read.from();
+        let (made, check) = if take == Take::Fields {
+            from.settled(self.package, self.index, &read.id)
+        } else {
+            (self::fields(self.package, self.index, &from, &How::default()), None)
+        };
+        read.check = check;
+        read.included &= check.is_none_or(|c| c.stands != Stands::Left);
+        read.fields = read.included.then_some(made);
         Ok(read)
     }
 
@@ -450,7 +528,12 @@ impl<'a> Planner<'a> {
         }
         let source = SourceMark { id: read.id.clone(), version: read.note.modified_s };
         let became = match state {
-            _ if !read.said.include => {
+            _ if !read.included => {
+                Made { state: standing(read.note, state, &read.gains), kind: None, written: false }
+            }
+            // It waits to be settled; one here stays as it is.
+            _ if let Some(check) = read.check.filter(|c| c.stands == Stands::Asks) => {
+                self.skips.add(check.why, 1);
                 Made { state: standing(read.note, state, &read.gains), kind: None, written: false }
             }
             Some(state) if !state.deleted => self.matched(&from, &read, source, state, made),
@@ -471,12 +554,18 @@ impl<'a> Planner<'a> {
             source_type: Some(read.note.mid),
             kind: match state.filter(|_| !takes) {
                 Some(state) => state.kind,
+                // A picture that lost its hidden parts is a question with its picture.
+                None if read.check.is_some_and(|c| c.why == SkipWhy::ImageOcclusion) => {
+                    became.kind.unwrap_or(CardKind::Basic)
+                }
                 None => became.kind.unwrap_or_else(|| likely_kind(&from)),
             },
             text: from.text(self.package.source, read.said.text.filter(|_| takes)),
             state: became.state,
             written: became.written,
             takes,
+            included: read.included,
+            check: read.check,
             here: state.filter(|state| !state.deleted),
             tags: &tags,
         };
@@ -513,10 +602,12 @@ impl<'a> Planner<'a> {
             Err(why) => return self.skipped(why),
         };
         let kind = fields.new.kind;
-        if kind == CardKind::Picture && !self.shows_picture(&fields) {
+        if kind == CardKind::Picture && !shows_picture(self.package, &fields) {
             return self.skipped(SkipWhy::ImageOcclusion);
         }
-        let mut answers = self.answers(cards, kind, from.is_cloze());
+        // A picture shown whole takes the answers to its first part.
+        let first_only = from.is_cloze() || from.kind == CardKind::Picture;
+        let mut answers = self.answers(cards, kind, first_only);
         keep_shown(&mut answers, &fields.new);
         let added = (!answers.is_empty()).then(|| {
             let made = match self.package.source {
@@ -555,21 +646,6 @@ impl<'a> Planner<'a> {
         };
         self.push(card, Joins::Not, fields.changes, fields.inline);
         Made { state: CardState::New, kind: Some(kind), written: true }
-    }
-
-    /// Whether a picture card's picture is one the file holds and Kata keeps:
-    /// without it the card asks about nothing.
-    fn shows_picture(&self, fields: &Fields) -> bool {
-        occlusion::picture_address(&fields.new.front).is_some_and(|address| {
-            let named = |name: &&String| encode_uri(name) == address;
-            address.starts_with("inline:")
-                || fields
-                    .changes
-                    .linked
-                    .iter()
-                    .find(named)
-                    .is_some_and(|name| kept(self.package, name).is_ok())
-        })
     }
 
     fn skipped(&mut self, why: SkipWhy) -> Made {
@@ -629,7 +705,8 @@ impl<'a> Planner<'a> {
                 }
                 source.version = state.version;
             }
-            let mut answers = state.to_take(&self.answers(cards, fields.new.kind, from.is_cloze()));
+            let first_only = from.is_cloze() || from.kind == CardKind::Picture;
+            let mut answers = state.to_take(&self.answers(cards, fields.new.kind, first_only));
             keep_shown(&mut answers, &fields.new);
             (fields.new, fields.changes, fields.inline, answers)
         } else {
@@ -736,6 +813,16 @@ impl<'a> Planner<'a> {
     }
 }
 
+/// Whether a picture card's picture is one the file holds and Kata keeps:
+/// without it the card asks about nothing.
+fn shows_picture(package: &Package, fields: &Fields) -> bool {
+    occlusion::picture_address(&fields.new.front).is_some_and(|address| {
+        let named = |name: &&String| encode_uri(name) == address;
+        let is_kept = |name: &String| kept(package, name).is_ok();
+        address.starts_with("inline:") || fields.changes.linked.iter().find(named).is_some_and(is_kept)
+    })
+}
+
 /// What became of a note.
 struct Made {
     state: CardState,
@@ -756,8 +843,9 @@ fn standing(note: &Note, state: Option<&SourceState>, gains: &[PromptKey]) -> Ca
 
 /// The kind a card that isn't written would be, without reading it all.
 fn likely_kind(from: &From) -> CardKind {
+    let sides = from.sides(&How::default());
     let has = |side: Side, held: fn(&str) -> bool| {
-        from.sides.iter().zip(&from.note.fields).any(|(s, field)| *s == side && held(field))
+        sides.iter().zip(&from.note.fields).any(|(s, field)| *s == side && held(field))
     };
     let has_cloze = || has(Side::Front, |field| !prompt_keys(CardKind::Cloze, field).is_empty());
     match from.said.kind {
@@ -776,7 +864,8 @@ fn likely_kind(from: &From) -> CardKind {
 /// The tags in the note's fields taken for tags.
 fn tag_fields(package: &Package, from: &From) -> Vec<String> {
     let names = &package.types[&from.note.mid].fields;
-    let fields = from.sides.iter().zip(&from.note.fields).zip(names);
+    let sides = from.sides(&How::default());
+    let fields = sides.iter().zip(&from.note.fields).zip(names);
     fields
         .filter(|((side, _), _)| **side == Side::Tags)
         .flat_map(|((_, field), name)| field_tags(name, field))
@@ -817,13 +906,18 @@ fn held(package: &Package, media: &BTreeSet<String>, t: &Classified, note: &Note
     Holds::of(&markdown, &changes, shows_picture)
 }
 
-/// The note's fields as a card, or why it can't be one.
-fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipWhy> {
-    let From { note, t, kind, sides, path, said } = from;
+/// The note's fields as a card made as `how` says, or why it can't be one.
+fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fields, SkipWhy> {
+    let From { note, t, kind, path, said, choices, .. } = from;
+    let mut sides = from.sides(how);
     // A shape among ordinary clozes has no picture to lie on.
     let shaped = |(field, side): (&String, &Side)| *side == Side::Front && field.contains(occlusion::MARK);
-    if t.kind == CardKind::Cloze && note.fields.iter().zip(*sides).any(shaped) {
-        return Err(SkipWhy::ImageOcclusion);
+    if t.kind == CardKind::Cloze && note.fields.iter().zip(&sides).any(shaped) {
+        if !how.whole {
+            return Err(SkipWhy::ImageOcclusion);
+        }
+        let marked = sides.iter_mut().zip(&note.fields).filter(|(_, field)| field.contains(occlusion::MARK));
+        marked.for_each(|(side, _)| *side = Side::Out);
     }
     let field_names = &package.types[&note.mid].fields;
     let hint = language_from_deck(path);
@@ -857,40 +951,144 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
         }
     }
     let [front, back, extra] = parts.map(|parts| join(&parts));
+    let mut or_words = |side, field: String| match how.fill.words(side) {
+        Some(words) => {
+            let text = from.text(package.source, said.text);
+            written(package.source, text, words, &index.media, &mut inline)
+        }
+        None => field,
+    };
+    let (front, back) = (or_words(Side::Front, front), or_words(Side::Back, back));
     let front = match t.picture {
         Some(at) => {
             let options = ConvertOptions { media: &index.media, code_field: false, language_hint: None };
-            picture_front(note, at, front, &options, &mut changes, &mut inline)?
+            picture_front(note, at, front, how.whole, &options, &mut changes, &mut inline)?
         }
         None => front,
     };
-    let Shape { kind, front, back, extra } = Shape { kind: *kind, front, back, extra }.asked(said.kind)?;
-    // What a note shows with a hidden part's answer is one thing: its extra.
-    let (back, extra) = if matches!(kind, CardKind::Cloze | CardKind::Picture) {
-        (String::new(), join_two(back, extra))
-    } else {
-        (back, extra)
+    let kind = if how.whole { CardKind::Basic } else { *kind };
+    let shape = Shape { kind, front, back, extra }.answered(how.fill.back.is_some());
+    let Shape { kind, front, back, extra } = match shape.clone().asked(said.kind) {
+        Ok(made) if !choices.asks || how.whole || !lacks_answer(made.kind, &made.back, &made.extra) => made,
+        Ok(made) if how.bare => made,
+        Ok(_) => return Err(SkipWhy::EmptyBack),
+        Err(_) if how.bare => shape,
+        Err(why) => return Err(why),
+    };
+    // What a note shows with a hidden part's answer is one thing: its extra,
+    // or the answer itself where the picture shows whole.
+    let (back, extra) = match kind {
+        CardKind::Cloze | CardKind::Picture => (String::new(), join_two(back, extra)),
+        _ if how.whole => (join_two(back, extra), String::new()),
+        _ => (back, extra),
     };
     let mut file = note.tags.clone();
     file.extend(tag_fields(package, from));
     let mut tags = said.tags.offered(&file);
     tags.retain(|t| !said.tags.leaves_out(t));
-    Ok(Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline })
+    let fields = Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline };
+    if how.whole && !shows_any_picture(package, &fields) {
+        return Err(SkipWhy::ImageOcclusion);
+    }
+    Ok(fields)
+}
+
+/// One of a note's fields as it reads, for choosing between them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FieldText {
+    /// Its words, each cloze blanked, cut short past [`FIELD_CHARS`].
+    pub text: String,
+    /// The first of the file's pictures it shows that Kata keeps, by name.
+    pub picture: Option<String>,
+    /// Whether it would give a card anything.
+    pub holds: bool,
+}
+
+/// The most characters of a field shown to choose by.
+pub const FIELD_CHARS: usize = 400;
+
+impl FieldText {
+    /// A field of plain words, as a text file's columns are.
+    #[must_use]
+    pub fn of_words(words: &str) -> FieldText {
+        let text: String = words.trim().chars().take(FIELD_CHARS).collect();
+        FieldText { holds: !text.is_empty(), text, picture: None }
+    }
+}
+
+/// Each field of the note `at`, as it reads. The shapes over a picture are
+/// not words, so read as nothing.
+#[must_use]
+pub fn note_fields(package: &Package, index: &Index, at: usize) -> Vec<FieldText> {
+    let found = package.notes.get(at).and_then(|note| Some((note, index.types.get(&note.mid)?)));
+    let Some((note, t)) = found else { return Vec::new() };
+    let read = |(i, html): (usize, &String)| {
+        if html.trim().is_empty() || html.contains(occlusion::MARK) {
+            return FieldText::default();
+        }
+        let code_field = t.code.get(i).is_some_and(|code| *code);
+        let options = ConvertOptions { media: &index.media, code_field, language_hint: None };
+        let html = html.replace(occlusion::BETWEEN, "<br><br>");
+        let (markdown, changes) =
+            converted(package.source, Some(text_of(t)), &html, &options, &mut Vec::new());
+        let words = kata_render::plain_text(&kata_render::blank_clozes(&markdown, false)).text;
+        FieldText {
+            holds: !markdown.trim().is_empty(),
+            picture: changes.linked.into_iter().find(|name| kept(package, name).is_ok()),
+            ..FieldText::of_words(&words)
+        }
+    };
+    note.fields.iter().enumerate().map(read).collect()
+}
+
+/// Where the fields of the note `at` go, as chosen for its type.
+#[must_use]
+pub fn note_sides(package: &Package, index: &Index, choices: &Choices, at: usize) -> Vec<Side> {
+    let found = package.notes.get(at).and_then(|note| Some((note, index.types.get(&note.mid)?)));
+    let Some((note, t)) = found else { return Vec::new() };
+    let placed = index.placed.get(at).map_or(&[][..], Vec::as_slice);
+    let own = choices.settled.get(&source_id(package.source, &note.guid));
+    if own == Some(&Settle::Asked) { placed.to_vec() } else { as_chosen(t, choices, note.mid, placed) }
+}
+
+/// Words written for a side, read as the card's fields are.
+fn written(
+    source: SourceKind,
+    text: Option<TextAs>,
+    words: &str,
+    media: &BTreeSet<String>,
+    inline: &mut Vec<Vec<u8>>,
+) -> String {
+    if text != Some(TextAs::Plain) {
+        return words.trim().to_owned();
+    }
+    let html = words.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let options = ConvertOptions { media, code_field: false, language_hint: None };
+    converted(source, text, &html.replace('\n', "<br>"), &options, inline).0
+}
+
+/// Whether the front shows a picture the file holds and Kata keeps.
+fn shows_any_picture(package: &Package, fields: &Fields) -> bool {
+    let (front, linked) = (&fields.new.front, &fields.changes.linked);
+    front.contains("](inline:") || linked.iter().any(|name| shows(front, name) && kept(package, name).is_ok())
 }
 
 /// An image occlusion note's front: its question, its picture and its
 /// shapes. One whose picture or shapes can't be read whole is left out, as
-/// the card would lack something the note asks.
+/// the card would lack something the note asks, unless the `whole` picture
+/// was chosen to show.
 fn picture_front(
     note: &Note,
     at: PictureFields,
     question: String,
+    whole: bool,
     options: &ConvertOptions,
     changes: &mut Changes,
     inline: &mut Vec<Vec<u8>>,
 ) -> Result<String, SkipWhy> {
     let field = |i: usize| note.fields.get(i).map_or("", String::as_str);
-    let boxes = occlusion::boxes(field(at.boxes)).ok_or(SkipWhy::ImageOcclusion)?;
+    let boxes = if whole { Some(Vec::new()) } else { occlusion::boxes(field(at.boxes)) };
+    let boxes = boxes.ok_or(SkipWhy::ImageOcclusion)?;
     let image = field(at.image.ok_or(SkipWhy::ImageOcclusion)?);
     let (picture, picture_changes) = to_markdown_after(image, options, inline);
     changes.add(picture_changes);
@@ -998,16 +1196,29 @@ fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType
         .into_iter()
         .filter_map(|(mid, n)| {
             let (t, c) = (package.types.get(&mid)?, index.types.get(&mid)?);
+            let id = mid.to_string();
             let sides = as_chosen(c, choices, mid, &c.sides);
+            let said = Said::default().of_type(choices.types.get(&id)).0;
+            let fills = |side| sides.contains(&side);
+            let lacks = match c.kind {
+                CardKind::Picture => None,
+                _ if !fills(Side::Front) => Some(Side::Front),
+                CardKind::Cloze => None,
+                _ => (!fills(Side::Back) && !fills(Side::Extra)).then_some(Side::Back),
+            };
             Some(PlannedType {
-                id: mid.to_string(),
                 name: t.name.clone(),
-                kind: c.kind,
+                kind: said.kind.filter(|_| c.kind != CardKind::Picture).unwrap_or(c.kind),
                 stock: c.stock,
                 styled: c.styled,
                 markdown: c.markdown,
                 notes: n,
+                usual: c.sides.clone(),
+                out: choices.types.get(&id).is_some_and(|said| said.out),
+                lacks,
+                shapes: c.picture.map(|at| at.boxes),
                 fields: t.fields.iter().cloned().zip(sides).collect(),
+                id,
             })
         })
         .collect();

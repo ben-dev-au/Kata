@@ -48,6 +48,12 @@ impl Shape {
         }
     }
 
+    /// A cloze that hides nothing, given an answer, is a question.
+    pub fn answered(self, given: bool) -> Shape {
+        let hides = self.kind != CardKind::Cloze || !prompt_keys(CardKind::Cloze, &self.front).is_empty();
+        if hides || !given { self } else { Shape { kind: CardKind::Basic, ..self } }
+    }
+
     fn uncloze(self, kind: CardKind) -> Shape {
         let answer = if kind == CardKind::Typed {
             let answers = all_cloze_answers(&self.front);
