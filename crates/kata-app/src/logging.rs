@@ -9,15 +9,20 @@
 //! fall back. Past its cap it writes one closing line and stops; a log at
 //! its cap at launch is set aside (`render.log.1`, replacing the last one),
 //! so two at most are kept.
+//!
+//! A second log takes the commands that failed for a reason the screen
+//! doesn't give (`FailureLog`): no card text there either.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kata_core::store::{FieldReport, Library, RenderLog, RenderedField};
 use kata_render::{Fallback, RenderClock};
+
+use crate::commands::CommandError;
 
 /// The log's file name in the app's log folder.
 pub const LOG_FILE: &str = "render.log";
@@ -114,6 +119,59 @@ impl RenderLog for RenderFileLog {
     }
 }
 
+/// The failure log's file name in the app's log folder.
+pub const FAILURE_LOG: &str = "failures.log";
+
+/// How large the failure log may grow before it is set aside: some
+/// hundreds of failures.
+const FAILURE_LOG_CAP: u64 = 64 * 1024;
+
+/// A line for each command that failed for a reason the screen doesn't
+/// give: when, which command, and why. A reason can quote what was read, so
+/// what is in quotes is left out. Writing never fails a command: a line that
+/// can't be written is dropped.
+pub struct FailureLog(PathBuf);
+
+impl FailureLog {
+    /// The log in `folder`, which exists.
+    #[must_use]
+    pub fn new(folder: &Path) -> Self {
+        Self(folder.join(FAILURE_LOG))
+    }
+
+    /// Log `error`, which `command` answered with, if the screen has no
+    /// words of its own for it.
+    pub fn note(&self, command: &str, error: &CommandError) {
+        let CommandError::Failed { message } = error else { return };
+        let line = format!("at={} command={command} reason={}\n", now_ms(), unquoted(message));
+        if let Ok(mut file) = open_capped(&self.0, FAILURE_LOG_CAP) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+}
+
+/// `message` on one line, without what is between its first quote mark and
+/// its last.
+fn unquoted(message: &str) -> String {
+    let quote = |c: char| matches!(c, '"' | '\'' | '`');
+    let words = match (message.find(quote), message.rfind(quote)) {
+        (Some(first), Some(last)) if first < last => {
+            format!("{}…{}", &message[..first], &message[last + 1..])
+        }
+        (Some(first), _) => format!("{}…", &message[..first]),
+        _ => message.to_owned(),
+    };
+    words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect()
+}
+
+/// The command a closure of type `F` was made in: `browse`, of
+/// `kata_app::browse::{{closure}}::{{closure}}`.
+pub(crate) fn command_of<F>() -> &'static str {
+    let name = std::any::type_name::<F>();
+    let made_in = name.find("::{{closure}}").map_or(name, |at| &name[..at]);
+    made_in.rsplit("::").next().unwrap_or(made_in)
+}
+
 /// One line for `report`, with no card text.
 fn line(report: &FieldReport) -> String {
     let took = report.took.map_or_else(|| "unknown".to_owned(), |t| t.as_millis().to_string());
@@ -147,4 +205,18 @@ const fn fallback_name(fallback: Fallback) -> &'static str {
 /// Milliseconds since 1970, or 0 if the clock is before it.
 pub(crate) fn now_ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_of;
+
+    fn passed_on<F: FnOnce()>(_: F) -> &'static str {
+        command_of::<F>()
+    }
+
+    #[test]
+    fn a_closure_is_named_for_the_command_it_was_made_in() {
+        assert_eq!(passed_on(|| ()), "a_closure_is_named_for_the_command_it_was_made_in");
+    }
 }

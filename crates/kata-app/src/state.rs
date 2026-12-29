@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kata_core::CoreError;
@@ -15,7 +15,7 @@ use kata_core::store::Library;
 use rusqlite::ErrorCode;
 
 use crate::commands::CommandError;
-use crate::logging;
+use crate::logging::{self, FailureLog};
 use crate::quitting::Quitting;
 use crate::writes::Writes;
 
@@ -83,6 +83,8 @@ pub struct Shared {
     asked: Condvar,
     pub(crate) writes: Writes,
     pub(crate) quitting: Quitting,
+    /// Where failed commands are logged, once the log folder is known.
+    pub(crate) failures: OnceLock<FailureLog>,
     /// A library is being opened in the open one's place, or restored.
     changing_libraries: AtomicBool,
     /// Which library is open: odd while one opens in another's place,
@@ -137,6 +139,7 @@ impl Shared {
             asked: Condvar::new(),
             writes: Writes::default(),
             quitting: Quitting::begun_at(clock.now_ms()),
+            failures: OnceLock::new(),
             changing_libraries: AtomicBool::new(false),
             era: AtomicU64::new(0),
             clock,

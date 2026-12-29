@@ -44,7 +44,7 @@ use crate::commands::{
     AppInfo, BrowseInput, CardView, CommandError, PromptInput, ScopeInput, StudyInput, TypedVerdict,
 };
 use crate::launch::{Launch, Mark};
-use crate::logging::SteadyClock;
+use crate::logging::{FailureLog, SteadyClock};
 use crate::quitting::QuitStep;
 use crate::state::Shared;
 use crate::unsaved::Notice;
@@ -127,12 +127,18 @@ enum Order {
     WriteAfterWrites,
 }
 
-async fn run_on_library<T: Send + 'static>(
+async fn run_on_library<T, F>(
     shared: tauri::State<'_, Arc<Shared>>,
     timing: tauri::State<'_, Timing>,
     order: Order,
-    f: impl FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
-) -> Result<T, CommandError> {
+    f: F,
+) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut kata_core::store::Library) -> Result<T, CommandError> + Send + 'static,
+{
+    let command = logging::command_of::<F>();
+    let failures = Arc::clone(&shared);
     let shared = Arc::clone(&shared);
     // The library open as it is asked for, and only that one. Noted as the
     // command starts here, a moment after the page sends it: a switch takes
@@ -153,6 +159,9 @@ async fn run_on_library<T: Send + 'static>(
     .await
     .map_err(|e| CommandError::Failed { message: e.to_string() })?;
     timing.mark(Mark::FirstAnswer);
+    if let (Err(error), Some(log)) = (&answer, failures.failures.get()) {
+        log.note(command, error);
+    }
     answer
 }
 
@@ -752,6 +761,9 @@ pub fn run() {
                     .map(|logs| Arc::new(Launch::new(Box::new(started), &logs))),
             );
             app.manage(timing.clone());
+            if let Some(logs) = app.path().app_log_dir().ok().filter(|logs| logs.is_dir()) {
+                let _ = shared.failures.set(FailureLog::new(&logs));
+            }
             // Before the library opens, so a kept folder can be reached.
             #[cfg(target_os = "ios")]
             sync_at_setup.bookmarks(Arc::new(sync::ios::IosBookmarks(app.handle().clone())));
