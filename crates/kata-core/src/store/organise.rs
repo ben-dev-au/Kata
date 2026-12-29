@@ -3,9 +3,10 @@
 //! and 122). Moving and deleting them is in `several.rs`.
 //!
 //! Recently deleted needs no events of its own. Every row keeps the clock of
-//! its latest delete, and one delete writes all its events in one go, from
-//! one device at one wall time. So what one delete took is every row deleted
-//! with the same device and wall time as the thing deleted, and inside it.
+//! its latest delete, and the id that delete's events share. So what one
+//! delete took is every row last deleted with the same id as the thing
+//! deleted, and inside it. Deletes from before they carried an id are told
+//! apart by their device and wall time instead.
 //! Every device works that out the same way from the same rows.
 
 use kata_render::{blank_clozes, without_boxes};

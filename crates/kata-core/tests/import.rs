@@ -956,6 +956,19 @@ fn a_deck_first_reached_later_in_an_import_never_joins_one_that_came_meanwhile_w
 }
 
 #[test]
+fn a_deck_deleted_and_restored_during_an_import_takes_the_rest_of_its_cards() {
+    let (mut lib, _) = device_at(T0);
+    let mut decks = FileDecks::default();
+    lib.import_next(&new_in(&["Spanish"], &[], "g1"), &mut decks).unwrap();
+    let spanish = deck_named(&lib, "Spanish");
+    lib.delete_tree(spanish).unwrap();
+    lib.import_next(&new_in(&["French"], &[], "g2"), &mut decks).unwrap();
+    lib.restore_deleted(EntityRef::Deck(spanish)).unwrap();
+    lib.import_next(&new_in(&["Spanish"], &[], "g3"), &mut decks).unwrap();
+    assert_eq!(held(&lib), [("French".to_owned(), 1), ("Spanish".to_owned(), 2)]);
+}
+
+#[test]
 fn a_planned_deck_in_the_archive_comes_back_though_the_import_makes_a_collection() {
     let (mut lib, _) = device_at(T0);
     lib.import_batch(&new_in(&["Spanish"], &[], "g1")).unwrap();

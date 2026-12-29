@@ -154,9 +154,9 @@ impl FileDecks {
         self.at.get(&card.here.last().copied())?.get(&card.deck[..depth]).copied()
     }
 
-    /// Whether the import has used `deck`.
+    /// Whether the import has used `deck`, even one deleted since and brought back.
     fn has(&self, deck: DeckId) -> bool {
-        self.at.values().any(|at| at.values().any(|id| *id == deck))
+        self.took.contains(&deck) || self.at.values().any(|at| at.values().any(|id| *id == deck))
     }
 
     fn put(&mut self, card: &ImportCard, depth: usize, deck: DeckId) {
@@ -309,7 +309,9 @@ impl Library {
     /// Writes a batch of cards from a file in one transaction: nothing is
     /// kept if any part fails. New cards go to the deck their plan found
     /// ([`ImportCard::here`]), wherever it is, else to the one at their path in
-    /// the batch's collection, made (parents first) if missing. A matched card
+    /// the batch's collection, made (parents first) if missing. In no
+    /// collection, a top deck of its name that holds other cards isn't it, and
+    /// one is made beside it. A matched card
     /// takes the file's fields only when `take_fields` is set (and, with
     /// `keep_edits`, it has no edit since), and one that is deleted is never
     /// written. Answers given twice, or at or before a card's mark, are

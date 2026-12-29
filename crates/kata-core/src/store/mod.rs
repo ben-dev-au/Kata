@@ -870,7 +870,8 @@ impl Library {
         let (mut hlc, mut seq) = position(&tx, self.device)?;
         let mut events = Vec::with_capacity(ops.len());
         let mut pending = Pending::default();
-        // One write is one change: its deletes are one delete.
+        // One write is one change: its deletes are one delete, unless they
+        // say which they are part of.
         let first = EventId { device: self.device, seq };
         for mut op in ops {
             if let Op::Delete { batch: batch @ None, .. } = &mut op {
