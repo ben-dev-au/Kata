@@ -15,6 +15,7 @@ mod typed;
 mod walk;
 mod written;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 pub use code::{guess_language, language_from_deck};
@@ -22,10 +23,10 @@ pub(crate) use typed::Signs;
 pub use walk::decode_base64;
 
 use dom::Dom;
-use escape::{space, trim};
+use escape::{decode_uri_component, space, trim};
 use lines::{Fences, Place};
 pub(crate) use maths::strip_tags;
-use maths::{Kept, protect, tag_end, unmark, without_sounds};
+use maths::{Kept, protect, replace_spans, tag_end, unmark, without_sounds};
 use walk::{Walker, stated_language};
 
 /// The most one image written into a field may hold.
@@ -221,12 +222,47 @@ pub(crate) fn markdown_signs(html: &str) -> Signs {
     ))
 }
 
+/// The names of the images `html` shows.
+pub(crate) fn image_names(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in html.split("<img").skip(1) {
+        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+        let Some((_, value)) = tag.split_once("src=") else { continue };
+        let name = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
+            _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
+        };
+        out.extend(name.map(|n| decode_uri_component(n).unwrap_or_else(|| n.to_owned())));
+    }
+    out
+}
+
+/// `html` without its pictures.
+pub(crate) fn without_pictures(html: &str) -> Cow<'_, str> {
+    if html.contains("<img") {
+        replace_spans(html, "<img", ">", |_| String::new()).into()
+    } else {
+        html.into()
+    }
+}
+
+/// The words a field shows, without reading it all: its sounds are dropped,
+/// and its styles, scripts and comments are never seen.
+pub(crate) fn seen_text(html: &str) -> String {
+    let mut html = without_sounds(html, &mut Changes::default());
+    for (open, close) in [("<style", "</style>"), ("<script", "</script>"), ("<!--", "-->")] {
+        if html.contains(open) {
+            html = replace_spans(&html, open, close, |_| String::new());
+        }
+    }
+    strip_tags(&html)
+}
+
 /// Whether a field has words or a picture, without reading it all: an
-/// editor leaves a break or a space in one emptied, and sounds are dropped.
+/// editor leaves a break or a space in one emptied.
 pub(crate) fn shows_something(html: &str) -> bool {
-    let html = without_sounds(html, &mut Changes::default());
     let picture = html.as_bytes().windows(4).any(|tag| tag.eq_ignore_ascii_case(b"<img"));
-    picture || !strip_tags(&html).trim().is_empty()
+    picture || !seen_text(html).trim().is_empty()
 }
 
 /// Whether a field a note type shows as code reads as Markdown all the same,

@@ -4,7 +4,6 @@
 //! their cards, and a file that matches cards already here comes in as the
 //! person chose.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -16,6 +15,7 @@ use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceStat
 
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
+use super::place::{place, usual};
 use super::places::{Here, Places};
 use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
@@ -78,6 +78,9 @@ pub struct Index {
     cards: HashMap<i64, Vec<usize>>,
     answers: HashMap<i64, Vec<usize>>,
     types: HashMap<i64, Classified>,
+    /// Where each note's fields go before any choice, by its place in the
+    /// package.
+    placed: Vec<Vec<Side>>,
     media: BTreeSet<String>,
 }
 
@@ -99,12 +102,24 @@ impl Index {
         for n in &package.notes {
             notes_of.entry(n.mid).or_default().push(n);
         }
-        let types = package
+        let mut types: HashMap<i64, Classified> = package
             .types
             .iter()
             .map(|(id, t)| (*id, classify(t, notes_of.get(id).into_iter().flatten().copied())))
             .collect();
-        Index { cards, answers, types, media: package.media.keys().cloned().collect() }
+        let is_kept = |name: &str| name.starts_with("data:image/") || kept(package, name).is_ok();
+        let of_note = |n: &Note| types.get(&n.mid).map_or_else(Vec::new, |t| place(t, n, is_kept));
+        let placed: Vec<Vec<Side>> = package.notes.iter().map(of_note).collect();
+        let mut placed_of: HashMap<i64, Vec<&Vec<Side>>> = HashMap::new();
+        for (n, sides) in package.notes.iter().zip(&placed) {
+            placed_of.entry(n.mid).or_default().push(sides);
+        }
+        for (mid, placed) in placed_of {
+            if let (Some(t), Some(sides)) = (types.get_mut(&mid), usual(placed.into_iter())) {
+                t.sides.clone_from(sides);
+            }
+        }
+        Index { cards, answers, types, placed, media: package.media.keys().cloned().collect() }
     }
 
     fn cards<'p>(&self, package: &'p Package, note: i64) -> Vec<&'p SourceCard> {
@@ -123,74 +138,18 @@ fn deck_of(package: &Package, cards: &[&SourceCard]) -> Vec<String> {
     deck.cloned().unwrap_or_else(|| vec!["Default".to_string()])
 }
 
-/// Where each field of the type `mid` goes, as chosen, else as worked out:
-/// first for all its notes, then for one that leaves with nothing to ask.
-fn ways_of(index: &Index, choices: &Choices, mid: i64) -> Vec<Vec<Side>> {
-    let Some(t) = index.types.get(&mid) else { return Vec::new() };
+/// Where a note's fields go: where they were `placed`, but for each its type
+/// is chosen another side for than it has in most of the type's notes.
+fn as_chosen(t: &Classified, choices: &Choices, mid: i64, placed: &[Side]) -> Vec<Side> {
+    let mut sides = placed.to_vec();
     let chosen = choices.fields.get(&mid.to_string());
-    let as_chosen = |sides: &Vec<Side>| {
-        let mut sides = sides.clone();
-        for ((side, was), chosen) in sides.iter_mut().zip(&t.sides).zip(chosen.into_iter().flatten()) {
-            // A picture card's picture and boxes are that and nothing else.
-            if chosen != was && ![*was, *chosen].contains(&Side::Picture) {
-                *side = *chosen;
-            }
-        }
-        sides
-    };
-    [&t.sides].into_iter().chain(&t.instead).map(as_chosen).collect()
-}
-
-/// Reads `from`'s note with the first of `ways` that gives it a question and
-/// an answer, or else a question, and says which that was: the first, with
-/// why it can't come in, if none do.
-fn read_as<'w>(
-    package: &Package,
-    index: &Index,
-    from: &From,
-    ways: &'w [Vec<Side>],
-) -> (Result<Fields, SkipWhy>, Cow<'w, [Side]>) {
-    let first = ways.first().map_or(&[][..], Vec::as_slice);
-    let read = |sides: &[Side]| fields(package, index, &From { sides, ..*from });
-    // A cloze is its own answer.
-    let is_whole = |made: &Fields| made.new.kind == CardKind::Cloze || !made.new.back.is_empty();
-    let shows = |i: usize| from.note.fields.get(i).is_some_and(|f| shows_something(f));
-    let holds = |sides: &[Side], side: Side| (0..sides.len()).any(|i| sides[i] == side && shows(i));
-    let mut best = (read(first), Cow::from(first));
-    for sides in ways.iter().skip(1) {
-        if !best.0.as_ref().map_or_else(|why| asks_nothing(*why), |made| !is_whole(made)) {
-            return best;
-        }
-        // Reading a note is slow, so not one that can't come out better. A
-        // cloze made another kind has its answer in its question.
-        let is_told = || best.0.is_err() || from.is_cloze() || holds(sides, Side::Back);
-        if !holds(sides, Side::Front) || !is_told() {
-            continue;
-        }
-        let other = read(sides);
-        if other.as_ref().is_ok_and(|made| best.0.is_err() || is_whole(made)) {
-            best = (other, sides.into());
+    for ((side, usual), chosen) in sides.iter_mut().zip(&t.sides).zip(chosen.into_iter().flatten()) {
+        // A picture card's picture and boxes are that and nothing else.
+        if chosen != usual && ![*usual, *chosen].contains(&Side::Picture) {
+            *side = *chosen;
         }
     }
-    // One asking with a sound, which Kata can't play, asks with the first of
-    // its answers instead, if another is left to tell.
-    let on = |side: Side| (0..first.len()).filter(move |&i| first[i] == side);
-    let is_heard = || on(Side::Front).any(|i| from.note.fields.get(i).is_some_and(|f| f.contains("[sound:")));
-    if from.kind == CardKind::Basic && best.0.as_ref().is_err_and(|why| asks_nothing(*why)) && is_heard() {
-        for i in on(Side::Back).filter(|&i| shows(i)) {
-            let mut sides = first.to_vec();
-            sides[i] = Side::Front;
-            let other = read(&sides);
-            if other.as_ref().is_ok_and(is_whole) {
-                return (other, sides.into());
-            }
-        }
-    }
-    best
-}
-
-fn asks_nothing(why: SkipWhy) -> bool {
-    matches!(why, SkipWhy::EmptyFront | SkipWhy::NoCloze)
+    sides
 }
 
 /// One card as the file and the choices make it, for its preview.
@@ -216,8 +175,9 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     if let Some(row) = choices.cards.get(&source_id(package.source, &note.guid)) {
         said = said.then(row);
     }
-    let from = From { note, t, kind: made_kind(t.kind, &cards), sides: &[], path: &path, said: &said };
-    let mut fields = read_as(package, index, &from, &ways_of(index, choices, note.mid)).0?;
+    let sides = as_chosen(t, choices, note.mid, index.placed.get(at).map_or(&[], Vec::as_slice));
+    let from = From { note, t, kind: made_kind(t.kind, &cards), sides: &sides, path: &path, said: &said };
+    let mut fields = fields(package, index, &from)?;
     dedupe(&mut fields.changes.linked);
     Ok(Preview { new: fields.new, images: fields.changes.linked, inline: fields.inline })
 }
@@ -266,7 +226,7 @@ struct Read<'a> {
     t: &'a Classified,
     id: String,
     kind: CardKind,
-    sides: Cow<'a, [Side]>,
+    sides: Vec<Side>,
     cards: Vec<&'a SourceCard>,
     path: Vec<String>,
     said: Said,
@@ -304,8 +264,6 @@ struct Reader<'a> {
     index: &'a Index,
     known: &'a HashMap<String, SourceState>,
     choices: &'a Choices,
-    /// Where each type's fields go, as [`ways_of`] says.
-    ways: HashMap<i64, Vec<Vec<Side>>>,
     /// What each deck is told.
     said: HashMap<Vec<String>, Said>,
 }
@@ -323,7 +281,6 @@ impl<'a> Reader<'a> {
             index,
             known,
             choices,
-            ways: index.types.keys().map(|&mid| (mid, ways_of(index, choices, mid))).collect(),
             said: decks.map(|path| (path.clone(), choices.at(&path))).collect(),
         }
     }
@@ -335,7 +292,11 @@ impl<'a> Reader<'a> {
         std::thread::scope(|scope| {
             let parts: Vec<_> = notes
                 .chunks(share)
-                .map(|part| scope.spawn(move || part.iter().map(|note| self.read(note)).collect::<Vec<_>>()))
+                .zip(self.index.placed.chunks(share))
+                .map(|(part, placed)| {
+                    let read = move || part.iter().zip(placed).map(|(n, sides)| self.read(n, sides));
+                    scope.spawn(move || read().collect::<Vec<_>>())
+                })
                 .collect();
             parts
                 .into_iter()
@@ -344,7 +305,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn read(&'a self, note: &'a Note) -> Result<Read<'a>, SkipWhy> {
+    fn read(&'a self, note: &'a Note, placed: &[Side]) -> Result<Read<'a>, SkipWhy> {
         let t = self.index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
         let cards = self.index.cards(self.package, note.id);
         if cards.is_empty() {
@@ -364,12 +325,10 @@ impl<'a> Reader<'a> {
         let gains = state.map_or_else(Vec::new, |state| gains(note, state));
         let take = self.take(note, state, &gains);
         let kind = made_kind(t.kind, &cards);
-        let ways = self.ways.get(&note.mid).map_or(&[][..], Vec::as_slice);
-        let sides = ways.first().map_or(&[][..], Vec::as_slice).into();
+        let sides = as_chosen(t, self.choices, note.mid, placed);
         let mut read = Read { note, t, id, kind, sides, cards, path, said, take, gains, fields: None };
         if read.said.include && take != Take::Nothing {
-            let (made, sides) = read_as(self.package, self.index, &read.from(), ways);
-            (read.fields, read.sides) = (Some(made), sides);
+            read.fields = Some(fields(self.package, self.index, &read.from()));
         }
         Ok(read)
     }
@@ -1003,7 +962,7 @@ fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType
         .into_iter()
         .filter_map(|(mid, n)| {
             let (t, c) = (package.types.get(&mid)?, index.types.get(&mid)?);
-            let sides = ways_of(index, choices, mid).swap_remove(0);
+            let sides = as_chosen(c, choices, mid, &c.sides);
             Some(PlannedType {
                 id: mid.to_string(),
                 name: t.name.clone(),

@@ -18,12 +18,14 @@ pub(crate) struct Classified {
     pub stock: bool,
     /// A custom type with its own styling, whose layout can't be kept.
     pub styled: bool,
-    /// Where each field goes, in the type's field order.
+    /// Where each field goes for most of its notes, in the type's field
+    /// order.
     pub sides: Vec<Side>,
-    /// Where they go for a note those sides leave with nothing to ask or to
-    /// tell, the first to try first. They change its words only: its kind,
-    /// and which of its cards' answers it takes, are its type's in every file.
-    pub instead: Vec<Vec<Side>>,
+    /// Where they can go, for each note to take one of: the last is with all
+    /// the cards' questions at once.
+    pub ways: Vec<Vec<Side>>,
+    /// How many cards its templates make of a note.
+    pub cards: usize,
     /// A picture card's own two fields.
     pub picture: Option<PictureFields>,
     /// Fields the templates show as code.
@@ -143,7 +145,14 @@ fn as_asked(t: &NoteType, card: usize, shown: &HashSet<String>) -> Option<Vec<Si
     let side = |f: &String| match f {
         f if typed.contains(f) => Side::Back,
         f if asked.contains(f) => Side::Front,
-        f if shown.contains(f) => Side::Back,
+        // Beside an answer to be typed, it would have to be typed as well.
+        f if shown.contains(f) => {
+            if typed.is_empty() {
+                Side::Back
+            } else {
+                Side::Extra
+            }
+        }
         _ => Side::Out,
     };
     let mut sides: Vec<Side> = t.fields.iter().map(side).collect();
@@ -176,9 +185,9 @@ fn most_have_shapes<'n>(notes: impl Iterator<Item = &'n Note>) -> bool {
     shaped * 2 > all
 }
 
-/// Where a type's fields can go, each way once: by what each of its cards
-/// asks, the first card before the rest, then as `together`, with all of them
-/// asked at once, as a note may fill only some.
+/// Where a type's fields can go: by what each of its cards asks, the first
+/// card before the rest, and last as `together`, with all of them asked at
+/// once, whether or not that is one card's way too.
 fn ways(
     t: &NoteType,
     kind: CardKind,
@@ -193,9 +202,9 @@ fn ways(
         CardKind::Cloze => as_clozed(t, clozes, shown).into_iter().collect(),
         CardKind::Reversed | CardKind::Picture | CardKind::MultipleChoice => Vec::new(),
     };
-    ways.push(together);
     let mut met = HashSet::new();
     ways.retain(|sides| met.insert(sides.clone()));
+    ways.push(together);
     ways
 }
 
@@ -310,20 +319,20 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         tag_fields(&t.fields, &mut sides);
     }
     let named: HashSet<String> = on_question.union(&on_answer).cloned().collect();
-    let mut ways = ways(t, kind, &cloze_fields, &named, sides);
-    let sides = ways.remove(0);
     let said = reads_markdown(t);
     let code = code_fields(t, &notes, said);
     // A damaged note may hold more fields than its type has.
     let shown =
         |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags | Side::Picture));
     let markdown = said || mostly_markdown(notes, |i| shown(i) && !code[i]);
+    let ways = ways(t, kind, &cloze_fields, &named, sides);
     Classified {
         kind,
         stock,
         styled: !t.css.is_empty() && !stock,
-        sides,
-        instead: ways,
+        sides: ways[0].clone(),
+        ways,
+        cards: t.templates.len(),
         picture,
         code,
         markdown,
@@ -436,12 +445,14 @@ fn refs(template: &str) -> impl Iterator<Item = Ref> + '_ {
     })
 }
 
-/// `a:b:Field` as its filters (letters and `-` only) and the field.
+/// `a:b:Field` as its filters (letters and `-` only, or `tts` and how to
+/// speak) and the field.
 fn split_filters(inner: &str) -> (Vec<&str>, &str) {
     let mut filters = Vec::new();
     let mut rest = inner;
     while let Some((head, tail)) = rest.split_once(':') {
-        if head.is_empty() || !head.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+        let is_name = !head.is_empty() && head.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
+        if !is_name && !head.starts_with("tts ") {
             break;
         }
         filters.push(head);
@@ -559,7 +570,7 @@ mod tests {
             [Side::Back, Side::Front, Side::Back],
             [Side::Front, Side::Front, Side::Front],
         ];
-        assert_eq!(c.instead, tried);
+        assert_eq!(c.ways[1..], tried);
     }
 
     #[test]

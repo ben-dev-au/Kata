@@ -114,7 +114,12 @@ pub(super) fn unmark(html: &str) -> String {
 }
 
 /// Every `open ... close` in `s` (the shortest each time) through `make`.
-fn replace_spans(s: &str, open: &str, close: &str, mut make: impl FnMut(&str) -> String) -> String {
+pub(super) fn replace_spans(
+    s: &str,
+    open: &str,
+    close: &str,
+    mut make: impl FnMut(&str) -> String,
+) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(at) = rest.find(open) {

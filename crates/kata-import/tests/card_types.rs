@@ -119,13 +119,65 @@ fn a_note_the_first_card_gives_no_answer_is_told_as_another_card_tells_it() {
 }
 
 #[test]
-fn a_first_field_told_with_the_answer_is_asked_only_of_a_note_with_nothing_else() {
-    let cards = [("{{Picture}}{{Audio}}", "{{Word}}<hr>{{Meaning}}")];
-    let fields = ["Word", "Audio", "Picture", "Meaning"];
-    let (_, front, back, _) = one(&fields, &cards, &["inu", SOUND, "", "dog"], &[0]);
-    assert_eq!((front.as_str(), back.as_str()), ("inu", "dog"));
-    let (_, front, back, _) = one(&fields, &cards, &["inu", SOUND, "a kennel", "dog"], &[0]);
-    assert!(front == "a kennel" && back.contains("inu") && back.contains("dog"), "{front} {back}");
+fn a_first_field_told_with_the_answer_is_asked_only_where_part_of_the_question_is_lost() {
+    let fields = ["Word", "Audio", "Hint", "Meaning"];
+    let back = "{{Word}}<hr>{{Meaning}}";
+    let sides = |front: &str, note: &[&str]| {
+        let (_, front, back, _) = one(&fields, &[(front, back)], note, &[0]);
+        (front, back)
+    };
+    let asked = "{{Audio}}<i>{{Hint}}</i>";
+    let told = ("a pet".to_string(), "inu\n\n**Meaning**\n\ndog".to_string());
+    assert_eq!(sides(asked, &["inu", "", "a pet", "dog"]), told);
+    // Words beside a sound are still asked, and its length alone isn't.
+    assert_eq!(sides("{{Audio}}", &["inu", "Which pet? [sound:a.mp3]", "", "dog"]).0, "Which pet?");
+    let lost = ["[sound:a.mp3]", "[sound:a.mp3] 0:03", "<img src=\"gone.png\">", "<img src=\"a.bmp\">"];
+    for lost in lost {
+        let (front, back) = sides(asked, &["inu", lost, "noun", "dog"]);
+        assert!(
+            front.starts_with("inu") && front.contains("noun") && back == "dog",
+            "{lost}: {front} {back}"
+        );
+    }
+    // Spoken by the source, a word is asked as if it were shown.
+    let (front, back) = sides("{{Hint}} {{tts ja_JP voices=Kyoko:Word}}", &["inu", "", "N5", "dog"]);
+    assert!(front.contains("inu") && back == "dog", "{front} {back}");
+}
+
+#[test]
+fn an_answer_to_type_in_is_all_its_back_holds() {
+    let cards = [("{{Question}}<br>{{type:Answer}}", "{{Topic}}<hr>{{Answer}}")];
+    let fields = ["Topic", "Question", "Answer"];
+    let note: (&[&str], &[u32]) = (&["Geography", "Capital of France?", "Paris"], &[0]);
+    let plan = planned(&package(&fields, &cards, &[note]));
+    let new = &plan.cards[0].card.new;
+    assert_eq!((new.front.as_str(), new.back.as_str()), ("Capital of France?", "Paris"));
+    assert_eq!((new.kind, new.extra.as_str()), (CardKind::Typed, "Geography"));
+}
+
+#[test]
+fn a_types_fields_are_said_to_be_where_most_of_its_notes_have_them() {
+    let fields = ["Word", "Audio", "Meaning", "Difficulty"];
+    let cards = [("{{Audio}}", "{{Word}} {{Meaning}} {{Difficulty}}")];
+    let heard: (&[&str], &[u32]) = (&["inu", SOUND, "dog", "hard"], &[0]);
+    let asked: (&[&str], &[u32]) = (&["neko", "Which pet?", "cat", "easy"], &[0]);
+    let package = package(&fields, &cards, &[asked, heard, heard]);
+    let index = Index::new(&package);
+    let made = |choices: &Choices| {
+        let plan = plan::build_with(&package, &index, &HashMap::new(), choices, NOW);
+        let sides: Vec<Side> = plan.types[0].fields.iter().map(|(_, side)| *side).collect();
+        (sides, came(&plan).into_iter().map(|c| (c.1, c.2)).collect::<Vec<_>>())
+    };
+    let (mut sides, notes) = made(&Choices::default());
+    assert_eq!(sides, [Side::Front, Side::Front, Side::Back, Side::Tags]);
+    assert_eq!(notes[1], ("inu".into(), "dog".into()));
+    // So choosing another for one of them does what it says.
+    sides[0] = Side::Out;
+    sides[2] = Side::Front;
+    let mut choices = Choices::default();
+    choices.fields.insert("8".into(), sides.clone());
+    let (said, notes) = made(&choices);
+    assert_eq!((said, &notes[1]), (sides, &("dog".into(), String::new())));
 }
 
 #[test]
@@ -167,7 +219,9 @@ fn choosing_one_fields_side_leaves_the_others_where_they_were() {
     let look = |choices: &Choices| plan::preview(&package, &index, choices, 0).unwrap().new;
     let before = look(&choices);
     assert_eq!(before, planned(&package).cards[0].card.new);
-    choices.fields.insert("8".into(), vec![Side::Front, Side::Back, Side::Back, Side::Extra]);
+    let mut sides: Vec<Side> = planned(&package).types[0].fields.iter().map(|(_, side)| *side).collect();
+    sides[3] = Side::Extra;
+    choices.fields.insert("8".into(), sides);
     let after = look(&choices);
     assert_eq!((&after.front, &after.back, after.extra.as_str()), (&before.front, &before.back, "p. 4"));
     let plan = plan::build_with(&package, &index, &HashMap::new(), &choices, NOW);
