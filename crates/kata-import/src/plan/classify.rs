@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use kata_core::model::CardKind;
 
 use super::Side;
-use crate::convert::{Signs, is_markdown_in_pre, markdown_signs, occlusion};
-use crate::package::{Note, NoteType};
+use crate::convert::{Signs, is_markdown_in_pre, markdown_signs, occlusion, shows_something};
+use crate::package::{Note, NoteType, Template};
 
 /// A note type, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,16 +77,29 @@ const STOCK: [(&str, CardKind); 6] = [
     ("Image Occlusion", CardKind::Picture),
 ];
 
-/// The kind of card a type makes; `questions` are its templates' fronts.
+/// The kind of card a type makes; `questions` are its templates' fronts. A
+/// type of three cards or more comes in as its first two, if they ask from
+/// different fields, or else as its first.
 fn card_kind(t: &NoteType, questions: &str) -> CardKind {
     if t.cloze {
         CardKind::Cloze
     } else if questions.to_lowercase().contains("{{type:") {
         CardKind::Typed
-    } else if t.templates.len() == 2 {
+    } else if is_two_way(&t.templates) {
         CardKind::Reversed
     } else {
         CardKind::Basic
+    }
+}
+
+fn is_two_way(cards: &[Template]) -> bool {
+    match cards {
+        [_, _] => true,
+        [_, _, _, ..] => {
+            let (first, second) = (asked(&cards[..1]), asked(&cards[1..2]));
+            !first.is_subset(&second) && !second.is_subset(&first)
+        }
+        _ => false,
     }
 }
 
@@ -94,8 +107,7 @@ fn card_kind(t: &NoteType, questions: &str) -> CardKind {
 /// among them, by name; not one named only by a section (`{{#Add Reverse}}`),
 /// a switch.
 pub(crate) fn on_front(t: &NoteType) -> HashSet<String> {
-    let fronts = t.templates.iter().flat_map(|x| refs(&x.front));
-    fronts.filter(|r| !r.section).map(|r| r.field).collect()
+    asked(&t.templates)
 }
 
 /// The fields `t`'s cards show the whole of with the question, by name,
@@ -126,6 +138,56 @@ pub(crate) fn only_on_answer(t: &NoteType) -> Vec<usize> {
     fields.filter(|(_, f)| told.contains(*f) && !asked.contains(*f)).map(|(i, _)| i).collect()
 }
 
+/// The fields the fronts of `cards` name, a section's own aside.
+fn asked(cards: &[Template]) -> HashSet<String> {
+    cards.iter().flat_map(|x| refs(&x.front)).filter(|r| !r.section).map(|r| r.field).collect()
+}
+
+/// The sides of a type asked one way, by its first card: another card's
+/// question is the first's answer.
+struct OneWay {
+    asked: HashSet<String>,
+    typed: HashSet<String>,
+    /// A field asked with though the first card doesn't name it: the type's
+    /// first where that names none, and where it asks with a sound alone,
+    /// which Kata can't play, the first shown that has something in it.
+    leads: Option<usize>,
+}
+
+impl OneWay {
+    fn of<'n>(t: &NoteType, notes: &(impl Iterator<Item = &'n Note> + Clone)) -> OneWay {
+        let first = NoteType { templates: t.templates.iter().take(1).cloned().collect(), ..t.clone() };
+        let mut typed = typed_in(&first);
+        if typed.is_empty() {
+            typed = typed_in(t).difference(&asked(&first.templates)).cloned().collect();
+        }
+        let asked: HashSet<String> = on_question(&first).difference(&typed).cloned().collect();
+        let places = |of: &dyn Fn(&String) -> bool| -> Vec<usize> {
+            t.fields.iter().enumerate().filter(|(_, f)| of(f)).map(|(i, _)| i).collect()
+        };
+        let most = |hold: &dyn Fn(&Note) -> bool| {
+            Judged::of(notes.clone(), |n| if hold(n) { Signs::Strong } else { Signs::None }).strong_in_most()
+        };
+        let shows = |note: &Note, i: usize| note.fields.get(i).is_some_and(|f| shows_something(f));
+        let question = places(&|f| asked.contains(f));
+        let is_heard = |note: &Note| {
+            let sounds = question.iter().any(|&i| note.fields.get(i).is_some_and(|f| f.contains("[sound:")));
+            sounds && !question.iter().any(|&i| shows(note, i))
+        };
+        let leads = if question.is_empty() {
+            Some(0)
+        } else if most(&is_heard) {
+            let both = t.templates.iter().flat_map(|x| refs(&x.front).chain(refs(&x.back)));
+            let named: HashSet<String> = both.filter(|r| !r.section).map(|r| r.field).collect();
+            let rest = places(&|f| named.contains(f) && !asked.contains(f) && !typed.contains(f));
+            rest.into_iter().find(|&i| most(&|note| shows(note, i)))
+        } else {
+            None
+        };
+        OneWay { asked, typed, leads }
+    }
+}
+
 /// Whether more than half of `notes` hold a shape: one with a shape among
 /// ordinary clozes says nothing of the others.
 fn most_have_shapes<'n>(notes: impl Iterator<Item = &'n Note>) -> bool {
@@ -142,16 +204,16 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
     let questions: Vec<&str> = t.templates.iter().map(|x| x.front.as_str()).collect();
     let answers: Vec<&str> = t.templates.iter().map(|x| x.back.as_str()).collect();
     let (q, a) = (questions.join("\n"), answers.join("\n"));
-    let (typed, on_question) = (typed_in(t), on_question(t));
+    let on_question = on_question(t);
     let on_answer: HashSet<String> = refs(&a).filter(|r| !r.section).map(|r| r.field).collect();
     // What the first card asks from, and the second doesn't: a reversed
     // card's front. A hint of the back on the first card stays on the back.
-    let asked = |q: &str| -> HashSet<String> { refs(q).filter(|r| !r.section).map(|r| r.field).collect() };
-    let second_question = questions.get(1).map_or_else(HashSet::new, |q| asked(q));
-    let first_question: HashSet<String> = questions.first().map_or_else(HashSet::new, |q| {
-        asked(q).into_iter().filter(|f| !second_question.contains(f)).collect()
-    });
+    let second = asked(t.templates.get(1..2).unwrap_or_default());
+    let first_question: HashSet<String> =
+        asked(t.templates.get(..1).unwrap_or_default()).difference(&second).cloned().collect();
     let cloze_fields: HashSet<String> = refs(&q).filter(|r| r.cloze).map(|r| r.field).collect();
+    let names_cloze = t.fields.iter().any(|f| cloze_fields.contains(f));
+    let one_way = OneWay::of(t, &notes);
 
     let io = t.name.to_lowercase().contains("image occlusion")
         || t.css.contains("image-occlusion")
@@ -171,7 +233,9 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
                 _ if picture.is_some_and(|p| i == p.boxes || Some(i) == p.image) => Side::Picture,
                 CardKind::Cloze | CardKind::Picture => {
                     let asks = match kind {
-                        CardKind::Cloze => i == 0 || cloze_fields.contains(f),
+                        CardKind::Cloze => {
+                            cloze_fields.contains(f) || i == 0 && (!names_cloze || on_question.contains(f))
+                        }
                         _ => on_question.contains(f),
                     };
                     if asks {
@@ -192,9 +256,9 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
                     }
                 }
                 _ => {
-                    if typed.contains(f) {
+                    if one_way.typed.contains(f) {
                         Side::Back
-                    } else if on_question.contains(f) || shown && i == 0 {
+                    } else if one_way.asked.contains(f) || one_way.leads == Some(i) {
                         Side::Front
                     } else if shown {
                         Side::Back
@@ -399,7 +463,6 @@ fn opens_with(before: &str, tag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::Template;
 
     fn template(front: &str, back: &str) -> Template {
         Template { name: "Card".into(), front: front.into(), back: back.into() }
@@ -415,6 +478,11 @@ mod tests {
         }
     }
 
+    fn note(fields: &[&str]) -> Note {
+        let fields = fields.iter().map(ToString::to_string).collect();
+        Note { id: 1, guid: "g".into(), mid: 1, modified_s: 0, tags: vec![], fields }
+    }
+
     #[test]
     fn question_fields_go_to_the_front_and_unused_ones_out() {
         let t = note_type(
@@ -427,6 +495,73 @@ mod tests {
         assert!(!c.stock);
         assert_eq!(c.sides, [Side::Front, Side::Front, Side::Back, Side::Out]);
         assert_eq!(c.code, [false, true, false, false]);
+    }
+
+    #[test]
+    fn a_first_field_told_only_with_the_answer_goes_to_the_back() {
+        let t = note_type(
+            "Downloaded",
+            &["answer", "question", "source"],
+            vec![template("{{question}}", "{{question}}<hr>{{answer}}")],
+        );
+        assert_eq!(classify(&t, std::iter::empty()).sides, [Side::Back, Side::Front, Side::Out]);
+        // One asking only with a sound, which Kata can't play, needs words:
+        // the first field that has any.
+        let t = note_type(
+            "Heard",
+            &["Sound", "Word", "Meaning"],
+            vec![template("{{Sound}}", "{{Word}}<hr>{{Meaning}}")],
+        );
+        let heard = |sound: &str| note(&[sound, "sap", "what a leaf carries"]);
+        let sides = |sound: &str| classify(&t, [&heard(sound)].into_iter()).sides;
+        assert_eq!(sides("[sound:sap.mp3]"), [Side::Front, Side::Front, Side::Back]);
+        assert_eq!(sides("Say it: [sound:sap.mp3]"), [Side::Front, Side::Back, Side::Back]);
+    }
+
+    #[test]
+    fn a_cloze_types_first_field_is_asked_only_where_its_card_shows_it() {
+        let sides = |front: &str, back: &str| {
+            let mut t = note_type("Numbered", &["Id", "Text", "More"], vec![template(front, back)]);
+            t.cloze = true;
+            classify(&t, std::iter::empty()).sides
+        };
+        let text = "{{cloze:Text}}";
+        assert_eq!(sides(text, "{{cloze:Text}}{{More}}"), [Side::Out, Side::Front, Side::Extra]);
+        assert_eq!(sides(text, "{{Id}}{{cloze:Text}}"), [Side::Extra, Side::Front, Side::Out]);
+        assert_eq!(sides("{{Id}}{{cloze:Text}}", text), [Side::Front, Side::Front, Side::Out]);
+        // Templates that name no cloze: by position.
+        assert_eq!(sides("static", "{{More}}"), [Side::Front, Side::Out, Side::Extra]);
+    }
+
+    #[test]
+    fn a_type_of_many_cards_is_read_by_its_first_two() {
+        let fields = ["Word", "Reading", "Meaning"];
+        let seen = template("{{Word}}", "{{Reading}} {{Meaning}}");
+        let said = template("{{Meaning}}", "{{Word}} {{Reading}}");
+        let read = template("{{Reading}}", "{{Word}} {{Meaning}}");
+        let of = |templates: Vec<Template>| {
+            let c = classify(&note_type("Words", &fields, templates), std::iter::empty());
+            (c.kind, c.sides)
+        };
+        let sides = vec![Side::Front, Side::Back, Side::Back];
+        assert_eq!(of(vec![seen.clone(), said, read]), (CardKind::Reversed, sides.clone()));
+        // A second card asking from the same side isn't the first turned round.
+        let again = template("{{Word}}!", "{{Meaning}}");
+        assert_eq!(of(vec![seen.clone(), again.clone(), again]), (CardKind::Basic, sides));
+    }
+
+    #[test]
+    fn a_pair_typed_in_both_ways_keeps_its_first_cards_sides() {
+        let t = note_type(
+            "Typed pair",
+            &["Answer", "Question"],
+            vec![
+                template("{{Question}}{{type:Answer}}", "{{Answer}}"),
+                template("{{Answer}}{{type:Question}}", "{{Question}}"),
+            ],
+        );
+        let c = classify(&t, std::iter::empty());
+        assert_eq!((c.kind, c.sides), (CardKind::Typed, vec![Side::Back, Side::Front]));
     }
 
     #[test]
