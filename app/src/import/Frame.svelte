@@ -3,7 +3,7 @@
      go by, and which sides have more shows by an arrow, a fade and a deeper
      edge. Its rows are drawn by the screen; how they line up is here. -->
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import Icon from "../nav/Icon.svelte";
 
   /** A grid's columns, and the least width they fit in. `--name`, `--pin` and `--last` stand for the names' column, its narrowest, and a last one that fills what shows. */
@@ -24,12 +24,18 @@
 
   const { label, wide, phone, tall = false, head, children }: Props = $props();
   let scroller: HTMLElement;
+  let back = $state<HTMLElement>();
+  let on = $state<HTMLElement>();
   let before = $state(false);
   let after = $state(false);
 
   function cue() {
+    const held = document.activeElement;
+    const isHeld = held !== null && (held === back || held === on);
     before = scroller.scrollLeft > 2;
     after = scroller.scrollLeft < scroller.scrollWidth - scroller.clientWidth - 2;
+    // At either end the button pressed goes: the other takes the focus.
+    if (isHeld) void tick().then(() => held.isConnected || (back ?? on)?.focus());
   }
 
   /** The next column over, or the one before. */
@@ -57,8 +63,8 @@
     <div class="row head" role="row">{@render head()}</div>
     {@render children()}
   </div>
-  {#if before}<button type="button" class="side back" aria-label="Show the columns before" onclick={() => slide(-1)}><Icon name="back" /></button>{/if}
-  {#if after}<button type="button" class="side on" aria-label="Show more columns" onclick={() => slide(1)}><Icon name="chevron" /></button>{/if}
+  {#if before}<button type="button" class="side back" bind:this={back} aria-label="Show the columns before" onclick={() => slide(-1)}><Icon name="back" /></button>{/if}
+  {#if after}<button type="button" class="side on" bind:this={on} aria-label="Show more columns" onclick={() => slide(1)}><Icon name="chevron" /></button>{/if}
   <i class="fade" aria-hidden="true"></i>
 </div>
 

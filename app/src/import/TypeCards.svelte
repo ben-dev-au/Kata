@@ -29,8 +29,9 @@
   const fields = $derived(type.fields.map((f, at) => ({ ...f, at })).filter((f) => f.at !== type.shapes));
   const first = $derived(fields[0]);
   const others = $derived(fields.slice(1));
+  const each = (count: number, width: string) => (count > 0 ? `repeat(${String(count)}, ${width})` : "");
   const wide = $derived({ columns: `minmax(var(--pin), 1.2fr) 3.75rem repeat(${String(Math.max(1, others.length))}, minmax(9.5rem, 1fr))`, least: `calc(var(--pin) + ${String(3.75 + Math.max(1, others.length) * 9.5)}rem)` });
-  const phone = $derived({ columns: `var(--name) 3.75rem repeat(${String(Math.max(0, others.length - 1))}, 9.5rem) var(--last)`, least: `calc(var(--pin) + ${String(3.75 + Math.max(0, others.length - 1) * 9.5)}rem + var(--last))` });
+  const phone = $derived({ columns: `var(--name) 3.75rem ${each(others.length - 1, "9.5rem")} var(--last)`, least: `calc(var(--pin) + ${String(3.75 + Math.max(0, others.length - 1) * 9.5)}rem + var(--last))` });
   const countOf = (deck: Deck) => deck.row.types.find((t) => t.id === type.id) ?? { cards: 0, own: 0 };
 
   function toCard(key: string) {

@@ -3,6 +3,7 @@
 // and the cards that lack something, settled one by one or together.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { choose, openImport, row, setBy, top } from "./open-import";
+import { setTextSize } from "./text-size";
 
 const go = (page: Page) => top(page).locator("[data-import-go]");
 const card = (page: Page) => top(page).locator("[data-check-note]");
@@ -190,6 +191,10 @@ test("a_type_left_out_stays_out_but_for_a_card_ticked_by_itself", async ({ page 
   await pick(page, "which", "1");
   await pick(page, "kind", "out");
   await expect(top(page).locator("[data-pick=kind]")).toHaveText("Left out");
+  // And back to how the file had it.
+  await pick(page, "kind", "usual");
+  await expect(go(page)).toHaveText("Import 24 cards");
+  await pick(page, "kind", "out");
   const left = Number((await go(page).textContent())?.replace(/\D/g, ""));
   expect(left).toBeLessThan(24);
   await tab(page, "decks").click();
@@ -232,6 +237,131 @@ test("an_open_card_has_a_phones_screen_to_itself", async ({ page }) => {
   await top(page).locator("[data-check-list]").click();
   await expect(line(page, "word-1")).toBeFocused();
   await expect(go(page)).toBeVisible();
+});
+
+test("one_still_to_settle_is_listed_though_all_above_it_are_settled", async ({ page }) => {
+  await openChecks(page, "huge gaps.apkg");
+  await line(page, "word-3").click();
+  await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
+  await card(page).locator("[data-keep-all]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-299");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  // Eight settled are listed, and those between wait under the button.
+  await expect(top(page).locator('[data-check-row^="anki:gap-word-"]')).toHaveCount(9);
+  await expect(top(page).locator("[data-check-more]")).toHaveText("Show 100 more");
+  await line(page, "back").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-back");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await expect(line(page, "word-299")).toBeVisible();
+});
+
+test("a_card_lacking_both_sides_stays_open_for_the_second", async ({ page }) => {
+  await openChecks(page, "both gaps.apkg");
+  await line(page, "both").click();
+  await card(page).locator("[data-use]", { hasText: "Reading" }).click();
+  await card(page).locator("[data-keep]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-both");
+  await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
+  await card(page).locator("[data-keep]").click();
+  await expect(settled(page)).toContainText("kept");
+  await expect(go(page)).toHaveText("Import 25 cards");
+});
+
+test("words_typed_for_a_card_are_there_on_coming_back_to_it", async ({ page }) => {
+  await openChecks(page);
+  const list = top(page).locator("[data-check-list]");
+  await line(page, "back").click();
+  await card(page).locator("[data-own-words]").fill("Half an ans");
+  if (isPhone(page)) await list.click();
+  await line(page, "front").click();
+  await expect(card(page).locator("[data-own-words]")).toHaveValue("");
+  if (isPhone(page)) await list.click();
+  await line(page, "back").click();
+  await expect(card(page).locator("[data-own-words]")).toHaveValue("Half an ans");
+});
+
+test("what_was_settled_is_there_after_leaving_the_page", async ({ page }) => {
+  await openChecks(page);
+  await line(page, "back").click();
+  await card(page).locator("[data-leave]").click();
+  await expect(tab(page, "check")).toContainText("15");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await page.keyboard.press("Escape");
+  await expect(top(page)).toHaveAttribute("data-page", "home");
+  await top(page).getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Import…" }).click();
+  await choose(page, "gaps.apkg");
+  await expect(top(page).locator("[data-recalled]")).toBeVisible();
+  await expect(tab(page, "check")).toContainText("15");
+});
+
+test("a_card_opened_from_its_row_takes_the_focus", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await row(page, "Made-up anatomy/Bones").locator("[data-open-deck]").click();
+  await top(page).locator("[data-check-card]", { hasText: "No front" }).click();
+  await expect(top(page).getByRole("heading", { name: "Write the front" })).toBeFocused();
+});
+
+test("the_last_card_settled_can_be_undone", async ({ page }) => {
+  await openChecks(page);
+  for (const key of ["front", "picture-0", "word-1", "back"]) {
+    const list = top(page).locator("[data-check-list]");
+    if (await list.isVisible()) await list.click();
+    await line(page, key).click();
+    const all = card(page).locator("[data-leave-all]");
+    await ((await all.count()) > 0 ? all : card(page).locator("[data-leave]")).click();
+    await expect(settled(page)).toContainText("left out");
+  }
+  await expect(tab(page, "check")).toContainText("all settled");
+  await settled(page).locator("[data-undo]").click();
+  await expect(tab(page, "check")).toContainText("1");
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-back");
+});
+
+for (const width of [900, 960, 1024]) {
+  test(`the_card_to_check_fits_a_window_${String(width)}_wide`, async ({ page }) => {
+    test.skip(isPhone(page), "A computer's window.");
+    await page.setViewportSize({ width, height: 700 });
+    await openChecks(page);
+    await line(page, "word-3").click();
+    await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
+    const over = await top(page).evaluate((root) => {
+      const right = root.getBoundingClientRect().right;
+      return [...root.querySelectorAll<HTMLElement>("[data-check] :is(button, h3, p, label)")].filter((e) => e.checkVisibility() && (e.getBoundingClientRect().right > right || e.scrollWidth > e.clientWidth + 1)).map((e) => e.textContent.trim());
+    });
+    expect(over).toEqual([]);
+  });
+}
+
+test("the_bar_adds_up_for_a_file_imported_again", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await go(page).click();
+  await top(page).getByRole("button", { name: "Import another file" }).click();
+  await choose(page, "gaps.apkg");
+  await expect(go(page)).toHaveText(/^Add \d+, update \d+$/u);
+  const figures = await Promise.all([go(page), top(page).locator("[data-staying-out]"), top(page).locator("[data-staying-here]")].map((at) => at.textContent()));
+  expect(figures.flatMap((words) => words?.match(/\d+/gu) ?? []).reduce((sum, n) => sum + Number(n), 0)).toBe(41);
+  // On one line, with the figures beside it or over it.
+  expect((await go(page).boundingBox())?.height ?? 0).toBeLessThanOrEqual(48);
+});
+
+test("the_bar_holds_its_words_at_large_text", async ({ page }) => {
+  test.skip(!isPhone(page), "A phone's bar.");
+  await openImport(page);
+  await choose(page, "gaps.apkg");
+  await setTextSize(page, "200%");
+  await expect(go(page)).toBeVisible();
+  expect(await go(page).evaluate((e) => [e.scrollWidth <= e.clientWidth + 1, e.scrollHeight <= e.clientHeight + 1])).toEqual([true, true]);
+  expect(await top(page).evaluate((root) => root.scrollWidth - root.clientWidth)).toBeLessThanOrEqual(0);
+  const cut = await top(page).locator("[data-tab]").evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim()));
+  expect(cut).toEqual([]);
+  // It no longer covers the page: it is past the end of what shows.
+  await expect(go(page)).not.toBeInViewport();
+  await go(page).scrollIntoViewIfNeeded();
+  await expect(go(page)).toBeInViewport();
 });
 
 test("the_views_fit_the_page_and_every_press_is_big_enough", async ({ page }) => {

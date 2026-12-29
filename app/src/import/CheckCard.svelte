@@ -2,6 +2,7 @@
 <!-- One card that lacks something: what it has, what could stand in, and
      whether it is kept, by itself or with every other like it. -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { ImportNote, SettleChoice, SourceType, WithChoice } from "../core/api";
   import CardFace from "./CardFace.svelte";
   import type { Listed } from "./checks.svelte";
@@ -9,6 +10,7 @@
   import type { ImportFlow } from "./flow.svelte";
   import Section from "./Section.svelte";
   import { kept, sideOf } from "./settle";
+  import type { Draft } from "./view.svelte";
   import { n, SIDE_WORDS } from "./words";
 
   interface Props {
@@ -20,17 +22,24 @@
     typeWords: string;
     /** The names of its fields. */
     names: readonly string[];
+    /** What is said of this card by itself. */
+    own: SettleChoice | undefined;
+    /** What was picked or typed for cards since looked away from. */
+    drafts: Map<string, Draft>;
     /** What is shown is from before the last choice. */
     behind: boolean;
     onsettle: (settle: SettleChoice, all: boolean) => void;
     onundo: (all: boolean) => void;
   }
 
-  const { flow, note, list, type, typeWords, names, behind, onsettle, onundo }: Props = $props();
+  const { flow, note, list, type, typeWords, names, own, drafts, behind, onsettle, onundo }: Props = $props();
   const id = $props.id();
   /** The field chosen by its place, or words of one's own. */
-  let picked = $state<number | "own" | null>(null);
-  let typed = $state("");
+  let picked = $state<number | "own" | null>(untrack(() => drafts.get(note.key)?.picked ?? null));
+  let typed = $state(untrack(() => drafts.get(note.key)?.typed ?? ""));
+  $effect(() => {
+    if (picked !== null) drafts.set(note.key, { picked, typed });
+  });
 
   const { why, stands, together } = $derived(note.check ?? { why: list.group.why, stands: "asks" as const, together: false });
   const side = $derived(sideOf(why));
@@ -44,6 +53,8 @@
   const title = $derived(stands === "kept" ? "Kept" : stands === "left" ? "Left out" : side === null ? "Whole picture shows" : `${free.length > 0 ? "Choose" : "Write"} the ${word}`);
   /** Those the field chosen would keep: one with nothing in it stays to check. */
   const holds = $derived(typeof picked === "number" ? (list.holding[picked] ?? 0) : list.group.asks);
+  /** The other side, where it lacked that too and was given it. */
+  const before = $derived(typeof own === "object" && side !== null ? own.keep[side === "front" ? "back" : "front"] : undefined);
   const showing = (at: "front" | "back") => note.fields.filter((field, i) => note.sides[i] === at && (field.holds || field.picture !== null));
 </script>
 
@@ -51,7 +62,8 @@
   <div class="half">
     <h4 id="{id}-{at}">{SIDE_WORDS[at]}</h4>
     {#if at !== side}
-      {#each showing(at) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}
+      {#if before !== undefined && "words" in before}<p dir="auto">{before.words}</p>{:else}{#each showing(at) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}{/if}
+      {#if before !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
     {:else if free.length > 0}
       <div class="ways" role="radiogroup" aria-label="Choose the {word}">
         {#each free as { field, at: place } (place)}
@@ -63,14 +75,14 @@
         {/each}
         <label>
           <input type="radio" name="{id}-use" value="own" bind:group={picked} aria-label="Write your own" />
-          {@render own("Write your own")}
+          {@render write("Write your own")}
         </label>
       </div>
-    {:else}{@render own("")}{/if}
+    {:else}{@render write("")}{/if}
   </div>
 {/snippet}
 
-{#snippet own(placeholder: string)}<textarea rows="1" bind:value={typed} oninput={() => (picked = "own")} {placeholder} aria-label="Write the {word}" dir="auto" data-own-words></textarea>{/snippet}
+{#snippet write(placeholder: string)}<textarea rows="1" bind:value={typed} oninput={() => (picked = "own")} {placeholder} aria-label="Write the {word}" dir="auto" data-own-words></textarea>{/snippet}
 
 <Section {title} name="check-card">
   <div class="body" data-check-note={note.key} data-stands={stands}>
@@ -111,6 +123,7 @@
     display: grid;
     gap: 1rem;
     padding: 1rem;
+    container-type: inline-size;
   }
 
   .half {
@@ -253,6 +266,36 @@
     cursor: pointer;
   }
 
+  :global(.app:not(.wide)) .acts {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  :global(.app:not(.wide)) .acts span {
+    margin: 0;
+  }
+
+  /* No room for all of it on a line: what it is for goes over it. */
+  @container (max-width: 19rem) {
+    :global(.app) .body .acts {
+      grid-template-columns: minmax(0, auto) auto 1fr;
+      gap: 0.25rem 0.75rem;
+    }
+
+    :global(.app) .body .acts span {
+      grid-column: 1 / -1;
+    }
+
+    :global(.app) .body .acts span:not(:first-child) {
+      margin-top: 0.5rem;
+    }
+
+    .acts .btn {
+      padding-block: 0.375rem;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
   dl {
     display: grid;
     gap: 0.25rem;
@@ -271,14 +314,6 @@
   dd {
     margin: 0;
     overflow-wrap: anywhere;
-  }
-
-  :global(.app:not(.wide)) .acts {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-
-  :global(.app:not(.wide)) .acts span {
-    margin: 0;
   }
 
   /* 16px or more: the phone zooms the page into a smaller field. */

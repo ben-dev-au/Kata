@@ -133,12 +133,12 @@ const TYPES: readonly SourceType[] = [
 const WORD_LIST = typeOf("5", "Word list", "basic", false, [["Word", "front"], ["Reading", "out"], ["Meaning", "out"], ["Level", "tags"]]);
 
 /** The cards of a package of gaps that lack something: two Basic ones, two pictures whose hidden parts are lost, and a list of words, the last with no meaning. */
-function gappedCards(words: number): SourceCard[] {
+function gappedCards(words: number, both: boolean): SourceCard[] {
   const path = ["Made-up anatomy", "Bones"];
   const card = (at: string, type: string, kind: SourceCard["kind"], fields: string[]): SourceCard => ({ key: `anki:gap-${at}`, path, type, kind, fields, tags: [], text: "plain", state: "new" });
   const pictures = ["Which bone?", "Which joint?"].map((ask, i) => ({ ...card(`picture-${String(i)}`, "4", "picture", ["{{c1::image-occlusion:lost}}", "![](made-up.png)", ask, "Made-up remarks", ""]), lost: true }));
   const list = Array.from({ length: words }, (_, i) => card(`word-${String(i)}`, "5", "basic", [`word ${String(i + 1)}`, `wurd ${String(i + 1)}`, i === words - 1 ? "" : `meaning ${String(i + 1)}`, i % 2 === 0 ? "easy" : "hard"]));
-  return [card("back", "1", "basic", ["A question with no answer", ""]), card("front", "1", "basic", ["", "An answer with no question"]), ...pictures, ...list];
+  return [card("back", "1", "basic", ["A question with no answer", ""]), card("front", "1", "basic", ["", "An answer with no question"]), ...pictures, ...list, ...(both ? [card("both", "5", "basic", ["", "made-up reading", "made-up meaning", ""])] : [])];
 }
 
 /** Cards of the made-up package with a type of their own, by place; the rest are Basic. */
@@ -281,7 +281,7 @@ export class FakeImports {
     const stands = (i: number): CardRow["state"] => (i < AGAIN_NEW ? "new" : i < AGAIN_NEW + AGAIN_CHANGED ? "changed" : name.includes("deleted") && i === count - 1 ? "deleted" : "same");
     const known = this.#cameIn.get(found.name);
     const gapped = name.includes("gaps");
-    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("large") ? 60 : 12) : [])].map((card, i): SourceCard => {
+    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, name.includes("both")) : [])].map((card, i): SourceCard => {
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
       return here === undefined ? card : { ...card, state: stands(i), edited: i === AGAIN_EDITED, here };
@@ -290,13 +290,14 @@ export class FakeImports {
       const fields = type.fields.map((f, i) => ({ ...f, side: chosen.options.fields?.[type.id]?.[i] ?? f.side }));
       const { kind = type.kind, out = false } = chosen.options.types?.[type.id] ?? {};
       const fills = (...sides: FieldSide[]) => fields.some((f) => sides.includes(f.side));
-      const lacks = out ? null : !fills("front", "picture") ? "front" : kind !== "cloze" && kind !== "picture" && !fills("back", "extra") ? "back" : null;
+      const lacks = out ? null : !fills("front", "picture") ? "front" : type.kind !== "cloze" && type.kind !== "picture" && !fills("back", "extra") ? "back" : null;
       return { ...type, kind, out, lacks, notes: all.filter((c) => c.type === type.id).length, fields };
     });
     const sides = new Map(types.map((t) => [t.id, t.fields.map((f) => f.side)]));
     const usual = new Map(types.map((t) => [t.id, t.fields.map((f) => f.usual)]));
     const cards = all.map((card) => make(card, sides.get(card.type ?? "") ?? [], chosen, TAKES[again], usual.get(card.type ?? "")));
-    const included = cards.filter((c) => c.included);
+    // One still lacking something stays out, whatever is ticked.
+    const included = cards.filter((c) => c.included && c.why === null);
     const of = (state: CardRow["state"]) => included.filter((c) => c.state === state).length;
     const taking = (way: AgainChoice) => included.filter((c) => (c.state === "changed" || c.state === "same") && TAKES[way](c.state, c.source.edited === true)).length;
     const written = cards.filter((c) => c.written).length;
@@ -422,13 +423,16 @@ export class FakeImports {
     return found === undefined ? null : cardAs(found);
   }
 
-  notes(id: ImportId, { type, within }: NotesOf, from: number, count: number): ImportNotes {
+  notes(id: ImportId, { type, within, seek }: NotesOf, place: number, count: number): ImportNotes {
     const { cards, chosen, sides } = this.#asPlanned(id);
     const all = ("deck" in within ? cardsIn(cards, within.deck) : cards.filter((c) => c.check?.why === within.lacking)).filter((c) => (c.source.type ?? "") === type);
     const asks = all.filter((c) => c.check?.stands === "asks").map(fieldsOf);
+    const found = seek === undefined ? place : seek === "asks" ? all.findIndex((c, i) => i >= place && c.check?.stands === "asks") : all.findIndex((c) => c.source.key === seek.card);
+    const from = found < 0 ? all.length : found;
     return {
       notes: all.slice(from, from + Math.min(count, MAX_IMPORT_CARDS)).map((card) => noteOf(card, sides.get(type) ?? [], chosen)),
-      holding: "deck" in within ? [] : (asks[0] ?? []).map((_, i) => asks.filter((fields) => fields[i]?.holds === true).length),
+      from,
+      holding: "deck" in within || from > 0 || seek !== undefined ? [] : (asks[0] ?? []).map((_, i) => asks.filter((fields) => fields[i]?.holds === true).length),
     };
   }
 

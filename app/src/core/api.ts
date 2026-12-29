@@ -917,6 +917,8 @@ export interface NotesOf {
   /** The type's id; empty for text. */
   type: string;
   within: { deck: string[] } | { lacking: SkipWhy };
+  /** Starts the page at the card with a key, or at the first still to settle from the page's place on; an empty page where there is none. */
+  seek?: { card: string } | "asks";
 }
 
 /** One field of a note, as it reads. */
@@ -945,7 +947,9 @@ export interface ImportNote {
 
 export interface ImportNotes {
   notes: ImportNote[];
-  /** For notes that lack something: how many still to settle have something in each field. */
+  /** The place of the first of them. */
+  from: number;
+  /** For the first page of notes that lack something: how many still to settle have something in each field. */
   holding: number[];
 }
 

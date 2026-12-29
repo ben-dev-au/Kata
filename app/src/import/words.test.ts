@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { ImportPlan } from "../core/api";
-import { AGAIN_WAYS, againCounts, editedWords, finishWords, importLabel, plural, restoresWords, size, skipWords, stateWords } from "./words";
+import { AGAIN_WAYS, againCounts, editedWords, finishWords, importLabel, plural, restoresWords, size, staying, stateWords } from "./words";
 
 /** A made-up plan of `cards`, with `again` counts when the file matched. */
 function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
@@ -74,10 +74,14 @@ test("counts_and_sizes_read_as_words", () => {
   expect(plural(2_500, "row")).toBe("2,500 rows");
   expect(size(48_000)).toBe("48 KB");
   expect(size(1_250_000_000)).toBe("1.3 GB");
-  expect(skipWords("repeat", 1)).toBe("1 row the same as one above.");
-  expect(skipWords("alreadyHere", 2)).toBe("2 rows already here.");
-  expect(skipWords("deletedHere", 1)).toBe("1 row you deleted here stays deleted.");
-  expect(skipWords("deletedHere", 3)).toBe("3 rows you deleted here stay deleted.");
+});
+
+test("the bar's figures and its button come to every card of the file", () => {
+  const all = { path: [], total: 20, stays: 4 } as unknown as ImportPlan["rows"][number];
+  // Of the twelve that come in, two are added and three changed: the rest bring only reviews.
+  const again = { ...plan(12, AGAIN), rows: [all] };
+  expect(staying(again)).toEqual({ out: 4, here: 11 });
+  expect(staying({ ...plan(12), rows: [all] })).toEqual({ out: 4, here: 4 });
 });
 
 test("the_plan_names_what_importing_restores_from_archived", () => {

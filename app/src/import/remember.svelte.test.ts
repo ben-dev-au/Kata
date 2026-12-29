@@ -7,6 +7,7 @@ import { FakeCore } from "../core/fake";
 import { EVERYTHING, NONE, set, setOn, tick, type RowRef } from "./choices";
 import { ImportFlow } from "./flow.svelte";
 import { cameIn, recall, remember } from "./remember";
+import { settleOne, toggleField } from "./settle";
 
 const BONES: RowRef = { path: ["Made-up anatomy", "Bones"], card: null };
 const file = (name = "made-up.apkg") => new File(["made-up"], name);
@@ -452,4 +453,31 @@ test.each([null, "Study", {}, { name: null }, []])("a damaged collection kept fo
   expect(recall(plan, [])).toBeNull();
   remember(plan, set(NONE, A, "collection", { name: "Study" }));
   expect(setOn(recall(plan, []) ?? NONE, A)).toEqual({ collection: { name: "Study" } });
+});
+
+test("what was chosen is there again after leaving before importing", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core);
+  await flow.choose((c) => set(c, BONES, "kind", "typed"));
+  await flow.leave();
+  const again = await choosing(core);
+  expect([again.recalled, setOn(again.choices, BONES).kind]).toEqual([true, "typed"]);
+  // Let go of, and left once more: nothing comes back.
+  await again.startFresh();
+  await again.leave();
+  expect((await choosing(core)).recalled).toBe(false);
+});
+
+test("fields chosen by their places are let go once the type has others", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "gaps.apkg");
+  const words = (flow.plan as ImportPlan).types.find((t) => t.id === "5") as ImportPlan["types"][number];
+  await flow.choose((c) => settleOne(toggleField(c, words, 2, "back"), { path: BONES.path, card: "anki:gap-word-11" }, { type: "5", why: "emptyBack" }, { keep: { back: { field: 1 } } }));
+  remember(flow.plan as ImportPlan, flow.choices);
+  const plan = flow.plan as ImportPlan;
+  const same = recall(plan, []);
+  expect([Object.keys(same?.fields ?? {}), same?.settled.size]).toEqual([["5"], 1]);
+  const renamed = { ...plan, types: plan.types.map((t) => (t.id === "5" ? { ...t, fields: t.fields.map((f, i) => (i === 1 ? { ...f, name: "Sound" } : f)) } : t)) };
+  const other = recall(renamed, []);
+  expect([Object.keys(other?.fields ?? {}), other?.settled.size ?? 0]).toEqual([[], 0]);
 });

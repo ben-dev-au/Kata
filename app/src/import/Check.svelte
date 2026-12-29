@@ -10,146 +10,188 @@
   import type { Choices } from "./choices";
   import Count from "./Count.svelte";
   import type { ImportFlow } from "./flow.svelte";
-  import { askAgain, settleAll, settleOne, undoAll } from "./settle";
-  import type { Checking, ImportView } from "./view.svelte";
+  import { askAgain, settleAll, settleOne, takeBack, undoAll } from "./settle";
+  import type { ImportView } from "./view.svelte";
   import { checkTitle, n, plural } from "./words";
 
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
   const checks = new Checks(untrack(() => flow));
-  let root: HTMLElement;
+  let root = $state<HTMLElement>();
   /** A card is being settled: the lists wait to be read until the next is known. */
   let settling = $state(false);
+  let isGone = false;
 
   $effect(() => {
     const { version } = plan;
-    if (!settling) untrack(() => checks.readFor !== version && void checks.read(plan).then(choose));
+    if (!settling) untrack(() => void (checks.readFor !== version && show()));
   });
-  onDestroy(() => checks.cancel());
+  onDestroy(() => {
+    isGone = true;
+    checks.cancel();
+  });
 
   const lists = $derived(checks.lists ?? []);
   const isHere = (one: { key: string }) => one.key === view.checking?.key;
-  const list = $derived(lists.find((l) => l.notes.some(isHere)));
-  const note = $derived(list?.notes.find(isHere));
+  const shown = (one: Listed) => [...one.notes, ...one.beyond];
+  const list = $derived(lists.find((l) => shown(l).some(isHere)));
+  const note = $derived(list && shown(list).find(isHere));
   const type = $derived(plan.types.find((t) => t.id === list?.group.type));
   const names = $derived(type?.fields.map((f) => f.name) ?? plan.columns?.names ?? []);
+  const ownChoice = $derived(note === undefined ? undefined : flow.choices.settled.get(note.key)?.settle);
   /** Two groups that lack the same are told apart by their types. */
   const isTwice = (one: Listed) => lists.some((other) => other !== one && checkTitle(other.group.why) === checkTitle(one.group.why));
+  const isPhone = () => root?.closest(".app.wide") === null;
 
   const nameOf = (one: ImportNote) => one.front || one.fields.find((f) => f.text !== "")?.text || "A card with nothing in it";
-  const at = (one: Listed, i: number): Checking | null => {
-    const found = one.notes[i];
-    return found === undefined ? null : { key: found.key, path: found.path, group: { type: one.group.type, why: one.group.why }, at: i };
-  };
 
-  /** With no card chosen, or one no longer listed, the first still to settle. */
-  async function choose() {
-    if (lists.length === 0) return;
-    if (view.checking !== null && note !== undefined) return;
-    const first = lists[0];
-    const found = view.checking === null ? null : await checks.find(view.checking, plan);
-    view.checking = found ?? (await checks.after(null, plan)) ?? (first === undefined ? null : at(first, 0));
-    if (list === undefined) await reach(view.checking);
-  }
-
-  /** Lists as many of a card's group as it takes to show it. */
-  async function reach(wanted: Checking | null) {
-    const group = plan.checks.find((g) => wanted !== null && groupId(g) === groupId(wanted.group));
-    const shown = lists.find((l) => group !== undefined && groupId(l.group) === groupId(group));
-    if (wanted !== null && group !== undefined && wanted.at >= (shown?.notes.length ?? 0)) await checks.more({ group, notes: shown?.notes ?? [] }, plan, wanted.at);
-    else await checks.read(plan);
+  /** Lists the cards, with the one chosen among them: the first still to settle, where none is or it's listed no more. */
+  async function show() {
+    const wanted = view.checking;
+    if (!(await checks.read(plan, wanted))) {
+      // On a phone an open card hides the way out.
+      if (checks.failed && checks.lists === null) view.isCardOpen = false;
+      return;
+    }
+    if (view.checking !== wanted) return;
+    if (note === undefined && lists.length > 0) {
+      const of = plan;
+      const found = await (wanted === null ? null : checks.find(wanted, of).then((it) => it?.card ?? null))?.catch(() => null) ?? (await checks.after(null, of).catch(() => null));
+      if (isGone || view.checking !== wanted || plan !== of) return;
+      const [first] = lists;
+      const [top] = first?.notes ?? [];
+      view.checking = found ?? (first === undefined || top === undefined ? null : { key: top.key, path: top.path, group: first.group });
+      if (note === undefined) await checks.read(of, view.checking);
+    }
+    if (view.isWanted) {
+      view.isWanted = false;
+      await toHeading();
+    }
   }
 
   const toHeading = async () => {
     await tick();
+    if (root === undefined) return;
     root.querySelector<HTMLElement>("[data-section=check-card] h3")?.focus({ preventScroll: true });
-    if (root.closest(".app.wide") === null) root.closest("[data-page]")?.scrollTo(0, 0);
+    if (isPhone()) root.closest("[data-page]")?.scrollTo(0, 0);
     root.querySelector("[data-check-row][aria-current]")?.scrollIntoView({ block: "nearest" });
   };
 
-  async function open(one: Checking) {
+  async function open(one: Listed, card: ImportNote) {
     view.settled = null;
-    view.checking = one;
+    view.checking = { key: card.key, path: card.path, group: one.group };
     view.isCardOpen = true;
-    if (root.closest(".app.wide") === null) await toHeading();
+    if (isPhone()) await toHeading();
   }
 
   async function toList() {
     view.isCardOpen = false;
     view.settled = null;
-    await tick();
-    root.querySelector<HTMLElement>("[data-check-row][aria-current]")?.focus();
+    await toRow();
   }
 
-  /** Makes a choice about the card open; `true` once planned. */
-  async function change(by: (choices: Choices) => Choices): Promise<boolean> {
+  async function toRow() {
+    await tick();
+    root?.querySelector<HTMLElement>("[data-check-row][aria-current]")?.focus();
+  }
+
+  /** Makes a choice about the card open. What takes it back, or `null` when it can't be planned. */
+  async function change(by: (choices: Choices) => Choices): Promise<((choices: Choices) => Choices) | null> {
+    let back: ((choices: Choices) => Choices) | null = null;
     settling = true;
-    await flow.choose(by);
-    return flow.problem === "" && !flow.planning;
+    const isPlanned = await flow.choose((before) => {
+      const after = by(before);
+      back = takeBack(before, after);
+      return after;
+    });
+    return isPlanned && !isGone ? back : null;
   }
 
   async function settle(choice: SettleChoice, all: boolean) {
     const from = view.checking;
-    if (from === null || note === undefined || list === undefined) return;
-    const before = flow.choices;
+    if (from === null || note === undefined || list === undefined || settling) return;
+    view.settled = null;
     const { asks } = list.group;
     const name = nameOf(note);
     const how = choice === "out" ? "left out" : "kept";
     const ref = { path: note.path, card: note.key };
-    const ok = await change((c) => (all ? settleAll(c, type, from.group, choice) : settleOne(c, ref, from.group, choice)));
-    if (!ok) {
+    const back = await change((c) => (all ? settleAll(c, type, from.group, choice) : settleOne(c, ref, from.group, choice)));
+    const now = flow.plan;
+    if (back === null || now === null) {
       settling = false;
       return;
     }
-    const now = flow.plan?.checks.find((g) => groupId(g) === groupId(from.group));
-    const many = asks - (now?.asks ?? 0);
-    const next = flow.plan === null ? null : await checks.after(from, flow.plan).catch(() => null);
-    await reach(next ?? from);
-    if (next === null) view.isCardOpen = false;
-    else view.checking = next;
+    view.drafts.delete(from.key);
+    const left = now.checks.find((g) => groupId(g) === groupId(from.group))?.asks ?? 0;
+    const it = all ? null : await checks.find(from, now).catch(() => null);
+    // Given one side, it may lack the other: it stays open for that.
+    const isHalfway = it?.asks === true;
+    const next = isHalfway ? it.card : await checks.after(from, now).catch(() => null);
+    await checks.read(now, next ?? from);
+    // What was opened meanwhile stays open.
+    const isStill = view.checking === from;
+    if (isStill && next !== null) view.checking = next;
+    if (isStill && next === null) view.isCardOpen = false;
+    if (!isHalfway) view.settled = { words: `${all ? plural(asks - left, "card") : name} ${how}`, back, card: from };
     settling = false;
-    view.settled = { words: `${all ? plural(many, "card") : name} ${how}`, before, card: from };
-    if (next !== null || root.closest(".app.wide") !== null) await toHeading();
+    if (!isStill) return;
+    if (next === null && isPhone()) await toRow();
+    else await toHeading();
   }
 
   async function undo(all: boolean) {
     const from = view.checking;
-    if (from === null || note === undefined) return;
+    if (from === null || note === undefined || settling) return;
     view.settled = null;
     const ref = { path: note.path, card: note.key };
-    await change((c) => (all ? undoAll(c, type, from.group) : askAgain(c, ref, from.group)));
-    await reach(from);
+    const back = await change((c) => (all ? undoAll(c, type, from.group) : askAgain(c, ref, from.group)));
+    const now = flow.plan;
+    if (back !== null && now !== null) {
+      // Taken back, it may lack what it did before anything was given.
+      const found = await checks.find(from, now).catch(() => null);
+      if (view.checking === from && found !== null) view.checking = found.card;
+      await checks.read(now, view.checking);
+    }
     settling = false;
     await toHeading();
   }
 </script>
 
+{#snippet again()}
+  <p class="failed" role="alert">These cards couldn't be read. <button type="button" onclick={() => void show()} data-check-again>Try again</button></p>
+{/snippet}
+
+{#snippet line(one: Listed, card: ImportNote)}
+  <button type="button" aria-current={isHere(card) ? "true" : undefined} onclick={() => void open(one, card)} data-check-row={card.key}>
+    <span dir="auto">{nameOf(card)}</span>
+    {#if card.check?.stands === "kept"}<small class="kept"><Icon name="tick" />Kept</small>{:else if card.check?.stands === "left"}<small>Left out</small>{:else}<i><Icon name="chevron" /></i>{/if}
+  </button>
+{/snippet}
+
 <div class="check" class:opened={view.isCardOpen} bind:this={root} data-check>
-  {#if checks.failed}
-    <p role="alert">These cards couldn't be read.</p>
-  {:else if checks.lists !== null && lists.length === 0}
+  {#if checks.lists === null}
+    {#if checks.failed}{@render again()}{/if}
+  {:else if lists.length === 0}
     <h3>Nothing to check</h3>
-  {:else if checks.lists !== null}
+  {:else}
     <nav aria-label="Cards to check">
+      {#if checks.failed}{@render again()}{/if}
       {#each lists as one (groupId(one.group))}
+        {@const { hidden, next } = checks.rest(one)}
         <section data-check-group={groupId(one.group)}>
           <header>
             <h3>{checkTitle(one.group.why)}{#if isTwice(one)}<small dir="auto">{plan.types.find((t) => t.id === one.group.type)?.name}</small>{/if}</h3>
             <Count count={one.group.asks} done="All settled" />
           </header>
-          {#each one.notes as card, i (card.key)}
-            <button type="button" aria-current={isHere(card) ? "true" : undefined} onclick={() => void open(at(one, i) as Checking)} data-check-row={card.key}>
-              <span dir="auto">{nameOf(card)}</span>
-              {#if card.check?.stands === "kept"}<small class="kept"><Icon name="tick" />Kept</small>{:else if card.check?.stands === "left"}<small>Left out</small>{:else}<i><Icon name="chevron" /></i>{/if}
-            </button>
-          {/each}
-          {#if checks.next(one) > 0}<button type="button" class="more" onclick={() => void checks.more(one, plan)} data-check-more>Show {n(checks.next(one))} more</button>{/if}
+          {#each one.notes as card (card.key)}{@render line(one, card)}{/each}
+          {#if hidden > 0}<button type="button" class="more" onclick={() => void checks.more(one, plan, view.checking)} data-check-more>Show {n(next)} more</button>{/if}
+          {#each one.beyond as card (card.key)}{@render line(one, card)}{/each}
         </section>
       {/each}
     </nav>
     <div class="side">
       <button type="button" class="back" onclick={() => void toList()} data-check-list><Icon name="back" />To check</button>
       {#if note && list}
-        {#key note.key}<CheckCard {flow} {note} {list} {type} {typeWords} {names} behind={settling || flow.planning || checks.readFor !== plan.version} onsettle={(choice, all) => void settle(choice, all)} onundo={(all) => void undo(all)} />{/key}
+        {#key note.key}<CheckCard {flow} {note} {list} {type} {typeWords} {names} own={ownChoice} drafts={view.drafts} behind={settling || flow.planning || checks.readFor !== plan.version} onsettle={(choice, all) => void settle(choice, all)} onundo={(all) => void undo(all)} />{/key}
       {/if}
     </div>
   {/if}
@@ -158,7 +200,7 @@
 <style>
   .check {
     display: grid;
-    grid-template-columns: 19rem minmax(0, 1fr);
+    grid-template-columns: minmax(12rem, 19rem) minmax(20rem, 1fr);
     gap: 1.5rem;
     align-items: start;
   }
@@ -246,7 +288,26 @@
     font-weight: 600;
   }
 
-  .more {
+  [aria-current]:hover {
+    background: var(--select);
+  }
+
+  .failed {
+    margin: 0;
+    padding: 0.5rem 1rem;
+  }
+
+  .failed button {
+    min-height: 2.75rem;
+    padding: 0 0.25rem;
+    border: 0;
+    background: none;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+    cursor: pointer;
+  }
+
+  section .more {
     text-decoration: underline;
     text-underline-offset: 0.15em;
   }

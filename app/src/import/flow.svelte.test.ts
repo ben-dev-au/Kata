@@ -374,7 +374,7 @@ test("answers in any order, some of them failures, never lose a choice or bring 
         const core = new FakeCore();
         const flow = await planned(core);
         const answer = eachHeld(core);
-        const asks: Promise<void>[] = [];
+        const asks: Promise<boolean>[] = [];
         const ask = (at: number) => asks.push(flow.choose((c) => set(c, EVERYTHING, kinds[at] ?? "kind", values[at] as never)));
         for (const at of [0, 1, 2]) ask(at);
         for (const at of order.slice(0, after)) {

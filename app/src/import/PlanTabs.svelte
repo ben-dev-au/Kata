@@ -61,6 +61,7 @@
 
   :global(.app:not(.wide)) .tabs {
     display: flex;
+    flex-wrap: wrap;
     justify-self: stretch;
   }
 
@@ -69,5 +70,6 @@
     min-width: 0;
     min-height: 2.75rem;
     padding: 0 0.5rem;
+    white-space: nowrap;
   }
 </style>

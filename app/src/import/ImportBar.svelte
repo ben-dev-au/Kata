@@ -19,26 +19,28 @@
 {#if !importing}<p class="visually-hidden" role="status">{label ?? none}</p>{/if}
 
 <div class="foot" data-import-foot>
-  {#if importing}
-    <div class="going">
-      <p aria-live="polite" data-import-progress>
-        {#if run}{flow.stopping ? `Stopping after this batch… ${n(run.done)} of ${n(run.total)}` : `Adding cards… ${n(run.done)} of ${n(run.total)}`}{:else}Starting…{/if}
-      </p>
-      <div class="bar" role="progressbar" aria-label="Adding cards" aria-valuemin="0" aria-valuemax={run?.total ?? 0} aria-valuenow={run?.done ?? 0}>
-        <i style:transform="scaleX({run === null || run.total === 0 ? 0 : run.done / run.total})"></i>
+  <div class="inside">
+    {#if importing}
+      <div class="going">
+        <p aria-live="polite" data-import-progress>
+          {#if run}{flow.stopping ? `Stopping after this batch… ${n(run.done)} of ${n(run.total)}` : `Adding cards… ${n(run.done)} of ${n(run.total)}`}{:else}Starting…{/if}
+        </p>
+        <div class="bar" role="progressbar" aria-label="Adding cards" aria-valuemin="0" aria-valuemax={run?.total ?? 0} aria-valuenow={run?.done ?? 0}>
+          <i style:transform="scaleX({run === null || run.total === 0 ? 0 : run.done / run.total})"></i>
+        </div>
       </div>
-    </div>
-    <button type="button" class="stop" disabled={flow.stopping} onclick={() => void flow.stop()} data-import-stop>Stop</button>
-  {:else}
-    {#if stay.out + stay.here > 0}
-      <p class="stay">
-        {#if stay.out > 0}<span><b data-staying-out>{n(stay.out)}</b> staying out</span>{/if}
-        {#if stay.here > 0}<span><b data-staying-here>{n(stay.here)}</b> already in Kata</span>{/if}
-      </p>
+      <button type="button" class="stop" disabled={flow.stopping} onclick={() => void flow.stop()} data-import-stop>Stop</button>
+    {:else}
+      {#if stay.out + stay.here > 0}
+        <p class="stay">
+          {#if stay.out > 0}<span><b data-staying-out>{n(stay.out)}</b> staying out</span>{/if}
+          {#if stay.here > 0}<span><b data-staying-here>{n(stay.here)}</b> already in Kata</span>{/if}
+        </p>
+      {/if}
+      {#if view.settled}<div class="undone"><Undone words={view.settled.words} {onundo} /></div>{/if}
+      <button type="button" class="go" disabled={label === null || flow.planning} onclick={() => void flow.start()} data-import-go>{label ?? none}</button>
     {/if}
-    {#if view.settled}<div class="undone"><Undone words={view.settled.words} {onundo} /></div>{/if}
-    <button type="button" class="go" disabled={label === null || flow.planning} onclick={() => void flow.start()} data-import-go>{label ?? none}</button>
-  {/if}
+  </div>
 </div>
 
 <style>
@@ -47,14 +49,18 @@
     position: sticky;
     bottom: 0.75rem;
     z-index: 4;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
     padding: 0.625rem 0.625rem 0.625rem 1.25rem;
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow-raised);
+    container-type: inline-size;
+  }
+
+  .inside {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
   }
 
   button {
@@ -139,6 +145,8 @@
   }
 
   :global(.app:not(.wide)) .foot {
+    /* At text so large that it would hide much of the page, it stays at the page's end. */
+    bottom: min(0.75rem, (100vw - 19rem) * 100);
     padding: 0.5rem;
   }
 
@@ -151,13 +159,27 @@
     font-size: 0.9375rem;
   }
 
-  /* It shows over the open card there. */
+  :global(.app:not(.wide)) .inside {
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+
   :global(.app:not(.wide)) .undone {
-    display: none;
+    flex: 1 1 100%;
+    order: -1;
+    margin: 0;
+    padding-inline-start: 0.5rem;
+  }
+
+  /* No room beside the figures: the button goes under them. */
+  @container (max-width: 17rem) {
+    :global(.app:not(.wide)) .inside > :is(.stay, .go) {
+      flex: 1 1 100%;
+    }
   }
 
   :global(.app:not(.wide)) .go {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
     margin: 0;
     white-space: normal;

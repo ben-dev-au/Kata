@@ -22,7 +22,7 @@
   const latest = new Latest();
   const types = $derived(typesShown(plan));
   const type = $derived(types.find((t) => t.id === view.type) ?? types[0]);
-  const sides = $derived<readonly FieldSide[]>(type?.kind === "cloze" ? ["front", "extra", "tags"] : ["front", "back", "extra", "tags"]);
+  const sides = $derived<readonly FieldSide[]>(type?.kind === "cloze" && type.lacks !== "back" && type.fields.every((f) => f.side !== "back") ? ["front", "extra", "tags"] : ["front", "back", "extra", "tags"]);
 
   // The first of its cards, until another is pressed.
   $effect(() => {
@@ -47,8 +47,8 @@
 
   function show(note: ImportNote) {
     view.example = { key: note.key, path: note.path };
-    // On a phone it is further up the page.
-    if (preview?.closest(".app.wide") === null) preview.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    // It may be further up the page, and on a phone is.
+    preview?.scrollIntoView({ block: preview.closest(".app.wide") === null ? "start" : "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 </script>
 
@@ -72,7 +72,8 @@
     </Section>
     <div class="preview" bind:this={preview}>
       <Section title="Preview" name="preview">
-        <div class="ground">{#if view.example}<CardFace {flow} path={view.example.path} card={view.example.key} />{/if}</div>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="ground" role="group" aria-label="How a card will look" tabindex="0">{#if view.example}<CardFace {flow} path={view.example.path} card={view.example.key} />{/if}</div>
       </Section>
     </div>
   </div>
@@ -80,12 +81,13 @@
     {#snippet beside()}<Count count={type.notes} />{/snippet}
     {#key type.id}<TypeCards {flow} {plan} {view} {type} onshow={show} />{/key}
   </Section>
-  {#if menu}<TypeMenu {flow} {type} {types} {typeWords} column={menu.column} from={menu.from} onclose={() => (menu = null)} onpick={(id) => view.showType(id, plan)} />{/if}
+  {#if menu}<TypeMenu {flow} {type} {types} {typeWords} source={plan.source} column={menu.column} from={menu.from} onclose={() => (menu = null)} onpick={(id) => view.showType(id, plan)} />{/if}
 {/if}
 
 <style>
   .pair {
     display: grid;
+    align-items: start;
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
     gap: 1.5rem;
   }
@@ -98,7 +100,9 @@
 
   .ground {
     min-height: 100%;
+    max-height: 26rem;
     padding: 1rem;
+    overflow-y: auto;
     background: var(--soft);
   }
 

@@ -12,7 +12,6 @@
   import ImportBar from "./ImportBar.svelte";
   import NotComing from "./NotComing.svelte";
   import PlanTabs from "./PlanTabs.svelte";
-  import { asBefore } from "./settle";
   import Table from "./Table.svelte";
   import Types from "./Types.svelte";
   import Undone from "./Undone.svelte";
@@ -46,10 +45,12 @@
   async function toCheck(card: CardRow, path: readonly string[]) {
     if (card.check === null) return;
     view.show("check", plan);
-    // Where it is among those like it isn't known here: it is looked for.
-    view.checking = { key: card.key, path, group: { type: card.type, why: card.check.why }, at: 0 };
+    view.checking = { key: card.key, path, group: { type: card.type, why: card.check.why } };
     view.isCardOpen = true;
-    await turnTo("[data-check]");
+    // Its heading takes the focus once it's read.
+    view.isWanted = true;
+    await tick();
+    if (isPhone()) root.closest("[data-page]")?.scrollTo(0, 0);
   }
 
   async function undo() {
@@ -58,13 +59,20 @@
     view.settled = null;
     view.checking = settled.card;
     view.isCardOpen = true;
-    await flow.choose((choices) => asBefore(choices, settled.before));
+    await flow.choose(settled.back);
     await turnTo("[data-section=check-card] h3");
   }
 </script>
 
 <div class="plan" class:opened={view.tab === "check" && view.isCardOpen} data-card-open={!importing && view.tab === "check" && view.isCardOpen ? "" : undefined} bind:this={root}>
-  <div class="around"><Facts {flow} {plan} /></div>
+  <div class="around"><Facts
+      {flow}
+      {plan}
+      onfresh={() => {
+        view.settled = null;
+        void flow.startFresh();
+      }}
+    /></div>
   {#if !importing}
     <div class="around choices">
       {#if plan.again}<Again {plan} restore={flow.choices.restore === true} planning={flow.planning} onchoose={(choice) => void flow.again(choice)} onrestore={(on) => void flow.restore(on)} />{/if}
@@ -107,6 +115,11 @@
     margin: 0;
     color: var(--danger);
     line-height: 1.45;
+  }
+
+  /* Tabbed to, nothing stops under the bar. */
+  .plan :global(:is(button, input, summary, textarea)) {
+    scroll-margin-block: 1rem 6rem;
   }
 
   /* The bar sticks to the foot of the page, not of its own box. */

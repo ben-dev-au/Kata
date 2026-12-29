@@ -7,7 +7,7 @@ import type { ImportPlan, SkipWhy } from "../core/api";
 import { FakeCore } from "../core/fake";
 import type { RowRef } from "./choices";
 import { ImportFlow } from "./flow.svelte";
-import { askAgain, asBefore, kept, settleAll, settleOne, setTypeKind, tickCard, tickDeck, toggleField, undoAll } from "./settle";
+import { askAgain, kept, settleAll, settleOne, setTypeKind, takeBack, tickCard, tickDeck, toggleField, undoAll } from "./settle";
 
 const BONES = ["Made-up anatomy", "Bones"];
 const WORDS = { type: "5", why: "emptyBack" } as const;
@@ -15,9 +15,9 @@ const PICTURES = { type: "4", why: "imageOcclusion" } as const;
 /** The word list's fields: Word, Reading, Meaning, Level. */
 const MEANING = 2;
 
-async function gaps(): Promise<{ flow: ImportFlow; plan: () => ImportPlan; type: () => ImportPlan["types"][number]; ask: (type: string, why: SkipWhy) => string }> {
+async function gaps(file = "gaps.apkg"): Promise<{ flow: ImportFlow; plan: () => ImportPlan; type: () => ImportPlan["types"][number]; ask: (type: string, why: SkipWhy) => string }> {
   const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
-  await flow.chooseFile(new File(["made-up"], "gaps.apkg"));
+  await flow.chooseFile(new File(["made-up"], file));
   const plan = () => flow.plan as ImportPlan;
   return {
     flow,
@@ -64,7 +64,8 @@ test("a field for all of a type fills its side, but for a card with nothing in i
   await flow.choose((c) => askAgain(c, card("word-3"), WORDS));
   expect(ask("5", "emptyBack")).toBe("2 of 12 10");
   await flow.choose((c) => settleAll(c, type(), WORDS, "out"));
-  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["0 of 12 12", 35]);
+  // The one taken out is left out as said now, though the field would do for it.
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["0 of 12 11", 34]);
   await flow.choose((c) => undoAll(c, type(), WORDS));
   expect([ask("5", "emptyBack"), plan().cards]).toEqual(["12 of 12 0", 24]);
   expect(flow.choices.fields).toEqual({});
@@ -83,8 +84,54 @@ test("pictures are kept whole, together, and put back as they were", async () =>
   const before = flow.choices;
   await flow.choose((c) => settleAll(c, plan().types.find((t) => t.id === "4"), PICTURES, kept("imageOcclusion", null)));
   expect([ask("4", "imageOcclusion"), plan().cards]).toEqual(["0 of 2 2", 26]);
-  await flow.choose((c) => asBefore(c, before));
-  expect([ask("4", "imageOcclusion"), plan().cards]).toEqual(["2 of 2 0", 24]);
+  const back = takeBack(before, flow.choices);
+  // What was chosen in between stays: a deck's kind, and another card's.
+  await flow.choose((c) => settleOne(setTypeKind(c, "5", "typed"), card("back"), { type: "1", why: "emptyBack" }, "out"));
+  await flow.choose(back);
+  expect([ask("4", "imageOcclusion"), ask("1", "emptyBack"), plan().cards]).toEqual(["2 of 2 0", "0 of 1 0", 24]);
+  expect(flow.choices.types).toEqual({ "5": { kind: "typed" } });
+});
+
+test("settling the rest leaves those settled before them as they are", async () => {
+  const { flow, plan, ask } = await gaps();
+  // By a field a deck's own type has for something else: some hold nothing there.
+  const all = (settle: Parameters<typeof settleAll>[3]) => flow.choose((c) => settleAll(c, undefined, WORDS, settle));
+  await all(kept("emptyBack", { field: MEANING }));
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["1 of 12 11", 35]);
+  await all("out");
+  expect([ask("5", "emptyBack"), plan().cards]).toEqual(["0 of 12 12", 35]);
+  expect((await flow.look(BONES, "anki:gap-word-0"))?.back).toBe("meaning 1");
+  await flow.choose((c) => undoAll(c, undefined, WORDS));
+  expect([ask("5", "emptyBack"), plan().cards, flow.choices.groups]).toEqual(["12 of 12 0", 24, []]);
+});
+
+test("a card lacking both sides is kept once it's given each", async () => {
+  const { flow, plan, ask } = await gaps("both gaps.apkg");
+  expect(ask("5", "emptyFront")).toBe("1 of 1 0");
+  await flow.choose((c) => settleOne(c, card("both"), { type: "5", why: "emptyFront" }, kept("emptyFront", { field: 1 })));
+  expect([ask("5", "emptyFront"), ask("5", "emptyBack"), plan().cards]).toEqual(["none", "13 of 13 0", 24]);
+  await flow.choose((c) => settleOne(c, card("both"), WORDS, kept("emptyBack", { field: MEANING })));
+  expect(plan().cards).toBe(25);
+  expect(await flow.look(BONES, "anki:gap-both")).toMatchObject({ front: "made-up reading", back: "made-up meaning" });
+});
+
+test("a card kept by itself comes in though its type is left out", async () => {
+  const { flow, plan, type } = await gaps();
+  await flow.choose((c) => setTypeKind(settleOne(c, card("word-0"), WORDS, kept("emptyBack", { words: "mine" })), "5", "out"));
+  expect([plan().cards, type().lacks]).toEqual([25, null]);
+  await flow.choose((c) => setTypeKind(c, "5", null));
+  expect(flow.choices.types).toEqual({});
+});
+
+test("taking back what filled a side gives it the fields that usually do", async () => {
+  const { flow, plan, ask } = await gaps();
+  const basic = () => plan().types.find((t) => t.id === "1") as ImportPlan["types"][number];
+  const [cards, usual] = [plan().cards, basic().fields.map((f) => f.side)];
+  await flow.choose((c) => toggleField(c, basic(), 1, "back"));
+  expect(basic().lacks).toBe("back");
+  await flow.choose((c) => settleAll(c, basic(), { type: "1", why: "emptyBack" }, kept("emptyBack", { field: 0 })));
+  await flow.choose((c) => undoAll(c, basic(), { type: "1", why: "emptyBack" }));
+  expect([basic().fields.map((f) => f.side), plan().cards, ask("1", "emptyBack")]).toEqual([usual, cards, "1 of 1 0"]);
 });
 
 test("ticking what was left out always brings it back to be settled", async () => {

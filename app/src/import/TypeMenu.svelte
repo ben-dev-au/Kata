@@ -24,13 +24,15 @@
     types: readonly SourceType[];
     /** The words for a type in the file: "Anki type". */
     typeWords: string;
+    /** The app the file is from. */
+    source: string;
     column: TypeColumn;
     from: HTMLElement;
     onclose: () => void;
     onpick: (id: string) => void;
   }
 
-  const { flow, type, types, typeWords, column, from, onclose, onpick }: Props = $props();
+  const { flow, type, types, typeWords, source, column, from, onclose, onpick }: Props = $props();
   const side = $derived(column === "which" || column === "kind" ? null : column);
   const title = $derived(side !== null ? SIDE_WORDS[side] : column === "kind" ? "Card type" : typeWords);
   /** Every field but a picture card's own, which stay what they are. */
@@ -67,7 +69,19 @@
           done();
         }}
       />
+      {#if flow.choices.types[type.id] !== undefined}
+        <Option
+          name="usual"
+          words="Back to how it was in {source}"
+          apart
+          onpick={() => {
+            void flow.choose((choices) => setTypeKind(choices, type.id, null));
+            done();
+          }}
+        />
+      {/if}
       <p class="note">A deck or card set to something else in Decks keeps that.</p>
+      {#if type.kind === "cloze" && flow.choices.types[type.id]?.kind === "cloze"}<p class="note">Only a card with a cloze in it can be Cloze. Others keep their own type.</p>{/if}
     {:else}
       {#each types as one (one.id)}
         <Option

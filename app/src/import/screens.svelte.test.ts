@@ -12,6 +12,9 @@ import TagMenu from "./TagMenu.svelte";
 import type { OpenMenu } from "./menu";
 import { setOn } from "./choices";
 
+// A card shown whole asks the shell for its library.
+vi.mock("../nav/context", async (real) => ({ ...(await real<typeof import("../nav/context")>()), useApp: () => ({ library: { core: new FakeCore() } }) }));
+
 const TWICE: NotKept[] = [
   { name: "same.png", why: "missing" },
   { name: "same.png", why: "missing" },
@@ -43,7 +46,7 @@ test("a plan with a file named twice still shows", async () => {
   const target = document.createElement("div");
   const view = mount(Plan, { target, props: { flow, plan } });
   flushSync();
-  expect(target.querySelectorAll("code").length).toBeGreaterThanOrEqual(2);
+  expect(target.querySelectorAll("[data-left-out] li").length).toBeGreaterThanOrEqual(2);
   void unmount(view);
 });
 
@@ -52,7 +55,7 @@ test("the summary shows names given twice, and answers moved from the future", (
   const opened: string[] = [];
   const view = mount(Summary, { target, props: { summary: SUMMARY, plan: null, onopen: (id: string) => opened.push(id), onagain: () => undefined, ondone: () => undefined } });
   flushSync();
-  expect(target.querySelectorAll("[data-not-kept] li")).toHaveLength(4);
+  expect([...target.querySelectorAll("[data-not-kept] li")].map((li) => li.textContent.trim())).toEqual(["Same as one above3", "Missing picture: same.png", "Missing picture: same.png"]);
   expect(target.querySelector("[data-moved-from-future]")?.textContent).toContain("4 answers were dated in the future");
   // Each collection cards went to has a button to open it.
   const open = [...target.querySelectorAll<HTMLButtonElement>("[data-open-collection]")];
@@ -85,7 +88,7 @@ test("a file with a row that can't come in given twice still shows its cards", a
   const { target, close } = await shown(new File(["Term,Definition\nuno,\nuno,\ndos,two\n"], "words.csv"));
   deckAt(target, "words")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
   await vi.waitFor(() => expect(target.querySelectorAll("[data-card-row]")).toHaveLength(2));
-  expect(target.querySelector("[data-skipped=repeat]")?.textContent).toContain("1 row the same as one above");
+  expect(target.querySelector("[data-skipped=repeat]")?.textContent).toMatch(/Same as one above\s*1/u);
   close();
 });
 
@@ -263,5 +266,66 @@ test("a tag's box shows the press until its tags are read again, and goes back i
   expect(setOn(flow.choices, menu.ref).tags).toEqual({ muscle: "out" });
   expect(box().checked).toBe(false);
   void unmount(view);
+  close();
+});
+
+/** The view of cards to check, with one of them open. */
+async function checking() {
+  // Not here outside a browser.
+  Element.prototype.scrollIntoView = () => undefined;
+  const it = await shown(new File(["made-up"], "large gaps.apkg"));
+  const press = (at: string) => it.target.querySelector<HTMLElement>(at)?.click();
+  press("[data-tab=check]");
+  await vi.waitFor(() => expect(it.target.querySelector("[data-check-note]")).not.toBeNull());
+  const open = async (key: string) => {
+    press(`[data-check-row="anki:gap-${key}"]`);
+    await vi.waitFor(() => expect(it.target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe(`anki:gap-${key}`));
+  };
+  return { ...it, press, open };
+}
+
+test("cards to check that can't be read leave the list and a way to try again", async () => {
+  const { core, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importNotes.bind(core);
+  core.importNotes = () => Promise.reject(new Error("no"));
+  press("[data-check-more]");
+  await vi.waitFor(() => expect(target.textContent).toContain("couldn't be read"));
+  expect(target.querySelector('[data-check-row="anki:gap-word-1"]')).not.toBeNull();
+  expect(target.querySelector("[data-check-list]")).not.toBeNull();
+  core.importNotes = real;
+  press("[data-check-again]");
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-word-59"]')).not.toBeNull());
+  expect(target.textContent).not.toContain("couldn't be read");
+  close();
+});
+
+test("more asked for while a card is being settled doesn't hold it up", async () => {
+  const { target, press, open, close } = await checking();
+  await open("word-1");
+  press("[data-leave]");
+  press("[data-check-more]");
+  await vi.waitFor(() => expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-word-2"));
+  await open("word-3");
+  flushSync();
+  expect(target.querySelector<HTMLButtonElement>("[data-leave]")?.disabled).toBe(false);
+  close();
+});
+
+test("a card opened while another is being settled stays open", async () => {
+  const { core, flow, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importPlan.bind(core);
+  let go: () => void = () => undefined;
+  core.importPlan = async (...asked: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => (go = resolve));
+    return real(...asked);
+  };
+  press("[data-leave]");
+  await open("word-5");
+  go();
+  await vi.waitFor(() => expect(flow.planning).toBe(false));
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-word-1"]')?.textContent).toContain("Left out"));
+  expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-word-5");
   close();
 });

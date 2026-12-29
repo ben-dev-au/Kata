@@ -15,16 +15,21 @@ export interface CardAt {
   readonly path: readonly string[];
 }
 
-/** A card listed to check: its place among those of its group. */
+/** A card listed to check, among those of its group. */
 export interface Checking extends CardAt {
   readonly group: GroupRef;
-  readonly at: number;
+}
+
+/** What is being given to a card, not yet said: a field by its place, or words of one's own. */
+export interface Draft {
+  readonly picked: number | "own" | null;
+  readonly typed: string;
 }
 
 /** What was just settled, and how to take it back. */
 export interface Settled {
   readonly words: string;
-  readonly before: Choices;
+  readonly back: (choices: Choices) => Choices;
   readonly card: Checking;
 }
 
@@ -48,6 +53,11 @@ export class ImportView {
   checking = $state.raw<Checking | null>(null);
   /** On a phone the list and the card open from it take turns. */
   isCardOpen = $state(false);
+  /** Asked for from another tab: its heading takes the focus once it shows. */
+  isWanted = false;
+  /** What was picked or typed for cards since looked away from, by their keys; not shown but on a card opened. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read once, as a card opens
+  readonly drafts = new Map<string, Draft>();
   settled = $state.raw<Settled | null>(null);
 
   constructor(plan: ImportPlan) {

@@ -12,6 +12,8 @@ export type GroupRef = Pick<CheckGroup, "type" | "why">;
 export interface SettledCard extends GroupRef {
   readonly path: readonly string[];
   readonly settle: SettleChoice;
+  /** Settled with the rest of its type after it was taken back out of them: it goes back with them too. */
+  readonly withRest?: true;
 }
 
 /** The side a card must be given to be kept; none for one kept as it is. */
@@ -43,11 +45,16 @@ function withoutGroup(choices: Choices, group: GroupRef): Choices {
   return { ...choices, groups: choices.groups.filter((other) => !isOf(group)(other)) };
 }
 
+/** What a card is kept with once `settle` is said of it too: a side given before stays given. */
+function both(before: SettleChoice | undefined, settle: SettleChoice): SettleChoice {
+  return typeof before === "object" && typeof settle === "object" ? { keep: { ...before.keep, ...settle.keep } } : settle;
+}
+
 /** The card `ref`, which lacks what `group` does, settled by itself. */
 export function settleOne(choices: Choices, ref: RowRef & { card: string }, group: GroupRef, settle: SettleChoice): Choices {
   // Left out by its box in the table, it is no longer said there.
   const ticked = setOn(choices, ref).include === false ? tick(choices, ref, true) : choices;
-  return withCard(ticked, ref.card, { path: ref.path, type: group.type, why: group.why, settle });
+  return withCard(ticked, ref.card, { path: ref.path, type: group.type, why: group.why, settle: both(choices.settled.get(ref.card)?.settle, settle) });
 }
 
 /** Whether something chosen for its whole type may settle a card of `group`. */
@@ -60,9 +67,11 @@ export function askAgain(choices: Choices, ref: RowRef & { card: string }, group
   return isCovered(choices, group) ? settleOne(choices, ref, group, "asked") : withCard(settleOne(choices, ref, group, "asked"), ref.card, null);
 }
 
-/** Every card of `group` settled that isn't yet. A field all of the type's cards lack a side for is that side's from now on. */
+/** Every card of `group` settled that isn't yet, and no other. A field all of the type's cards lack a side for is that side's from now on. */
 export function settleAll(choices: Choices, type: SourceType | undefined, group: GroupRef, settle: SettleChoice): Choices {
-  const rest = withoutAsked(withoutGroup(choices, group), group);
+  // Those taken back out of what settled the others are settled as they are now, not as those were.
+  const settled = [...choices.settled].map(([key, card]): [string, SettledCard] => [key, card.settle === "asked" && isOf(group)(card) ? { ...card, settle, withRest: true } : card]);
+  const rest = isCovered(choices, group) ? { ...choices, settled: new Map(settled) } : withoutAsked(choices, group);
   const side = sideOf(group.why);
   const given = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
   if (type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
@@ -73,17 +82,41 @@ export function settleAll(choices: Choices, type: SourceType | undefined, group:
 
 /** What settled the cards of `group` together, taken back: they are asked about again. */
 export function undoAll(choices: Choices, type: SourceType | undefined, group: GroupRef): Choices {
-  const rest = withoutAsked(withoutGroup(choices, group), group);
+  const alone = withoutAsked(withoutGroup(choices, group), group);
+  const rest: Choices = { ...alone, settled: new Map([...alone.settled].filter(([, card]) => card.withRest !== true || !isOf(group)(card))) };
   const side = sideOf(group.why);
   if (type === undefined || side === null) return rest;
-  // A side none of its fields usually fill was filled by one chosen for it.
+  // The side is filled by the fields that usually fill it, so no card that never lacked it does now.
   const now = sidesOf(rest, type);
-  return type.fields.reduce((all, { usual }, at) => (now[at] === side && usual !== side ? setField(all, type, at, usual) : all), rest);
+  return type.fields.reduce((all, { usual }, at) => ((now[at] === side) !== (usual === side) ? setField(all, type, at, usual) : all), rest);
 }
 
-/** What `now` says of how cards are settled, put back as `before` had it. */
-export function asBefore(now: Choices, before: Choices): Choices {
-  return { ...now, settled: before.settled, groups: before.groups, fields: before.fields, rows: before.rows };
+const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
+
+/** `now` with each entry that changed from `before` to `after` as it was. */
+function entriesBack<K, V>(now: ReadonlyMap<K, V>, before: ReadonlyMap<K, V>, after: ReadonlyMap<K, V>): Map<K, V> {
+  const back = new Map(now);
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    const was = before.get(key);
+    if (isSame(was, after.get(key))) continue;
+    if (was === undefined) back.delete(key);
+    else back.set(key, was);
+  }
+  return back;
+}
+
+const byGroup = ({ groups }: Choices) => new Map([...new Set(groups.map(({ type, why }) => `${type} ${why}`))].map((id) => [id, groups.filter((g) => `${g.type} ${g.why}` === id)]));
+const entries = <V>(record: Readonly<Record<string, V>>) => new Map(Object.entries(record));
+
+/** Takes back what settling cards changed `before` to `after`; anything chosen since stays. */
+export function takeBack(before: Choices, after: Choices): (now: Choices) => Choices {
+  return (now) => ({
+    ...now,
+    settled: entriesBack(now.settled, before.settled, after.settled),
+    rows: entriesBack(now.rows, before.rows, after.rows),
+    fields: Object.fromEntries(entriesBack(entries(now.fields), entries(before.fields), entries(after.fields))),
+    groups: [...entriesBack(byGroup(now), byGroup(before), byGroup(after)).values()].flat(),
+  });
 }
 
 function sidesOf(choices: Choices, type: SourceType): FieldSide[] {
@@ -103,9 +136,10 @@ export function toggleField(choices: Choices, type: SourceType, at: number, side
   return setField(choices, type, at, sidesOf(choices, type)[at] === side ? "out" : side);
 }
 
-/** The type's cards all coming in as `kind`, or all left out. */
-export function setTypeKind(choices: Choices, type: string, kind: CardKind | "out"): Choices {
+/** The type's cards all coming in as `kind`, or all left out; `null` for as the file has them. */
+export function setTypeKind(choices: Choices, type: string, kind: CardKind | "out" | null): Choices {
   const now = choices.types[type] ?? {};
+  if (kind === null) return { ...choices, types: Object.fromEntries(Object.entries(choices.types).filter(([id]) => id !== type)) };
   return { ...choices, types: { ...choices.types, [type]: kind === "out" ? { ...now, out: true } : { kind } } };
 }
 

@@ -19,9 +19,11 @@ interface Kept {
   types?: Choices["types"];
   settled?: [string, SettledCard][];
   groups?: Choices["groups"];
+  /** The fields of each type whose cards' fields are chosen, by its id: they are chosen by their places, which a type changed since has otherwise. */
+  named?: Record<string, string[]>;
   /** What each column holds, by its heading: another file of the same name may have others. */
   columns?: { names: string[]; roles: NonNullable<Choices["roles"]> };
-  /** Its import was started and hasn't come in whole: these still count though none of its cards are here. */
+  /** Its import was set up and hasn't come in whole: these still count though none of its cards are here. */
   begun?: true;
 }
 
@@ -70,8 +72,8 @@ const isSettledCard = (value: unknown) => Array.isArray(value) && typeof value[0
 /** Whether `value`, read from the device, is what was kept for a file: it may be damaged. */
 function isKept(value: unknown): value is Kept {
   if (!isObject(value) || typeof value["file"] !== "string") return false;
-  const { rows, fields, columns, types, settled, groups } = value;
-  return isTypes(types) && isListOf(settled, isSettledCard) && isListOf(groups, isSettled) && Array.isArray(rows) && rows.every(isRow) && isObject(fields) && Object.values(fields).every(isWords) && (columns === undefined || (isObject(columns) && isWords(columns["names"]) && isWords(columns["roles"])));
+  const { rows, fields, columns, types, settled, groups, named } = value;
+  return (named === undefined || (isObject(named) && Object.values(named).every(isWords))) && isTypes(types) && isListOf(settled, isSettledCard) && isListOf(groups, isSettled) && Array.isArray(rows) && rows.every(isRow) && isObject(fields) && Object.values(fields).every(isWords) && (columns === undefined || (isObject(columns) && isWords(columns["names"]) && isWords(columns["roles"])));
 }
 
 function all(storage?: Storage): Kept[] {
@@ -92,7 +94,7 @@ function idOf({ collection }: RowChoice): string | null {
   return typeof collection === "object" && "id" in collection ? collection.id : null;
 }
 
-/** Keeps `choices` for the file `plan` read, whose import has started, in place of any kept before. Pasted text has no name to keep them by. */
+/** Keeps `choices` for the file `plan` read, whose import has started or which is left for now, in place of any kept before. Pasted text has no name to keep them by. */
 export function remember(plan: ImportPlan, choices: Choices, storage?: Storage): void {
   if (plan.file === "") return;
   const name = lasting(plan.file);
@@ -106,7 +108,9 @@ export function remember(plan: ImportPlan, choices: Choices, storage?: Storage):
   });
   // Fields are settled by their places, which another file of the name may have otherwise.
   const held = roles ?? (settled.size + groups.length > 0 ? plan.columns?.roles : undefined);
-  const mine: Kept = { file: name, begun: true, rows: asked, fields, ...(Object.keys(types).length === 0 ? {} : { types }), ...(settled.size === 0 ? {} : { settled: [...settled] }), ...(groups.length === 0 ? {} : { groups }), ...(held === undefined || plan.columns === null ? {} : { columns: { names: plan.columns.names, roles: held } }) };
+  const byPlace = new Set([...Object.keys(fields), ...[...settled.values(), ...groups].map(({ type }) => type)]);
+  const named = Object.fromEntries(plan.types.filter(({ id }) => byPlace.has(id)).map((t) => [t.id, t.fields.map((f) => f.name)]));
+  const mine: Kept = { file: name, begun: true, rows: asked, fields, ...(Object.keys(named).length === 0 ? {} : { named }), ...(Object.keys(types).length === 0 ? {} : { types }), ...(settled.size === 0 ? {} : { settled: [...settled] }), ...(groups.length === 0 ? {} : { groups }), ...(held === undefined || plan.columns === null ? {} : { columns: { names: plan.columns.names, roles: held } }) };
   keep(isAny(choices) ? [mine, ...others] : others, storage);
 }
 
@@ -181,12 +185,18 @@ export function recall(plan: ImportPlan, here: readonly IntoCollection[], storag
       const into = sentTo(kept, here, free);
       return { path, card, row: into === undefined ? row : { ...row, collection: into } };
     });
-  const fields = Object.fromEntries(Object.entries(kept.fields).filter(([id, sides]) => plan.types.find((t) => t.id === id)?.fields.length === sides.length));
   const hasType = (id: string) => plan.types.some((t) => t.id === id);
+  /** Whether the type `id` has the fields it had. */
+  const isAsItWas = (id: string) => {
+    const now = plan.types.find((t) => t.id === id)?.fields.map((f) => f.name);
+    const was = kept.named?.[id];
+    return now !== undefined && (was === undefined || (was.length === now.length && was.every((name, i) => name === now[i])));
+  };
+  const fields = Object.fromEntries(Object.entries(kept.fields).filter(([id, sides]) => isAsItWas(id) && plan.types.find((t) => t.id === id)?.fields.length === sides.length));
   const headings = plan.columns?.names;
   const same = kept.columns?.names.length === headings?.length && kept.columns?.names.every((name, i) => headings?.[i] === name);
   // Its fields are named by their places, so a type or column list that changed since says something else.
-  const fits = ({ type }: GroupRef) => (type === "" ? same : hasType(type));
+  const fits = ({ type }: GroupRef) => (type === "" ? same : isAsItWas(type));
   const types = Object.fromEntries(Object.entries(kept.types ?? {}).filter(([id]) => hasType(id)));
   const settled = new Map((kept.settled ?? []).filter(([, card]) => fits(card)));
   const groups = (kept.groups ?? []).filter(fits);

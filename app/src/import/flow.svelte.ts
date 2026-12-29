@@ -80,6 +80,8 @@ export class ImportFlow {
   /** Each plan asked for that may yet be shown, and the one that is, by when it was asked for. One that fails goes. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shown reads it
   readonly #asks = new Map<number, Ask>();
+  /** Something was chosen since the file was read. */
+  #changed = false;
   /** The file's plan with nothing chosen. */
   #asRead: ImportPlan | null = null;
   /** Which plan asked for is shown, and which last failed. */
@@ -197,9 +199,9 @@ export class ImportFlow {
     await this.#change(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }), false);
   }
 
-  /** Build the plan again with a choice changed; only the latest reply is shown. */
-  async choose(change: (choices: Choices) => Choices): Promise<void> {
-    await this.#change(change, this.#wanted.recalled);
+  /** Build the plan again with a choice changed; only the latest reply is shown. `false` when it can't be planned. */
+  choose(change: (choices: Choices) => Choices): Promise<boolean> {
+    return this.#change(change, this.#wanted.recalled);
   }
 
   /** What the next change builds on: the last asked for that hasn't failed. */
@@ -208,9 +210,10 @@ export class ImportFlow {
   }
 
   /** `recalled`: whether what was chosen last time is still among the choices. */
-  async #change(change: (choices: Choices) => Choices, recalled: boolean): Promise<void> {
+  async #change(change: (choices: Choices) => Choices, recalled: boolean): Promise<boolean> {
     const id = this.#id;
-    if (id === null || this.stage !== "plan") return;
+    if (id === null || this.stage !== "plan") return false;
+    this.#changed = true;
     const choices = change(this.#wanted.choices);
     const asked = ++this.#asked;
     const ask: Ask = { choices, recalled, plan: null };
@@ -220,15 +223,17 @@ export class ImportFlow {
     const latest = () => asked === this.#asked && current();
     try {
       ask.plan = await this.#core.importPlan(id, toOptions(choices));
-      if (!current() || (!latest() && this.#failed !== this.#asked)) return;
+      if (!current() || (!latest() && this.#failed !== this.#asked)) return true;
       this.#showLast();
       if (latest()) this.problem = "";
+      return true;
     } catch (error) {
       this.#asks.delete(asked);
-      if (!latest()) return;
+      if (!latest()) return false;
       this.problem = problemOf(error);
       this.#failed = asked;
       this.#showLast();
+      return false;
     } finally {
       // After one that failed, an earlier one may still change what is shown.
       this.planning = [...this.#asks.values()].some((one) => one.plan === null);
@@ -251,12 +256,12 @@ export class ImportFlow {
     for (const before of [...this.#asks.keys()].filter((one) => one < asked)) this.#asks.delete(before);
   }
 
-  again(choice: AgainChoice): Promise<void> {
+  again(choice: AgainChoice): Promise<boolean> {
     return this.choose((choices) => ({ ...choices, again: choice }));
   }
 
   /** Whether cards deleted here come back. */
-  restore(on: boolean): Promise<void> {
+  restore(on: boolean): Promise<boolean> {
     return this.choose((choices) => ({ ...choices, restore: on }));
   }
 
@@ -265,7 +270,7 @@ export class ImportFlow {
     return this.#wanted.recalled ? this.plan : this.#asRead;
   }
 
-  role(column: number, role: ColumnRole): Promise<void> {
+  role(column: number, role: ColumnRole): Promise<boolean> {
     return this.choose((choices) => {
       const roles = [...(choices.roles ?? this.#from?.columns?.roles ?? [])];
       roles[column] = role;
@@ -455,8 +460,10 @@ export class ImportFlow {
     this.stage = "choose";
   }
 
-  /** Let the import go, stopping one that is running. */
+  /** Let the import go, stopping one that is running. What was chosen for a file is kept on this device: choosing it again goes on from there. */
   async forget(): Promise<void> {
+    if (this.stage === "plan" && this.#changed && this.plan !== null && isAny(this.choices)) remember(this.plan, this.choices);
+    this.#changed = false;
     this.#generation += 1;
     await this.#letGo();
   }

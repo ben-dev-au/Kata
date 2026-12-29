@@ -34,7 +34,7 @@
 </script>
 
 {#if look}
-  <div class="face" data-card-face>
+  <div class="face" class:waits={look.images > 0} data-card-face>
     {#if lacks === "front"}<p class="lacks">Nothing on the front yet</p>{/if}
     {#key look}
       <Preview card={{ kind: look.kind, front: look.front, back: look.back, extra: look.extra, choices: look.choices }} answered fixed failedSays="Kata can't show this card before it's imported." />
@@ -60,7 +60,8 @@
   }
 
   /* Not to be had until it's imported: the line below says so. */
-  .face :global(img:not([src])) {
+  .face :global(img:not([src])),
+  .waits :global(.missing) {
     display: none;
   }
 

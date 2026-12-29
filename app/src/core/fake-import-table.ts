@@ -171,23 +171,41 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
   const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null);
   if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null };
   const own = chosen.card(source.key)?.include === false ? "out" : chosen.options.settled?.[source.key];
-  const stands = (made: Made, how: CardCheck["stands"], together: boolean) => ({ made, why: how === "kept" ? made.why : why, check: { why, stands: how, together } });
+  const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together } });
   if (own === "out") return stands(first, "left", false);
   if (own === "asked") return stands(make(AS_IS, usual), "asks", false);
   if (own === undefined && first.why === null) return stands(first, "kept", true);
-  const group = chosen.options.groups?.find((g) => g.type === (source.type ?? "") && g.why === why)?.settle;
-  const choice = own ?? (group === "asked" ? undefined : group);
-  if (choice === "out") return stands(first, "left", true);
-  if (choice === undefined) return stands(first, "asks", false);
-  const made = make({ fill: choice.keep, whole: why === "imageOcclusion" });
-  return stands(made, made.why === null ? "kept" : "asks", made.why === null && own === undefined);
+  const keep = (fill: How["fill"]) => make({ fill, whole: why === "imageOcclusion" });
+  let [made, lacking, fill] = [first, why, own?.keep ?? {}];
+  if (own !== undefined) {
+    made = keep(fill);
+    if (made.why === null) return stands(made, "kept", false);
+    lacking = made.why;
+  }
+  // One side may be lacking, then the other once the first is given.
+  for (let again = true; again; ) {
+    again = false;
+    for (const { settle } of (chosen.options.groups ?? []).filter((g) => g.type === (source.type ?? "") && g.why === lacking)) {
+      if (settle === "asked") continue;
+      if (settle === "out") return stands(made, "left", true, lacking);
+      const given = { ...settle.keep, ...fill };
+      const next = keep(given);
+      if (next.why === null) return stands(next, "kept", own === undefined);
+      if (next.why === lacking) continue;
+      [made, lacking, fill, again] = [next, next.why, given, true];
+      break;
+    }
+  }
+  return stands(made, "asks", false, lacking);
 }
 
 /** `source` as `chosen` makes it, its fields going to `sides`, or to `usual` unless chosen. One that takes none of it stays as it is here. */
 export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, takesFile: Takes, usual: readonly FieldSide[] = sides): MadeCard {
   const back = source.state === "deleted" && chosen.options.restore === true;
   const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
-  const { include } = chosen.said(source.path, source.key, source.type);
+  const own = chosen.options.settled?.[source.key];
+  // One kept by itself comes in though its type is left out.
+  const include = chosen.said(source.path, source.key, typeof own === "object" ? null : source.type).include;
   const said = (takes ? chosen : NOTHING).said(source.path, source.key, source.type);
   const stays = !takes && source.here !== undefined;
   const isText = source.type === null;
