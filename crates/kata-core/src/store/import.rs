@@ -140,8 +140,6 @@ pub struct FileDecks {
     made: HashMap<(Option<DeckId>, String), DeckId>,
     /// Those that took a card.
     took: HashSet<DeckId>,
-    /// The names of the top decks it used that were deleted since.
-    gone: HashSet<String>,
 }
 
 impl FileDecks {
@@ -150,11 +148,15 @@ impl FileDecks {
     pub fn next_collection(&mut self) {
         self.at.clear();
         self.made.clear();
-        self.gone.clear();
     }
 
     fn get(&self, card: &ImportCard, depth: usize) -> Option<DeckId> {
         self.at.get(&card.here.last().copied())?.get(&card.deck[..depth]).copied()
+    }
+
+    /// Whether the import has used `deck`.
+    fn has(&self, deck: DeckId) -> bool {
+        self.at.values().any(|at| at.values().any(|id| *id == deck))
     }
 
     fn put(&mut self, card: &ImportCard, depth: usize, deck: DeckId) {
@@ -778,9 +780,9 @@ impl Library {
         if let Some(&id) = decks.made.get(&(parent, name.clone())) {
             return Ok(Some(id));
         }
-        if parent.is_none() && collection.is_none() && (!card.here.is_empty() || decks.gone.contains(name)) {
-            // The plan's own deck is gone, or the one the import used:
-            // another of its name in no collection holds other cards.
+        if parent.is_none() && collection.is_none() && !card.here.is_empty() {
+            // The plan's own deck is gone: another of its name in no
+            // collection holds other cards.
             return Ok(None);
         }
         // A deck whose collection was deleted is in none, and one in a
@@ -798,7 +800,17 @@ impl Library {
                 r.get(0)
             })
             .optional()?;
-        Ok(found.map(DeckId::from_uuid))
+        let Some(found) = found.map(DeckId::from_uuid) else { return Ok(None) };
+        // In no collection, one with cards the import didn't put there is
+        // another's: it came, or took the name of one deleted, meanwhile.
+        if parent.is_none()
+            && collection.is_none()
+            && !decks.has(found)
+            && self.live_cards_in(&self.live_subtree(found.as_uuid())?)? > 0
+        {
+            return Ok(None);
+        }
+        Ok(Some(found))
     }
 
     /// The collections now holding the decks that took an import's new
@@ -821,7 +833,7 @@ impl Library {
     }
 
     /// Leaves out the decks deleted since an earlier batch, so no more cards
-    /// go to them, and keeps the names of the top ones.
+    /// go to them.
     fn forget_deleted(&self, decks: &mut FileDecks) -> Result<()> {
         let mut gone = HashSet::new();
         for id in decks.at.values().flat_map(HashMap::values) {
@@ -829,16 +841,7 @@ impl Library {
                 gone.insert(*id);
             }
         }
-        let FileDecks { at, gone: names, .. } = decks;
-        for at in at.values_mut() {
-            at.retain(|path, id| {
-                let keep = !gone.contains(id);
-                if let ([top], false) = (path.as_slice(), keep) {
-                    names.insert(top.clone());
-                }
-                keep
-            });
-        }
+        decks.at.values_mut().for_each(|at| at.retain(|_, id| !gone.contains(id)));
         decks.made.retain(|_, id| !gone.contains(id));
         Ok(())
     }

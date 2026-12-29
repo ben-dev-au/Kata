@@ -9,13 +9,13 @@ use std::collections::HashSet;
 use rusqlite::params;
 use uuid::Uuid;
 
-use super::Library;
 use super::apply::{DECK_IS_LIVE, Table};
 use super::organise::DeleteCounts;
 use super::tree::subtree;
+use super::{Library, position};
 use crate::error::{CoreError, Result};
 use crate::event::{DeckField, EntityRef, Op};
-use crate::ids::{CardId, CollectionId, DeckId};
+use crate::ids::{CardId, CollectionId, DeckId, EventId};
 
 impl Library {
     /// Moves a deck inside `parent`, or to the top of `collection` when
@@ -136,13 +136,12 @@ impl Library {
     pub fn delete_decks(&mut self, ids: &[DeckId]) -> Result<DeleteCounts> {
         // Under the write lock, so what is chosen is still the tree when written.
         self.in_write(|lib| {
-            let mut all = DeleteCounts { decks: 0, cards: 0 };
-            for deck in lib.outermost(ids)? {
-                let took = lib.delete_all(&lib.live_subtree(deck.as_uuid())?, None)?;
-                all.decks += took.decks;
-                all.cards += took.cards;
-            }
-            Ok(all)
+            let trees: Vec<_> = lib
+                .outermost(ids)?
+                .into_iter()
+                .map(|deck| lib.live_subtree(deck.as_uuid()))
+                .collect::<Result<_>>()?;
+            lib.delete_all(&trees, None)
         })
     }
 
@@ -156,38 +155,48 @@ impl Library {
         self.in_write(|lib| {
             lib.require_live(Table::Collections, id.as_uuid(), "collection")?;
             let decks = lib.decks_in(id)?;
-            lib.delete_all(&decks, Some(id))
+            lib.delete_all(&[decks], Some(id))
         })
     }
 
-    /// Deletes `decks` (each before what it holds) with their cards, then
-    /// the collection holding them.
-    fn delete_all(&mut self, decks: &[Uuid], collection: Option<CollectionId>) -> Result<DeleteCounts> {
+    /// Deletes each of `trees` (decks, each before what it holds) with their
+    /// cards, then the collection holding them, in one write at one time.
+    /// Each tree is a delete of its own; the collection goes with the first.
+    /// Runs inside `in_write`.
+    fn delete_all(&mut self, trees: &[Vec<Uuid>], collection: Option<CollectionId>) -> Result<DeleteCounts> {
+        debug_assert!(!self.conn.is_autocommit(), "delete_all runs inside in_write");
+        let (_, first) = position(&self.conn, self.device)?;
         let mut ops = Vec::new();
-        let mut cards = 0u32;
+        let (mut decks, mut cards) = (0u32, 0u32);
         let mut stmt = self.conn.prepare_cached(
             // Every card with activity since its last delete, as `delete` takes.
             "SELECT id, live FROM cards WHERE deck = ?1 AND touch IS NOT NULL
              AND (deleted IS NULL OR touch > deleted) ORDER BY id",
         )?;
-        for deck in decks {
-            for row in stmt.query_map(params![deck], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, bool>(1)?)))? {
-                let (card, live) = row?;
-                cards += u32::from(live);
-                ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card)), batch: None });
+        for tree in trees {
+            // Named after its first event, as any delete is.
+            let batch = Some(EventId { device: self.device, seq: first + ops.len() as u64 });
+            for deck in tree {
+                for row in
+                    stmt.query_map(params![deck], |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, bool>(1)?)))?
+                {
+                    let (card, live) = row?;
+                    cards += u32::from(live);
+                    ops.push(Op::Delete { target: EntityRef::Card(CardId::from_uuid(card)), batch });
+                }
             }
+            // Inner decks first, so the parent goes last.
+            ops.extend(
+                tree.iter()
+                    .rev()
+                    .map(|deck| Op::Delete { target: EntityRef::Deck(DeckId::from_uuid(*deck)), batch }),
+            );
+            decks = decks.saturating_add(u32::try_from(tree.len()).unwrap_or(u32::MAX));
         }
         drop(stmt);
-        // Inner decks first, so the parent goes last.
-        ops.extend(
-            decks
-                .iter()
-                .rev()
-                .map(|deck| Op::Delete { target: EntityRef::Deck(DeckId::from_uuid(*deck)), batch: None }),
-        );
         ops.extend(collection.map(|id| Op::Delete { target: EntityRef::Collection(id), batch: None }));
         self.commit(ops)?;
-        Ok(DeleteCounts { decks: u32::try_from(decks.len()).unwrap_or(u32::MAX), cards })
+        Ok(DeleteCounts { decks, cards })
     }
 
     fn counts_of(&self, decks: &[Uuid]) -> Result<DeleteCounts> {

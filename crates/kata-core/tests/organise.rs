@@ -602,6 +602,25 @@ fn decks_deleted_together_can_come_back_one_at_a_time() {
     assert_eq!(lib.recently_deleted(T0).unwrap().len(), 1);
 }
 
+/// A clock that moves on a millisecond each time it is read.
+struct Ticking(std::sync::atomic::AtomicI64);
+
+impl kata_core::clock::WallClock for Ticking {
+    fn now_ms(&self) -> i64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn decks_deleted_together_share_one_time_and_are_listed_by_name() {
+    let mut lib = Library::open_in_memory(Box::new(Ticking(T0.into()))).unwrap();
+    let decks = ["Alpha", "Beta", "Gamma"].map(|name| lib.create_deck(name, None).unwrap());
+    lib.delete_decks(&decks).unwrap();
+    let deleted = lib.recently_deleted(T0).unwrap();
+    assert_eq!(deleted.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta", "Gamma"]);
+    assert!(deleted.iter().all(|d| d.at == deleted[0].at), "{deleted:?}");
+}
+
 #[test]
 fn a_deck_out_of_one_deleted_before_comes_back_alone_from_a_delete_of_both() {
     let (mut lib, clock) = device_at(T0);

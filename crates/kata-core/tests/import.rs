@@ -456,10 +456,11 @@ fn new_cards_can_go_to_decks_in_no_collection() {
     assert_eq!((report.collection, report.added), (None, 1));
     let spanish = deck_named(&lib, "Spanish");
     assert_eq!(source(&lib, "g1").collection, None);
-    // The next batch joins the same deck, and one in a collection isn't it.
+    // The next batch joins the same deck, as its plan found, and one in a collection isn't it.
     let uni = lib.create_collection("Uni").unwrap();
     let other = lib.create_deck("Spanish", Some(uni)).unwrap();
-    lib.import_batch(&batch(vec![from_file("ser", "g2", 1)])).unwrap();
+    let there = |word: &str, guid: &str| ImportCard { here: vec![spanish], ..from_file(word, guid, 1) };
+    lib.import_batch(&batch(vec![there("ser", "g2")])).unwrap();
     assert_eq!(lib.decks(&Day::utc(T0)).unwrap().len(), 2);
     assert_eq!(lib.deck_counts(&[spanish]).unwrap().cards, 2);
     // A deck whose collection was deleted is in none, and comes back from Archived.
@@ -467,12 +468,24 @@ fn new_cards_can_go_to_decks_in_no_collection() {
     lib.delete_tree(other).unwrap();
     lib.delete(EntityRef::Collection(uni)).unwrap();
     lib.set_archived(EntityRef::Deck(spanish), true).unwrap();
-    let more = vec![from_file("tener", "g3", 1)];
+    let more = vec![there("tener", "g3")];
     let back = lib.import_puts_back(&ImportCollection::Nowhere, &more).unwrap();
     assert_eq!(back, [PutBack { what: EntityRef::Deck(spanish), name: "Spanish".into() }]);
     lib.import_batch(&batch(more)).unwrap();
     assert_eq!(lib.deck_counts(&[spanish]).unwrap().cards, 3);
     assert_eq!(lib.archived().unwrap(), []);
+}
+
+#[test]
+fn an_empty_deck_in_no_collection_takes_new_cards_of_its_name() {
+    let (mut lib, _) = device_at(T0);
+    // One whose collection was deleted is in none.
+    let uni = lib.create_collection("Uni").unwrap();
+    let empty = lib.create_deck("Spanish", Some(uni)).unwrap();
+    lib.delete(EntityRef::Collection(uni)).unwrap();
+    lib.import_batch(&new_in(&["Spanish"], &[], "g1")).unwrap();
+    assert_eq!(held(&lib), [("Spanish".to_owned(), 1)]);
+    assert_eq!(lib.deck_counts(&[empty]).unwrap().cards, 1);
 }
 
 #[test]
@@ -688,7 +701,7 @@ fn an_archived_deck_kept_by_one_card_comes_back_from_archived() {
     lib.delete_tree(spanish).unwrap();
     lib.restore_deleted(EntityRef::Card(kept)).unwrap();
     assert_eq!(archived_names(&lib), ["Spanish"]);
-    let more = vec![from_file("tener", "g3", 1)];
+    let more = vec![ImportCard { here: vec![spanish], ..from_file("tener", "g3", 1) }];
     let back = lib.import_puts_back(&ImportCollection::Nowhere, &more).unwrap();
     assert_eq!(back, [PutBack { what: EntityRef::Deck(spanish), name: "Spanish".into() }]);
     lib.import_batch(&batch(more)).unwrap();
@@ -914,6 +927,7 @@ fn a_deck_deleted_during_an_import_never_gives_the_rest_to_another_that_took_its
     let (mut lib, _) = device_at(T0);
     let uni = lib.create_collection("Uni").unwrap();
     let theirs = lib.create_deck("Spanish", Some(uni)).unwrap();
+    lib.add_card(theirs, card(CardKind::Basic, "Theirs")).unwrap();
     let mut decks = FileDecks::default();
     let report = lib.import_next(&new_in(&["Spanish"], &[], "g1"), &mut decks).unwrap();
     assert_eq!(report.added, 1);
@@ -923,8 +937,22 @@ fn a_deck_deleted_during_an_import_never_gives_the_rest_to_another_that_took_its
     for guid in ["g2", "g3"] {
         lib.import_next(&new_in(&["Spanish"], &[], guid), &mut decks).unwrap();
     }
-    assert_eq!(held(&lib), [("Spanish".to_owned(), 0), ("Spanish".to_owned(), 2)]);
-    assert_eq!(lib.deck_counts(&[theirs]).unwrap().cards, 0);
+    assert_eq!(held(&lib), [("Spanish".to_owned(), 1), ("Spanish".to_owned(), 2)]);
+    assert_eq!(lib.deck_counts(&[theirs]).unwrap().cards, 1);
+}
+
+#[test]
+fn a_deck_first_reached_later_in_an_import_never_joins_one_that_came_meanwhile_with_cards() {
+    let (mut lib, _) = device_at(T0);
+    let mut decks = FileDecks::default();
+    lib.import_next(&new_in(&["French"], &[], "g1"), &mut decks).unwrap();
+    let theirs = lib.create_deck("Spanish", None).unwrap();
+    lib.add_card(theirs, card(CardKind::Basic, "Theirs")).unwrap();
+    for guid in ["g2", "g3"] {
+        lib.import_next(&new_in(&["Spanish"], &[], guid), &mut decks).unwrap();
+    }
+    assert_eq!(held(&lib), [("French".to_owned(), 1), ("Spanish".to_owned(), 1), ("Spanish".to_owned(), 2)]);
+    assert_eq!(lib.deck_counts(&[theirs]).unwrap().cards, 1);
 }
 
 #[test]
