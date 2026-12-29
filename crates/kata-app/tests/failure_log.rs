@@ -55,12 +55,12 @@ fn what_the_screen_says_itself_is_not_logged() {
     let log = FailureLog::new(dir.path());
     log.note("card", &CommandError::Gone);
     log.note("import_plan", &CommandError::Unreadable { message: "not a deck".into() });
-    assert!(lines(dir.path()).is_empty());
+    assert_eq!(lines(dir.path()), [""; 0]);
 }
 
 #[test]
 fn a_log_that_cant_be_written_fails_nothing() {
     let dir = tempfile::tempdir().unwrap();
     FailureLog::new(&dir.path().join("not there")).note("browse", &failed("x"));
-    assert!(lines(dir.path()).is_empty());
+    assert_eq!(lines(dir.path()), [""; 0]);
 }

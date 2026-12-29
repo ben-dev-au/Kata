@@ -3,6 +3,7 @@
 //! a row, a deck's row, a page of cards, and one card as it will come in.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
@@ -324,6 +325,8 @@ pub(crate) struct Reading {
     pub source: Source,
     index: Option<Index>,
     settling: Settling,
+    /// Which fields hold something, by the note's place, for those looked at.
+    holds: Mutex<HashMap<usize, Vec<bool>>>,
 }
 
 impl Reading {
@@ -332,7 +335,7 @@ impl Reading {
             Source::Package(package) => Some(Index::new(package)),
             Source::Text(_) | Source::Notes(_) => None,
         };
-        Reading { source, index, settling: Settling::default() }
+        Reading { source, index, settling: Settling::default(), holds: Mutex::default() }
     }
 
     /// Settles a package by the cards here, `known`, before it's planned;
@@ -343,9 +346,20 @@ impl Reading {
             && self.settling.settle(package, known)
         {
             self.index = Some(Index::new(package));
+            self.holds = Mutex::default();
             return true;
         }
         false
+    }
+
+    /// Adds which fields of the note `card` was made from hold something to
+    /// `holding`. Whatever is chosen, they hold the same: each is read once.
+    pub(crate) fn count_holding(&self, card: &TableCard, holding: &mut Vec<u32>) {
+        let mut known = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        let holds =
+            known.entry(card.note).or_insert_with(|| self.fields(card).iter().map(|f| f.holds).collect());
+        holding.resize(holding.len().max(holds.len()), 0);
+        holding.iter_mut().zip(holds).for_each(|(n, holds)| *n += u32::from(*holds));
     }
 
     /// The package's picture `name`, as the package lists it.

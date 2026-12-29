@@ -160,6 +160,9 @@ impl<'a> Pictures<'a> {
     }
 }
 
+/// Numbers pictures being written, so no two share a file.
+static PARTS: AtomicU32 = AtomicU32::new(0);
+
 /// Keeps `bytes` in an import's scratch folder to be shown from, and gives
 /// the address they would be stored under; none for no picture Kata keeps.
 fn show(dir: &Path, bytes: &[u8]) -> Option<String> {
@@ -168,7 +171,13 @@ fn show(dir: &Path, bytes: &[u8]) -> Option<String> {
     let path = dir.join(SHOWN).join(name);
     if !path.is_file() {
         fs::create_dir_all(dir.join(SHOWN)).ok()?;
-        fs::write(&path, bytes).ok()?;
+        // Whole before it has its name: another page may be asking for it.
+        let part = dir.join(format!("{name}.{}", PARTS.fetch_add(1, Ordering::Relaxed)));
+        let is_kept = fs::write(&part, bytes).and_then(|()| fs::rename(&part, &path)).is_ok();
+        if !is_kept {
+            let _ = fs::remove_file(&part);
+            return None;
+        }
     }
     Some(link)
 }

@@ -13,7 +13,7 @@ use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
-use super::check::{Asking, Check, How, Settle, Stands, lacks_answer};
+use super::check::{Asking, Check, Fill, How, Settle, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::place::{Holds, place, usual};
@@ -192,8 +192,11 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     let mut fields = match (made, lacks) {
         (Err(_), Some(why)) => {
             let whole = why == SkipWhy::ImageOcclusion;
-            let as_file = choices.settled.get(&id) == Some(&Settle::Asked);
-            fields(package, index, &from, &How { whole, as_file, bare: true, ..How::default() })?
+            let own = choices.settled.get(&id);
+            let as_file = own == Some(&Settle::Asked);
+            // Given one side it lacked, it shows that while the other waits.
+            let fill = if let Some(Settle::Keep(fill)) = own { fill.clone() } else { Fill::default() };
+            fields(package, index, &from, &How { whole, as_file, bare: true, fill })?
         }
         (made, _) => made?,
     };
@@ -381,6 +384,8 @@ impl<'a> Reader<'a> {
         let is_asked_in = self.choices.asks && deck.include;
         let said = own.map_or_else(|| deck.clone(), |row| deck.clone().then(row));
         let (said, is_out) = said.of_type(self.choices.types.get(&note.mid.to_string()));
+        // One kept by itself comes in though its type is left out.
+        let is_out = is_out && !matches!(self.choices.settled.get(&id), Some(Settle::Keep(_)));
         let state = self.known.get(&id);
         let gains = state.map_or_else(Vec::new, |state| gains(note, state));
         let take = self.take(note, state, &gains);
@@ -534,6 +539,7 @@ impl<'a> Planner<'a> {
             // It waits to be settled; one here stays as it is.
             _ if let Some(check) = read.check.filter(|c| c.stands == Stands::Asks) => {
                 self.skips.add(check.why, 1);
+                self.counts.deleted_in_kata += u32::from(state.is_some_and(|state| state.deleted));
                 Made { state: standing(read.note, state, &read.gains), kind: None, written: false }
             }
             Some(state) if !state.deleted => self.matched(&from, &read, source, state, made),
@@ -1209,7 +1215,9 @@ fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType
             let sides = as_chosen(c, choices, mid, &c.sides);
             let said = Said::default().of_type(choices.types.get(&id)).0;
             let fills = |side| sides.contains(&side);
+            let is_out = choices.types.get(&id).is_some_and(|said| said.out);
             let lacks = match c.kind {
+                _ if is_out => None,
                 CardKind::Picture => None,
                 _ if !fills(Side::Front) => Some(Side::Front),
                 CardKind::Cloze => None,
@@ -1223,7 +1231,7 @@ fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType
                 markdown: c.markdown,
                 notes: n,
                 usual: c.sides.clone(),
-                out: choices.types.get(&id).is_some_and(|said| said.out),
+                out: is_out,
                 lacks,
                 shapes: c.picture.map(|at| at.boxes),
                 fields: t.fields.iter().cloned().zip(sides).collect(),

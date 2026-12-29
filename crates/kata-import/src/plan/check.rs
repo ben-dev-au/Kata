@@ -116,8 +116,8 @@ const fn can_be_settled(why: SkipWhy) -> bool {
 }
 
 impl Asking<'_> {
-    fn group(&self, why: SkipWhy) -> Option<&Settle> {
-        self.choices.groups.get(&(self.type_id.clone(), why)).filter(|settle| **settle != Settle::Asked)
+    fn groups(&self, why: SkipWhy) -> impl Iterator<Item = &Settle> {
+        self.choices.groups.get(&(self.type_id.clone(), why)).into_iter().flatten()
     }
 
     /// The card as settled, or why it doesn't come in, and how it stands if
@@ -154,25 +154,34 @@ impl Asking<'_> {
             None if now.is_none() => return (first, check(why, Stands::Kept, true)),
             None => Fill::default(),
         };
-        let mut together = self.own.is_none();
-        // A card may lack one side, then the other once the first is given.
+        let together = self.own.is_none();
+        let keep = |fill: &Fill| make(&How { fill: fill.clone(), whole, ..How::default() });
         let mut lacking = why;
-        let mut keeps = !together;
-        loop {
-            if keeps {
-                match make(&How { fill: fill.clone(), whole, ..How::default() }) {
+        if !together {
+            match keep(&fill) {
+                Ok(card) => return (Ok(card), check(why, Stands::Kept, false)),
+                Err(still) => lacking = still,
+            }
+        }
+        // A card may lack one side, then the other once the first is given:
+        // each time round gives a side, so there are few.
+        'sides: loop {
+            for settle in self.groups(lacking) {
+                let given = match settle {
+                    Settle::Out => return (Err(lacking), check(lacking, Stands::Left, true)),
+                    Settle::Asked => continue,
+                    Settle::Keep(given) => fill.or(given),
+                };
+                match keep(&given) {
                     Ok(card) => return (Ok(card), check(why, Stands::Kept, together)),
-                    Err(still) => lacking = still,
+                    Err(still) if still != lacking && given != fill => {
+                        (fill, lacking) = (given, still);
+                        continue 'sides;
+                    }
+                    Err(_) => {}
                 }
             }
-            match self.group(lacking) {
-                Some(Settle::Out) => return (Err(lacking), check(lacking, Stands::Left, true)),
-                Some(Settle::Keep(given)) if !keeps || fill.or(given) != fill => {
-                    fill = fill.or(given);
-                    (keeps, together) = (true, self.own.is_none());
-                }
-                _ => return (Err(lacking), check(lacking, Stands::Asks, false)),
-            }
+            return (Err(lacking), check(lacking, Stands::Asks, false));
         }
     }
 }

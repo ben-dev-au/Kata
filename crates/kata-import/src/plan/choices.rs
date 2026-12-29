@@ -72,8 +72,9 @@ pub struct Choices {
     /// How each card that lacks something is settled, by its key.
     pub settled: HashMap<String, Settle>,
     /// The same for every card of a type that lacks the same, by the type's
-    /// id (empty for text); a card settled alone keeps to that.
-    pub groups: HashMap<(String, SkipWhy), Settle>,
+    /// id (empty for text), in the order chosen: each settles those the ones
+    /// before it left. A card settled alone keeps to that.
+    pub groups: HashMap<(String, SkipWhy), Vec<Settle>>,
     /// The names top decks here in no collection have
     /// (`Library::loose_decks_in_use`): one of the file's goes beside such
     /// a deck, never into it, unless the file's cards are in it already.

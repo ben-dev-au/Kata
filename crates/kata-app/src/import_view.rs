@@ -133,11 +133,11 @@ impl PlanOptions {
             // The person is there to settle what a card lacks.
             asks: true,
             settled: self.settled.iter().map(|(key, settle)| (key.clone(), settle.into())).collect(),
-            groups: self
-                .groups
-                .iter()
-                .map(|g| ((g.r#type.clone(), g.why.into()), (&g.settle).into()))
-                .collect(),
+            groups: self.groups.iter().fold(HashMap::new(), |mut groups, g| {
+                let of: &mut Vec<_> = groups.entry((g.r#type.clone(), g.why.into())).or_default();
+                of.push((&g.settle).into());
+                groups
+            }),
             taken: HashSet::new(),
         }
     }

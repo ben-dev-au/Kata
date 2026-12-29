@@ -130,13 +130,13 @@ const FAILURE_LOG_CAP: u64 = 64 * 1024;
 /// give: when, which command, and why. A reason can quote what was read, so
 /// what is in quotes is left out. Writing never fails a command: a line that
 /// can't be written is dropped.
-pub struct FailureLog(PathBuf);
+pub struct FailureLog(Mutex<PathBuf>);
 
 impl FailureLog {
     /// The log in `folder`, which exists.
     #[must_use]
     pub fn new(folder: &Path) -> Self {
-        Self(folder.join(FAILURE_LOG))
+        Self(Mutex::new(folder.join(FAILURE_LOG)))
     }
 
     /// Log `error`, which `command` answered with, if the screen has no
@@ -144,7 +144,9 @@ impl FailureLog {
     pub fn note(&self, command: &str, error: &CommandError) {
         let CommandError::Failed { message } = error else { return };
         let line = format!("at={} command={command} reason={}\n", now_ms(), unquoted(message));
-        if let Ok(mut file) = open_capped(&self.0, FAILURE_LOG_CAP) {
+        // One at a time, so a full log is set aside once.
+        let path = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(mut file) = open_capped(&path, FAILURE_LOG_CAP) {
             let _ = file.write_all(line.as_bytes());
         }
     }

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kata_app::import_check::{NotesOf, Seek};
 use kata_app::import_session::{ImportId, Imports};
 use kata_app::import_view::{PlanOptions, RunView};
 use kata_core::clock::ManualClock;
@@ -716,7 +717,18 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
     assert_eq!(sent(&plan), (1.into(), group(2, 0), serde_json::json!([])));
 
     let of = serde_json::from_value(serde_json::json!({ "type": "", "within": { "lacking": "emptyBack" } }));
-    let page = serde_json::to_value(imports.notes(id, &of.unwrap(), 0, 50).unwrap()).unwrap();
+    let of: NotesOf = of.unwrap();
+    // A page that starts at a card looked for, and at the first to settle from a place on.
+    let seek = |seek: Seek, from| {
+        let page = imports.notes(id, &NotesOf { seek: Some(seek), ..of.clone() }, from, 1).unwrap();
+        (page.from, page.notes.first().map(|note| note.key.clone()))
+    };
+    let (_, first) = seek(Seek::Asks, 0);
+    let (at, second) = seek(Seek::Asks, 1);
+    assert_eq!((at, seek(Seek::Card(second.clone().unwrap()), 0)), (1, (1, second.clone())));
+    assert_ne!(first, second);
+    assert_eq!(seek(Seek::Asks, 2), (2, None));
+    let page = serde_json::to_value(imports.notes(id, &of, 0, 50).unwrap()).unwrap();
     assert_eq!(page["holding"], serde_json::json!([2, 0, 2]));
     let first = &page["notes"][0];
     assert_eq!(first["front"], "luna");

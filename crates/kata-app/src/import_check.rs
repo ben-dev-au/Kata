@@ -154,6 +154,19 @@ pub struct NotesOf {
     /// The type's id; empty for text.
     pub r#type: String,
     pub within: NotesIn,
+    /// Starts the page at one looked for, or gives an empty page.
+    #[serde(default)]
+    pub seek: Option<Seek>,
+}
+
+/// The note a page is to start at.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Seek {
+    /// The one with this key.
+    Card(String),
+    /// The first still to settle, from the page's place on.
+    Asks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -204,8 +217,10 @@ pub struct NoteRowView {
 #[serde(rename_all = "camelCase")]
 pub struct NotesView {
     pub notes: Vec<NoteRowView>,
-    /// For notes that lack something: how many still to settle have
-    /// something in each field.
+    /// The place of the first of them.
+    pub from: usize,
+    /// For the first page of notes that lack something: how many still to
+    /// settle have something in each field.
     pub holding: Vec<u32>,
 }
 
@@ -213,27 +228,26 @@ impl Reading {
     /// The notes `of` names, from the `from`th, `count` of them at most.
     pub(crate) fn notes(&self, planned: &Planned, of: &NotesOf, from: usize, count: usize) -> NotesView {
         let table = &planned.plan.table;
-        let count = count.min(MAX_CARDS);
-        let page = |cards: &mut dyn Iterator<Item = (&[String], &TableCard)>| {
-            cards.skip(from).take(count).map(|(path, card)| self.note(planned, path, card)).collect()
-        };
-        match &of.within {
+        let cards: Vec<(&[String], &TableCard)> = match &of.within {
             NotesIn::Deck(path) => {
-                let cards = table.cards(path).iter().filter(|card| card.type_id() == of.r#type);
-                NotesView { notes: page(&mut cards.map(|card| (path.as_slice(), card))), holding: Vec::new() }
+                let own = table.cards(path).iter().filter(|card| card.type_id() == of.r#type);
+                own.map(|card| (path.as_slice(), card)).collect()
             }
-            NotesIn::Lacking(why) => {
-                let why = SkipWhy::from(*why);
-                let mut holding: Vec<u32> = Vec::new();
-                let asks = |card: &TableCard| card.check.is_some_and(|c| c.stands == Stands::Asks);
-                for (_, card) in table.lacking(&of.r#type, why).filter(|(_, card)| asks(card)) {
-                    let fields = self.fields(card);
-                    holding.resize(holding.len().max(fields.len()), 0);
-                    holding.iter_mut().zip(&fields).for_each(|(n, field)| *n += u32::from(field.holds));
-                }
-                NotesView { notes: page(&mut table.lacking(&of.r#type, why)), holding }
-            }
+            NotesIn::Lacking(why) => table.lacking(&of.r#type, SkipWhy::from(*why)).collect(),
+        };
+        let asks = |card: &TableCard| card.check.is_some_and(|c| c.stands == Stands::Asks);
+        let start = match &of.seek {
+            None => Some(from),
+            Some(Seek::Card(key)) => cards.iter().position(|(_, card)| card.key == *key),
+            Some(Seek::Asks) => (from..cards.len()).find(|&at| asks(cards[at].1)),
+        };
+        let mut holding = Vec::new();
+        if start == Some(0) && of.seek.is_none() && matches!(of.within, NotesIn::Lacking(_)) {
+            cards.iter().filter(|(_, c)| asks(c)).for_each(|(_, c)| self.count_holding(c, &mut holding));
         }
+        let from = start.unwrap_or(cards.len());
+        let page = cards.iter().skip(from).take(count.min(MAX_CARDS));
+        NotesView { notes: page.map(|(path, card)| self.note(planned, path, card)).collect(), from, holding }
     }
 
     fn note(&self, planned: &Planned, path: &[String], card: &TableCard) -> NoteRowView {
@@ -252,7 +266,7 @@ impl Reading {
     }
 
     /// Each field, or column, of the note `card` was made from.
-    fn fields(&self, card: &TableCard) -> Vec<FieldText> {
+    pub(crate) fn fields(&self, card: &TableCard) -> Vec<FieldText> {
         use kata_import::file::Source;
         match (&self.source, self.index()) {
             (Source::Package(package), Some(index)) => plan::note_fields(package, index, card.note),
