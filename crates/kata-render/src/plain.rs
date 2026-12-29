@@ -106,7 +106,7 @@ fn all_code<'a>(root: &'a AstNode<'a>) -> bool {
 /// Where the first line of `text` has the character that would open a list,
 /// a heading or a quote, or underline the line above into a heading: escaped,
 /// the line shows as it is written.
-fn block_marker(text: &str) -> Option<usize> {
+pub(crate) fn block_marker(text: &str) -> Option<usize> {
     let line = text.split(['\n', '\r', '\u{2028}', '\u{2029}']).next().unwrap_or("");
     let start = line.len() - line.trim_start().len();
     let line = &line[start..];
@@ -132,7 +132,7 @@ fn block_marker(text: &str) -> Option<usize> {
 }
 
 /// `text` as Markdown that shows it as it does inside a line, where nothing
-/// opens a list, a heading or a quote.
+/// opens a list, a heading or a quote. Its first line only.
 #[must_use]
 pub fn inside_a_line(text: &str) -> Cow<'_, str> {
     match block_marker(text) {

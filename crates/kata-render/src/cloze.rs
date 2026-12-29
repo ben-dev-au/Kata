@@ -8,7 +8,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
-use crate::segment;
+use comrak::Arena;
+use comrak::nodes::NodeValue;
+
+use crate::plain::block_marker;
+use crate::{markdown, segment};
 
 // The sentinels stand in for cloze markers while the text is rendered. They
 // are symbols (Unicode category So), as `{` and `:` are punctuation, so
@@ -115,7 +119,8 @@ pub fn blank_clozes(text: &str, cut: bool) -> Cow<'_, str> {
 }
 
 /// `text` with each cloze as its answer, as a card shows it once answered:
-/// its markers gone, and its hint where the card shows one.
+/// its markers gone, and its hint where the card shows one. A sign that
+/// would open a block once the marker before it is gone is escaped.
 #[must_use]
 pub fn fill_clozes(text: &str) -> Cow<'_, str> {
     let clozes = scan(text);
@@ -123,16 +128,58 @@ pub fn fill_clozes(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     let kept = if clozes.iter().any(|c| c.hint.is_some()) { kept_hints(text) } else { BTreeSet::new() };
+    let openers = line_openers(text);
     let mut out = String::with_capacity(text.len());
+    let mut opened = Vec::new();
     let mut at = 0;
     for (c, occurrence) in clozes.iter().zip(1u32..) {
         out.push_str(&text[at..c.open_start]);
+        if openers.contains(&occurrence) {
+            opened.push(out.len());
+        }
         let end = c.hint.filter(|_| kept.contains(&occurrence)).unwrap_or(c.close_start);
         out.push_str(&text[c.content_start..end]);
         at = c.close_start + 2;
     }
     out.push_str(&text[at..]);
-    Cow::Owned(out)
+    Cow::Owned(escaped_from(&out, &opened))
+}
+
+/// `text` with the sign escaped that would open a block at each of `starts`,
+/// which are in order.
+fn escaped_from(text: &str, starts: &[usize]) -> String {
+    let mut out = String::with_capacity(text.len() + starts.len());
+    let mut at = 0;
+    for sign in starts.iter().filter_map(|&start| block_marker(&text[start..]).map(|m| start + m)) {
+        out.push_str(&text[at..sign]);
+        out.push('\\');
+        at = sign;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The clozes (by occurrence, from 1) a line of a paragraph starts with, as
+/// the renderer reads the field: none in code, maths or a table.
+fn line_openers(text: &str) -> BTreeSet<u32> {
+    let marked = mark(text);
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, &marked.text, &markdown::options());
+    root.descendants()
+        .filter(|node| {
+            node.parent().is_some_and(|p| matches!(p.data().value, NodeValue::Paragraph))
+                && node.previous_sibling().is_none_or(|before| {
+                    matches!(before.data().value, NodeValue::SoftBreak | NodeValue::LineBreak)
+                })
+        })
+        .filter_map(|node| match &node.data().value {
+            NodeValue::Text(text) => match next_marker(text)? {
+                ("", Marker::Open(occurrence), _) => Some(occurrence),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many times each cloze number occurs in a field.
@@ -354,6 +401,26 @@ mod tests {
         // No hint in code: the `::` is the answer's own.
         assert_eq!(fill_clozes("`{{c1::std::io}}`"), "`std::io`");
         assert_eq!(fill_clozes("{{c1::a {{c2::b}} c}}"), "{{c1::a b c}}");
+    }
+
+    /// A card shows a cloze inside its line, whatever its answer starts with.
+    #[test]
+    fn an_answer_that_opens_its_line_opens_no_block() {
+        for (field, filled) in [
+            ("{{c1::>140}} is high", "\\>140 is high"),
+            ("High:\n{{c1::>140}}", "High:\n\\>140"),
+            ("Sign:\n{{c1::-}}", "Sign:\n\\-"),
+            ("- {{c1::>5}}\n- {{c2::1945}}. End", "- \\>5\n- 1945\\. End"),
+            ("> {{c1::# 1}}", "> \\# 1"),
+            ("{{c1::- a}}\n{{c2::- b}}", "\\- a\n\\- b"),
+            ("a {{c1::- b}}", "a - b"),
+            ("```\n{{c1::- b}}\n```", "```\n- b\n```"),
+            ("$$\n{{c1::- b}}\n$$", "$$\n- b\n$$"),
+            ("{{c1::\n- a\n- b}}", "\n- a\n- b"),
+            ("| a |\n| - |\n| {{c1::- b}} |", "| a |\n| - |\n| - b |"),
+        ] {
+            assert_eq!(fill_clozes(field), filled);
+        }
     }
 
     fn numbers(text: &str) -> Vec<u16> {

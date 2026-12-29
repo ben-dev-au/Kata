@@ -923,6 +923,29 @@ fn a_line_that_starts_like_markdown_shows_as_it_was_typed() {
 
 /// A list inside a numbered item stays inside it, with its own numbers, and
 /// so does the item's next paragraph.
+/// Markdown lets neither open right after words: they'd join them, or
+/// underline them into a heading.
+#[test]
+fn a_nested_list_that_starts_empty_or_later_stays_a_list() {
+    for (html, markdown) in [
+        ("<ol><li>a<ul><li><br></li><li>b</li></ul></li></ol>", "1. a\n\n   -\n   - b"),
+        ("<ul><li>a<ul><li></li><li>b</li></ul></li></ul>", "- a\n\n  -\n  - b"),
+        ("<ol><li>a<ol><li></li><li>b</li></ol></li></ol>", "1. a\n\n   1.\n   2. b"),
+        ("<ol><li>a<ol start=2><li>b</li><li>c</li></ol></li></ol>", "1. a\n\n   2. b\n   3. c"),
+        ("<ol><li><ol start=2><li>b</li></ol></li></ol>", "1.\n   2. b"),
+    ] {
+        let read = convert(html).markdown;
+        let shown = kata_render::Renderer::new().render(&read, false);
+        assert_eq!(shown.matches("<li>").count(), html.matches("<li>").count(), "{read:?} {shown}");
+        assert!(!shown.contains("<h"), "{shown}");
+        assert_eq!(read, markdown);
+    }
+    let table = "<table><tr><td rowspan=2>x</td><td>y</td></tr><tr><td>z</td></tr></table>";
+    let read = convert(&format!("<ol><li>a{table}<ol><li>b</li></ol></li></ol>")).markdown;
+    let shown = kata_render::Renderer::new().render(&read, false);
+    assert_eq!(shown.matches("<li>").count(), 2, "{read:?} {shown}");
+}
+
 #[test]
 fn a_list_inside_a_numbered_item_stays_inside() {
     for (html, markdown) in [

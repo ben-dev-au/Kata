@@ -970,18 +970,33 @@ impl<'a> Walker<'a> {
             let inside = indent + marker.len();
             let body = trim(&text).replace('\n', &format!("\n{}", " ".repeat(inside)));
             out.push(format!("{}{marker}{body}", " ".repeat(indent)));
-            for c in nested {
+            for (place, c) in nested.into_iter().enumerate() {
                 if self.depth >= MAX_DEPTH {
                     out.push(self.flat(c));
                     continue;
                 }
                 self.depth += 1;
-                out.push(self.list(c, inside));
+                let list = self.list(c, inside);
                 self.depth -= 1;
+                if place == 0 && needs_a_gap(trim(&text), &list) {
+                    out.push(String::new());
+                }
+                out.push(list);
             }
         }
         out.join("\n")
     }
+}
+
+/// Whether `list` right under an item's `text` would be read as more of it:
+/// one that starts empty, or numbered from other than 1, opens none beside
+/// words, and nothing opens beside a table kept as HTML.
+fn needs_a_gap(text: &str, list: &str) -> bool {
+    let marker = list.trim_start();
+    let words = marker.lines().next().and_then(|line| line.split_once(' ')).map_or("", |(_, words)| words);
+    let opens = marker.starts_with("- ") || marker.starts_with("1. ");
+    let last = text.rsplit("\n\n").next().unwrap_or(text);
+    !text.is_empty() && !list.is_empty() && (!opens || words.trim().is_empty() || last.starts_with("<table"))
 }
 
 /// Formatting an element's style sets.

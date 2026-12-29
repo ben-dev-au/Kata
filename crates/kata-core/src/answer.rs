@@ -57,9 +57,10 @@ pub fn answer_of(kind: CardKind, key: PromptKey, front: &str, back: &str) -> Opt
 }
 
 /// The plain answer that a cloze's `places` make, each read as the card shows
-/// it: inside a line, where `> 5` is no quote.
+/// it: inside a line, where `> 5` is no quote and spaces before open no code.
 pub(crate) fn cloze_answer(places: &[&str]) -> Option<Answer> {
-    let places: Vec<_> = places.iter().map(|place| inside_a_line(place)).collect();
+    let places: Vec<_> =
+        places.iter().map(|place| inside_a_line(place.trim_start_matches([' ', '\t']))).collect();
     short_answer(&places.iter().map(AsRef::as_ref).collect::<Vec<_>>())
 }
 

@@ -66,6 +66,8 @@ fn a_cloze_that_starts_like_markdown_is_answered_as_it_shows() {
         assert_eq!(answer.text, shown);
         assert!(typed_matches(&answer, shown, Accents::Count));
     }
+    let spaced = answer_of(CardKind::Cloze, cloze(1), "It is {{c1::    - a}} here", "").unwrap();
+    assert_eq!((spaced.text.as_str(), spaced.code), ("- a", false), "no code block inside a line");
 }
 
 #[test]

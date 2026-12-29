@@ -51,12 +51,10 @@ impl Shape {
     fn uncloze(self, kind: CardKind) -> Shape {
         let answer = if kind == CardKind::Typed {
             let answers = all_cloze_answers(&self.front);
-            answers.into_values().flatten().map(inside_a_line).collect::<Vec<_>>().join(", ")
+            let inside = |answer: &str| inside_a_line(answer.trim_start_matches([' ', '\t'])).into_owned();
+            answers.into_values().flatten().map(inside).collect::<Vec<_>>().join(", ")
         } else {
-            let filled = fill_clozes(&self.front);
-            // A sign that opened its line only inside a cloze opened nothing.
-            let opens = self.front.trim_start().starts_with("{{");
-            if opens { inside_a_line(&filled).into_owned() } else { filled.into_owned() }
+            fill_clozes(&self.front).into_owned()
         };
         let front = blank_clozes(&self.front, false).into_owned();
         Shape { kind, front, back: answer, extra: join_two(self.back, self.extra) }
@@ -127,6 +125,8 @@ mod tests {
         let made = |front: &str, kind| shape(CardKind::Cloze, front, "", "").asked(Some(kind)).unwrap().back;
         assert_eq!(made("High is {{c1::>140}} or {{c2::+ 2}}", CardKind::Typed), "\\>140, \\+ 2");
         assert_eq!(made("{{c1::>140}} is high", CardKind::Basic), "\\>140 is high");
+        assert_eq!(made("High is {{c1::    - 5}}", CardKind::Typed), "\\- 5");
+        assert_eq!(made("High:\n{{c1::>140}}", CardKind::Basic), "High:\n\\>140");
         assert_eq!(made("{{c1::1945}}. It ended", CardKind::Basic), "1945\\. It ended");
         assert_eq!(made("- {{c1::one}}\n- two", CardKind::Basic), "- one\n- two", "its own list stays one");
     }
