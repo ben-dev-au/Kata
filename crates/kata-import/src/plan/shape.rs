@@ -108,11 +108,10 @@ fn outside(answer: &ClozeAnswer<'_>) -> String {
         Reads::AsWritten if answer.text.trim().contains('\n') => {
             fence(answer.text.trim_matches(['\n', '\r']), "")
         }
+        Reads::Html if answer.text.contains('<') => answer_alone(&answer.text).into_owned(),
         // Words with no tag would be read as Markdown outside their block.
-        Reads::Html if answer.text.contains(['<', '&', '\n', '\r']) => {
-            answer_alone(&answer.text).into_owned()
-        }
-        Reads::AsWritten | Reads::Html => escape(answer.text.trim()),
+        Reads::Html => escape(&answer.plain().text),
+        Reads::AsWritten => escape(answer.text.trim()),
     }
 }
 
@@ -211,7 +210,6 @@ mod tests {
             r#"<img src="heart.png">"#,
             "Paris<br>(<b>Seine</b>)",
             "<ul><li>heat</li><li>stir</li></ul>",
-            "a &lt; b",
             "one\ntwo",
         ] {
             assert_eq!(made(html), html);
@@ -219,6 +217,8 @@ mod tests {
         // Words alone show there sign for sign, as they do in code.
         assert_eq!(made("a*b*c"), r"a\*b\*c");
         assert_eq!(made("- 5"), r"\- 5");
+        assert_eq!(made("*one* &amp; two"), r"\*one\* & two");
+        assert_eq!(made("a &lt; b\n- 5"), "a \\< b\n\\- 5");
         assert_eq!(made("$x^2$"), "$x^2$", "maths stays maths");
         assert_eq!(made("$5 or $6"), r"\$5 or \$6");
     }
