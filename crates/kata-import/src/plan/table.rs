@@ -186,6 +186,8 @@ pub struct Waiting {
     pub path: Vec<String>,
     /// Its note's place in the file.
     pub note: usize,
+    /// What it was given for its other side.
+    pub given: Option<Box<Fill>>,
 }
 
 /// How many tags a deck's row names itself.
@@ -595,7 +597,12 @@ impl Table {
             if check.stands == Stands::Asks {
                 group.asks += 1;
                 if card.given.is_some() || choices.settled.contains_key(&card.key) {
-                    group.alone.push(Waiting { key: card.key.clone(), path: path.to_vec(), note: card.note });
+                    group.alone.push(Waiting {
+                        key: card.key.clone(),
+                        path: path.to_vec(),
+                        note: card.note,
+                        given: card.given.clone(),
+                    });
                 }
             }
             group.kept += u32::from(check.stands == Stands::Kept);

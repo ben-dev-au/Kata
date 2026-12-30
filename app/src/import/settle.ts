@@ -107,23 +107,22 @@ export function settleAll(choices: Choices, type: SourceType | undefined, group:
   // Left out everywhere: in a deck ticked since, others are asked about too.
   const isLeft = out.some(({ except = [] }) => except.length === 0);
   // What is said of the others doesn't reach one settled by itself.
-  for (const { key, path, held } of group.alone) {
+  for (const { key, path, held, given } of group.alone) {
     const card = settled.get(key);
     if (card === undefined) {
       // Given its other side since the others were left out: kept, it is so by itself.
       if (isLeft && settle !== "out") settled.set(key, { path, type: group.type, why: group.why, settle, held });
     } else if (card.settle === "asked" && !isCovered(choices, group, path)) settled.delete(key);
-    // What it was given before is held to what its fields held then.
-    else settled.set(key, { ...card, settle: both(card.settle, settle), held: card.settle === "asked" ? held : (card.held ?? held) });
+    else settled.set(key, { ...card, settle: both(stillGiven(card.settle, given), settle), held });
   }
   const rest = { ...choices, settled };
   // With the others left out, those were all there were.
   if (isLeft && settle !== "out") return rest;
   const side = sideOf(group.why);
-  const given = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
+  const chosen = typeof settle === "object" && side !== null ? settle.keep[side] : undefined;
   // The type's field would bring in those left out in other decks.
-  if (out.length === 0 && type !== undefined && side !== null && type.lacks === side && given !== undefined && "field" in given) {
-    return setField(rest, type, given.field, side);
+  if (out.length === 0 && type !== undefined && side !== null && type.lacks === side && chosen !== undefined && "field" in chosen) {
+    return setField(rest, type, chosen.field, side);
   }
   return { ...rest, groups: [...rest.groups, { type: group.type, why: group.why, settle }] };
 }

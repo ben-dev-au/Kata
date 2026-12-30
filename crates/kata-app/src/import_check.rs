@@ -185,22 +185,26 @@ pub struct WaitingView {
     pub path: Vec<String>,
     /// What each of its fields holds.
     pub held: Vec<HeldView>,
+    /// What it was given for its other side.
+    pub given: Option<FillOptions>,
 }
 
 impl GroupView {
-    /// `held` tells what each field of the note at a place holds.
-    pub(crate) fn new(group: &CheckGroup, held: impl Fn(usize) -> Vec<Held>) -> GroupView {
-        let waiting = |card: &Waiting| WaitingView {
+    /// `held` tells what each field of the notes at some places holds.
+    pub(crate) fn new(group: &CheckGroup, held: impl Fn(&[usize]) -> Vec<Vec<Held>>) -> GroupView {
+        let notes: Vec<usize> = group.alone.iter().map(|card| card.note).collect();
+        let waiting = |(card, held): (&Waiting, Vec<Held>)| WaitingView {
             key: card.key.clone(),
             path: card.path.clone(),
-            held: held(card.note).into_iter().map(HeldView::from).collect(),
+            held: held.into_iter().map(HeldView::from).collect(),
+            given: card.given.as_deref().map(FillOptions::from),
         };
         GroupView {
             r#type: group.type_id.clone(),
             why: group.why.into(),
             cards: group.cards,
             asks: group.asks,
-            alone: group.alone.iter().map(waiting).collect(),
+            alone: group.alone.iter().zip(held(&notes)).map(waiting).collect(),
             kept: group.kept,
             together: group.together,
         }
@@ -304,9 +308,13 @@ impl Reading {
             Some(Seek::Card(key)) => cards.iter().position(|(_, card)| card.key == *key),
             Some(Seek::Asks) => (from..cards.len()).find(|&at| asks(cards[at].1)),
         };
-        let mut holding = Vec::new();
+        let mut holding: Vec<u32> = Vec::new();
         if start == Some(0) && of.seek.is_none() && matches!(of.within, NotesIn::Lacking(_)) {
-            cards.iter().filter(|(_, c)| asks(c)).for_each(|(_, c)| self.count_holding(c, &mut holding));
+            let waiting: Vec<usize> = cards.iter().filter(|(_, c)| asks(c)).map(|(_, c)| c.note).collect();
+            for held in self.held(&waiting) {
+                holding.resize(holding.len().max(held.len()), 0);
+                holding.iter_mut().zip(held).for_each(|(n, held)| *n += u32::from(held != Held::Nothing));
+            }
         }
         let from = start.unwrap_or(cards.len());
         let page = cards.iter().skip(from).take(count.min(MAX_CARDS));

@@ -346,7 +346,15 @@ fn a_card_settled_by_itself_isnt_left_out_with_the_others() {
     let checks = plan.table.checks(&choices);
     assert_eq!(
         (checks[0].asks, &checks[0].alone[..]),
-        (1, &[Waiting { key: key(1), path: vec!["Words".to_string()], note: 0 }][..])
+        (
+            1,
+            &[Waiting {
+                key: key(1),
+                path: vec!["Words".to_string()],
+                note: 0,
+                given: Some(Box::new(Fill { front: Some(With::Field(2)), back: None }))
+            }][..]
+        )
     );
     // The same when its front came with its type's others, after they were left out.
     choices.settled.clear();
@@ -885,6 +893,18 @@ fn a_card_still_lacking_the_side_it_was_given_keeps_that_while_asked_for_its_oth
     choices.settled.insert(key(1), alone(Settle::Out));
     let plan = after_mending(VOCAB, &[&["sol", "", ""]], &[&["", "x", ""]], &mut choices);
     assert_eq!(plan.table.checks(&choices).iter().map(|g| g.asks).sum::<u32>(), 0);
+}
+
+#[test]
+fn a_cloze_left_out_that_still_has_no_back_stays_out_as_another_kind() {
+    let mut choices = asking();
+    choices.types.insert("3".into(), TypeChoice { kind: Some(CardKind::Basic), out: false });
+    choices.groups.insert(group(CLOZE, NO_BACK), said(0, [back(With::Words("for all".into()))]));
+    choices.settled.insert(key(1), Alone { why: SkipWhy::NoCloze, ..alone(Settle::Out) });
+    let held = Some(vec![Held::Words, Held::Nothing, Held::Nothing]);
+    choices.settled.get_mut(&key(1)).unwrap().held = held;
+    let plan = planned(&package(&[(1, CLOZE, &["Ada wrote it", "", "a remark"])]), &choices);
+    assert_eq!(came(&plan), []);
 }
 
 #[test]

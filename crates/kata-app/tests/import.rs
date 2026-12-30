@@ -746,7 +746,7 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
         serde_json::json!({ "roles": roles, "settled": { &key: { "why": "emptyBack", "settle": "asked" } } }),
     );
     let plan = imports.plan(id, &asked, library.as_ref()).unwrap();
-    let alone = serde_json::json!([{ "key": key, "path": ["words"], "held": ["words", "nothing", "words"] }]);
+    let alone = serde_json::json!([{ "key": key, "path": ["words"], "held": ["words", "nothing", "words"], "given": null }]);
     assert_eq!(sent(&plan).1[0]["alone"], alone);
     let settled = options(serde_json::json!({
         "roles": roles,

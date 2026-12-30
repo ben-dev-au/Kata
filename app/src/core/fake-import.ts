@@ -349,12 +349,12 @@ export class FakeImports {
       const made = make(source, sides, chosen, () => false);
       // Where its deck makes nothing of it, by what it was given.
       const read = [asDeck, chosen].map((by) => make({ ...source, state: "new" }, sides, by, () => false)).find(({ why }) => why === null);
-      const sameAs = read === undefined ? row : `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}`;
-      if (seen.has(sameAs)) {
+      const sameAs = read === undefined ? null : `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}`;
+      if (sameAs === null ? nth > 1 : seen.has(sameAs)) {
         repeats += 1;
         return [];
       }
-      seen.add(sameAs);
+      if (sameAs !== null) seen.add(sameAs);
       if (card !== undefined && made.included && made.why === null) stay += 1;
       return [made];
     });

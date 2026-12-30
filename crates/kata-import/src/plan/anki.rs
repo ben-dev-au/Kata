@@ -309,10 +309,10 @@ impl Read<'_> {
     }
 }
 
-/// What `of` makes of each note and its place, worked out on the machine's
-/// cores at once: turning fields into Markdown is nearly all of a plan's
-/// time.
-fn shared_out<'n, T: Send>(notes: &'n [Note], of: impl Fn(usize, &'n Note) -> T + Sync) -> Vec<T> {
+/// What `of` makes of each of `notes` and its place, worked out on the
+/// machine's cores at once: turning fields into Markdown is nearly all of a
+/// plan's time.
+fn shared_out<'n, N: Sync, T: Send>(notes: &'n [N], of: impl Fn(usize, &'n N) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
     let share = notes.len().div_ceil(threads).max(64);
     let of = &of;
@@ -1046,6 +1046,12 @@ impl FieldText {
 #[must_use]
 pub fn note_fields(package: &Package, index: &Index, at: usize) -> Vec<FieldText> {
     package.notes.get(at).map_or_else(Vec::new, |note| fields_of(package, index, note))
+}
+
+/// What each field of the notes `at` holds, in their order.
+#[must_use]
+pub fn notes_held(package: &Package, index: &Index, at: &[usize]) -> Vec<Vec<Held>> {
+    shared_out(at, |_, &at| note_fields(package, index, at).iter().map(|field| field.held).collect())
 }
 
 fn fields_of(package: &Package, index: &Index, note: &Note) -> Vec<FieldText> {

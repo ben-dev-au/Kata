@@ -478,7 +478,7 @@ impl From<SkipView> for SkipWhy {
 }
 
 /// What the page is told of `plan`, made with `choices`. `name` names a
-/// collection already here; `held` tells what each field of a note holds.
+/// collection already here; `held` tells what each field of some notes holds.
 pub fn plan_view(
     plan: &ImportPlan,
     choices: &Choices,
@@ -486,7 +486,7 @@ pub fn plan_view(
     chosen: AgainChoice,
     name: impl Fn(CollectionId) -> String,
     columns: Option<ColumnsView>,
-    held: impl Fn(usize) -> Vec<Held>,
+    held: impl Fn(&[usize]) -> Vec<Vec<Held>>,
 ) -> PlanView {
     let checks = plan.table.checks(choices);
     PlanView {

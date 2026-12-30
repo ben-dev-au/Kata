@@ -544,6 +544,18 @@ test.each([true, false])("a card given its other side has the file's own beside 
   expect(await again.look(front.path, front.card)).toMatchObject({ front: isMended ? "file front" : "my front", back: "my back" });
 });
 
+test("a card that lost its front since shows the back it was given while asked for it", async () => {
+  const core = new FakeCore();
+  const word = { path: BONES.path, card: "anki:gap-word-11" };
+  const flow = await choosing(core, "gaps.apkg");
+  await flow.choose((c) => settleOne(c, word, { type: "5", why: "emptyBack" }, { keep: { back: { words: "mine" } } }, holding("words", "words", "nothing", "words")));
+  await importing(flow);
+  core.mendCard(word.card, 0, "");
+  core.mendCard(word.card, 1, "{{c1::wurd}}");
+  const { notes } = await (await choosing(core, "gaps.apkg")).notes({ type: "5", within: { lacking: "emptyFront" } }, 0, 50);
+  expect(notes).toMatchObject([{ key: word.card, given: { back: { words: "mine" } } }]);
+});
+
 test("cards asked about again and then left out with the others come in once mended", async () => {
   const core = new FakeCore();
   const flow = await choosing(core, "gaps.apkg");

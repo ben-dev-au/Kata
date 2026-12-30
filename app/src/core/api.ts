@@ -853,7 +853,7 @@ export interface CheckGroup {
   /** Those still to settle. */
   asks: number;
   /** Those of them something was said of by themselves, or that were given their other side: leaving the others out leaves them. */
-  alone: { key: string; path: string[]; /** What each of its fields holds. */ held: FieldHeld[] }[];
+  alone: { key: string; path: string[]; /** What each of its fields holds. */ held: FieldHeld[]; /** What it was given for its other side. */ given: SidesGiven | null }[];
   /** Those that were settled and come in. */
   kept: number;
   /** Those settled together, not each by itself. */

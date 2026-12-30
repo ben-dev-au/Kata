@@ -197,13 +197,13 @@ function isMended(source: SourceCard, { held }: AloneChoice): boolean {
   return fieldsOf({ source }).some((field, i) => HELD.indexOf(field.held) > HELD.indexOf(held[i] ?? "nothing"));
 }
 
-/** `given`, with what `own` has for the sides a card still lacks, and all it lacks, as `lacks` says of it given so much. */
-function forLacks(own: SidesGiven, given: SidesGiven, lacks: (fill: SidesGiven) => SkipWhy | null): { fill: SidesGiven; lacking: SkipWhy[] } {
-  const [fill, tried, lacking]: [SidesGiven, SidesGiven, SkipWhy[]] = [{ ...given }, { ...given }, []];
+/** `given`, with what `own` has for the sides a card still lacks, and those sides, as `lacks` says of it given so much. */
+function forLacks(own: SidesGiven, given: SidesGiven, lacks: (fill: SidesGiven) => SkipWhy | null): { fill: SidesGiven; lacking: (keyof SidesGiven)[] } {
+  const [fill, tried, lacking]: [SidesGiven, SidesGiven, (keyof SidesGiven)[]] = [{ ...given }, { ...given }, []];
   for (let why = lacks(tried); why !== null && why !== "imageOcclusion"; why = lacks(tried)) {
     const side = why === "emptyFront" ? "front" : "back";
     if (tried[side] !== undefined) break;
-    lacking.push(why);
+    lacking.push(side);
     const mine = own[side];
     if (mine !== undefined) fill[side] = mine;
     // With nothing for this side, any words tell whether it lacks its other.
@@ -225,7 +225,7 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
   // Words written for the others are no part of the card.
   const fields = Object.fromEntries(Object.entries(without.fill).filter(([, given]) => "field" in given)) as SidesGiven;
   const { fill, lacking } = forLacks(typeof alone.settle === "object" ? alone.settle.keep : {}, fields, (fill) => make({ fill, whole: false }).why);
-  if (typeof alone.settle !== "object") return lacking.includes(lacked) ? said(alone.settle, null) : without;
+  if (typeof alone.settle !== "object") return lacking.includes(lacked === "emptyFront" ? "front" : "back") ? said(alone.settle, null) : without;
   return Object.keys(fill).length === Object.keys(fields).length ? without : said({ keep: fill }, null);
 }
 
@@ -308,7 +308,7 @@ export function checksOf(cards: readonly MadeCard[], settled: PlanOptions["settl
     if (check === null) continue;
     const id = `${check.why} ${source.type ?? ""}`;
     const group = groups.get(id) ?? { type: source.type ?? "", why: check.why, cards: 0, asks: 0, alone: [], kept: 0, together: 0 };
-    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path, held: fieldsOf({ source }).map((field) => field.held) }] : group.alone, kept: group.kept + (check.stands === "kept" ? 1 : 0), together: group.together + (check.together ? 1 : 0) });
+    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path, held: fieldsOf({ source }).map((field) => field.held), given }] : group.alone, kept: group.kept + (check.stands === "kept" ? 1 : 0), together: group.together + (check.together ? 1 : 0) });
   }
   return [...groups.values()].sort((a, b) => a.cards - b.cards);
 }

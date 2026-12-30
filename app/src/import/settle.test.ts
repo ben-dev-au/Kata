@@ -415,3 +415,22 @@ test("once each deck of a type is ticked, its cards aren't said to be left out a
   await flow.choose((c) => settleAll(plan())(c, type(), WORDS, kept("emptyBack", { field: MEANING })));
   expect([type()?.lacks, ask("5", "emptyBack")]).toEqual([null, "1 of 12 11"]);
 });
+
+test("settling all tells each card settled by itself what its fields hold now", async () => {
+  const back = kept("emptyBack", { field: MEANING });
+  const held = ["nothing", "words", "words", "nothing"];
+  const front = { path: BONES, type: "5", why: "emptyFront" } as const;
+  const { flow, plan, type } = await gaps("both gaps.apkg");
+  const both = card("both");
+  const settled = (choices: Choices) => choices.settled.get(both.card);
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  await flow.choose((c) => ({ ...c, groups: [...c.groups, { type: "5", why: "emptyFront", settle: kept("emptyFront", { field: 1 }) }] }));
+  // Given its front with the others, it waits for its back by itself.
+  expect(settled(settleAll(plan())(flow.choices, type(), WORDS, back))).toEqual({ path: BONES, ...WORDS, settle: back, held });
+  // Said of it when its fields held something else.
+  const before = (settle: SettleChoice): Choices => ({ ...flow.choices, settled: new Map([[both.card, { ...front, settle, held: ["words", "words", "nothing", "nothing"] }]]) });
+  for (const settle of ["asked", "out"] as const) expect(settled(settleAll(plan())(before(settle), type(), WORDS, back))).toMatchObject({ settle: back, held });
+  // Of what it was given, only what the plan has it given stays.
+  expect(settled(settleAll(plan())(before(kept("emptyFront", { field: 1 })), type(), WORDS, back))).toMatchObject({ settle: { keep: { front: { field: 1 }, back: { field: MEANING } } }, held });
+  expect(settled(settleAll(plan())(before(kept("emptyFront", { words: "mine" })), type(), WORDS, back))).toEqual({ ...front, settle: back, held });
+});

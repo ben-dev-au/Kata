@@ -361,19 +361,17 @@ impl Reading {
         false
     }
 
-    /// Adds which fields of the note `card` was made from hold something to
-    /// `holding`. Whatever is chosen, they hold the same: each is read once.
-    pub(crate) fn count_holding(&self, card: &TableCard, holding: &mut Vec<u32>) {
-        let held = self.held(card.note);
-        holding.resize(holding.len().max(held.len()), 0);
-        holding.iter_mut().zip(held).for_each(|(n, held)| *n += u32::from(held != Held::Nothing));
-    }
-
-    /// What each field of the note at `note` holds.
-    pub(crate) fn held(&self, note: usize) -> Vec<Held> {
+    /// What each field of the notes at `notes` holds, in their order.
+    /// Whatever is chosen, they hold the same: each is read once.
+    pub(crate) fn held(&self, notes: &[usize]) -> Vec<Vec<Held>> {
         let mut known = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let read = || self.fields(note).iter().map(|field| field.held).collect();
-        known.entry(note).or_insert_with(read).clone()
+        let new: Vec<usize> = notes.iter().copied().filter(|note| !known.contains_key(note)).collect();
+        let read = match (&self.source, self.index()) {
+            (Source::Package(package), Some(index)) => plan::notes_held(package, index, &new),
+            _ => new.iter().map(|&at| self.fields(at).iter().map(|field| field.held).collect()).collect(),
+        };
+        known.extend(new.into_iter().zip(read));
+        notes.iter().map(|note| known[note].clone()).collect()
     }
 
     /// The package's picture `name`, as the package lists it.

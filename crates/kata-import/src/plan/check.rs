@@ -60,23 +60,23 @@ impl Fill {
         Fill { front: field(&self.front), back: field(&self.back) }
     }
 
-    /// `given`, with these for the sides a card still lacks, and all it
-    /// lacks, as `lacks` says of it given so much.
-    fn for_lacks(&self, given: &Fill, lacks: impl Fn(&Fill) -> Option<SkipWhy>) -> (Fill, Vec<SkipWhy>) {
+    /// `given`, with these for the sides a card still lacks, and those
+    /// sides, as `lacks` says of it given so much.
+    fn for_lacks(&self, given: &Fill, lacks: impl Fn(&Fill) -> Option<SkipWhy>) -> (Fill, Vec<Side>) {
         let (mut fill, mut tried, mut lacking) = (given.clone(), given.clone(), Vec::new());
         while let Some(why) = lacks(&tried) {
-            let (own, given, side) = match why {
-                SkipWhy::EmptyFront => (&self.front, &mut fill.front, &mut tried.front),
-                SkipWhy::EmptyBack | SkipWhy::NoCloze => (&self.back, &mut fill.back, &mut tried.back),
-                _ => break,
+            let Some(side) = side_of(why) else { break };
+            let (own, given, now) = match side {
+                Side::Front => (&self.front, &mut fill.front, &mut tried.front),
+                _ => (&self.back, &mut fill.back, &mut tried.back),
             };
-            if side.is_some() {
+            if now.is_some() {
                 break;
             }
-            lacking.push(why);
+            lacking.push(side);
             given.clone_from(own);
             // With nothing for this side, any words tell whether it lacks its other.
-            *side = own.clone().or_else(|| Some(With::Words("?".into())));
+            *now = own.clone().or_else(|| Some(With::Words("?".into())));
         }
         (fill, lacking)
     }
@@ -204,6 +204,15 @@ pub(super) struct Asking<'c> {
     type_id: String,
 }
 
+/// The side a card that lacks `why` is to be given, if it is one.
+const fn side_of(why: SkipWhy) -> Option<Side> {
+    match why {
+        SkipWhy::EmptyFront => Some(Side::Front),
+        SkipWhy::EmptyBack | SkipWhy::NoCloze => Some(Side::Back),
+        _ => None,
+    }
+}
+
 /// Whether what a card lacks can be settled.
 const fn can_be_settled(why: SkipWhy) -> bool {
     matches!(why, SkipWhy::EmptyFront | SkipWhy::EmptyBack | SkipWhy::NoCloze | SkipWhy::ImageOcclusion)
@@ -256,7 +265,10 @@ impl<'c> Asking<'c> {
                 let (fill, _) = fill.for_lacks(&fields, lacks);
                 (fill != fields).then_some(Settle::Keep(fill))
             }
-            own => own.filter(|_| Fill::default().for_lacks(&fields, lacks).1.contains(&why)).cloned(),
+            own => {
+                let (_, lacking) = Fill::default().for_lacks(&fields, lacks);
+                own.filter(|_| side_of(why).is_some_and(|side| lacking.contains(&side))).cloned()
+            }
         };
         own.map_or(without, |own| self.settled(Some(&own), None, &make))
     }
