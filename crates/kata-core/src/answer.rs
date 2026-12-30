@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A prompt's answer as plain text, and whether a typed answer matches it.
 
-use kata_render::{Picture, cloze_answers, plain_text};
+use kata_render::{Picture, answer_alone, cloze_answers, plain_text};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::ids::PromptKey;
@@ -49,11 +49,18 @@ pub fn answer_of(kind: CardKind, key: PromptKey, front: &str, back: &str) -> Opt
             vec![back]
         }
         (CardKind::Reversed, PromptKey::Back) => vec![front],
-        (CardKind::Cloze, PromptKey::Cloze(n)) => cloze_answers(front, n),
+        (CardKind::Cloze, PromptKey::Cloze(n)) => return cloze_answer(&cloze_answers(front, n)),
         (CardKind::Picture, PromptKey::Cloze(n)) => return named(&Picture::read(front).names(n)),
         _ => return None,
     };
     short_answer(&fields)
+}
+
+/// The plain answer that a cloze's `places` make, each read as the card shows
+/// it: inside a line, where `> 5` is no quote.
+pub(crate) fn cloze_answer(places: &[&str]) -> Option<Answer> {
+    let places: Vec<_> = places.iter().map(|place| answer_alone(place)).collect();
+    short_answer(&places.iter().map(AsRef::as_ref).collect::<Vec<_>>())
 }
 
 /// The plain answer `fields` make (several are a cloze's places, joined

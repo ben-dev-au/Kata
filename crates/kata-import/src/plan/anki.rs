@@ -15,6 +15,7 @@ use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceStat
 
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
+use super::place::{Holds, place, usual};
 use super::places::{Here, Places};
 use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
@@ -77,6 +78,9 @@ pub struct Index {
     cards: HashMap<i64, Vec<usize>>,
     answers: HashMap<i64, Vec<usize>>,
     types: HashMap<i64, Classified>,
+    /// Where each note's fields go before any choice, by its place in the
+    /// package.
+    placed: Vec<Vec<Side>>,
     media: BTreeSet<String>,
 }
 
@@ -98,12 +102,26 @@ impl Index {
         for n in &package.notes {
             notes_of.entry(n.mid).or_default().push(n);
         }
-        let types = package
+        let mut types: HashMap<i64, Classified> = package
             .types
             .iter()
             .map(|(id, t)| (*id, classify(t, notes_of.get(id).into_iter().flatten().copied())))
             .collect();
-        Index { cards, answers, types, media: package.media.keys().cloned().collect() }
+        let media: BTreeSet<String> = package.media.keys().cloned().collect();
+        let place_of = |n: &Note| {
+            types.get(&n.mid).map_or_else(Vec::new, |t| place(t, n, |i| held(package, &media, t, n, i)))
+        };
+        let placed: Vec<Vec<Side>> = shared_out(&package.notes, |_, n| place_of(n));
+        let mut of_type: HashMap<i64, Vec<&Vec<Side>>> = HashMap::new();
+        for (n, sides) in package.notes.iter().zip(&placed) {
+            of_type.entry(n.mid).or_default().push(sides);
+        }
+        for (mid, placed) in of_type {
+            if let (Some(t), Some(sides)) = (types.get_mut(&mid), usual(placed.into_iter())) {
+                t.sides.clone_from(sides);
+            }
+        }
+        Index { cards, answers, types, placed, media }
     }
 
     fn cards<'p>(&self, package: &'p Package, note: i64) -> Vec<&'p SourceCard> {
@@ -122,15 +140,15 @@ fn deck_of(package: &Package, cards: &[&SourceCard]) -> Vec<String> {
     deck.cloned().unwrap_or_else(|| vec!["Default".to_string()])
 }
 
-/// Where each field of the type `mid` goes: as chosen, else as worked out.
-fn sides_of(index: &Index, choices: &Choices, mid: i64) -> Vec<Side> {
-    let mut sides = index.types.get(&mid).map_or_else(Vec::new, |t| t.sides.clone());
-    if let Some(chosen) = choices.fields.get(&mid.to_string()) {
-        for (side, chosen) in sides.iter_mut().zip(chosen) {
-            // A picture card's picture and boxes are that and nothing else.
-            if ![*side, *chosen].contains(&Side::Picture) {
-                *side = *chosen;
-            }
+/// Where a note's fields go: where they were `placed`, but for each its type
+/// is chosen another side for than it has in most of the type's notes.
+fn as_chosen(t: &Classified, choices: &Choices, mid: i64, placed: &[Side]) -> Vec<Side> {
+    let mut sides = placed.to_vec();
+    let chosen = choices.fields.get(&mid.to_string());
+    for ((side, usual), chosen) in sides.iter_mut().zip(&t.sides).zip(chosen.into_iter().flatten()) {
+        // A picture card's picture and boxes are that and nothing else.
+        if chosen != usual && ![*usual, *chosen].contains(&Side::Picture) {
+            *side = *chosen;
         }
     }
     sides
@@ -159,7 +177,7 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     if let Some(row) = choices.cards.get(&source_id(package.source, &note.guid)) {
         said = said.then(row);
     }
-    let sides = sides_of(index, choices, note.mid);
+    let sides = as_chosen(t, choices, note.mid, index.placed.get(at).map_or(&[], Vec::as_slice));
     let from = From { note, t, kind: made_kind(t.kind, &cards), sides: &sides, path: &path, said: &said };
     let mut fields = fields(package, index, &from)?;
     dedupe(&mut fields.changes.linked);
@@ -174,6 +192,7 @@ fn made_kind(kind: CardKind, cards: &[&SourceCard]) -> CardKind {
 
 /// A note being planned: its type, the kind of card that makes, where its
 /// fields go, its deck, and what the choices say of it.
+#[derive(Clone, Copy)]
 struct From<'n> {
     note: &'n Note,
     t: &'n Classified,
@@ -191,8 +210,7 @@ impl From<'_> {
 
     /// How its fields are read; none when the source has only one way.
     fn text(&self, source: SourceKind, chosen: Option<TextAs>) -> Option<TextAs> {
-        let worked_out = if self.t.markdown { TextAs::Markdown } else { TextAs::Plain };
-        (source == SourceKind::Anki).then(|| chosen.unwrap_or(worked_out))
+        (source == SourceKind::Anki).then(|| chosen.unwrap_or_else(|| text_of(self.t)))
     }
 }
 
@@ -209,6 +227,7 @@ struct Read<'a> {
     t: &'a Classified,
     id: String,
     kind: CardKind,
+    sides: Vec<Side>,
     cards: Vec<&'a SourceCard>,
     path: Vec<String>,
     said: Said,
@@ -219,6 +238,36 @@ struct Read<'a> {
     /// The card it makes, or why it can't; none when the plan won't write
     /// one, so its fields weren't read.
     fields: Option<Result<Fields, SkipWhy>>,
+}
+
+impl Read<'_> {
+    fn from(&self) -> From<'_> {
+        let Read { note, t, kind, sides, path, said, .. } = self;
+        From { note, t, kind: *kind, sides, path, said }
+    }
+}
+
+/// What `of` makes of each note and its place, worked out on the machine's
+/// cores at once: turning fields into Markdown is nearly all of a plan's
+/// time.
+fn shared_out<'n, T: Send>(notes: &'n [Note], of: impl Fn(usize, &'n Note) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
+    let share = notes.len().div_ceil(threads).max(64);
+    let of = &of;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = notes
+            .chunks(share)
+            .enumerate()
+            .map(|(part, notes)| {
+                let made = move || notes.iter().enumerate().map(|(i, n)| of(part * share + i, n)).collect();
+                scope.spawn(made)
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| -> Vec<T> { part.join().unwrap_or_else(|e| std::panic::resume_unwind(e)) })
+            .collect()
+    })
 }
 
 /// What a card takes of its note's fields.
@@ -239,8 +288,6 @@ struct Reader<'a> {
     index: &'a Index,
     known: &'a HashMap<String, SourceState>,
     choices: &'a Choices,
-    /// Where each type's fields go.
-    sides: HashMap<i64, Vec<Side>>,
     /// What each deck is told.
     said: HashMap<Vec<String>, Said>,
 }
@@ -258,28 +305,15 @@ impl<'a> Reader<'a> {
             index,
             known,
             choices,
-            sides: index.types.keys().map(|&mid| (mid, sides_of(index, choices, mid))).collect(),
             said: decks.map(|path| (path.clone(), choices.at(&path))).collect(),
         }
     }
 
-    fn read_all(&self) -> Vec<Result<Read<'a>, SkipWhy>> {
-        let notes = &self.package.notes;
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(8);
-        let share = notes.len().div_ceil(threads).max(64);
-        std::thread::scope(|scope| {
-            let parts: Vec<_> = notes
-                .chunks(share)
-                .map(|part| scope.spawn(move || part.iter().map(|note| self.read(note)).collect::<Vec<_>>()))
-                .collect();
-            parts
-                .into_iter()
-                .flat_map(|part| part.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
-        })
+    fn read_all(&'a self) -> Vec<Result<Read<'a>, SkipWhy>> {
+        shared_out(&self.package.notes, |at, note| self.read(note, &self.index.placed[at]))
     }
 
-    fn read(&self, note: &'a Note) -> Result<Read<'a>, SkipWhy> {
+    fn read(&'a self, note: &'a Note, placed: &[Side]) -> Result<Read<'a>, SkipWhy> {
         let t = self.index.types.get(&note.mid).ok_or(SkipWhy::NoCards)?;
         let cards = self.index.cards(self.package, note.id);
         if cards.is_empty() {
@@ -299,9 +333,10 @@ impl<'a> Reader<'a> {
         let gains = state.map_or_else(Vec::new, |state| gains(note, state));
         let take = self.take(note, state, &gains);
         let kind = made_kind(t.kind, &cards);
-        let mut read = Read { note, t, id, kind, cards, path, said, take, gains, fields: None };
+        let sides = as_chosen(t, self.choices, note.mid, placed);
+        let mut read = Read { note, t, id, kind, sides, cards, path, said, take, gains, fields: None };
         if read.said.include && take != Take::Nothing {
-            read.fields = Some(fields(self.package, self.index, &self.from(&read)));
+            read.fields = Some(fields(self.package, self.index, &read.from()));
         }
         Ok(read)
     }
@@ -317,17 +352,6 @@ impl<'a> Reader<'a> {
             _ if all => Take::Fields,
             Some(state) if takes_questions(state, gains) => Take::Questions,
             _ => Take::Nothing,
-        }
-    }
-
-    fn from<'r>(&'r self, read: &'r Read) -> From<'r> {
-        From {
-            note: read.note,
-            t: read.t,
-            kind: read.kind,
-            sides: self.sides.get(&read.note.mid).map_or(&[], Vec::as_slice),
-            path: &read.path,
-            said: &read.said,
         }
     }
 }
@@ -418,7 +442,7 @@ impl<'a> Planner<'a> {
         }
         let made = read.fields.take();
         let reader = self.reader;
-        let from = reader.from(&read);
+        let from = read.from();
         let state = reader.known.get(&read.id);
         if let Some(state) = state {
             self.matched_any = true;
@@ -759,6 +783,40 @@ fn tag_fields(package: &Package, from: &From) -> Vec<String> {
         .collect()
 }
 
+/// How a type's fields are read, unless chosen.
+fn text_of(t: &Classified) -> TextAs {
+    if t.markdown { TextAs::Markdown } else { TextAs::Plain }
+}
+
+/// A field as Markdown, with what that changed.
+fn converted(
+    source: SourceKind,
+    text: Option<TextAs>,
+    field: &str,
+    options: &ConvertOptions,
+    inline: &mut Vec<Vec<u8>>,
+) -> (String, Changes) {
+    match (source, text) {
+        (SourceKind::Mochi, _) => crate::convert::mochi::to_markdown(field, options),
+        (SourceKind::Anki, Some(TextAs::Markdown)) => markdown_as_written(field, options, inline),
+        (SourceKind::Anki, _) => to_markdown_after(field, options, inline),
+    }
+}
+
+/// What field `i` of `note` gives a card, by what the card would show of it.
+fn held(package: &Package, media: &BTreeSet<String>, t: &Classified, note: &Note, i: usize) -> Holds {
+    let field = note.fields.get(i).map_or("", String::as_str);
+    if let Some(plain) = Holds::of_plain(field) {
+        return plain;
+    }
+    let code_field = t.code.get(i).is_some_and(|code| *code);
+    let options = ConvertOptions { media, code_field, language_hint: None };
+    let mut inline = Vec::new();
+    let (markdown, changes) = converted(package.source, Some(text_of(t)), field, &options, &mut inline);
+    let shows_picture = !inline.is_empty() || changes.linked.iter().any(|name| kept(package, name).is_ok());
+    Holds::of(&markdown, &changes, shows_picture)
+}
+
 /// The note's fields as a card, or why it can't be one.
 fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipWhy> {
     let From { note, t, kind, sides, path, said } = from;
@@ -787,13 +845,7 @@ fn fields(package: &Package, index: &Index, from: &From) -> Result<Fields, SkipW
         let text = from.text(package.source, from.said.text);
         let mut said = Vec::new();
         for html in html.split(occlusion::BETWEEN) {
-            let (markdown, field_changes) = match (package.source, text) {
-                (SourceKind::Mochi, _) => crate::convert::mochi::to_markdown(html, &options),
-                (SourceKind::Anki, Some(TextAs::Markdown)) => {
-                    markdown_as_written(html, &options, &mut inline)
-                }
-                (SourceKind::Anki, _) => to_markdown_after(html, &options, &mut inline),
-            };
+            let (markdown, field_changes) = converted(package.source, text, html, &options, &mut inline);
             changes.add(field_changes);
             // Two parts may say the same in other tags.
             if !markdown.is_empty() && !said.contains(&markdown) {
@@ -946,7 +998,7 @@ fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType
         .into_iter()
         .filter_map(|(mid, n)| {
             let (t, c) = (package.types.get(&mid)?, index.types.get(&mid)?);
-            let sides = sides_of(index, choices, mid);
+            let sides = as_chosen(c, choices, mid, &c.sides);
             Some(PlannedType {
                 id: mid.to_string(),
                 name: t.name.clone(),

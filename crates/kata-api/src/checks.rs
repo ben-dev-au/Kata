@@ -189,7 +189,7 @@ pub fn bad_tag(tags: &[String]) -> Option<&str> {
         .find(|t| {
             t.is_empty()
                 || t.chars().count() > MAX_NAME_CHARS
-                || t.chars().any(|c| c.is_whitespace() || c.is_control() || crate::names::hides(c))
+                || t.chars().any(|c| c.is_whitespace() || c.is_control() || kata_render::hides(c))
         })
         .map(String::as_str)
 }

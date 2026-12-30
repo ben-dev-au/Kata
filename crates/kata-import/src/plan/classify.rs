@@ -18,8 +18,14 @@ pub(crate) struct Classified {
     pub stock: bool,
     /// A custom type with its own styling, whose layout can't be kept.
     pub styled: bool,
-    /// Where each field goes, in the type's field order.
+    /// Where each field goes for most of its notes, in the type's field
+    /// order.
     pub sides: Vec<Side>,
+    /// Where they can go, for each note to take one of: the last is with all
+    /// the cards' questions at once.
+    pub ways: Vec<Vec<Side>>,
+    /// How many cards its templates make of a note.
+    pub cards: usize,
     /// A picture card's own two fields.
     pub picture: Option<PictureFields>,
     /// Fields the templates show as code.
@@ -126,6 +132,54 @@ pub(crate) fn only_on_answer(t: &NoteType) -> Vec<usize> {
     fields.filter(|(_, f)| told.contains(*f) && !asked.contains(*f)).map(|(i, _)| i).collect()
 }
 
+/// Where a type's fields go when the front asks only from what its card at
+/// `card` does: another card's question is that one's answer. None when that
+/// card's question names no field, or only another's has the answer typed in,
+/// and that is what this one asks.
+fn as_asked(t: &NoteType, card: usize, shown: &HashSet<String>) -> Option<Vec<Side>> {
+    let front = || refs(&t.templates[card].front).filter(|r| !r.section);
+    let asked: HashSet<String> = front().filter(|r| !r.typed).map(|r| r.field).collect();
+    let mut typed: HashSet<String> = front().filter(|r| r.typed).map(|r| r.field).collect();
+    if typed.is_empty() {
+        let elsewhere = typed_in(t);
+        typed = elsewhere.difference(&asked).cloned().collect();
+        // A card typed must have what is typed on its back, not here.
+        if typed.is_empty() && !elsewhere.is_empty() {
+            return None;
+        }
+    }
+    let side = |f: &String| match f {
+        f if typed.contains(f) => Side::Back,
+        f if asked.contains(f) => Side::Front,
+        // Beside an answer to be typed, it would have to be typed as well.
+        f if shown.contains(f) => {
+            if typed.is_empty() {
+                Side::Back
+            } else {
+                Side::Extra
+            }
+        }
+        _ => Side::Out,
+    };
+    let mut sides: Vec<Side> = t.fields.iter().map(side).collect();
+    tag_fields(&t.fields, &mut sides);
+    sides.contains(&Side::Front).then_some(sides)
+}
+
+/// Where a cloze type's fields go when its first is asked only if its card
+/// shows it with the cloze. None when its card names no cloze.
+fn as_clozed(t: &NoteType, clozes: &HashSet<String>, shown: &HashSet<String>) -> Option<Vec<Side>> {
+    let asked = on_question(t);
+    let side = |(i, f): (usize, &String)| match f {
+        f if clozes.contains(f) || i == 0 && asked.contains(f) => Side::Front,
+        f if shown.contains(f) => Side::Extra,
+        _ => Side::Out,
+    };
+    let mut sides: Vec<Side> = t.fields.iter().enumerate().map(side).collect();
+    tag_fields(&t.fields, &mut sides);
+    t.fields.iter().any(|f| clozes.contains(f)).then_some(sides)
+}
+
 /// Whether more than half of `notes` hold a shape: one with a shape among
 /// ordinary clozes says nothing of the others.
 fn most_have_shapes<'n>(notes: impl Iterator<Item = &'n Note>) -> bool {
@@ -135,6 +189,53 @@ fn most_have_shapes<'n>(notes: impl Iterator<Item = &'n Note>) -> bool {
         shaped += usize::from(note.fields.iter().any(|f| f.contains(occlusion::MARK)));
     }
     shaped * 2 > all
+}
+
+/// Where a type's fields can go: by what each of its cards asks, the first
+/// card before the rest, and last as `together`, with all of them asked at
+/// once, whether or not that is one card's way too.
+fn ways(
+    t: &NoteType,
+    kind: CardKind,
+    clozes: &HashSet<String>,
+    shown: &HashSet<String>,
+    together: Vec<Side>,
+) -> Vec<Vec<Side>> {
+    let mut ways: Vec<Vec<Side>> = match kind {
+        CardKind::Basic | CardKind::Typed => {
+            (0..t.templates.len()).filter_map(|card| as_asked(t, card, shown)).collect()
+        }
+        CardKind::Cloze => as_clozed(t, clozes, shown).into_iter().collect(),
+        CardKind::Reversed | CardKind::Picture | CardKind::MultipleChoice => Vec::new(),
+    };
+    let mut met = HashSet::new();
+    ways.retain(|sides| met.insert(sides.clone()));
+    ways.push(together);
+    ways
+}
+
+/// Which of the type's fields its templates show as code; `is_markdown` when
+/// they read Markdown.
+fn code_fields<'n>(
+    t: &NoteType,
+    notes: &(impl Iterator<Item = &'n Note> + Clone),
+    is_markdown: bool,
+) -> Vec<bool> {
+    let both =
+        t.templates.iter().flat_map(|x| [x.front.as_str(), x.back.as_str()]).collect::<Vec<_>>().join("\n");
+    let mut code: Vec<bool> = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
+    if is_markdown {
+        // A template that reads Markdown may keep it in a `<pre>` for its
+        // lines: only a field that isn't Markdown there is code.
+        for (i, code) in code.iter_mut().enumerate().filter(|(_, code)| **code) {
+            let signs = |n: &Note| match n.fields.get(i) {
+                Some(field) if is_markdown_in_pre(field) => Signs::Strong,
+                _ => Signs::None,
+            };
+            *code = !Judged::of(notes.clone(), signs).strong_in_most();
+        }
+    }
+    code
 }
 
 /// `notes` are the type's notes, for telling image occlusion apart.
@@ -223,25 +324,25 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         }
         tag_fields(&t.fields, &mut sides);
     }
-    let both = format!("{q}\n{a}");
-    let mut code: Vec<bool> = t.fields.iter().map(|f| shown_as_code(&both, f)).collect();
+    let named: HashSet<String> = on_question.iter().chain(&on_answer).chain(&typed).cloned().collect();
     let said = reads_markdown(t);
-    if said {
-        // A template that reads Markdown may keep it in a `<pre>` for its
-        // lines: only a field that isn't Markdown there is code.
-        for (i, code) in code.iter_mut().enumerate().filter(|(_, code)| **code) {
-            let signs = |n: &Note| match n.fields.get(i) {
-                Some(field) if is_markdown_in_pre(field) => Signs::Strong,
-                _ => Signs::None,
-            };
-            *code = !Judged::of(notes.clone(), signs).strong_in_most();
-        }
-    }
+    let code = code_fields(t, &notes, said);
     // A damaged note may hold more fields than its type has.
     let shown =
         |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags | Side::Picture));
     let markdown = said || mostly_markdown(notes, |i| shown(i) && !code[i]);
-    Classified { kind, stock, styled: !t.css.is_empty() && !stock, sides, picture, code, markdown }
+    let ways = ways(t, kind, &cloze_fields, &named, sides);
+    Classified {
+        kind,
+        stock,
+        styled: !t.css.is_empty() && !stock,
+        sides: ways[0].clone(),
+        ways,
+        cards: t.templates.len(),
+        picture,
+        code,
+        markdown,
+    }
 }
 
 /// Makes a field that says how hard a card is, or holds its tags, the card's
@@ -326,7 +427,7 @@ struct Ref {
     field: String,
     /// Named as `{{type:..}}`: the answer typed in.
     typed: bool,
-    /// Named as `{{cloze:..}}`.
+    /// Named as `{{cloze:..}}`, whatever else is done with it.
     cloze: bool,
     /// Named by a section's opening or closing (`{{#..}}`, `{{^..}}`, `{{/..}}`).
     section: bool,
@@ -344,18 +445,20 @@ fn refs(template: &str) -> impl Iterator<Item = Ref> + '_ {
         (!field.is_empty()).then(|| Ref {
             field: field.to_string(),
             typed: filters.first().is_some_and(|f| f.eq_ignore_ascii_case("type")),
-            cloze: filters == ["cloze"],
+            cloze: filters.iter().any(|f| f.eq_ignore_ascii_case("cloze")),
             section,
         })
     })
 }
 
-/// `a:b:Field` as its filters (letters and `-` only) and the field.
+/// `a:b:Field` as its filters (letters and `-` only, or `tts` and how to
+/// speak) and the field.
 fn split_filters(inner: &str) -> (Vec<&str>, &str) {
     let mut filters = Vec::new();
     let mut rest = inner;
     while let Some((head, tail)) = rest.split_once(':') {
-        if head.is_empty() || !head.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+        let is_name = !head.is_empty() && head.chars().all(|c| c.is_ascii_alphabetic() || c == '-');
+        if !is_name && !head.starts_with("tts ") {
             break;
         }
         filters.push(head);
@@ -427,6 +530,67 @@ mod tests {
         assert!(!c.stock);
         assert_eq!(c.sides, [Side::Front, Side::Front, Side::Back, Side::Out]);
         assert_eq!(c.code, [false, true, false, false]);
+    }
+
+    #[test]
+    fn a_first_field_told_only_with_the_answer_goes_to_the_back() {
+        let t = note_type(
+            "Downloaded",
+            &["answer", "question", "source"],
+            vec![template("{{question}}", "{{question}}<hr>{{answer}}")],
+        );
+        assert_eq!(classify(&t, std::iter::empty()).sides, [Side::Back, Side::Front, Side::Out]);
+    }
+
+    #[test]
+    fn a_cloze_types_first_field_is_asked_only_where_its_card_shows_it() {
+        let sides = |front: &str, back: &str| {
+            let mut t = note_type("Numbered", &["Id", "Text", "More"], vec![template(front, back)]);
+            t.cloze = true;
+            classify(&t, std::iter::empty()).sides
+        };
+        let text = "{{cloze:Text}}";
+        assert_eq!(sides(text, "{{cloze:Text}}{{More}}"), [Side::Out, Side::Front, Side::Extra]);
+        assert_eq!(sides(text, "{{Id}}{{cloze:Text}}"), [Side::Extra, Side::Front, Side::Out]);
+        assert_eq!(sides("{{Id}}{{cloze:Text}}", text), [Side::Front, Side::Front, Side::Out]);
+        // One to be typed in is a cloze as well, beside another or not.
+        let typed = "{{type:cloze:Id}}{{cloze:Text}}";
+        assert_eq!(sides(typed, typed), [Side::Front, Side::Front, Side::Out]);
+        // Templates that name no cloze: by position.
+        assert_eq!(sides("static", "{{More}}"), [Side::Front, Side::Out, Side::Extra]);
+    }
+
+    #[test]
+    fn a_type_of_many_cards_asks_as_its_first() {
+        let fields = ["Word", "Reading", "Meaning"];
+        let cards = vec![
+            template("{{Word}}", "{{Reading}} {{Meaning}}"),
+            template("{{Meaning}}", "{{Word}}"),
+            template("{{Reading}}", "{{Word}}"),
+        ];
+        let c = classify(&note_type("Words", &fields, cards), std::iter::empty());
+        assert_eq!((c.kind, c.sides), (CardKind::Basic, vec![Side::Front, Side::Back, Side::Back]));
+        // Then as each other, then with all their questions at once.
+        let tried = [
+            [Side::Back, Side::Back, Side::Front],
+            [Side::Back, Side::Front, Side::Back],
+            [Side::Front, Side::Front, Side::Front],
+        ];
+        assert_eq!(c.ways[1..], tried);
+    }
+
+    #[test]
+    fn a_pair_typed_in_both_ways_keeps_its_first_cards_sides() {
+        let t = note_type(
+            "Typed pair",
+            &["Answer", "Question"],
+            vec![
+                template("{{Question}}{{type:Answer}}", "{{Answer}}"),
+                template("{{Answer}}{{type:Question}}", "{{Question}}"),
+            ],
+        );
+        let c = classify(&t, std::iter::empty());
+        assert_eq!((c.kind, c.sides), (CardKind::Typed, vec![Side::Back, Side::Front]));
     }
 
     #[test]

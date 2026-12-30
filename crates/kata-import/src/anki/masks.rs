@@ -5,6 +5,7 @@
 //! can't be read keeps them as they are, with no shapes a card could be made
 //! from, so each is left out and listed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -12,9 +13,8 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use kata_core::event::MAX_FIELD_BYTES;
 
 use super::mask_file::{Mask, read as read_file};
-use crate::convert::escape::decode_uri_component;
-use crate::convert::occlusion;
-use crate::convert::strip_tags;
+use crate::convert::images::{image_name, image_tags};
+use crate::convert::{occlusion, strip_tags};
 use crate::package::{Note, NoteType, Package, PackageFiles, SourceCard};
 use crate::plan::{on_front, plainly_on_front};
 
@@ -74,6 +74,13 @@ struct Part {
     drawn: Option<String>,
 }
 
+impl Part {
+    /// What its note says in field `i`, the add-on's own things aside.
+    fn says<'p>(&self, package: &'p Package, i: usize) -> Cow<'p, str> {
+        package.notes[self.note].fields.get(i).map_or(Cow::Borrowed(""), |field| words(field, &self.id))
+    }
+}
+
 /// The parts of a picture whose question reads the same: one card.
 struct Set {
     parts: Vec<Part>,
@@ -81,7 +88,8 @@ struct Set {
 
 /// What a type's fields hold, by place.
 struct Columns {
-    /// The add-on's own things (a note's name, its masks): never words.
+    /// Where the add-on keeps its own things (a note's name, its masks) and
+    /// no note has any words beside them.
     own: BTreeSet<usize>,
     /// The picture; none when no note has one to itself.
     image: Option<usize>,
@@ -117,7 +125,7 @@ pub(super) fn join(package: &mut Package, files: &mut PackageFiles) {
             cloze: false,
         };
         for set in sets(package, parts, &columns) {
-            if let Some(shapes) = shapes(package, &set, &columns, &mut drawings) {
+            if let Some(shapes) = shapes(package, &set, &mut drawings) {
                 let words = columns.joined(package, &set.parts);
                 let first = set.parts[0].note;
                 let guid = guid(&set.parts[0].id, mid, package.notes[first].id, &mut guids);
@@ -132,8 +140,8 @@ pub(super) fn join(package: &mut Package, files: &mut PackageFiles) {
                 (note.mid, note.fields) = (joined, std::iter::once(shapes).chain(words).collect());
             } else {
                 for part in &set.parts {
+                    let words = columns.said(package, part);
                     let note = &mut package.notes[part.note];
-                    let words = columns.each(|i| note.fields.get(i).cloned().unwrap_or_default());
                     let fields = std::iter::once(occlusion::UNREAD.to_owned()).chain(words).collect();
                     (note.mid, note.fields) = (joined, fields);
                 }
@@ -164,41 +172,38 @@ fn find(note: usize, n: &Note) -> Option<Part> {
 }
 
 /// The names of the images `html` shows.
-fn images(html: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for tag in html.split("<img").skip(1) {
-        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        let Some((_, value)) = tag.split_once("src=") else { continue };
-        let name = match value.chars().next() {
-            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
-            _ => value.split(|c: char| c.is_ascii_whitespace() || c == '/').next(),
-        };
-        out.extend(name.map(|n| decode_uri_component(n).unwrap_or_else(|| n.to_owned())));
-    }
-    out
+fn images(html: &str) -> impl Iterator<Item = String> + '_ {
+    image_tags(html).filter_map(|at| image_name(&html[at]))
 }
 
-/// What one field of a part holds.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Held {
-    /// The add-on's own things and nothing else: the note's name, or masks.
-    Own,
-    /// None of them.
-    Words,
-    Both,
+/// Whether an image is one of the add-on's masks, by its name: a note's own
+/// before the end, or for the drawing they share, a picture's and mode.
+fn is_mask(name: &str) -> bool {
+    ENDS.iter().any(|end| {
+        name.strip_suffix(end).is_some_and(|of| {
+            if *end == DRAWN { NoteId::read(&format!("{of}-1")) } else { NoteId::read(of) }.is_some()
+        })
+    })
 }
 
-fn held(field: &str, id: &NoteId) -> Held {
-    let is_mask = |name: &String| ENDS.iter().any(|end| name.ends_with(end));
-    let (images, text) = (images(field), strip_tags(field));
-    let named = NoteId::read(&text).as_ref() == Some(id);
-    if !named && !images.iter().any(is_mask) {
-        Held::Words
-    } else if images.iter().all(is_mask) && (named || text.trim().is_empty()) {
-        Held::Own
-    } else {
-        Held::Both
+/// `field` of the note `id` without the add-on's own things, its masks and
+/// the note's name: only what a person put there, or nothing.
+fn words<'t>(field: &'t str, id: &NoteId) -> Cow<'t, str> {
+    let (mut out, mut from, mut has_image) = (String::new(), 0, false);
+    for tag in image_tags(field) {
+        if image_name(&field[tag.clone()]).is_some_and(|name| is_mask(&name)) {
+            out.push_str(&field[from..tag.start]);
+            from = tag.end;
+        } else {
+            has_image = true;
+        }
     }
+    let rest = if from == 0 { Cow::Borrowed(field) } else { Cow::Owned(out + &field[from..]) };
+    if has_image {
+        return rest;
+    }
+    let text = strip_tags(&rest);
+    if text.trim().is_empty() || NoteId::read(&text).as_ref() == Some(id) { Cow::Borrowed("") } else { rest }
 }
 
 impl Columns {
@@ -210,12 +215,15 @@ impl Columns {
         let (mut own, mut any, mut alone) =
             (vec![0_usize; count], vec![0_usize; count], vec![0_usize; count]);
         let mut question_mask = vec![0_usize; count];
+        let mut worded = vec![false; count];
         for part in parts {
             for (i, field) in
                 package.notes[part.note].fields.iter().enumerate().filter(|(_, f)| !f.is_empty())
             {
                 any[i] += 1;
-                own[i] += usize::from(held(field, &part.id) != Held::Words);
+                let said = words(field, &part.id);
+                own[i] += usize::from(said != field.as_str());
+                worded[i] |= !said.is_empty();
                 alone[i] += usize::from(occlusion::is_one_image(field));
                 question_mask[i] += usize::from(field.contains(QUESTION));
             }
@@ -229,13 +237,14 @@ impl Columns {
             t.fields.iter().enumerate().filter(|(_, name)| names.contains(*name)).map(|(i, _)| i).collect()
         };
         let (front, shown) = (places(on_front(t)), places(plainly_on_front(t)));
-        let mut question: BTreeSet<usize> = front.difference(&own).copied().collect();
+        let silent: BTreeSet<usize> = own.iter().copied().filter(|&i| !worded[i]).collect();
+        let mut question: BTreeSet<usize> = front.difference(&silent).copied().collect();
         // One only told with the answer is never the one asked about.
         let is_shown = |i: &usize| !own.contains(i) && (front.is_empty() || shown.contains(i));
         let image =
             (0..count).filter(|i| is_shown(i) && alone[*i] > 0).max_by_key(|&i| (alone[i], nearness(i)));
         question.extend(image);
-        Columns { own, image, question, count }
+        Columns { own: silent, image, question, count }
     }
 
     /// What `of` gives for each field a joined note keeps: its picture first.
@@ -244,23 +253,28 @@ impl Columns {
         std::iter::once(self.image.map_or_else(String::new, &of)).chain(rest.map(&of)).collect()
     }
 
+    /// What `part` says in each of those fields.
+    fn said(&self, package: &Package, part: &Part) -> Vec<String> {
+        self.each(|i| part.says(package, i).into_owned())
+    }
+
     /// The fields of the card `parts` make. What is told with the answers
     /// may differ from part to part: each says its own, once.
     fn joined(&self, package: &Package, parts: &[Part]) -> Vec<String> {
         self.each(|i| {
-            let said = parts.iter().filter_map(|p| package.notes[p.note].fields.get(i));
+            let said: Vec<Cow<'_, str>> = parts.iter().map(|p| p.says(package, i)).collect();
             if self.question.contains(&i) {
-                return said.take(1).cloned().collect();
+                return said[0].clone().into_owned();
             }
-            occlusion::each_once(said.map(String::as_str))
+            occlusion::each_once(said.iter().map(AsRef::as_ref))
         })
     }
 }
 
 /// The parts that make one card each time: one picture's, with the same
-/// question. A part copied with other words starts another card, for it and
-/// the other copies. The set with a picture's lowest number comes first, and
-/// in each the lowest number first.
+/// question. A part copied starts another card, for it and the other copies.
+/// The set with a picture's lowest number comes first, and in each the
+/// lowest number first.
 fn sets(package: &Package, mut parts: Vec<Part>, columns: &Columns) -> Vec<Set> {
     parts.sort_by(|a, b| (&a.id.set, a.id.number, a.note).cmp(&(&b.id.set, b.id.number, b.note)));
     let mut sets: Vec<Set> = Vec::new();
@@ -268,17 +282,12 @@ fn sets(package: &Package, mut parts: Vec<Part>, columns: &Columns) -> Vec<Set> 
     let hasher = BuildHasherDefault::<DefaultHasher>::default();
     let mut cards: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut copies: HashMap<(u64, u16), usize> = HashMap::new();
-    let mut placed: HashMap<(u64, u16, u64), usize> = HashMap::new();
     for part in parts {
-        let fields = &package.notes[part.note].fields;
-        let question: Vec<Option<&String>> = columns.question.iter().map(|&i| fields.get(i)).collect();
+        let question: Vec<Cow<'_, str>> = columns.question.iter().map(|&i| part.says(package, i)).collect();
         let card = hasher.hash_one((&part.id.set, question));
-        let words = hasher.hash_one(columns.each(|i| fields.get(i).cloned().unwrap_or_default()));
-        let at = *placed.entry((card, part.id.number, words)).or_insert_with(|| {
-            let copy = copies.entry((card, part.id.number)).or_default();
-            *copy += 1;
-            *copy - 1
-        });
+        let copy = copies.entry((card, part.id.number)).or_default();
+        let at = *copy;
+        *copy += 1;
         let made = cards.entry(card).or_default();
         if let Some(&place) = made.get(at) {
             sets[place].parts.push(part);
@@ -292,23 +301,13 @@ fn sets(package: &Package, mut parts: Vec<Part>, columns: &Columns) -> Vec<Set> 
 
 /// The shapes `set`'s card asks, as Anki's own kind writes them; `None` when
 /// they can't be carried whole.
-fn shapes(package: &Package, set: &Set, columns: &Columns, drawings: &mut Drawings<'_>) -> Option<String> {
+fn shapes(package: &Package, set: &Set, drawings: &mut Drawings<'_>) -> Option<String> {
     let first = &set.parts[0];
     let covers_all = first.id.covers_all()?;
     let drawn = first.drawn.as_ref()?;
     let mut asked = BTreeSet::new();
     for part in &set.parts {
-        // Two notes for one part, or something out of place: words or a
-        // picture where the add-on keeps its own, or its own among them.
-        let fields = &package.notes[part.note].fields;
-        let misplaced = |(i, field): (usize, &String)| {
-            !field.is_empty()
-                && held(field, &part.id) != if columns.own.contains(&i) { Held::Own } else { Held::Words }
-        };
-        if part.drawn.as_ref() != Some(drawn)
-            || !asked.insert(part.id.number)
-            || fields.iter().enumerate().any(misplaced)
-        {
+        if part.drawn.as_ref() != Some(drawn) || !asked.insert(part.id.number) {
             return None;
         }
     }
@@ -439,6 +438,6 @@ mod tests {
     #[test]
     fn an_image_is_named_however_it_is_quoted() {
         let html = "x <img src=\"a b.svg\"><img alt='' src='c%20d.svg' /> <img src=e.svg> <img>";
-        assert_eq!(images(html), ["a b.svg", "c d.svg", "e.svg"]);
+        assert_eq!(images(html).collect::<Vec<_>>(), ["a b.svg", "c d.svg", "e.svg"]);
     }
 }

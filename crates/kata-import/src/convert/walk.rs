@@ -940,7 +940,7 @@ impl<'a> Walker<'a> {
     }
 
     /// A list, its nested lists indented below each item.
-    fn list(&mut self, el: Id, depth: usize) -> String {
+    fn list(&mut self, el: Id, indent: usize) -> String {
         let ordered = self.dom.tag(el) == Some("ol");
         let mut next = self.list_start(el);
         let mut out = Vec::new();
@@ -965,29 +965,40 @@ impl<'a> Walker<'a> {
                 t
             };
             let marker = if ordered { format!("{number}. ") } else { "- ".to_string() };
-            let indent = "  ".repeat(depth);
-            // Later lines are indented two spaces, as the prototype did; code
-            // and tables go past the marker, or under a numbered item they
-            // would end the list.
-            let width = if text.contains("\n```") || text.contains("\n|") || text.contains("<table") {
-                marker.len()
-            } else {
-                2
-            };
-            let body = trim(&text).replace('\n', &format!("\n{indent}{}", " ".repeat(width)));
-            out.push(format!("{indent}{marker}{body}"));
-            for c in nested {
+            // What the item holds is indented past its marker: under a
+            // numbered one, any less would end the list.
+            let inside = indent + marker.len();
+            let body = trim(&text).replace('\n', &format!("\n{}", " ".repeat(inside)));
+            out.push(format!("{}{marker}{body}", " ".repeat(indent)));
+            for (place, c) in nested.into_iter().enumerate() {
                 if self.depth >= MAX_DEPTH {
                     out.push(self.flat(c));
                     continue;
                 }
                 self.depth += 1;
-                out.push(self.list(c, depth + 1));
+                let list = self.list(c, inside);
                 self.depth -= 1;
+                if place == 0 && needs_a_gap(trim(&text), &list) {
+                    out.push(String::new());
+                }
+                out.push(list);
             }
         }
         out.join("\n")
     }
+}
+
+/// Whether `list` right under an item's `text` would be read as more of it:
+/// one that starts empty, or numbered from other than 1, opens none beside
+/// words, and nothing opens beside a table kept as HTML.
+fn needs_a_gap(text: &str, list: &str) -> bool {
+    let marker = list.trim_start();
+    let words = marker.lines().next().and_then(|line| line.split_once(' ')).map_or("", |(_, words)| words);
+    let opens = marker.starts_with("- ") || marker.starts_with("1. ");
+    let ending = text.rsplit("\n\n").next().unwrap_or(text);
+    !text.is_empty()
+        && !list.is_empty()
+        && (!opens || words.trim().is_empty() || ending.starts_with("<table"))
 }
 
 /// Formatting an element's style sets.

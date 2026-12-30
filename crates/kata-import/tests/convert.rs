@@ -888,3 +888,77 @@ fn code_keeps_its_lines_and_its_pictures() {
     assert_eq!(field, ("```\na = 1\n```\n\n![](cell.png)".to_string(), vec!["cell.png".to_string()]));
     assert_eq!(read("<pre><div>a = 1</div><div>b = 2</div></pre>", false).0, "```\na = 1\nb = 2\n```");
 }
+
+/// Text that opens a list, a heading or a quote in Markdown is still the
+/// text that was typed: `>5` doesn't become `5`, nor `1945.` a blank.
+#[test]
+fn a_line_that_starts_like_markdown_shows_as_it_was_typed() {
+    for (html, shown) in [
+        ("+", "+"),
+        ("-", "-"),
+        ("#", "#"),
+        ("&gt;", ">"),
+        ("&gt;5 mm", ">5 mm"),
+        ("&gt;=", ">="),
+        ("&gt;&gt; x", ">> x"),
+        ("## x", "## x"),
+        ("1.", "1."),
+        ("1945.", "1945."),
+        ("1945)", "1945)"),
+        ("1) one<br>2) two", "1) one\n2) two"),
+        ("a<br>#<br>&gt;5", "a\n#\n>5"),
+        ("+<br>a", "+\na"),
+        ("<div>+</div><div>-</div>", "+\n-"),
+        ("<ul><li>+</li></ul>", "+"),
+        ("<b>&gt;5</b>", ">5"),
+    ] {
+        let markdown = convert(html).markdown;
+        assert_eq!(kata_render::plain_text(&markdown).text, shown, "{html}: {markdown}");
+    }
+    // What Markdown leaves alone is written plainly.
+    for text in ["+1", "#1", "1.5", "A+", "####### x", "a > b", "7 (seven)"] {
+        assert_eq!(convert(text).markdown, text);
+    }
+}
+
+/// Markdown lets neither open right after words: they'd join them, or
+/// underline them into a heading.
+#[test]
+fn a_nested_list_that_starts_empty_or_later_stays_a_list() {
+    for (html, markdown) in [
+        ("<ol><li>a<ul><li><br></li><li>b</li></ul></li></ol>", "1. a\n\n   -\n   - b"),
+        ("<ul><li>a<ul><li></li><li>b</li></ul></li></ul>", "- a\n\n  -\n  - b"),
+        ("<ol><li>a<ol><li></li><li>b</li></ol></li></ol>", "1. a\n\n   1.\n   2. b"),
+        ("<ol><li>a<ol start=2><li>b</li><li>c</li></ol></li></ol>", "1. a\n\n   2. b\n   3. c"),
+        ("<ol><li><ol start=2><li>b</li></ol></li></ol>", "1.\n   2. b"),
+    ] {
+        let read = convert(html).markdown;
+        let shown = kata_render::Renderer::new().render(&read, false);
+        assert_eq!(shown.matches("<li>").count(), html.matches("<li>").count(), "{read:?} {shown}");
+        assert!(!shown.contains("<h"), "{shown}");
+        assert_eq!(read, markdown);
+    }
+    let table = "<table><tr><td rowspan=2>x</td><td>y</td></tr><tr><td>z</td></tr></table>";
+    let read = convert(&format!("<ol><li>a{table}<ol><li>b</li></ol></li></ol>")).markdown;
+    let shown = kata_render::Renderer::new().render(&read, false);
+    assert_eq!(shown.matches("<li>").count(), 2, "{read:?} {shown}");
+}
+
+/// A list inside a numbered item stays inside it, with its own numbers, and
+/// so does the item's next paragraph.
+#[test]
+fn a_list_inside_a_numbered_item_stays_inside() {
+    for (html, markdown) in [
+        ("<ol><li>a<ol><li>b</li></ol></li><li>c</li></ol>", "1. a\n   1. b\n2. c"),
+        ("<ol><li>a<ul><li>b</li></ul></li></ol>", "1. a\n   - b"),
+        ("<ol start=10><li>a<ol><li>b</li></ol></li></ol>", "10. a\n    1. b"),
+        ("<ul><li>a<ol><li>b<br><br>&gt;5 mm</li></ol></li></ul>", "- a\n  1. b\n\n     \\>5 mm"),
+    ] {
+        let read = convert(html).markdown;
+        assert_eq!(read, markdown);
+        let shown = kata_render::Renderer::new().render(&read, false);
+        assert_eq!(shown.matches("<li>").count(), html.matches("<li>").count(), "{shown}");
+        assert!(shown.contains("</li>\n</ol>\n</li>") || shown.contains("</li>\n</ul>\n</li>"), "{shown}");
+        assert!(!shown.contains("<pre>"), "{shown}");
+    }
+}

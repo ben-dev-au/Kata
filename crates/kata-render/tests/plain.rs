@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU16;
 
-use kata_render::{Plain, Renderer, cloze_answers, plain_text};
+use kata_render::{Plain, Renderer, cloze_answers, plain_text, shown_text};
 
 fn plain(text: &str) -> String {
     plain_text(text).text
@@ -107,4 +107,17 @@ fn a_field_shown_another_way_judges_its_hint_the_way_it_is_shown() {
     let card = Renderer::new().render(&field, true);
     assert!(card.contains("data-hint"), "the card shows a hint");
     assert_eq!(cloze_answers(&field, one), ["<code>a"]);
+}
+
+#[test]
+fn text_nested_very_deep_is_read() {
+    assert_eq!(plain(&format!("{} a", ">".repeat(100_000))), "a");
+    assert_eq!(plain(&format!("{0}a{0}", "*".repeat(100_000))), "a");
+}
+
+#[test]
+fn the_text_of_an_html_block_is_shown_though_it_is_no_answer() {
+    let text = "one\n\n<div>two</div>\n\n![three](x.png)";
+    assert_eq!(plain(text), "one");
+    assert_eq!(shown_text(text, |html| html.replace("<div>", "").replace("</div>", "")), "one\ntwo");
 }

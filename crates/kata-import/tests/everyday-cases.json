@@ -595,7 +595,7 @@
     "kind": "html"
   },
   {
-    "expected": "`Ctrl`+`C`",
+    "expected": "`Ctrl`\\+`C`",
     "input": "<kbd>Ctrl</kbd>+<kbd>C</kbd>",
     "kind": "html"
   },

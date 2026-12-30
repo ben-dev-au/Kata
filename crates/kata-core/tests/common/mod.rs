@@ -98,6 +98,32 @@ pub const UNDO_V4: &str = "DROP TRIGGER card_text_on_insert;
     ALTER TABLE cards DROP COLUMN reviewed;
     ALTER TABLE cards DROP COLUMN strong;";
 
+/// Turns a library file into what an early build of schema version 4 left,
+/// at any later version: a card's progress worked out from its prompts each
+/// time, with no counts on the card.
+pub const AS_EARLY_V4: &str = "DROP TRIGGER card_text_on_update;
+    DROP TRIGGER progress_on_prompt_insert;
+    DROP TRIGGER progress_on_prompt_update;
+    DROP TRIGGER progress_on_prompt_delete;
+    ALTER TABLE cards DROP COLUMN asked;
+    ALTER TABLE cards DROP COLUMN reviewed;
+    ALTER TABLE cards DROP COLUMN strong;
+    CREATE TRIGGER progress_on_prompt_insert AFTER INSERT ON prompts BEGIN
+      UPDATE cards SET progress = 'learning' WHERE id = NEW.card AND NEW.last_review IS NOT NULL;
+    END;
+    CREATE TRIGGER progress_on_prompt_update AFTER UPDATE OF card, active, last_review, stability ON prompts BEGIN
+      UPDATE cards SET progress = 'learning' WHERE id = NEW.card AND NEW.last_review IS NOT NULL;
+    END;
+    CREATE TRIGGER progress_on_prompt_delete AFTER DELETE ON prompts BEGIN
+      UPDATE cards SET progress = 'new' WHERE id = OLD.card;
+    END;
+    CREATE TRIGGER card_text_on_update AFTER UPDATE OF front, back, extra, live ON cards BEGIN
+      INSERT INTO card_text (card_text, rowid, front, back, extra)
+        SELECT 'delete', OLD.rowid, OLD.front, OLD.back, OLD.extra WHERE OLD.live = 1;
+      INSERT INTO card_text (rowid, front, back, extra)
+        SELECT NEW.rowid, NEW.front, NEW.back, NEW.extra WHERE NEW.live = 1;
+    END;";
+
 /// A library on a clock the test controls.
 pub fn device_at(ms: i64) -> (Library, ManualClock) {
     let clock = ManualClock::new(ms);

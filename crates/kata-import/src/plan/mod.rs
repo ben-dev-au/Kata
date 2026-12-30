@@ -8,6 +8,7 @@
 mod anki;
 mod choices;
 mod classify;
+mod place;
 mod places;
 mod settle;
 mod shape;

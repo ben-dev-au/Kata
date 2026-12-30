@@ -8,6 +8,7 @@ use std::num::NonZeroU16;
 
 use kata_render::{Picture, PictureBox};
 
+use super::images::image_tags;
 use super::maths::strip_tags;
 
 /// What makes a cloze a shape.
@@ -23,7 +24,7 @@ pub(crate) const JOINED: &str = "ioe:";
 
 /// Whether a field holds one image and no words.
 pub(crate) fn is_one_image(html: &str) -> bool {
-    html.matches("<img").count() == 1 && strip_tags(html).trim().is_empty()
+    image_tags(html).count() == 1 && strip_tags(html).trim().is_empty()
 }
 
 /// The front of a picture card, in its parts.

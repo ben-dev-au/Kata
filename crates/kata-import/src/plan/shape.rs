@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
-use kata_render::{all_cloze_answers, blank_clozes, fill_clozes};
+use kata_render::{all_cloze_answers, answer_alone, blank_clozes, fill_clozes};
 
 use super::SkipWhy;
 
@@ -50,7 +50,8 @@ impl Shape {
 
     fn uncloze(self, kind: CardKind) -> Shape {
         let answer = if kind == CardKind::Typed {
-            all_cloze_answers(&self.front).into_values().flatten().collect::<Vec<_>>().join(", ")
+            let answers = all_cloze_answers(&self.front);
+            answers.into_values().flatten().map(answer_alone).collect::<Vec<_>>().join(", ")
         } else {
             fill_clozes(&self.front).into_owned()
         };
@@ -116,6 +117,17 @@ mod tests {
         }
         let typed = cloze().asked(Some(CardKind::Typed)).unwrap();
         assert_eq!(typed, shape(CardKind::Typed, "[…] wrote […]", "notes, Ada", "1843"));
+    }
+
+    #[test]
+    fn an_answer_that_starts_with_a_sign_keeps_it_outside_its_cloze() {
+        let made = |front: &str, kind| shape(CardKind::Cloze, front, "", "").asked(Some(kind)).unwrap().back;
+        assert_eq!(made("High is {{c1::>140}} or {{c2::+ 2}}", CardKind::Typed), "\\>140, \\+ 2");
+        assert_eq!(made("{{c1::>140}} is high", CardKind::Basic), "\\>140 is high");
+        assert_eq!(made("High is {{c1::    - 5}}", CardKind::Typed), "\\- 5");
+        assert_eq!(made("High:\n{{c1::>140}}", CardKind::Basic), "High:\n\\>140");
+        assert_eq!(made("{{c1::1945}}. It ended", CardKind::Basic), "1945\\. It ended");
+        assert_eq!(made("- {{c1::one}}\n- two", CardKind::Basic), "- one\n- two", "its own list stays one");
     }
 
     #[test]

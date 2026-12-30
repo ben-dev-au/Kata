@@ -183,6 +183,100 @@ fn parts_with_their_own_answers_to_type_in_are_cards_of_their_own() {
 }
 
 #[test]
+fn words_typed_beside_an_answers_mask_are_told_with_the_answer() {
+    let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60)].concat();
+    let files = [("a1-ao-O.svg", file(&shapes))];
+    let typed = "<br><br><br>In a leaf:<br>1) the <b>wall</b><br>2) the sap";
+    let parts = [
+        Part { header: "Which wall?", remarks: "", by_answer: typed, ..part("a1-ao", 1) },
+        Part { header: "Which sap?", by_answer: "<div>Sap</div>", ..part("a1-ao", 2) },
+    ];
+    let plan = planned(&package(&parts, &files));
+    assert_eq!(plan.skipped, []);
+    let extras: Vec<&str> = plan.cards.iter().map(|c| c.card.new.extra.as_str()).collect();
+    assert_eq!(
+        extras,
+        ["In a leaf:\n1\\) the **wall**\n2\\) the sap", "From a **leaf**\n\n**Answer Mask**\n\nSap"]
+    );
+    // The masks themselves are never shown.
+    assert!(plan.cards.iter().all(|c| c.images == [CELL]));
+    // Most parts with nothing typed there are still one card with the rest.
+    let parts = [part("a1-ao", 1), Part { by_answer: " Sap", ..part("a1-ao", 2) }];
+    let plan = planned(&package(&parts, &files));
+    assert_eq!((plan.cards.len(), plan.skipped), (1, vec![]));
+    assert_eq!(plan.cards[0].card.new.extra, "From a **leaf**\n\n**Answer Mask**\n\nSap");
+}
+
+#[test]
+fn words_typed_beside_a_questions_mask_are_asked_with_it() {
+    let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60)].concat();
+    let parts = [Part { by_question: " Look left", ..part("a1-ao", 1) }, part("a1-ao", 2)];
+    let plan = planned(&package(&parts, &[("a1-ao-O.svg", file(&shapes))]));
+    assert_eq!(plan.skipped, []);
+    let questions: Vec<String> =
+        plan.cards.iter().map(|c| Picture::read(&c.card.new.front).question).collect();
+    assert_eq!(questions, ["Which part?\n\n**Question Mask**\n\nLook left", "Which part?"]);
+}
+
+#[test]
+fn a_picture_of_the_owners_named_like_a_mask_is_kept() {
+    let parts = [Part { remarks: "See <img src=\"diagram-A.svg\">", ..part("a1-ao", 1) }];
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("diagram-A.svg", file(&rect("x", 20)))];
+    let plan = planned(&package(&parts, &files));
+    assert_eq!(plan.skipped, []);
+    assert_eq!(plan.cards[0].card.new.extra, "See ![](diagram-A.svg)");
+}
+
+#[test]
+fn a_mask_is_told_however_its_image_is_written() {
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("a1-ao-1-A.svg", file(&rect("a1-ao-1", 20)))];
+    for mask in [
+        "<img src=\"a1-ao-1-A%2Esvg\">",
+        "<img src=\"a1-ao-1-A.svg\" title=\"a > b\">",
+        "<IMG SRC=\"a1-ao-1-A.svg\">",
+        "<img title='>' src=a1-ao-1-A.svg>",
+        "<img src=a1-ao-1-A.svg/>",
+        "<img src =\n\"a1-ao-1-A.svg\">",
+        "<img data-src=\"x.png\" src=\"a1-ao-1-A.svg\">",
+        "<img alt=\"src=x\" src=\"a1-ao-1-A.svg\">",
+        "<img src=\"&#97;1-ao-1-A.svg\">",
+    ] {
+        let plan = planned(&package(&[Part { remarks: mask, ..part("a1-ao", 1) }], &files));
+        assert_eq!(plan.skipped, [], "{mask}");
+        assert_eq!((plan.cards[0].card.new.extra.as_str(), &*plan.cards[0].images), ("", &[CELL.into()][..]));
+    }
+}
+
+#[test]
+fn the_picture_is_found_however_its_tag_is_written() {
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20)))];
+    for image in ["<IMG SRC=\"cell.png\">", "<Img src='cell.png'>", "<img alt=\"<img\" src=\"cell.png\">"] {
+        let plan = planned(&package(&[Part { image: image.into(), ..part("a1-ao", 1) }], &files));
+        assert_eq!((&plan.skipped[..], plan.cards.len()), (&[][..], 1), "{image}");
+        assert_eq!(plan.cards[0].images, [CELL], "{image}");
+    }
+}
+
+#[test]
+fn an_image_alone_in_the_remarks_is_kept_however_its_tag_is_written() {
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), ("extra.svg", file(&rect("x", 20)))];
+    for remarks in ["<img src=\"extra.svg\">", "<IMG src=\"extra.svg\">", "<Img SRC='extra.svg'>"] {
+        let plan = planned(&package(&[Part { remarks, ..part("a1-ao", 1) }], &files));
+        assert_eq!(plan.cards[0].card.new.extra, "![](extra.svg)", "{remarks}");
+    }
+}
+
+/// In an address a browser reads `&not` as written unless `;` ends it.
+#[test]
+fn an_image_whose_name_only_reads_as_a_masks_with_a_sign_in_it_is_kept() {
+    let name = "R&notes-ao-1-A.svg";
+    let files = [("a1-ao-O.svg", file(&rect("a1-ao-1", 20))), (name, file(&rect("x", 20)))];
+    let remarks = "<img src=\"R&notes-ao-1-A.svg\">";
+    let plan = planned(&package(&[Part { remarks, ..part("a1-ao", 1) }], &files));
+    assert_eq!(plan.cards[0].card.new.extra, format!("![]({name})"));
+}
+
+#[test]
 fn a_part_with_another_question_is_a_card_of_its_own() {
     let shapes = [rect("a1-ao-1", 20), rect("a1-ao-2", 60), rect("a1-ao-3", 100)].concat();
     let parts = [part("a1-ao", 1), Part { header: "And this?", ..part("a1-ao", 2) }, part("a1-ao", 3)];
@@ -242,11 +336,6 @@ fn a_picture_that_cannot_be_read_whole_is_left_out_and_listed() {
             vec![part("a1-xx", 1)],
             vec![("a1-xx-O.svg", file(&rect("a1-xx-1", 20)))],
         ),
-        (
-            "two notes for a part",
-            vec![part("a1-ao", 1), part("a1-ao", 1)],
-            vec![("a1-ao-O.svg", file(&good))],
-        ),
     ];
     // Whatever the type is called, and never as an ordinary card.
     for name in ["Image Occlusion Enhanced", "Anatomy"] {
@@ -295,6 +384,14 @@ fn notes_copied_with_other_words_each_have_an_id_of_their_own() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 5, "{ids:?}");
+}
+
+#[test]
+fn two_notes_alike_are_a_card_each() {
+    let parts = [part("a1-ao", 1), part("a1-ao", 1)];
+    let plan = planned(&package(&parts, &[("a1-ao-O.svg", file(&rect("a1-ao-1", 20)))]));
+    assert_eq!(plan.skipped, []);
+    assert_eq!(sources(&plan), ["anki:ioe:a1-ao", "anki:ioe:a1-ao-1"]);
 }
 
 #[test]
@@ -382,8 +479,8 @@ fn a_mask_in_the_wrong_field_of_one_note_costs_no_other_its_words() {
     let files: Vec<(&str, String)> = files.iter().map(|(name, svg)| (name.as_str(), svg.clone())).collect();
     let plan = planned(&package(&parts, &files));
     let extras: Vec<&str> = plan.cards.iter().map(|c| c.card.new.extra.as_str()).collect();
-    assert_eq!(extras, ["From a **leaf**"; 2]);
-    assert_eq!(plan.skipped, [(SkipWhy::ImageOcclusion, 1)]);
+    assert_eq!(extras, ["From a **leaf**", "From a **leaf**", ""]);
+    assert_eq!(plan.skipped, []);
 }
 
 #[test]

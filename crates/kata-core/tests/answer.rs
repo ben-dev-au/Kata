@@ -56,6 +56,24 @@ fn a_cloze_answer_is_its_hidden_text() {
     assert_eq!(answer_of(CardKind::Cloze, PromptKey::Front, front, ""), None);
 }
 
+/// Inside its line a cloze's text opens no list or quote, whatever it
+/// starts with: what the card shows is what is typed.
+#[test]
+fn a_cloze_that_starts_like_markdown_is_answered_as_it_shows() {
+    for shown in [">140 mmHg", "+", "-", "#", "1.", "1945.", "1) one", "- a", "* a", "---"] {
+        let front = format!("It is {{{{c1::{shown}}}}} here");
+        let answer = answer_of(CardKind::Cloze, cloze(1), &front, "").expect(shown);
+        assert_eq!(answer.text, shown);
+        assert!(typed_matches(&answer, shown, Accents::Count));
+    }
+    let spaced = answer_of(CardKind::Cloze, cloze(1), "It is {{c1::    - a}} here", "").unwrap();
+    assert_eq!((spaced.text.as_str(), spaced.code), ("- a", false), "no code block inside a line");
+    for code in ["    def __init__(self):", "\treturn a*b*c", "    std::vector<int> v;"] {
+        let front = format!("```python\n{{{{c1::{code}}}}}\n```");
+        assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, "").expect(code).text, code.trim_start());
+    }
+}
+
 #[test]
 fn long_or_many_lined_answers_have_none() {
     let sixty = "a".repeat(ANSWER_CHARS);

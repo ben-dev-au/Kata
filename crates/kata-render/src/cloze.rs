@@ -5,10 +5,14 @@
 //! two always agree.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::{NonZeroU16, NonZeroU32};
 
-use crate::segment;
+use comrak::Arena;
+use comrak::nodes::NodeValue;
+
+use crate::plain::block_marker;
+use crate::{markdown, segment};
 
 // The sentinels stand in for cloze markers while the text is rendered. They
 // are symbols (Unicode category So), as `{` and `:` are punctuation, so
@@ -115,7 +119,8 @@ pub fn blank_clozes(text: &str, cut: bool) -> Cow<'_, str> {
 }
 
 /// `text` with each cloze as its answer, as a card shows it once answered:
-/// its markers gone, and its hint where the card shows one.
+/// its markers gone, and its hint where the card shows one. A sign that
+/// would open a block once the marker before it is gone is escaped.
 #[must_use]
 pub fn fill_clozes(text: &str) -> Cow<'_, str> {
     let clozes = scan(text);
@@ -123,16 +128,136 @@ pub fn fill_clozes(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     let kept = if clozes.iter().any(|c| c.hint.is_some()) { kept_hints(text) } else { BTreeSet::new() };
+    let openers = line_openers(text);
     let mut out = String::with_capacity(text.len());
+    let mut opened = Vec::new();
     let mut at = 0;
     for (c, occurrence) in clozes.iter().zip(1u32..) {
         out.push_str(&text[at..c.open_start]);
+        if openers.contains(&Marker::Open(occurrence)) {
+            opened.push(out.len());
+        }
         let end = c.hint.filter(|_| kept.contains(&occurrence)).unwrap_or(c.close_start);
         out.push_str(&text[c.content_start..end]);
         at = c.close_start + 2;
+        // Its line may break in the hint, which is gone now.
+        if end == c.close_start && openers.contains(&Marker::Close(occurrence)) {
+            opened.push(out.len());
+        }
     }
     out.push_str(&text[at..]);
-    Cow::Owned(out)
+    Cow::Owned(escaped_where_shown(&out, &opened))
+}
+
+/// [`escaped_from`], but for the lines an answer has made code or HTML: a
+/// `\` there shows as it is written.
+fn escaped_where_shown(text: &str, starts: &[usize]) -> String {
+    let escaped = escaped_from(text, starts.iter().map(|&start| (start, Shown::Read)));
+    if escaped == text {
+        return escaped;
+    }
+    let shown = lines_shown(&escaped);
+    if shown.is_empty() {
+        return escaped;
+    }
+    let bytes = text.as_bytes();
+    let ends_line = |&i: &usize| bytes[i] == b'\n' || bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n');
+    let (mut line, mut at) = (1, 0);
+    let starts = starts.iter().map(|&start| {
+        line += (at..start).filter(ends_line).count();
+        at = start;
+        (start, shown.get(&line).copied().unwrap_or(Shown::Read))
+    });
+    escaped_from(text, starts)
+}
+
+/// How a line of a field is shown.
+#[derive(Clone, Copy)]
+enum Shown {
+    /// As Markdown.
+    Read,
+    /// As the edge of a block of code or the first line of one of HTML: its
+    /// signs are its own, but indented it would be neither.
+    Kept,
+    /// As code or HTML, its indent too.
+    AsWritten,
+}
+
+/// How the lines of `text`, from 1, in its blocks of code and of HTML are
+/// shown.
+fn lines_shown(text: &str) -> HashMap<usize, Shown> {
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, text, &markdown::options());
+    let mut shown = HashMap::new();
+    for node in root.descendants() {
+        let node = node.data();
+        let (first, last) = (node.sourcepos.start.line, node.sourcepos.end.line);
+        match &node.value {
+            NodeValue::HtmlBlock(_) => {
+                shown.extend((first..=last).map(|line| (line, Shown::AsWritten)));
+                shown.insert(first, Shown::Kept);
+            }
+            NodeValue::CodeBlock(code) => {
+                shown.extend((first..=last).map(|line| (line, Shown::AsWritten)));
+                if code.fenced {
+                    shown.insert(first, Shown::Kept);
+                    if code.closed {
+                        shown.insert(last, Shown::Kept);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    shown
+}
+
+/// `text` with the sign escaped that would open a block at each of `starts`,
+/// which are in order and each start a line, by how it is shown. Spaces there
+/// show nowhere but in code, and could make the line code.
+fn escaped_from(text: &str, starts: impl Iterator<Item = (usize, Shown)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, shown) in starts {
+        if matches!(shown, Shown::AsWritten) {
+            continue;
+        }
+        let line = &text[start..];
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        out.push_str(&text[at..start]);
+        at = start + indent;
+        if matches!(shown, Shown::Read)
+            && let Some(sign) = block_marker(&text[at..]).map(|sign| at + sign)
+        {
+            out.push_str(&text[at..sign]);
+            out.push('\\');
+            at = sign;
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The markers that lines of a paragraph start with, as the renderer reads
+/// the field: none in code, maths or a table. A line in the middle of bold
+/// text or a link starts there too.
+fn line_openers(text: &str) -> HashSet<Marker> {
+    let marked = mark(text);
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, &marked.text, &markdown::options());
+    root.descendants()
+        .filter(|node| match node.previous_sibling() {
+            Some(before) => matches!(before.data().value, NodeValue::SoftBreak | NodeValue::LineBreak),
+            None => node.parent().is_some_and(|p| matches!(p.data().value, NodeValue::Paragraph)),
+        })
+        .filter_map(|node| match &node.data().value {
+            NodeValue::Text(text) => match next_marker(text)? {
+                ("", first, _) => Some(first),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many times each cloze number occurs in a field.
@@ -230,7 +355,7 @@ fn sentinel_reference(text: &str) -> Option<usize> {
 }
 
 /// One sentinel unit in rendered text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Marker {
     /// The opener of this occurrence.
     Open(u32),
@@ -354,6 +479,62 @@ mod tests {
         // No hint in code: the `::` is the answer's own.
         assert_eq!(fill_clozes("`{{c1::std::io}}`"), "`std::io`");
         assert_eq!(fill_clozes("{{c1::a {{c2::b}} c}}"), "{{c1::a b c}}");
+    }
+
+    /// A card shows a cloze inside its line, whatever its answer starts with.
+    #[test]
+    fn an_answer_that_opens_its_line_opens_no_block() {
+        for (field, filled) in [
+            ("{{c1::>140}} is high", "\\>140 is high"),
+            ("High:\n{{c1::>140}}", "High:\n\\>140"),
+            ("Sign:\n{{c1::-}}", "Sign:\n\\-"),
+            ("- {{c1::>5}}\n- {{c2::1945}}. End", "- \\>5\n- 1945\\. End"),
+            ("> {{c1::# 1}}", "> \\# 1"),
+            ("{{c1::- a}}\n{{c2::- b}}", "\\- a\n\\- b"),
+            ("a {{c1::- b}}", "a - b"),
+            ("```\n{{c1::- b}}\n```", "```\n- b\n```"),
+            ("**High:\n{{c1::>140}}**", "**High:\n\\>140**"),
+            ("*{{c1::- a}}*", "*- a*"),
+            ("{{c1::a\n}}- b", "a\n\\- b"),
+            ("{{c1::a\n}}{{c2::- b}}", "a\n\\- b"),
+            ("x\n\n{{c1::    - a}}", "x\n\n\\- a"),
+            // A line that breaks only inside a hint starts nowhere once it's gone.
+            ("The {{c1::heart::organ\n}} beats", "The heart beats"),
+            ("{{c1::19::digits\n}}45. The end", "1945\\. The end"),
+            ("{{c1::::organ\n}} beats", "beats"),
+            ("{{c1::\n- a\n- b}}", "\n- a\n- b"),
+            ("| a |\n| - |\n| {{c1::- b}} |", "| a |\n| - |\n| - b |"),
+        ] {
+            assert_eq!(fill_clozes(field), filled);
+        }
+    }
+
+    /// Code and HTML show a `\` as it is written.
+    #[test]
+    fn a_line_an_answer_makes_code_is_filled_as_written() {
+        for (field, filled) in [
+            ("{{c1::~~~}}\n{{c2::>5}}", "~~~\n>5"),
+            ("{{c1::```}}\n{{c2::    - b}}\n{{c3::```}}\n{{c4::- c}}", "```\n    - b\n```\n\\- c"),
+            ("a\r\n\r\n{{c1::~~~}}\r\n{{c2::>5}}", "a\r\n\r\n~~~\r\n>5"),
+            ("- {{c1::~~~}}\n  {{c2::>5}}\n\n{{c3::>6}}", "- ~~~\n  >5\n\n\\>6"),
+            ("> {{c1::~~~}}\n> {{c2::>5}}", "> ~~~\n> >5"),
+            ("{{c1::<div>}}\n{{c2::>5}}", "<div>\n>5"),
+            ("{{c1::<!-- a -->}}\n{{c2::>5}}", "<!-- a -->\n\\>5"),
+            // A quote's fence ends with it, and one after an escaped sign opens nothing.
+            ("> {{c1::~~~}}\n{{c2::>5}}", "> ~~~\n\\>5"),
+            ("{{c1::- ~~~}}\n{{c2::>5}}", "\\- ~~~\n\\>5"),
+            ("{{c1::text}}\n{{c2::>5}}", "text\n\\>5"),
+            // An indent that would undo a fence or HTML goes; one in code stays.
+            ("{{c1::~~~}}\n{{c2::    ~~~}}\n{{c3::>5}}", "~~~\n~~~\n\\>5"),
+            ("{{c1::    ~~~}}\n{{c2::>5}}", "~~~\n>5"),
+            ("a:\n{{c1::    <div>}}\n{{c2::>5}}", "a:\n<div>\n>5"),
+            ("{{c1::    ~~~\nx = 1}}\n{{c2::# note}}\n{{c3::~~~}}", "~~~\nx = 1\n# note\n~~~"),
+            ("{{c1::    ```}}\n{{c2::  - a}}", "```\n  - a"),
+            ("  {{c1::   ```}}\n{{c2::>5}}", "  ```\n>5"),
+            ("{{c1::<pre>def f():}}\n{{c2::    return 1}}\n</pre>", "<pre>def f():\n    return 1\n</pre>"),
+        ] {
+            assert_eq!(fill_clozes(field), filled, "{field:?}");
+        }
     }
 
     fn numbers(text: &str) -> Vec<u16> {

@@ -5,6 +5,8 @@
 
 use std::fmt::Write;
 
+use kata_render::inside_a_line;
+
 /// White space as JavaScript's `\s` and `trim` see it.
 pub(crate) fn space(c: char) -> bool {
     matches!(
@@ -250,68 +252,10 @@ pub(crate) fn entity_like(after: &str) -> bool {
     body > 0 && b.get(start + body) == Some(&b';') && (start > 0 || b[0].is_ascii_alphabetic())
 }
 
-/// A list, heading or quote marker at a line's start, escaped.
+/// A list, heading or quote marker at a line's start, escaped. `s` may start
+/// inside a line: a marker escaped there shows the same.
 fn escape_markers(s: &str) -> String {
-    let c: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len() + 4);
-    let mut i = 0;
-    let mut line_start = true;
-    while i < c.len() {
-        if !line_start {
-            line_start = line_end(c[i]);
-            out.push(c[i]);
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        while j < c.len() && space(c[j]) {
-            j += 1;
-        }
-        // A line of only `-` or `=` would underline the line above into a
-        // heading. (A `~~~` fence can't open: its tildes are escaped.)
-        let line_end_at = c[j..].iter().position(|&x| line_end(x)).map_or(c.len(), |p| j + p);
-        let only = |m: char| c[j..line_end_at].iter().all(|&x| x == m || space(x));
-        if j < line_end_at && ((c[j] == '-' && only('-')) || (c[j] == '=' && only('='))) {
-            out.extend(&c[i..j]);
-            out.push('\\');
-            i = j;
-            line_start = false;
-            continue;
-        }
-        let mut digits = j;
-        while digits < c.len() && c[digits].is_ascii_digit() {
-            digits += 1;
-        }
-        let marker = if j < c.len() && "#>+-".contains(c[j]) {
-            Some((j + 1, false))
-        } else if digits > j && c.get(digits) == Some(&'.') {
-            Some((digits + 1, true))
-        } else {
-            None
-        };
-        match marker {
-            Some((end, numbered)) if c.get(end).is_some_and(|&w| space(w)) => {
-                out.extend(&c[i..j]);
-                if numbered {
-                    out.extend(&c[j..end - 1]);
-                    out.push_str("\\.");
-                } else {
-                    out.push('\\');
-                    out.push(c[j]);
-                }
-                out.push(c[end]);
-                line_start = line_end(c[end]);
-                i = end + 1;
-            }
-            _ => {
-                // Every line start inside this run of space fails alike.
-                out.extend(&c[i..j]);
-                line_start = false;
-                i = j;
-            }
-        }
-    }
-    out
+    s.split_inclusive(line_end).map(inside_a_line).collect()
 }
 
 /// A name as JavaScript's `encodeURI` writes it, except that a name
