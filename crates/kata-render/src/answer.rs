@@ -3,7 +3,7 @@
 //! card reads that text as Markdown or shows it as it is written.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU16;
 
@@ -11,13 +11,18 @@ use comrak::Arena;
 use comrak::nodes::NodeValue;
 use html5ever::TokenizerResult;
 use html5ever::tendril::StrTendril;
-use html5ever::tokenizer::{BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
+use html5ever::tokenizer::states::RawKind;
+use html5ever::tokenizer::{
+    BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+};
 
 use crate::cloze::{self, Found, HINT, Marker, kept_hints, next_marker, scan};
 use crate::dollars::{Piece, pieces};
-use crate::markdown;
+use crate::highlight::Highlighter;
+use crate::markdown::{self, Raw};
 use crate::math::is_maths;
 use crate::plain::{Plain, already_plain, answer_alone, plain_text, trimmed_lines};
+use crate::sanitise::CLEARED;
 
 /// The hidden text of one cloze. On its own the text doesn't say what it
 /// was in, and `a*b*c` is one thing in a sentence and another in code.
@@ -47,8 +52,12 @@ impl ClozeAnswer<'_> {
             Reads::Markdown => plain_text(&answer_alone(&self.text)),
             Reads::AsWritten => Plain { text: trimmed_lines(&self.text), code: false },
             Reads::Html => {
-                let text = maths_alone(&self.text).unwrap_or_else(|| html_text(&with_signs(&self.text)));
-                Plain { text: trimmed_lines(&text), code: false }
+                let alone = dollars_alone(&self.text);
+                let shown = html_text(&with_signs(&self.text, alone.is_some()));
+                let maths = alone.and_then(|dollars| {
+                    shown.trim().strip_prefix(dollars).and_then(|rest| rest.strip_suffix(dollars))
+                });
+                Plain { text: trimmed_lines(maths.unwrap_or(&shown)), code: false }
             }
         }
     }
@@ -175,26 +184,28 @@ fn clozes_in(literal: &str) -> Vec<(u32, &str)> {
     found
 }
 
-/// The maths HTML shows, without its dollars, when it shows nothing else. A `<`
-/// in maths opens no tag.
-fn maths_alone(html: &str) -> Option<String> {
+/// The dollars around the maths HTML shows, when it shows nothing else.
+fn dollars_alone(html: &str) -> Option<&str> {
     let mut alone = None;
     for piece in pieces(html) {
         match piece {
-            Piece::Maths { maths, .. } if alone.is_none() => alone = Some(maths),
+            Piece::Maths { dollars, .. } if alone.is_none() => alone = Some(dollars),
             Piece::Words(words) if html_text(words).trim().is_empty() => {}
             _ => return None,
         }
     }
-    alone.map(|maths| html_text(&maths.replace('<', "&lt;")))
+    alone
 }
 
-/// `html` with each `<` in its maths written as a sign, unless a tag ends there
-/// too.
-fn with_signs(html: &str) -> String {
+/// `html` with each `<` in its maths written as a sign, but where a tag could
+/// end in the maths too. In maths `alone`, `a<b>c` is taken for signs: a tag
+/// there is one that ends an element, or a line.
+fn with_signs(html: &str, alone: bool) -> String {
+    let tags: &[&str] = if alone { &["</", "<br>", "<br/", "<br "] } else { &[">"] };
+    let has_tags = |maths: &str| tags.iter().any(|tag| maths.contains(tag));
     let written = |piece| match piece {
         Piece::Words(words) => words.to_owned(),
-        Piece::Maths { dollars, maths } if maths.contains('>') => format!("{dollars}{maths}{dollars}"),
+        Piece::Maths { dollars, maths } if has_tags(maths) => format!("{dollars}{maths}{dollars}"),
         Piece::Maths { dollars, maths } => format!("{dollars}{}{dollars}", maths.replace('<', "&lt;")),
     };
     pieces(html).into_iter().map(written).collect()
@@ -212,6 +223,21 @@ pub fn opens_html(markdown: &str) -> bool {
     root.first_child().is_some_and(|first| matches!(first.data().value, NodeValue::HtmlBlock(_)))
 }
 
+/// `markdown`, the text of one answer, as HTML that shows in a block of it, where
+/// Markdown isn't read, what it shows in its line.
+#[must_use]
+pub fn as_html(markdown: &str) -> String {
+    if let Some(text) = already_plain(markdown) {
+        return text.to_owned();
+    }
+    // Read as a cloze's, so a sign it starts with opens no list or heading.
+    let marked = cloze::mark(&format!("{{{{c1::{markdown}}}}}"));
+    let html = markdown::to_html(&marked.text, &markdown::options(), Raw::Html, &Highlighter::new()).html;
+    let html = cloze::strip(html.trim());
+    let line = html.strip_prefix("<p>").and_then(|rest| rest.strip_suffix("</p>"));
+    line.filter(|line| !line.contains("<p>")).unwrap_or(&html).to_owned()
+}
+
 /// The text HTML shows: its entities their characters, and its tags gone, a
 /// new line where one starts or ends a line of its own.
 #[must_use]
@@ -221,23 +247,51 @@ pub fn html_text(html: &str) -> String {
     let tokenizer = Tokenizer::new(TextOnly::default(), TokenizerOpts::default());
     while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
     tokenizer.end();
-    tokenizer.sink.0.into_inner()
+    tokenizer.sink.text.into_inner()
 }
 
-/// Gathers the text among the tokens of HTML.
+/// Gathers the text among the tokens of HTML, less what a card leaves out.
 #[derive(Default)]
-struct TextOnly(RefCell<String>);
+struct TextOnly {
+    text: RefCell<String>,
+    /// How many templates are open here, and whether another element left out
+    /// with all it holds is.
+    templates: Cell<usize>,
+    in_cleared: Cell<bool>,
+}
 
 impl TokenSink for TextOnly {
     type Handle = ();
 
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        let shows = self.templates.get() == 0 && !self.in_cleared.get();
         match token {
-            Token::CharacterTokens(text) => self.0.borrow_mut().push_str(&text),
-            Token::TagToken(tag) if breaks_line(&tag.name) => self.0.borrow_mut().push('\n'),
+            Token::TagToken(tag) if CLEARED.contains(&&*tag.name) => return self.clear(&tag),
+            Token::CharacterTokens(text) if shows => self.text.borrow_mut().push_str(&text),
+            Token::TagToken(tag) if shows && breaks_line(&tag.name) => self.text.borrow_mut().push('\n'),
             _ => {}
         }
         TokenSinkResult::Continue
+    }
+}
+
+impl TextOnly {
+    /// Leave out what is in this element. Only a template holds tags: in the
+    /// others all is text, up to the end tag.
+    fn clear(&self, tag: &Tag) -> TokenSinkResult<()> {
+        let opens = tag.kind == TagKind::StartTag;
+        if &*tag.name == "template" {
+            let open = self.templates.get();
+            self.templates.set(if opens { open + 1 } else { open.saturating_sub(1) });
+            return TokenSinkResult::Continue;
+        }
+        self.in_cleared.set(opens);
+        match &*tag.name {
+            _ if !opens => TokenSinkResult::Continue,
+            "script" => TokenSinkResult::RawData(RawKind::ScriptData),
+            "textarea" | "title" => TokenSinkResult::RawData(RawKind::Rcdata),
+            _ => TokenSinkResult::RawData(RawKind::Rawtext),
+        }
     }
 }
 

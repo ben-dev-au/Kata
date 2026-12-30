@@ -24,7 +24,7 @@ mod segment;
 #[path = "../tests/common/timing.rs"]
 mod timing;
 
-pub use answer::{ClozeAnswer, Reads, all_cloze_answers, cloze_answers, html_text, opens_html};
+pub use answer::{ClozeAnswer, Reads, all_cloze_answers, as_html, cloze_answers, html_text, opens_html};
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
 pub use cloze::{blank_clozes, cloze_numbers, fill_clozes};
 pub use dollars::{Piece, pieces};

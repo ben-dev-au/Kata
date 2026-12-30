@@ -115,6 +115,9 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
         "heat<br>stir",
         "<p>heat</p><p>stir</p>",
         r#"<img src="a.png">"#,
+        "$a<br>b$",
+        "<script>$x$</script>",
+        "<style>all of it",
     ] {
         let front = format!("<table><tr><td>{{{{c1::{hidden}}}}}</td></tr></table>");
         assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, ""), None, "{hidden:?}");
@@ -143,6 +146,19 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
         ("https://a.org/odata?$filter=a&$top=5", "https://a.org/odata?$filter=a&$top=5"),
         ("<code>$HOME:$PATH</code>", "$HOME:$PATH"),
         ("USD ($), AUD (A$)", "USD ($), AUD (A$)"),
+        // A tag in maths is one, but a sign beside a letter opens none.
+        ("<div>$<b>x</b>$</div>", "x"),
+        ("$<font color=\"red\">x</font> < y$ here", "$x < y$ here"),
+        ("$a<b>c$", "a<b>c"),
+        ("$x<b>y</b>z$ or $<i>$", "$xyz$ or $$"),
+        // What the card leaves out is no part of it, whatever it holds.
+        ("<script>wrong</script>right", "right"),
+        ("<script>if (a<b) { c }</script>right", "right"),
+        ("<style>$x$</style>right", "right"),
+        ("<title>a</title><textarea><b>b</textarea><noscript><i>c</i></noscript>right", "right"),
+        ("<template>a<template>b</template>c</template>right", "right"),
+        ("<template><script></template></script>a</template>right", "right"),
+        ("<template></style>a</template>right</script></template>", "right"),
     ] {
         let front = format!("<table><tr><td>{{{{c1::{hidden}}}}}</td></tr></table>");
         assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, ""), Some(text(shown)));

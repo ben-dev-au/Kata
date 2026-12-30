@@ -8,8 +8,8 @@ use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
 use kata_render::{
-    ClozeAnswer, Piece, Reads, all_cloze_answers, answer_alone, blank_clozes, fill_clozes, html_text,
-    opens_html, pieces, trimmed_lines,
+    ClozeAnswer, Piece, Reads, all_cloze_answers, answer_alone, as_html, blank_clozes, fill_clozes,
+    html_text, opens_html, pieces, plain_text, trimmed_lines,
 };
 
 use super::SkipWhy;
@@ -66,7 +66,8 @@ impl Shape {
             let answers = all_cloze_answers(&self.front);
             let shows = |answer: &ClozeAnswer<'_>| match answer.reads {
                 Reads::AsWritten => !answer.text.trim().is_empty(),
-                Reads::Markdown | Reads::Html => !is_blank(&answer.text),
+                Reads::Markdown => !is_blank(&answer.text),
+                Reads::Html => !is_blank_html(&answer.text),
             };
             join_answers(&answers.into_values().flatten().filter(shows).collect::<Vec<_>>())
         } else {
@@ -82,8 +83,13 @@ impl Shape {
     }
 }
 
-/// Whether `text` shows only space, a hard one written as HTML among it.
-fn is_blank(text: &str) -> bool {
+/// Whether `markdown` shows only space, a hard one written as `&nbsp;` among it.
+/// Without its semicolon, that is a word.
+fn is_blank(markdown: &str) -> bool {
+    is_blank_html(markdown) && plain_text(&answer_alone(markdown)).text.is_empty()
+}
+
+fn is_blank_html(text: &str) -> bool {
     !text.contains('<') && html_text(text).trim().is_empty()
 }
 
@@ -102,7 +108,8 @@ fn join_answers(answers: &[ClozeAnswer<'_>]) -> String {
     // only the signs of HTML count.
     let in_html = |answer: &ClozeAnswer<'_>| match answer.reads {
         Reads::AsWritten => answer.text.trim().replace('&', "&amp;").replace('<', "&lt;"),
-        Reads::Html | Reads::Markdown => answer.text.trim().to_owned(),
+        Reads::Html => answer.text.trim().to_owned(),
+        Reads::Markdown => as_html(answer.text.trim()),
     };
     answers.iter().map(in_html).collect::<Vec<_>>().join(", ")
 }
@@ -331,6 +338,16 @@ mod tests {
         }
         let two = shape(CardKind::Cloze, "x {{c1:: }} y {{c2::two}}", "", "").asked(Some(CardKind::Typed));
         assert_eq!(two.unwrap().back, "two");
+        // Markdown needs an entity's semicolon, as HTML doesn't.
+        for (front, back) in [
+            ("x {{c1::&nbsp}} y", "&nbsp"),
+            ("x {{c1::&#32}} y", "&#32"),
+            ("<table><tr><td>{{c1::&amp;nbsp}}</td></tr></table>", "&nbsp"),
+            ("x {{c1::![](a.png)}} y", "![](a.png)"),
+        ] {
+            let made = shape(CardKind::Cloze, front, "", "").asked(Some(CardKind::Typed)).unwrap();
+            assert_eq!((made.kind, made.back.as_str()), (CardKind::Typed, back), "{front}");
+        }
         // In code it is what the card asks for.
         let code = shape(CardKind::Cloze, "`{{c1::&nbsp;}}`", "", "").asked(Some(CardKind::Typed));
         assert_eq!(code.unwrap().back, r"\&nbsp;");
@@ -355,6 +372,31 @@ mod tests {
             assert_eq!(made(inline, "x*y*z"), format!(r"{inline}, x\*y\*z, a\*b \< c"));
         }
         assert_eq!(made("Paris", "<div>Rome</div>"), r"Paris, <div>Rome</div>, a\*b \< c");
+    }
+
+    #[test]
+    fn markdown_after_a_block_of_html_shows_as_it_did_in_its_card() {
+        let made = |blank: &str, second: &str| {
+            let front = format!(
+                "{blank}<table><tr><td>{{{{c2::<div>one</div>}}}}</td></tr></table>\n\n{{{{c3::{second}}}}}"
+            );
+            shape(CardKind::Cloze, &front, "", "").asked(Some(CardKind::Typed)).unwrap().back
+        };
+        for blank in ["", "{{c1:: }}\n\n"] {
+            for (second, shown) in [
+                ("**two**", "<strong>two</strong>"),
+                ("`a<b`", "<code>a&lt;b</code>"),
+                ("a & b", "a &amp; b"),
+                ("two", "two"),
+                ("<b>two</b>", "<b>two</b>"),
+                // As in its line, where no sign opens a list or a rule.
+                ("- *two*", "- <em>two</em>"),
+                ("___", "___"),
+                ("`a::b` & c", "<code>a::b</code> &amp; c"),
+            ] {
+                assert_eq!(made(blank, second), format!("<div>one</div>, {shown}"));
+            }
+        }
     }
 
     #[test]
