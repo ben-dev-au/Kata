@@ -14,7 +14,9 @@ use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
 
 use crate::cloze::{self, Found, HINT, Marker, kept_hints, next_marker, scan};
+use crate::dollars::{Piece, pieces};
 use crate::markdown;
+use crate::math::is_maths;
 use crate::plain::{Plain, already_plain, answer_alone, plain_text, trimmed_lines};
 
 /// The hidden text of one cloze. On its own the text doesn't say what it
@@ -44,7 +46,10 @@ impl ClozeAnswer<'_> {
         match self.reads {
             Reads::Markdown => plain_text(&answer_alone(&self.text)),
             Reads::AsWritten => Plain { text: trimmed_lines(&self.text), code: false },
-            Reads::Html => Plain { text: trimmed_lines(&html_text(&self.text)), code: false },
+            Reads::Html => {
+                let text = maths_alone(&self.text).unwrap_or_else(|| html_text(&with_signs(&self.text)));
+                Plain { text: trimmed_lines(&text), code: false }
+            }
         }
     }
 }
@@ -114,19 +119,38 @@ fn written(text: &str, kept: &BTreeSet<u32>) -> HashMap<u32, (Cow<'static, str>,
             NodeValue::HtmlBlock(html) => (&html.literal, Reads::Html),
             _ => continue,
         };
+        let maths = match &node.value {
+            NodeValue::Math(_) | NodeValue::MathBlock(_) => true,
+            NodeValue::CodeBlock(code) => is_maths(&code.info),
+            _ => false,
+        };
         for (occurrence, inside) in clozes_in(literal) {
             let answer = if kept.contains(&occurrence) {
                 inside.rsplit_once(HINT).map_or(inside, |(answer, _)| answer)
             } else {
                 inside
             };
-            let answer = cloze::strip(answer).into_owned();
-            // An answer that is all maths is the maths, not its dollars.
-            let reads = if reads == Reads::Html && is_maths(&answer) { Reads::Markdown } else { reads };
+            let answer = cloze::strip(answer);
+            let answer = if maths { signs_of_maths(&answer) } else { answer.into_owned() };
             found.insert(occurrence, (Cow::Owned(answer), reads));
         }
     }
     found
+}
+
+/// `maths` with each sign that has a backslash only to be shown, as `50\%`
+/// has, as the sign it shows.
+fn signs_of_maths(maths: &str) -> String {
+    let mut shown = String::with_capacity(maths.len());
+    let mut signs = maths.chars();
+    while let Some(sign) = signs.next() {
+        let after = if sign == '\\' { signs.next() } else { None };
+        if !after.is_some_and(|c| "%{}$&#_|".contains(c)) {
+            shown.push(sign);
+        }
+        shown.extend(after);
+    }
+    shown
 }
 
 /// Each cloze that opens and closes in `literal`, marked, and what is
@@ -151,10 +175,29 @@ fn clozes_in(literal: &str) -> Vec<(u32, &str)> {
     found
 }
 
-/// Whether `text` is one piece of maths, dollars and all.
-fn is_maths(text: &str) -> bool {
-    let inside = |fence: &str| text.trim().strip_prefix(fence)?.strip_suffix(fence);
-    inside("$$").or_else(|| inside("$")).is_some_and(|maths| !maths.is_empty() && !maths.contains('$'))
+/// The maths HTML shows, without its dollars, when it shows nothing else. A `<`
+/// in maths opens no tag.
+fn maths_alone(html: &str) -> Option<String> {
+    let mut alone = None;
+    for piece in pieces(html) {
+        match piece {
+            Piece::Maths { maths, .. } if alone.is_none() => alone = Some(maths),
+            Piece::Words(words) if html_text(words).trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    alone.map(|maths| html_text(&maths.replace('<', "&lt;")))
+}
+
+/// `html` with each `<` in its maths written as a sign, unless a tag ends there
+/// too.
+fn with_signs(html: &str) -> String {
+    let written = |piece| match piece {
+        Piece::Words(words) => words.to_owned(),
+        Piece::Maths { dollars, maths } if maths.contains('>') => format!("{dollars}{maths}{dollars}"),
+        Piece::Maths { dollars, maths } => format!("{dollars}{}{dollars}", maths.replace('<', "&lt;")),
+    };
+    pieces(html).into_iter().map(written).collect()
 }
 
 /// Whether `markdown` starts with a block of HTML, in which nothing else is
@@ -171,7 +214,8 @@ pub fn opens_html(markdown: &str) -> bool {
 
 /// The text HTML shows: its entities their characters, and its tags gone, a
 /// new line where one starts or ends a line of its own.
-fn html_text(html: &str) -> String {
+#[must_use]
+pub fn html_text(html: &str) -> String {
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(html));
     let tokenizer = Tokenizer::new(TextOnly::default(), TokenizerOpts::default());

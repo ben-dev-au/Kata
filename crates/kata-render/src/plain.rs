@@ -93,7 +93,8 @@ fn written<'a>(root: &'a AstNode<'a>, text_of: impl Fn(&str) -> String) -> Strin
 }
 
 /// The lines of `text`, each trimmed, less the empty ones.
-pub(crate) fn trimmed_lines(text: &str) -> String {
+#[must_use]
+pub fn trimmed_lines(text: &str) -> String {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }
 

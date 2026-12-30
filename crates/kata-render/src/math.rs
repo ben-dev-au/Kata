@@ -24,9 +24,7 @@ pub(crate) fn mark<'a>(root: &'a AstNode<'a>) {
                 let style = if math.display_math { "display" } else { "inline" };
                 NodeValue::HtmlInline(element("span", style, &math.literal))
             }
-            NodeValue::CodeBlock(code) if code.info.split_whitespace().next() == Some("math") => {
-                block(&code.literal)
-            }
+            NodeValue::CodeBlock(code) if is_maths(&code.info) => block(&code.literal),
             NodeValue::MathBlock(math) => block(&math.literal),
             _ => continue,
         };
@@ -48,4 +46,9 @@ fn element(tag: &str, style: &str, tex: &str) -> String {
     html.push_str(tag);
     html.push('>');
     html
+}
+
+/// Whether a block of code with this info string is maths.
+pub fn is_maths(info: &str) -> bool {
+    info.split_whitespace().next() == Some("math")
 }

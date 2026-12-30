@@ -89,6 +89,14 @@ fn a_cloze_in_code_is_answered_as_it_is_written() {
         ("Use `{{c1::a*b*c}}` here", "a*b*c"),
         ("`{{c1::&amp;}}` and `{{c2::x}}`", "&amp;"),
         ("$x = {{c1::a*b*c}}$", "a*b*c"),
+        // Maths shows a sign written after a backslash as the sign.
+        (r"Water is ${{c1::50\%}}$ of it", "50%"),
+        (r"$S = {{c1::\{1,2\} }}$", "{1,2}"),
+        (r"$$P = {{c1::\$5}}$$", "$5"),
+        (r"$x = {{c1::\|v\|}}$", "|v|"),
+        ("```math\nx = {{c1::50\\%}}\n```", "50%"),
+        (r"$x = {{c1::a \\% \frac{1}{2}}}$", r"a \\% \frac{1}{2}"),
+        (r"`printf {{c1::50\%}}`", r"50\%"),
         ("$$\n{{c1::a_1*b_2*c}}\n$$", "a_1*b_2*c"),
         ("<pre>\n{{c1::<b>a*b*c</b> &amp; d}}\n</pre>", "a*b*c & d"),
     ] {
@@ -116,6 +124,29 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
     // Maths is typed without its dollars, there as anywhere.
     let maths = "<table><tr><td>{{c1::$x^2$}}</td></tr></table>";
     assert_eq!(answer_of(CardKind::Cloze, cloze(1), maths, ""), Some(text("x^2")));
+    // Among words the card shows its dollars, as it does those of a price or a variable.
+    for (hidden, shown) in [
+        (r"the area is $\pi r^2$, or $5 &amp; up", r"the area is $\pi r^2$, or $5 & up"),
+        ("&#36;HOME:&#36;", "$HOME:$"),
+        // All maths, whatever is in it.
+        ("$$\nx^2\n$$", "x^2"),
+        ("$]0,1[$", "]0,1["),
+        ("$a<b$", "a<b"),
+        ("<b>$x^2$</b>", "x^2"),
+        (r#"<a href="https://a.org">$x$</a>"#, "x"),
+        ("$x^2$&nbsp;", "x^2"),
+        ("$x^2$<br>", "x^2"),
+        ("$x$ $y$", "$x$ $y$"),
+        ("$x$ if $x<y$ holds", "$x$ if $x<y$ holds"),
+        ("<code>$A</code>:<code>$B</code>", "$A:$B"),
+        ("$a &lt; b$", "a < b"),
+        ("https://a.org/odata?$filter=a&$top=5", "https://a.org/odata?$filter=a&$top=5"),
+        ("<code>$HOME:$PATH</code>", "$HOME:$PATH"),
+        ("USD ($), AUD (A$)", "USD ($), AUD (A$)"),
+    ] {
+        let front = format!("<table><tr><td>{{{{c1::{hidden}}}}}</td></tr></table>");
+        assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, ""), Some(text(shown)));
+    }
 }
 
 /// Beside code, a cloze in prose is still read as Markdown, whatever spaces
