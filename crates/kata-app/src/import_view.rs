@@ -9,10 +9,11 @@ use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
 use kata_import::apply::{ImportSummary, Progress, Stage};
-use kata_import::plan::{self, Again, Choices, ImportPlan, SkipWhy, Why};
+use kata_import::plan::{self, Again, CheckGroup, Choices, Held, ImportPlan, SkipWhy, Together, Why};
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
 
+use crate::import_check::{AloneOptions, GroupOptions, GroupView, TypeOptions};
 use crate::import_table::{DeckRowView, FieldSide, RowOptions};
 
 /// How a file's cards that are already here come in again (decision 85).
@@ -93,6 +94,15 @@ pub struct PlanOptions {
     /// Where each source type's fields go, by the type's id.
     #[serde(default)]
     pub fields: BTreeMap<String, Vec<FieldSide>>,
+    /// What each source type's cards come in as, by the type's id.
+    #[serde(default)]
+    pub types: HashMap<String, TypeOptions>,
+    /// How each card that lacks something was settled, by its key.
+    #[serde(default)]
+    pub settled: HashMap<String, AloneOptions>,
+    /// How those of a type that lack the same were settled together.
+    #[serde(default)]
+    pub groups: Vec<GroupOptions>,
 }
 
 /// What was chosen on a deck's row.
@@ -119,6 +129,15 @@ impl PlanOptions {
                 .iter()
                 .map(|(id, sides)| (id.clone(), sides.iter().map(|&s| s.into()).collect()))
                 .collect(),
+            types: self.types.iter().map(|(id, said)| (id.clone(), (*said).into())).collect(),
+            // The person is there to settle what a card lacks.
+            asks: true,
+            settled: self.settled.iter().map(|(key, alone)| (key.clone(), alone.into())).collect(),
+            groups: self.groups.iter().enumerate().fold(HashMap::new(), |mut groups, (at, g)| {
+                let of: &mut Vec<_> = groups.entry((g.r#type.clone(), g.why.into())).or_default();
+                of.push(Together { at, settle: (&g.settle).into(), except: g.except.clone() });
+                groups
+            }),
             taken: HashSet::new(),
         }
     }
@@ -144,6 +163,11 @@ pub struct PlanView {
     /// from an earlier export.
     pub cards_at: Vec<CardAt>,
     pub types: Vec<TypeView>,
+    /// The cards that lack something, by their type and what that is, the
+    /// smallest group first.
+    pub checks: Vec<GroupView>,
+    /// What the file holds, whatever is chosen.
+    pub in_file: InFileView,
     pub content: ContentView,
     pub progress: ProgressView,
     pub media: MediaView,
@@ -198,6 +222,20 @@ pub struct TypeView {
     pub styled: bool,
     pub notes: u32,
     pub fields: Vec<FieldView>,
+    /// Its cards were chosen to stay out.
+    pub out: bool,
+    /// The field that holds the shapes over a picture, which has no words.
+    pub shapes: Option<usize>,
+    /// The side none of its fields fill, which each of its cards lacks.
+    pub lacks: Option<FieldSide>,
+}
+
+/// What a file holds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InFileView {
+    pub reviews: u32,
+    pub images: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -205,6 +243,8 @@ pub struct TypeView {
 pub struct FieldView {
     pub name: String,
     pub side: FieldSide,
+    /// Where it goes unless chosen.
+    pub usual: FieldSide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -262,7 +302,7 @@ pub struct AgainView {
     pub deleted_in_kata: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkipView {
     ImageOcclusion,
@@ -394,6 +434,13 @@ fn skipped(list: &[(SkipWhy, u32)]) -> Vec<Count<SkipView>> {
     list.iter().map(|&(why, count)| Count { why: why.into(), count }).collect()
 }
 
+/// Those left out that can't be settled: the rest are asked about.
+fn not_asked(list: &[(SkipWhy, u32)], checks: &[CheckGroup]) -> Vec<Count<SkipView>> {
+    let asked = |why| checks.iter().filter(|g| g.why == why).map(|g| g.asks).sum::<u32>();
+    let left = list.iter().map(|&(why, count)| (why, count.saturating_sub(asked(why))));
+    skipped(&left.filter(|&(_, count)| count > 0).collect::<Vec<_>>())
+}
+
 impl From<SkipWhy> for SkipView {
     fn from(why: SkipWhy) -> SkipView {
         match why {
@@ -412,8 +459,26 @@ impl From<SkipWhy> for SkipView {
     }
 }
 
+impl From<SkipView> for SkipWhy {
+    fn from(why: SkipView) -> SkipWhy {
+        match why {
+            SkipView::ImageOcclusion => SkipWhy::ImageOcclusion,
+            SkipView::TooLarge => SkipWhy::TooLarge,
+            SkipView::NoCards => SkipWhy::NoCards,
+            SkipView::BadId => SkipWhy::BadId,
+            SkipView::EmptyFront => SkipWhy::EmptyFront,
+            SkipView::EmptyBack => SkipWhy::EmptyBack,
+            SkipView::NoCloze => SkipWhy::NoCloze,
+            SkipView::Repeat => SkipWhy::Repeat,
+            SkipView::AlreadyHere => SkipWhy::AlreadyHere,
+            SkipView::DeletedHere => SkipWhy::DeletedHere,
+            SkipView::Pictures => SkipWhy::Pictures,
+        }
+    }
+}
+
 /// What the page is told of `plan`, made with `choices`. `name` names a
-/// collection already here.
+/// collection already here; `held` tells what each field of some notes holds.
 pub fn plan_view(
     plan: &ImportPlan,
     choices: &Choices,
@@ -421,7 +486,9 @@ pub fn plan_view(
     chosen: AgainChoice,
     name: impl Fn(CollectionId) -> String,
     columns: Option<ColumnsView>,
+    held: impl Fn(&[usize]) -> Vec<Vec<Held>>,
 ) -> PlanView {
+    let checks = plan.table.checks(choices);
     PlanView {
         version: 0,
         file: file.to_string(),
@@ -444,6 +511,8 @@ pub fn plan_view(
             .map(|(key, path)| CardAt { key, path })
             .collect(),
         types: plan.types.iter().map(type_view).collect(),
+        checks: checks.iter().map(|group| GroupView::new(group, &held)).collect(),
+        in_file: InFileView::default(),
         content: ContentView { removed: plan.content.removed, read_as_text: plan.content.read_as_text },
         progress: ProgressView {
             new: plan.progress.new,
@@ -472,7 +541,7 @@ pub fn plan_view(
             deleted_in_kata: a.deleted_in_kata,
         }),
         chosen,
-        skipped: skipped(&plan.skipped),
+        skipped: not_asked(&plan.skipped, &checks),
         columns,
         comes_back: Vec::new(),
     }
@@ -489,8 +558,16 @@ fn type_view(t: &plan::PlannedType) -> TypeView {
         fields: t
             .fields
             .iter()
-            .map(|(name, side)| FieldView { name: name.clone(), side: (*side).into() })
+            .zip(&t.usual)
+            .map(|((name, side), usual)| FieldView {
+                name: name.clone(),
+                side: (*side).into(),
+                usual: (*usual).into(),
+            })
             .collect(),
+        out: t.out,
+        shapes: t.shapes,
+        lacks: t.lacks.map(FieldSide::from),
     }
 }
 

@@ -52,6 +52,8 @@ import {
   type CardRow,
   type RowTag,
   type ImportPlan,
+  type ImportNotes,
+  type NotesOf,
   type ImportRun,
   type IntoCollection,
   type PlanOptions,
@@ -1859,6 +1861,10 @@ export class FakeCore implements CoreApi {
     return this.#answer(() => this.#imports.card(id, path, key));
   }
 
+  importNotes(id: ImportId, of: NotesOf, from: number, count: number): Promise<ImportNotes> {
+    return this.#answer(() => this.#imports.notes(id, of, from, count));
+  }
+
   importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]> {
     return this.#answer(() => this.#imports.tags(id, path, card));
   }
@@ -2150,6 +2156,11 @@ export class FakeCore implements CoreApi {
   /** Tests: a file dropped on the window, named `name`; text files carry `text`. */
   dropFile(name: string, text: string | null = null): ImportId {
     return this.#imports.drop(name, text);
+  }
+
+  /** Tests: `text` was written in the field `at` of a package's card kept by `key`, where it was made. */
+  mendCard(key: string, at: number, text: string): void {
+    this.#imports.mend(key, at, text);
   }
 
   /** Tests: imports write `batches` and then wait, until `resumeImport`. */

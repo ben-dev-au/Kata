@@ -13,7 +13,7 @@ function decks(options: PlanOptions): Record<string, unknown> {
 }
 
 test("nothing chosen sends nothing", () => {
-  expect(toOptions(NONE)).toEqual({ decks: [], cards: {}, fields: {} });
+  expect(toOptions(NONE)).toEqual({ decks: [], cards: {}, fields: {}, types: {}, settled: {}, groups: [] });
 });
 
 test("a choice is sent for its own row, and going back sends nothing", () => {

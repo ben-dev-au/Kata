@@ -6,6 +6,7 @@
 //! choice changes.
 
 mod anki;
+mod check;
 mod choices;
 mod classify;
 mod place;
@@ -21,11 +22,17 @@ use kata_core::ids::CardId;
 use kata_core::model::CardKind;
 use kata_core::store::{ImportCard, ImportCollection};
 
-pub use anki::{Index, Preview, build, build_with, preview};
-pub use choices::{Choices, RowChoice, TagChoice, TextAs};
+pub use anki::{
+    FIELD_CHARS, FieldText, Index, Preview, build, build_with, in_file, note_fields, note_sides, notes_held,
+    preview,
+};
+pub use check::{Alone, Check, Fill, Held, Settle, Stands, Together, With};
+pub use choices::{Choices, RowChoice, TagChoice, TextAs, TypeChoice};
 pub(crate) use classify::{on_front, plainly_on_front};
 pub use settle::Settling;
-pub use table::{Added, CardState, Cell, DeckRow, ROW_TAGS, RowTag, Table, TableCard, Tick};
+pub use table::{
+    Added, CardState, Cell, CheckGroup, DeckRow, ROW_TAGS, RowTag, RowType, Table, TableCard, Tick, Waiting,
+};
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 
 use crate::convert::{Changes, occlusion, strip_tags};
@@ -112,11 +119,13 @@ pub struct PlannedDeck {
 }
 
 /// A source note type and what it becomes.
+#[allow(clippy::struct_excessive_bools, reason = "separate facts about one type")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedType {
     /// What its fields' choices are kept by.
     pub id: String,
     pub name: String,
+    /// What it was chosen to come in as, or else what it is.
     pub kind: CardKind,
     /// One of the source's own types, unchanged.
     pub stock: bool,
@@ -126,6 +135,14 @@ pub struct PlannedType {
     pub markdown: bool,
     pub notes: u32,
     pub fields: Vec<(String, Side)>,
+    /// Where each field goes unless chosen.
+    pub usual: Vec<Side>,
+    /// Its cards are chosen to stay out.
+    pub out: bool,
+    /// The field that holds the shapes over a picture, which has no words.
+    pub shapes: Option<usize>,
+    /// The side none of its fields fill, which each of its cards lacks.
+    pub lacks: Option<Side>,
 }
 
 /// The progress the new cards bring, by source card (Kata's prompt).

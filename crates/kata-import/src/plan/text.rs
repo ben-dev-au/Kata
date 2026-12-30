@@ -16,12 +16,13 @@ use kata_core::store::{ImportCard, SourceState};
 use sha2::{Digest, Sha256};
 
 use super::anki::Preview;
+use super::check::{Asking, How, Settled, Stands, With};
 use super::choices::{Choices, Said, TextAs};
 use super::places::{Here, Places};
 use super::shape::Shape;
 use super::table::{CardState, Filling, Row};
 use super::{
-    ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, Progress, SkipWhy, Skips, count, dedupe,
+    ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, Progress, Side, SkipWhy, Skips, count, dedupe,
 };
 use crate::convert::escape::escape;
 use crate::convert::{Changes, ConvertOptions, markdown_as_written, to_markdown_after};
@@ -88,9 +89,18 @@ pub fn build_text(
     for at in 0..body(text).len() {
         let key = plan.apart(row_of(text, prefix.as_deref(), at));
         let said = plan.said(&key.key);
-        let row = read_row(text, roles, kind, at, &said);
-        let as_deck = plan.as_deck(&key, |said| read_row(text, roles, kind, at, said));
-        plan.card(at, row, as_deck, key, &said);
+        let read = |said: &Said, how: &How| read_row(text, roles, kind, at, said, how);
+        // Kept by no key of its own, it is settled as the others are.
+        let as_deck = plan.as_deck(&key, |said| {
+            settled(&choices, &plan.deck, "", said, |how| read(said, how)).made.ok().map(|made| made.same())
+        });
+        let mut row = read(&said, &How::default());
+        let settled = settled(&choices, &plan.deck, &key.key, &said, |how| read(&said, how));
+        if let Ok(Made { new, .. }) = &settled.made {
+            // A column of tags given to a side holds none now.
+            row.tags.retain(|t| new.tags.contains(t) || said.tags.leaves_out(t));
+        }
+        plan.card(at, row, settled, as_deck, key, &said);
     }
     plan.finish()
 }
@@ -111,10 +121,57 @@ pub fn preview_text(
     if at >= body(text).len() {
         return Err(SkipWhy::NoCards);
     }
-    let said = said_of(choices, &deck_named(text.source, &text.name), key);
-    let row = read_row(text, roles, kind, at, &said);
-    let inline = row.inline.clone();
-    Ok(Preview { new: row.card(&said)?, images: Vec::new(), inline })
+    let deck = deck_named(text.source, &text.name);
+    let said = said_of(choices, &deck, key);
+    let read = |how: &How| read_row(text, roles, kind, at, &said, how);
+    let Settled { made, check, fill } = settled(choices, &deck, key, &said, read);
+    let mut lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
+    let (new, inline) = match (made, lacks) {
+        (Err(_), Some(_)) => {
+            let how = How { fill, ..How::default() };
+            // One left out may have all it needs by now.
+            lacks = read(&how).card(&said).err();
+            let row = read(&how);
+            let inline = row.inline.clone();
+            (row.bare(&said), inline)
+        }
+        (made, _) => made.map(|made| (made.new, made.inline))?,
+    };
+    Ok(Preview { new, lacks, images: Vec::new(), inline })
+}
+
+/// A card made, with the images written into it.
+struct Made {
+    new: NewCard,
+    inline: Vec<Vec<u8>>,
+    /// What converting the cells it shows changed.
+    changes: Changes,
+}
+
+impl Made {
+    fn same(&self) -> Same {
+        same(&self.new, hashed(&self.inline))
+    }
+}
+
+/// The card the row kept by `key` makes as settled.
+fn settled(
+    choices: &Choices,
+    path: &[String],
+    key: &str,
+    said: &Said,
+    read: impl Fn(&How) -> Read,
+) -> Settled<Made> {
+    let make = |how: &How| {
+        let mut row = read(how);
+        let (inline, changes) = (std::mem::take(&mut row.inline), std::mem::take(&mut row.changes));
+        row.card(said).map(|new| Made { new, inline, changes })
+    };
+    if !choices.asks {
+        return Settled::plain(make(&How::default()));
+    }
+    // A row's key is what it reads: mended, it's another row.
+    Asking::new(choices, key, path, String::new(), |_| false).settle(make)
 }
 
 /// The rows below the header.
@@ -137,18 +194,32 @@ fn row_of(text: &TextSource, prefix: Option<&str>, at: usize) -> (String, bool) 
     (row_key(prefix, cells.iter().map(|c| (0, *c))), true)
 }
 
-fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: &Said) -> Read {
+fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: &Said, how: &How) -> Read {
     let header = if text.header { text.rows.first() } else { None };
     let mut sides: [Vec<String>; 3] = Default::default();
     let read_as = said.text.unwrap_or(TextAs::Plain);
     let mut read = Read { text: Some(read_as), ..Read::default() };
+    // A column given to a side the row lacks, or written over, isn't also
+    // what it was.
+    let given = |i: usize| {
+        let fills = |with: &Option<With>| *with == Some(With::Field(i));
+        if fills(&how.fill.front) {
+            return Role::Front;
+        }
+        match roles.get(i).copied().unwrap_or(Role::Skip) {
+            _ if fills(&how.fill.back) => Role::Back,
+            Role::Front if how.fill.front.is_some() => Role::Skip,
+            Role::Back if how.fill.back.is_some() => Role::Skip,
+            role => role,
+        }
+    };
     // A picture card's boxes and picture are written as Kata keeps them.
     let is_picture = kind == CardKind::Picture;
     let as_text = |read: &mut Read, cell: &str| {
         if is_picture { cell.trim().to_owned() } else { read.cell(text.html, cell) }
     };
     for (i, cell) in body(text)[at].iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
-        match roles.get(i).copied().unwrap_or(Role::Skip) {
+        match given(i) {
             Role::Front => sides[0].push(as_text(&mut read, cell)),
             Role::Back => sides[1].push(as_text(&mut read, cell)),
             Role::Extra => {
@@ -168,9 +239,14 @@ fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: 
             Role::Skip => {}
         }
     }
+    for (at, side) in [Side::Front, Side::Back].into_iter().enumerate() {
+        if let Some(words) = how.fill.words(side).map(str::trim).filter(|w| !w.is_empty()) {
+            sides[at].push(if is_picture { words.to_owned() } else { read.cell(Some(false), words) });
+        }
+    }
     let [front, back, extra] = sides.map(|parts| parts.join("\n\n"));
     let kind = if !is_picture && has_cloze(&front) { CardKind::Cloze } else { kind };
-    read.shape = Some(Shape { kind, front, back, extra });
+    read.shape = Some(Shape { kind, front, back, extra }.answered(how));
     read
 }
 
@@ -188,8 +264,10 @@ pub fn build_notes(
     for (at, note) in notes.cards.iter().enumerate() {
         let key = plan.apart(note_key(note, prefix.as_deref(), at));
         let said = plan.said(&key.key);
-        let as_deck = plan.as_deck(&key, |_| read_note(note));
-        plan.card(at, read_note(note), as_deck, key, &said);
+        let as_deck = plan.as_deck(&key, |said| Some(same(&read_note(note).card(said).ok()?, hashed(&[]))));
+        let made = read_note(note).card(&said);
+        let made = made.map(|new| Made { new, inline: Vec::new(), changes: Changes::default() });
+        plan.card(at, read_note(note), Settled::plain(made), as_deck, key, &said);
     }
     // Paragraphs that held no card are prose, not cards left out.
     plan.finish()
@@ -211,7 +289,8 @@ pub fn preview_notes(
 ) -> Result<Preview, SkipWhy> {
     let note = notes.cards.get(at).ok_or(SkipWhy::NoCards)?;
     let said = said_of(choices, &deck_named(NOTES, &notes.name), key);
-    Ok(Preview { new: read_note(note).card(&said)?, images: Vec::new(), inline: Vec::new() })
+    let new = read_note(note).card(&said)?;
+    Ok(Preview { new, lacks: None, images: Vec::new(), inline: Vec::new() })
 }
 
 fn note_kind(kind: NoteKind) -> CardKind {
@@ -281,15 +360,28 @@ impl Read {
     }
 
     /// The card it makes, as `said`.
-    fn card(self, said: &Said) -> Result<NewCard, SkipWhy> {
-        let shape = self.shape.ok_or(SkipWhy::EmptyFront)?.asked(said.kind)?;
+    fn card(mut self, said: &Said) -> Result<NewCard, SkipWhy> {
+        let shape = self.shape.take().ok_or(SkipWhy::EmptyFront)?.asked(said.kind)?;
         if shape.back.is_empty() && !matches!(shape.kind, CardKind::Cloze | CardKind::Picture) {
             return Err(SkipWhy::EmptyBack);
         }
+        Ok(self.of(shape, said))
+    }
+
+    /// The card as far as it goes, whatever it lacks.
+    fn bare(mut self, said: &Said) -> NewCard {
+        let none =
+            Shape { kind: CardKind::Basic, front: String::new(), back: String::new(), extra: String::new() };
+        let shape = self.shape.take().unwrap_or(none);
+        let shape = shape.clone().asked(said.kind).unwrap_or(shape);
+        self.of(shape, said)
+    }
+
+    fn of(&self, shape: Shape, said: &Said) -> NewCard {
         let mut tags = said.tags.offered(&self.tags);
         tags.retain(|t| !said.tags.leaves_out(t));
         let Shape { kind, front, back, extra } = shape;
-        Ok(NewCard { kind, front, back, extra, tags })
+        NewCard { kind, front, back, extra, tags }
     }
 }
 
@@ -372,21 +464,27 @@ impl<'a> TextPlan<'a> {
 
     /// The text of a row told something of its own, as it would be without:
     /// one the same as another still is, whatever is chosen for either.
-    fn as_deck(&self, key: &RowKey, read: impl FnOnce(&Said) -> Read) -> Option<Same> {
-        self.choices.cards.get(&key.key)?;
-        let read = read(&self.deck_said);
-        let inline = hashed(&read.inline);
-        read.card(&self.deck_said).ok().map(|new| same(&new, inline))
+    fn as_deck(&self, RowKey { key, .. }: &RowKey, make: impl FnOnce(&Said) -> Option<Same>) -> Option<Same> {
+        let has_own = self.choices.cards.contains_key(key) || self.choices.settled.contains_key(key);
+        if has_own { make(&self.deck_said) } else { None }
     }
 
-    fn card(&mut self, at: usize, mut read: Read, as_deck: Option<Same>, key: RowKey, said: &Said) {
+    fn card(
+        &mut self,
+        at: usize,
+        read: Read,
+        settled: Settled<Made>,
+        as_deck: Option<Same>,
+        key: RowKey,
+        said: &Said,
+    ) {
         let RowKey { key, again, kept } = key;
-        let inline = std::mem::take(&mut read.inline);
-        let changes = std::mem::take(&mut read.changes);
-        let (tags, text) = (read.tags.clone(), read.text);
-        let file_kind = read.shape.as_ref().map_or(CardKind::Basic, |s| s.kind);
-        let made = read.card(said);
-        let text_of = as_deck.or_else(|| made.as_ref().ok().map(|new| same(new, hashed(&inline))));
+        let given = settled.given();
+        let Settled { made, check, .. } = settled;
+
+        let Read { tags, text, shape, .. } = read;
+        let file_kind = shape.map_or(CardKind::Basic, |s| s.kind);
+        let text_of = as_deck.or_else(|| made.as_ref().ok().map(Made::same));
         let repeats = text_of.map_or(again, |text| !self.seen.insert(text));
         if repeats {
             return self.skips.add(SkipWhy::Repeat, 1);
@@ -398,24 +496,27 @@ impl<'a> TextPlan<'a> {
         let takes = known.is_none_or(|state| state.deleted && self.choices.restore);
         let kind = match (known.filter(|_| !takes), &made) {
             (Some(state), _) => state.kind,
-            (None, Ok(new)) => new.kind,
+            (None, Ok(made)) => made.new.kind,
             (None, Err(_)) => file_kind,
         };
         let text = if takes { text } else { text.map(|_| TextAs::Plain) };
+        // A card here takes nothing from its row, so lacks nothing.
+        let check = check.filter(|_| takes && self.deck_said.include);
+        let included = said.include && check.is_none_or(|c| c.stands != Stands::Left);
         let why = match (known, &made) {
-            _ if !said.include => None,
+            _ if !included => None,
             (_, Err(why)) => Some(*why),
             (Some(state), _) if !state.deleted => Some(SkipWhy::AlreadyHere),
             (Some(_), _) if !self.choices.restore => Some(SkipWhy::DeletedHere),
             _ => None,
         };
         let state = match (known, &made) {
-            (_, Err(why)) => CardState::Skipped(*why),
+            (_, Err(why)) if check.is_none() => CardState::Skipped(*why),
             (Some(state), _) if state.deleted => CardState::Deleted,
             (Some(_), _) => CardState::Same,
             (None, _) => CardState::New,
         };
-        let written = said.include && why.is_none();
+        let written = included && why.is_none();
         let here = known.filter(|state| !state.deleted);
         let row = Row {
             key: key.clone(),
@@ -426,6 +527,10 @@ impl<'a> TextPlan<'a> {
             state,
             written,
             takes,
+            included,
+            check,
+            given,
+
             here,
             tags: &tags,
         };
@@ -433,7 +538,7 @@ impl<'a> TextPlan<'a> {
         if let Some(why) = why {
             return self.skips.add(why, 1);
         }
-        let Some(new) = made.ok().filter(|_| written) else { return };
+        let Some(Made { new, inline, changes }) = made.ok().filter(|_| written) else { return };
         self.content.add(changes.once_a_card());
         let card = ImportCard {
             matched: None,

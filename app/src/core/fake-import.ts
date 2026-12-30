@@ -2,7 +2,7 @@
 // The stand-in core's imports, from made-up data. A package's plan is made
 // up by its file's name ("large" in it: 1,200 cards; "damaged": can't be
 // read; "deleted": one of its cards was deleted here since; "deep": decks many
-// levels in); text and CSV are read for real, simply. An import writes one
+// levels in; "gaps": cards that lack a back, a front or their hidden parts); text and CSV are read for real, simply. An import writes one
 // batch each time its progress is asked, so tests step through it.
 import {
   CoreError,
@@ -15,18 +15,20 @@ import {
   type ColumnRole,
   type FieldSide,
   type ImportId,
+  type ImportNotes,
   type ImportPlan,
   type ImportRun,
   type ImportSummary,
   type IntoCollection,
   type WentInto,
+  type NotesOf,
   type NotKept,
   type PlanOptions,
   type RowTag,
   type SkipWhy,
   type SourceType,
 } from "./api";
-import { cardAs, cardRow, cardsIn, Chosen, freeName, intoAt, make, placed, placeOf, rowsOf, tagsOf, type MadeCard, type Places, type SourceCard, type Spot, type CardHere, type Takes } from "./fake-import-table";
+import { cardAs, cardRow, cardsIn, checksOf, Chosen, fieldsOf, freeName, intoAt, make, noteOf, placed, placeOf, rowsOf, tagsOf, type MadeCard, type Places, type SourceCard, type Spot, type CardHere, type Takes } from "./fake-import-table";
 
 /** Cards written in one batch, as the core writes them. */
 export const IMPORT_BATCH = 500;
@@ -52,6 +54,8 @@ interface Planned {
   chosen: Chosen;
   cards: MadeCard[];
   places: Places;
+  /** Where each type's fields go, by its id; text's by "". */
+  sides: ReadonlyMap<string, readonly FieldSide[]>;
 }
 
 interface FakeImport {
@@ -114,13 +118,27 @@ function guessRoles(width: number): ColumnRole[] {
   return Array.from({ length: width }, (_, i) => (i === 0 ? "front" : i === 1 ? "back" : "extra"));
 }
 
-/** The made-up package's note types: names, and each field with where it goes at first. */
+/** A type of the made-up package, its fields each with where it goes unless chosen. */
+const typeOf = (id: string, name: string, kind: SourceType["kind"], isStock: boolean, fields: [name: string, usual: FieldSide][]) => ({ id, name, kind, stock: isStock, styled: !isStock, notes: 0, fields: fields.map(([name, usual]) => ({ name, side: usual, usual })), out: false, shapes: kind === "picture" ? 0 : null, lacks: null });
+
+/** The made-up package's note types. */
 const TYPES: readonly SourceType[] = [
-  { id: "1", name: "Basic", kind: "basic", stock: true, styled: false, notes: 0, fields: [{ name: "Front", side: "front" }, { name: "Back", side: "back" }] },
-  { id: "2", name: "Anatomy diagram", kind: "basic", stock: false, styled: true, notes: 0, fields: [{ name: "Front", side: "front" }, { name: "Back", side: "back" }, { name: "Source", side: "out" }] },
-  { id: "3", name: "Cloze", kind: "cloze", stock: true, styled: false, notes: 0, fields: [{ name: "Text", side: "front" }, { name: "Extra", side: "extra" }] },
-  { id: "4", name: "Image Occlusion", kind: "picture", stock: true, styled: false, notes: 0, fields: [{ name: "Occlusion", side: "picture" }, { name: "Image", side: "picture" }, { name: "Header", side: "front" }, { name: "Back Extra", side: "extra" }, { name: "Comments", side: "out" }] },
+  typeOf("1", "Basic", "basic", true, [["Front", "front"], ["Back", "back"]]),
+  typeOf("2", "Anatomy diagram", "basic", false, [["Front", "front"], ["Back", "back"], ["Source", "out"]]),
+  typeOf("3", "Cloze", "cloze", true, [["Text", "front"], ["Extra", "extra"]]),
+  typeOf("4", "Image Occlusion", "picture", true, [["Occlusion", "picture"], ["Image", "picture"], ["Header", "front"], ["Back Extra", "extra"], ["Comments", "out"]]),
 ];
+
+/** A type whose cards lack a back until one is chosen, in a package of gaps. */
+const WORD_LIST = typeOf("5", "Word list", "basic", false, [["Word", "front"], ["Reading", "out"], ["Meaning", "out"], ["Level", "tags"]]);
+
+/** The cards of a package of gaps that lack something: two Basic ones, two pictures whose hidden parts are lost, and a list of words, the last with no meaning; `split`, every other word is in Muscles. */
+function gappedCards(words: number, both: number, split: boolean): SourceCard[] {
+  const card = (at: string, type: string, kind: SourceCard["kind"], fields: string[], deck = "Bones"): SourceCard => ({ key: `anki:gap-${at}`, path: ["Made-up anatomy", deck], type, kind, fields, tags: [], text: "plain", state: "new" });
+  const pictures = ["Which bone?", "Which joint?"].map((ask, i) => ({ ...card(`picture-${String(i)}`, "4", "picture", ["{{c1::image-occlusion:lost}}", "![](made-up.png)", ask, "Made-up remarks", ""]), lost: true }));
+  const list = Array.from({ length: words }, (_, i) => card(`word-${String(i)}`, "5", "basic", [`word ${String(i + 1)}`, `wurd ${String(i + 1)}`, i === words - 1 ? "" : `meaning ${String(i + 1)}`, i % 2 === 0 ? "easy" : "hard"], split && i % 2 === 1 ? "Muscles" : "Bones"));
+  return [card("back", "1", "basic", ["A question with no answer", ""]), card("front", "1", "basic", ["", "An answer with no question"]), ...pictures, ...list, ...Array.from({ length: both }, (_, i) => card(i === 0 ? "both" : `both-${String(i)}`, "5", "basic", ["", "made-up reading", "made-up meaning", ""]))];
+}
 
 /** Cards of the made-up package with a type of their own, by place; the rest are Basic. */
 const DIAGRAMS = new Set([5, 8, 11]);
@@ -186,6 +204,8 @@ export class FakeImports {
   #dropped: ImportId | null = null;
   /** Batches an import writes before it waits, for tests; `null` for no wait. */
   #pauseAfter: number | null = null;
+  /** The fields written since, in the files packages were made from, by their cards' keys. */
+  readonly #mended = new Map<string, ReadonlyMap<number, string>>();
 
   #add(name: string, text: string | null): ImportId {
     // As the core: at most MAX_OPEN, letting go of the oldest not running.
@@ -261,27 +281,35 @@ export class FakeImports {
     const count = name.includes("large") ? 1_200 : 24;
     const stands = (i: number): CardRow["state"] => (i < AGAIN_NEW ? "new" : i < AGAIN_NEW + AGAIN_CHANGED ? "changed" : name.includes("deleted") && i === count - 1 ? "deleted" : "same");
     const known = this.#cameIn.get(found.name);
-    const all = madeUpCards(count, name.includes("deep")).map((card, i): SourceCard => {
+    const gapped = name.includes("gaps");
+    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1, name.includes("split")) : [])].map((made, i): SourceCard => {
+      const mended = this.#mended.get(made.key);
+      const card = mended === undefined ? made : { ...made, fields: made.fields.map((field, at) => mended.get(at) ?? field) };
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
-      return here === undefined ? card : { ...card, state: stands(i), edited: i === AGAIN_EDITED, here };
+      return here === undefined ? card : { ...card, state: mended === undefined ? stands(i) : "changed", edited: i === AGAIN_EDITED, here };
     });
-    const types = TYPES.map((type) => ({
-      ...type,
-      notes: all.filter((c) => c.type === type.id).length,
-      fields: type.fields.map((f, i) => ({ name: f.name, side: chosen.options.fields?.[type.id]?.[i] ?? f.side })),
-    }));
+    const types = [...TYPES, ...(gapped ? [WORD_LIST] : [])].map((type): SourceType => {
+      const fields = type.fields.map((f, i) => ({ ...f, side: chosen.options.fields?.[type.id]?.[i] ?? f.side }));
+      const { kind = type.kind, out = false } = chosen.options.types?.[type.id] ?? {};
+      const fills = (...sides: FieldSide[]) => fields.some((f) => sides.includes(f.side));
+      const lacks = out ? null : !fills("front", "picture") ? "front" : type.kind !== "cloze" && type.kind !== "picture" && !fills("back", "extra") ? "back" : null;
+      return { ...type, kind, out, lacks, notes: all.filter((c) => c.type === type.id).length, fields };
+    });
     const sides = new Map(types.map((t) => [t.id, t.fields.map((f) => f.side)]));
-    const cards = all.map((card) => make(card, sides.get(card.type ?? "") ?? [], chosen, TAKES[again]));
-    const included = cards.filter((c) => c.included);
+    const usual = new Map(types.map((t) => [t.id, t.fields.map((f) => f.usual)]));
+    const cards = all.map((card) => make(card, sides.get(card.type ?? "") ?? [], chosen, TAKES[again], usual.get(card.type ?? "")));
+    // One still lacking something stays out, whatever is ticked.
+    const included = cards.filter((c) => c.included && c.why === null);
     const of = (state: CardRow["state"]) => included.filter((c) => c.state === state).length;
     const taking = (way: AgainChoice) => included.filter((c) => (c.state === "changed" || c.state === "same") && TAKES[way](c.state, c.source.edited === true)).length;
     const written = cards.filter((c) => c.written).length;
     const answers = matched ? 0 : Math.min(60, 3 * written);
-    return this.#planned(found, chosen, cards, library, {
+    return this.#planned(found, chosen, cards, sides, library, {
       version,
       source: "Anki",
       types,
+      inFile: { reviews: 3 * count, images: 1 },
       content: { removed: 0, readAsText: 0 },
       progress: { new: Math.max(0, written - 10), review: 8, learning: 2, suspended: 1, partlySuspended: 0, answers },
       media: { images: 1, sounds: 1, keptBytes: 48_000, notKept: PACKAGE_NOT_KEPT },
@@ -306,7 +334,7 @@ export class FakeImports {
     // What a row says of itself, not what it asks: changed, it's the same row.
     const said = new Set((header ? (all[0] ?? []) : []).flatMap((heading, i) => (["tags", "deck", "type", "id"].includes(heading.toLowerCase()) ? [i] : [])));
     // A row told something of its own is the same as another by what its deck makes of it.
-    const asDeck = new Chosen({ ...chosen.options, cards: {} });
+    const asDeck = new Chosen({ ...chosen.options, cards: {}, settled: {} });
     let repeats = 0;
     let stay = 0;
     const cards = body.flatMap((fields, i) => {
@@ -319,20 +347,22 @@ export class FakeImports {
       const front = fields.filter((_, at) => sides[at] === "front").join("\n\n");
       const source: SourceCard = { key, path: [name], type: null, kind: HAS_CLOZE.test(front) ? "cloze" : "basic", fields, tags: [], text: notes ? null : "plain", state: card === undefined ? "new" : "same", ...(card === undefined ? {} : { here: card }) };
       const made = make(source, sides, chosen, () => false);
-      const read = make({ ...source, state: "new" }, sides, chosen.card(key) === undefined ? chosen : asDeck, () => false);
-      const sameAs = read.why === null ? `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}` : row;
-      if (seen.has(sameAs)) {
+      // Where its deck makes nothing of it, by what it was given.
+      const read = [asDeck, chosen].map((by) => make({ ...source, state: "new" }, sides, by, () => false)).find(({ why }) => why === null);
+      const sameAs = read === undefined ? null : `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}`;
+      if (sameAs === null ? nth > 1 : seen.has(sameAs)) {
         repeats += 1;
         return [];
       }
-      seen.add(sameAs);
+      if (sameAs !== null) seen.add(sameAs);
       if (card !== undefined && made.included && made.why === null) stay += 1;
       return [made];
     });
     const written = cards.filter((c) => c.written).length;
     const names = header ? (all[0] ?? []) : Array.from({ length: width }, (_, i) => `Column ${String(i + 1)}`);
-    return this.#planned(found, chosen, cards, library, {
+    return this.#planned(found, chosen, cards, new Map([["", sides]]), library, {
       version,
+      inFile: { reviews: 0, images: 0 },
       source: notes ? "Markdown notes" : found.name === "" ? "Text" : extension(found.name) === "csv" ? "Spreadsheet" : "Text",
       types: [],
       content: { removed: 0, readAsText: 0 },
@@ -345,25 +375,27 @@ export class FakeImports {
   }
 
   /** The plan and its table, from its cards. */
-  #planned(found: FakeImport, chosen: Chosen, cards: MadeCard[], { here, loose }: Library, rest: Omit<ImportPlan, "file" | "collections" | "cards" | "rows" | "cardsAt" | "skipped" | "comesBack">, skipped: readonly [SkipWhy, number][] = []): Planned {
+  #planned(found: FakeImport, chosen: Chosen, cards: MadeCard[], sides: Planned["sides"], { here, loose }: Library, rest: Omit<ImportPlan, "checks" | "file" | "collections" | "cards" | "rows" | "cardsAt" | "skipped" | "comesBack">, skipped: readonly [SkipWhy, number][] = []): Planned {
     // A deck whose collection is gone is in none.
     const spots = new Map([...(this.#imported.get(found.name) ?? [])].map(([deck, spot]): [string, Spot] => [deck, here.some((c) => c.id === spot.id) ? spot : { ...spot, id: null }]));
     const usual = intoAt([...spots.values()][0]?.id ?? null);
     const places = placed(cards.map((c) => c.source.path), chosen, usual, spots, loose);
     const rows = rowsOf(cards, places, chosen, spots);
     const skips = new Map<SkipWhy, number>(skipped.filter(([, count]) => count > 0));
-    for (const { why, included } of cards) if (why !== null && included) skips.set(why, (skips.get(why) ?? 0) + 1);
+    // One that waits to be settled is in the plan's checks instead.
+    for (const { why, included, check } of cards) if (why !== null && included && check === null) skips.set(why, (skips.get(why) ?? 0) + 1);
     const plan: ImportPlan = {
       ...rest,
+      checks: checksOf(cards, chosen.options.settled),
       file: found.name,
       collections: places.collections.map((c) => (c === "nowhere" ? { id: null, name: null } : "id" in c ? { id: c.id, name: here.find((h) => h.id === c.id)?.name ?? "" } : { id: null, name: c.name })),
       cards: cards.filter((c) => c.written).length,
       rows,
-      cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined).map((c) => ({ key: c.source.key, path: c.source.path })),
+      cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined || chosen.options.settled?.[c.source.key] !== undefined).map((c) => ({ key: c.source.key, path: c.source.path})),
       skipped: [...skips].map(([why, count]) => ({ why, count })),
       comesBack: [],
     };
-    return { plan, chosen, cards, places };
+    return { plan, chosen, cards, places, sides };
   }
 
   /** The library's collections the last plan writes cards to. */
@@ -393,6 +425,19 @@ export class FakeImports {
   card(id: ImportId, path: string[], key: string): CardAs | null {
     const found = cardsIn(this.#asPlanned(id).cards, path).find((c) => c.source.key === key);
     return found === undefined ? null : cardAs(found);
+  }
+
+  notes(id: ImportId, { type, within, seek }: NotesOf, place: number, count: number): ImportNotes {
+    const { cards, chosen, sides } = this.#asPlanned(id);
+    const all = ("deck" in within ? cardsIn(cards, within.deck) : cards.filter((c) => c.check?.why === within.lacking)).filter((c) => (c.source.type ?? "") === type);
+    const asks = all.filter((c) => c.check?.stands === "asks").map(fieldsOf);
+    const found = seek === undefined ? place : seek === "asks" ? all.findIndex((c, i) => i >= place && c.check?.stands === "asks") : all.findIndex((c) => c.source.key === seek.card);
+    const from = found < 0 ? all.length : found;
+    return {
+      notes: all.slice(from, from + Math.min(count, MAX_IMPORT_CARDS)).map((card) => noteOf(card, sides.get(type) ?? [], chosen)),
+      from,
+      holding: "deck" in within || from > 0 || seek !== undefined ? [] : (asks[0] ?? []).map((_, i) => asks.filter((fields) => (fields[i]?.held ?? "nothing") !== "nothing").length),
+    };
   }
 
   tags(id: ImportId, path: string[], card: string | null): RowTag[] {
@@ -503,7 +548,8 @@ export class FakeImports {
       nowIn: target.homesOf(found.took),
       movedFromFuture: 0,
       notKept: plan.media.notKept,
-      skipped: plan.skipped,
+      // Those never settled are still not kept.
+      skipped: [...plan.checks.filter((g) => g.asks > 0).map((g) => ({ why: g.why, count: g.asks })), ...plan.skipped],
       stoppedAt,
       total: plan.cards,
     };
@@ -533,5 +579,10 @@ export class FakeImports {
 
   resume(): void {
     this.#pauseAfter = null;
+  }
+
+  /** Tests: the package's card kept by `key` has `text` in its field `at` from now on. */
+  mend(key: string, at: number, text: string): void {
+    this.#mended.set(key, new Map(this.#mended.get(key)).set(at, text));
   }
 }

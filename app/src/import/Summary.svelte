@@ -2,9 +2,11 @@
 <!-- What an import wrote: added, updated, reviews, and what wasn't kept.
      A stopped import says how far it got, in whole batches. -->
 <script lang="ts">
+  import { onMount } from "svelte";
   import type { ImportPlan, ImportSummary } from "../core/api";
   import { NO_COLLECTION } from "../nav/page-names";
-  import { finishWords, n, notKeptWords, plural, skipWords } from "./words";
+  import LeftOff from "./LeftOff.svelte";
+  import { finishWords, n, plural } from "./words";
 
   interface Props {
     summary: ImportSummary;
@@ -18,10 +20,15 @@
   const { summary, plan, onopen, onagain, ondone }: Props = $props();
   const id = $props.id();
   const stopped = $derived(summary.stoppedAt !== null);
+  let heading: HTMLElement;
+  // What had the focus went with the plan: it goes on from here.
+  onMount(() => {
+    if (document.activeElement === document.body) heading.focus({ preventScroll: true });
+  });
 </script>
 
 <section class="panel" aria-labelledby="{id}-done" data-import-summary={stopped ? "stopped" : "done"}>
-  <h2 id="{id}-done">{stopped ? "Stopped" : "Imported"}</h2>
+  <h2 id="{id}-done" tabindex="-1" bind:this={heading}>{stopped ? "Stopped" : "Imported"}</h2>
   {#if stopped}
     <p class="lead" data-stopped>
       {n(summary.stoppedAt ?? 0)} of {plural(summary.total, "card")} came in, each one whole. {finishWords(plan?.chosen ?? "update")}
@@ -49,10 +56,7 @@
 
   {#if summary.notKept.length > 0 || summary.skipped.length > 0}
     <h3>Not kept</h3>
-    <ul class="facts" data-not-kept>
-      {#each summary.skipped as s, i (i)}<li>{skipWords(s.why, s.count)}</li>{/each}
-      {#each summary.notKept as item, i (i)}<li><code>{item.name}</code>: {notKeptWords(item)}.</li>{/each}
-    </ul>
+    <div data-not-kept><LeftOff skipped={summary.skipped} notKept={summary.notKept} /></div>
   {/if}
 
   <div class="acts">
@@ -73,6 +77,10 @@
     margin: 0 0 0.5rem;
     font-size: 1.1875rem;
     font-weight: 700;
+  }
+
+  h2:focus {
+    outline: none;
   }
 
   h3 {
@@ -100,13 +108,6 @@
   .note {
     margin: 0.5rem 0 0;
     color: var(--muted);
-  }
-
-  .facts {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    line-height: 1.45;
   }
 
   .went {

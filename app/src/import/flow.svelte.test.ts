@@ -7,6 +7,7 @@ import { CoreError } from "../core/api";
 import type { ImportId, ImportPlan, PlanOptions } from "../core/api";
 import { EVERYTHING, set, setOn, tick } from "./choices";
 import { ImportFlow, POLL_MS } from "./flow.svelte";
+import { toggleField } from "./settle";
 
 /** A reply held until the test lets it go. */
 function held<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -299,7 +300,8 @@ test("a type's fields start from where the plan has them", async () => {
   await flow.chooseFile(new File(["made-up"], "made-up.apkg"));
   const type = flow.plan?.types.find((t) => t.name === "Anatomy diagram");
   expect(type?.fields.map((f) => f.side)).toEqual(["front", "back", "out"]);
-  await flow.field(type?.id ?? "", 2, "extra");
+  if (type === undefined) return;
+  await flow.choose((choices) => toggleField(choices, type, 2, "extra"));
   expect(flow.plan?.types.find((t) => t.id === type?.id)?.fields.map((f) => f.side)).toEqual(["front", "back", "extra"]);
 });
 
@@ -372,7 +374,7 @@ test("answers in any order, some of them failures, never lose a choice or bring 
         const core = new FakeCore();
         const flow = await planned(core);
         const answer = eachHeld(core);
-        const asks: Promise<void>[] = [];
+        const asks: Promise<boolean>[] = [];
         const ask = (at: number) => asks.push(flow.choose((c) => set(c, EVERYTHING, kinds[at] ?? "kind", values[at] as never)));
         for (const at of [0, 1, 2]) ask(at);
         for (const at of order.slice(0, after)) {

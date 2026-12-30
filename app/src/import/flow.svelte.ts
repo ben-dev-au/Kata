@@ -2,7 +2,7 @@
 // One import, from choosing a file to its summary. The core reads and plans
 // it; nothing is written until Import. A plan is built again whenever a
 // choice changes; progress is asked for while it runs.
-import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type FieldSide, type ImportId, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type RowTag } from "../core/api";
+import { CoreError, type AgainChoice, type CardAs, type CardRow, type ColumnRole, type CoreApi, type ImportId, type ImportNotes, type ImportPlan, type ImportRun, type ImportSummary, type IntoCollection, type NotesOf, type RowTag } from "../core/api";
 import { asPlanned, heldBy, isAny, NONE, toOptions, type Choices, type RowRef } from "./choices";
 import { cameIn, letGo, recall, remember } from "./remember";
 
@@ -80,6 +80,9 @@ export class ImportFlow {
   /** Each plan asked for that may yet be shown, and the one that is, by when it was asked for. One that fails goes. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing shown reads it
   readonly #asks = new Map<number, Ask>();
+  /** Something was chosen since the file was read. */
+  #changed = false;
+  readonly #waiting: (() => void)[] = [];
   /** The file's plan with nothing chosen. */
   #asRead: ImportPlan | null = null;
   /** Which plan asked for is shown, and which last failed. */
@@ -197,9 +200,9 @@ export class ImportFlow {
     await this.#change(({ again, restore }) => ({ ...NONE, ...(again === undefined ? {} : { again }), ...(restore === undefined ? {} : { restore }) }), false);
   }
 
-  /** Build the plan again with a choice changed; only the latest reply is shown. */
-  async choose(change: (choices: Choices) => Choices): Promise<void> {
-    await this.#change(change, this.#wanted.recalled);
+  /** Build the plan again with a choice changed; only the latest reply is shown. `false` when it can't be planned. */
+  choose(change: (choices: Choices) => Choices): Promise<boolean> {
+    return this.#change(change, this.#wanted.recalled);
   }
 
   /** What the next change builds on: the last asked for that hasn't failed. */
@@ -208,9 +211,10 @@ export class ImportFlow {
   }
 
   /** `recalled`: whether what was chosen last time is still among the choices. */
-  async #change(change: (choices: Choices) => Choices, recalled: boolean): Promise<void> {
+  async #change(change: (choices: Choices) => Choices, recalled: boolean): Promise<boolean> {
     const id = this.#id;
-    if (id === null || this.stage !== "plan") return;
+    if (id === null || this.stage !== "plan") return false;
+    this.#changed = true;
     const choices = change(this.#wanted.choices);
     const asked = ++this.#asked;
     const ask: Ask = { choices, recalled, plan: null };
@@ -220,19 +224,31 @@ export class ImportFlow {
     const latest = () => asked === this.#asked && current();
     try {
       ask.plan = await this.#core.importPlan(id, toOptions(choices));
-      if (!current() || (!latest() && this.#failed !== this.#asked)) return;
+      if (!current() || (!latest() && this.#failed !== this.#asked)) return true;
       this.#showLast();
       if (latest()) this.problem = "";
+      return true;
     } catch (error) {
       this.#asks.delete(asked);
-      if (!latest()) return;
+      if (!latest()) return false;
       this.problem = problemOf(error);
       this.#failed = asked;
       this.#showLast();
+      return false;
     } finally {
       // After one that failed, an earlier one may still change what is shown.
-      this.planning = [...this.#asks.values()].some((one) => one.plan === null);
+      if (id === this.#id) this.#setPlanning([...this.#asks.values()].some((one) => one.plan === null));
     }
+  }
+
+  #setPlanning(on: boolean): void {
+    this.planning = on;
+    if (!on) this.#waiting.splice(0).forEach((go) => go());
+  }
+
+  /** Once no plan is still being made: the one shown holds every choice that could be planned. */
+  planned(): Promise<void> {
+    return this.planning ? new Promise((go) => this.#waiting.push(go)) : Promise.resolve();
   }
 
   /** Shows the last plan that could be made, letting go of any asked for before it. */
@@ -251,35 +267,25 @@ export class ImportFlow {
     for (const before of [...this.#asks.keys()].filter((one) => one < asked)) this.#asks.delete(before);
   }
 
-  again(choice: AgainChoice): Promise<void> {
+  again(choice: AgainChoice): Promise<boolean> {
     return this.choose((choices) => ({ ...choices, again: choice }));
   }
 
   /** Whether cards deleted here come back. */
-  restore(on: boolean): Promise<void> {
+  restore(on: boolean): Promise<boolean> {
     return this.choose((choices) => ({ ...choices, restore: on }));
   }
 
-  /** The plan whose columns and fields a change starts from: once last time's choices are let go of, as the file has them. */
+  /** The plan whose columns a change starts from: once last time's choices are let go of, as the file has them. */
   get #from(): ImportPlan | null {
     return this.#wanted.recalled ? this.plan : this.#asRead;
   }
 
-  role(column: number, role: ColumnRole): Promise<void> {
+  role(column: number, role: ColumnRole): Promise<boolean> {
     return this.choose((choices) => {
       const roles = [...(choices.roles ?? this.#from?.columns?.roles ?? [])];
       roles[column] = role;
       return { ...choices, roles };
-    });
-  }
-
-  /** Where the source type `type`'s field at `at` goes. */
-  field(type: string, at: number, side: FieldSide): Promise<void> {
-    return this.choose((choices) => {
-      const shown = this.#from?.types.find((t) => t.id === type)?.fields.map((f) => f.side) ?? [];
-      const sides = [...(choices.fields[type] ?? shown)];
-      sides[at] = side;
-      return { ...choices, fields: { ...choices.fields, [type]: sides } };
     });
   }
 
@@ -291,6 +297,11 @@ export class ImportFlow {
   /** The card with this key as it will come in; `null` when it can't. */
   look(path: readonly string[], key: string): Promise<CardAs | null> {
     return this.#ask((id) => this.#core.importCard(id, [...path], key));
+  }
+
+  /** Notes with their fields, as last planned, from the `from`th. */
+  notes(of: NotesOf, from: number, count: number): Promise<ImportNotes> {
+    return this.#ask((id) => this.#core.importNotes(id, of, from, count));
   }
 
   /** Every tag on the row, left out or not. */
@@ -460,8 +471,16 @@ export class ImportFlow {
     this.stage = "choose";
   }
 
-  /** Let the import go, stopping one that is running. */
+  /** Let the import go, stopping one that is running. What was chosen for a file is kept on this device: choosing it again goes on from there. */
   async forget(): Promise<void> {
+    if (this.stage === "plan" && this.#changed && this.plan !== null) {
+      // The last asked for, though its plan may not have come yet.
+      const { choices, recalled } = this.#wanted;
+      const isKept = isAny(choices);
+      if (this.recalled && !(recalled && isKept)) letGo(this.plan.file);
+      if (isKept) remember(this.plan, choices);
+    }
+    this.#changed = false;
     this.#generation += 1;
     await this.#letGo();
   }
@@ -474,7 +493,7 @@ export class ImportFlow {
     const id = this.#id;
     this.#id = null;
     this.#asks.clear();
-    this.planning = false;
+    this.#setPlanning(false);
     if (id !== null) await this.#core.importForget(id).catch(() => undefined);
   }
 }

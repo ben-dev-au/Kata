@@ -706,7 +706,6 @@ export type AgainChoice = "update" | "replace" | "readAgain" | "addNewOnly";
 /** What a text file's column holds. */
 export type ColumnRole = "front" | "back" | "extra" | "tags" | "skip";
 
-/** Where one of a source type's fields goes. */
 /** Where a field goes. `picture` is a picture card's picture and boxes, which stay where they are. */
 export type FieldSide = "front" | "back" | "extra" | "picture" | "tags" | "out";
 
@@ -729,6 +728,45 @@ export interface RowChoice {
   tags?: Record<string, TagChoice>;
 }
 
+/** What a source type's cards come in as, or that they stay out. What it leaves out is as the file has it. */
+export interface TypeChoice {
+  kind?: CardKind;
+  out?: boolean;
+}
+
+/** What stands in for a side a card lacks: one of its fields by its place, or words of your own. */
+export type WithChoice = { field: number } | { words: string };
+
+/** What stands in for each side a card lacks. */
+export interface SidesGiven {
+  front?: WithChoice;
+  back?: WithChoice;
+}
+
+/** How a card that lacks something is settled: kept, with what stands in for each side it lacks; left out; or asked about again, whatever its type settles. */
+export type SettleChoice = { keep: SidesGiven } | "out" | "asked";
+
+/** How the cards of a type that lack the same are settled together. */
+export interface GroupChoice {
+  /** The type's id; empty for text. */
+  type: string;
+  why: SkipWhy;
+  settle: SettleChoice;
+  /** Decks ticked since, by their paths: it isn't said of their cards, nor of those of the decks inside them. */
+  except?: string[][];
+}
+
+/** What a field of a note holds: words or a picture, or a cloze that hides something. */
+export type FieldHeld = "nothing" | "words" | "cloze";
+
+/** How one card is settled by itself, and what it lacked then: that holds though something chosen since completes it. */
+export interface AloneChoice {
+  why: SkipWhy;
+  settle: SettleChoice;
+  /** What each of its fields held then: mended in its file since, it is held to nothing it no longer lacks. */
+  held?: FieldHeld[];
+}
+
 /** The choices a plan is built with: only what was chosen. */
 export interface PlanOptions {
   again?: AgainChoice;
@@ -742,6 +780,11 @@ export interface PlanOptions {
   cards?: Record<string, RowChoice>;
   /** Where each source type's fields go, by the type's id. */
   fields?: Record<string, FieldSide[]>;
+  /** What each source type's cards come in as, by the type's id. */
+  types?: Record<string, TypeChoice>;
+  /** How each card that lacks something is settled, by its key. */
+  settled?: Record<string, AloneChoice>;
+  groups?: GroupChoice[];
 }
 
 /** Why something is left out of an import. */
@@ -790,6 +833,41 @@ export interface RowTag {
   added: "here" | "above" | null;
 }
 
+/** Whether a card that lacks something waits to be settled, or was kept or left out. */
+export type Stands = "asks" | "kept" | "left";
+
+/** What a card lacks, or did until it was settled. */
+export interface CardCheck {
+  why: SkipWhy;
+  stands: Stands;
+  /** Settled with its type's others. */
+  together: boolean;
+}
+
+/** The cards of one type that lack the same. */
+export interface CheckGroup {
+  /** The type's id; empty for text. */
+  type: string;
+  why: SkipWhy;
+  cards: number;
+  /** Those still to settle. */
+  asks: number;
+  /** Those of them something was said of by themselves, or that were given their other side: leaving the others out leaves them. */
+  alone: { key: string; path: string[]; /** What each of its fields holds. */ held: FieldHeld[]; /** What it was given for its other side. */ given: SidesGiven | null }[];
+  /** Those that were settled and come in. */
+  kept: number;
+  /** Those settled together, not each by itself. */
+  together: number;
+}
+
+/** The cards of one source type in a deck. */
+export interface RowType {
+  id: string;
+  cards: number;
+  /** Those in no deck inside it. */
+  own: number;
+}
+
 /** A deck's row; the first, with an empty path, is everything's. */
 export interface DeckRow {
   path: string[];
@@ -801,6 +879,8 @@ export interface DeckRow {
   own: number;
   /** Those not here yet, which go to its collection; the others stay where they are. */
   fresh: number;
+  /** Those here already that this import doesn't write. */
+  stays: number;
   /** Those that take the type, text and tags chosen; the others stay as they are here. */
   takes: number;
   tick: Tick;
@@ -809,8 +889,10 @@ export interface DeckRow {
   kind: TableCell<CardKind>;
   /** `null` for a source with only one way to read its text. */
   text: TableCell<TextAs> | null;
-  /** The source types of its cards, by id. */
-  types: string[];
+  /** The source types of its cards. */
+  types: RowType[];
+  /** The groups of cards lacking the same that were left out together and have cards inside. */
+  left: { type: string; why: SkipWhy }[];
   /** The first few of its tags that come in, those added first, then the most used. */
   tags: RowTag[];
   /** How many of its tags come in. */
@@ -831,6 +913,9 @@ export interface CardRow {
   /** How it stands to the library; `skipped` can't come in as things are chosen. */
   state: "new" | "changed" | "same" | "deleted" | "skipped";
   why: SkipWhy | null;
+  /** Its source type's id; empty for text. */
+  type: string;
+  check: CardCheck | null;
   tags: RowTag[];
   tagCount: number;
 }
@@ -844,8 +929,53 @@ export interface CardAs {
   /** A multiple-choice card's other choices, for one here already. */
   choices: string[];
   tags: string[];
-  /** The images it links, which show once it is imported. */
+  /** The images it links that can't be shown until it is imported. */
   images: number;
+  /** What it still lacks to come in. */
+  lacks: SkipWhy | null;
+}
+
+/** Which notes a page is asked for: a type's in one deck, or those of a type that lack the same. */
+export interface NotesOf {
+  /** The type's id; empty for text. */
+  type: string;
+  within: { deck: string[] } | { lacking: SkipWhy };
+  /** Starts the page at the card with a key, or at the first still to settle from the page's place on; an empty page where there is none. */
+  seek?: { card: string } | "asks";
+}
+
+/** One field of a note, as it reads. */
+export interface FieldText {
+  text: string;
+  /** The picture it shows, by its `media/` address, or by the file's name for it when it can't be shown yet. */
+  picture: string | null;
+  /** What it would give a card. */
+  held: FieldHeld;
+}
+
+/** One note, with its fields. */
+export interface ImportNote {
+  /** Its card's key. */
+  key: string;
+  /** The deck it is in. */
+  path: string[];
+  /** The first line of its front, or of what it has. */
+  front: string;
+  fields: FieldText[];
+  /** Where each field goes, as its type says. */
+  sides: FieldSide[];
+  check: CardCheck | null;
+  /** What it was given for one side, while it waits for the other. */
+  given: SidesGiven | null;
+  tags: RowTag[];
+}
+
+export interface ImportNotes {
+  notes: ImportNote[];
+  /** The place of the first of them. */
+  from: number;
+  /** For the first page of notes that lack something: how many still to settle have something in each field. */
+  holding: number[];
 }
 
 /** A type of card the source has, and what it becomes. */
@@ -857,7 +987,14 @@ export interface SourceType {
   stock: boolean;
   styled: boolean;
   notes: number;
-  fields: { name: string; side: FieldSide }[];
+  /** Each field, where it goes, and where it goes unless chosen. */
+  fields: { name: string; side: FieldSide; usual: FieldSide }[];
+  /** Its cards were chosen to stay out. */
+  out: boolean;
+  /** The field that holds the shapes over a picture, which has no words. */
+  shapes: number | null;
+  /** The side none of its fields fill, which each of its cards lacks. */
+  lacks: FieldSide | null;
 }
 
 /** What a file holds and what importing it would do. Building one writes nothing. */
@@ -877,6 +1014,10 @@ export interface ImportPlan {
   /** The deck each card with a choice of its own is in, by the card's key. */
   cardsAt: { key: string; path: string[] }[];
   types: SourceType[];
+  /** The cards that lack something, by their type and what that is, the smallest group first. */
+  checks: CheckGroup[];
+  /** What the file holds, whatever is chosen. */
+  inFile: { reviews: number; images: number };
   /** Cards that had a video, web page or script, which don't come in; and fields too tangled to convert, kept as plain text. */
   content: { removed: number; readAsText: number };
   progress: { new: number; review: number; learning: number; suspended: number; partlySuspended: number; answers: number };
@@ -1234,6 +1375,8 @@ export interface CoreApi {
   importRows(id: ImportId, path: string[], from: number, count: number): Promise<CardRow[]>;
   /** One of those cards as it will come in; `null` when it can't. */
   importCard(id: ImportId, path: string[], key: string): Promise<CardAs | null>;
+  /** A page of notes with their fields, as last planned: `count` of them (at most `MAX_IMPORT_CARDS`) from the `from`th. */
+  importNotes(id: ImportId, of: NotesOf, from: number, count: number): Promise<ImportNotes>;
   /** Every tag on the deck at `path`, or on the card in it with the key `card`, left out or not. */
   importTags(id: ImportId, path: string[], card: string | null): Promise<RowTag[]>;
   /** Start writing the import's plan `version`; `badInput` if a newer plan has been built since. */

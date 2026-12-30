@@ -118,3 +118,24 @@ test("an import says where its decks are as it ends, not only where they were se
   expect(run.summary.nowIn).toEqual([{ id: elsewhere, name: "Elsewhere" }]);
   expect(run.summary.collections.map((c) => c.id)).not.toContain(elsewhere);
 });
+
+test("rows given the same words by themselves are one card", async () => {
+  const core = new FakeCore();
+  const id = await core.importFile(new File(["uno\t\tn1\nuno\t\tn2\n"], "words.tsv"));
+  const roles: PlanOptions["roles"] = ["front", "back", "skip"];
+  await core.importPlan(id, { roles });
+  const rows = await rowsOf(core, id);
+  const settled = Object.fromEntries(rows.map((r) => [r.key, { why: "emptyBack" as const, settle: { keep: { back: { words: "mine" } } } }]));
+  const plan = await core.importPlan(id, { roles, settled });
+  expect([rows.length, plan.cards, plan.skipped]).toEqual([2, 1, [{ why: "repeat", count: 1 }]]);
+});
+
+test("a row given twice is one card, whatever the first is given", async () => {
+  const core = new FakeCore();
+  const id = await core.importFile(new File(["uno\t\tn1\nuno\t\tn1\n"], "words.tsv"));
+  const roles: PlanOptions["roles"] = ["front", "back", "skip"];
+  await core.importPlan(id, { roles });
+  const [row] = await rowsOf(core, id);
+  await core.importPlan(id, { roles, settled: { [row?.key ?? ""]: { why: "emptyBack", settle: { keep: { back: { words: "mine" } } } } } });
+  expect(await rowsOf(core, id)).toHaveLength(1);
+});

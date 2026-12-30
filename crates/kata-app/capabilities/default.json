@@ -82,6 +82,7 @@
     "allow-import-plan",
     "allow-import-cards",
     "allow-import-card",
+    "allow-import-notes",
     "allow-import-tags",
     "allow-import-start",
     "allow-import-progress",

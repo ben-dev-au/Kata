@@ -23,7 +23,7 @@ fn the_scheme_serves_only_named_media() {
     let shared = Arc::new(Shared::default());
     shared.opener().finish(Ok(lib));
 
-    let found = respond(&shared, &format!("/{name}"));
+    let found = respond(&shared, |_| None, &format!("/{name}"));
     assert_eq!(found.status(), 200);
     assert_eq!(found.body(), PNG);
     assert_eq!(found.headers()["content-type"], "image/png");
@@ -42,7 +42,7 @@ fn the_scheme_serves_only_named_media() {
         "/".to_owned(),
         String::new(),
     ] {
-        let response = respond(&shared, &path);
+        let response = respond(&shared, |_| None, &path);
         assert_eq!(response.status(), 404, "{path}");
         assert!(response.body().is_empty(), "{path}");
     }
@@ -64,14 +64,14 @@ fn a_drawing_is_cleaned_each_time_it_is_shown() {
     });
     let shared = Arc::new(Shared::default());
     shared.opener().finish(Ok(lib));
-    let shown = respond(&shared, &format!("/{}", names[0]));
+    let shown = respond(&shared, |_| None, &format!("/{}", names[0]));
     assert_eq!(shown.status(), 200);
     assert_eq!(shown.headers()["content-type"], "image/svg+xml");
     assert_eq!(shown.headers()["cache-control"], "no-store");
     let policy = shown.headers()["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'") && policy.ends_with("sandbox"), "{policy}");
     assert_eq!(shown.body(), b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>");
-    assert_eq!(respond(&shared, &format!("/{}", names[1])).status(), 404);
+    assert_eq!(respond(&shared, |_| None, &format!("/{}", names[1])).status(), 404);
 }
 
 /// A field kept as a text file is read only as plain text, through its own
@@ -85,7 +85,7 @@ fn the_scheme_never_serves_a_text_file() {
     assert!(lib.media_path(&name).is_some(), "it is stored");
     let shared = Arc::new(Shared::default());
     shared.opener().finish(Ok(lib));
-    let response = respond(&shared, &format!("/{name}"));
+    let response = respond(&shared, |_| None, &format!("/{name}"));
     assert_eq!(response.status(), 404);
     assert_eq!(response.body(), &Vec::<u8>::new());
 }

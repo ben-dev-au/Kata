@@ -15,9 +15,11 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{Manager, Runtime, WindowEvent};
 
 use crate::commands::CommandError;
+use crate::import_check::{NotesOf, NotesView};
 use crate::import_session::{ImportId, Imports};
 use crate::import_table::{CardAsView, CardRowView, TagView};
 use crate::import_view::{PlanOptions, PlanView, RunView};
+use crate::logging;
 use crate::state::Shared;
 
 /// The header a chunk names its import by.
@@ -73,28 +75,37 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEven
     }
 }
 
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
-) -> Result<T, CommandError> {
-    tauri::async_runtime::spawn_blocking(f)
+/// `f` on a thread that may wait. A failure is logged as the command's that
+/// made `f`.
+async fn blocking<T, F>(shared: &Arc<Shared>, f: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, CommandError> + Send + 'static,
+{
+    let command = logging::command_of::<F>();
+    let answer = tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| CommandError::Failed { message: e.to_string() })?
+        .map_err(|e| CommandError::Failed { message: e.to_string() })
+        .flatten();
+    shared.logged(command, answer)
 }
 
 #[tauri::command]
 pub async fn import_begin(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     name: String,
     size: u64,
 ) -> Result<ImportId, CommandError> {
     let imports = Arc::clone(&imports);
-    blocking(move || imports.begin(&name, size)).await
+    blocking(&shared, move || imports.begin(&name, size)).await
 }
 
 /// A chunk comes as the request's raw body, with its import in a header.
 #[tauri::command]
 pub async fn import_chunk(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     request: Request<'_>,
 ) -> Result<(), CommandError> {
     let InvokeBody::Raw(bytes) = request.body() else {
@@ -108,7 +119,7 @@ pub async fn import_chunk(
         .ok_or_else(|| CommandError::BadInput { message: "a chunk names its import".into() })?;
     let bytes = bytes.clone();
     let imports = Arc::clone(&imports);
-    blocking(move || imports.chunk(id, &bytes)).await
+    blocking(&shared, move || imports.chunk(id, &bytes)).await
 }
 
 #[tauri::command]
@@ -121,10 +132,11 @@ pub async fn import_dropped(
 #[tauri::command]
 pub async fn import_text(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     text: String,
 ) -> Result<ImportId, CommandError> {
     let imports = Arc::clone(&imports);
-    blocking(move || imports.text(text)).await
+    blocking(&shared, move || imports.text(text)).await
 }
 
 #[tauri::command]
@@ -136,7 +148,7 @@ pub async fn import_plan(
 ) -> Result<PlanView, CommandError> {
     let imports = Arc::clone(&imports);
     let library = AppLibrary(Arc::clone(&shared));
-    blocking(move || imports.plan(id, &options, &library)).await
+    blocking(&shared, move || imports.plan(id, &options, &library)).await
 }
 
 /// A page of the cards in one of the table's decks.
@@ -151,7 +163,22 @@ pub async fn import_cards(
 ) -> Result<Vec<CardRowView>, CommandError> {
     let imports = Arc::clone(&imports);
     let library = AppLibrary(Arc::clone(&shared));
-    blocking(move || imports.cards(id, &path, from, count, &library)).await
+    blocking(&shared, move || imports.cards(id, &path, from, count, &library)).await
+}
+
+/// A page of notes with their fields: a source type's in one deck, or those
+/// that lack the same.
+#[tauri::command]
+pub async fn import_notes(
+    imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
+    id: ImportId,
+    of: NotesOf,
+    from: usize,
+    count: usize,
+) -> Result<NotesView, CommandError> {
+    let imports = Arc::clone(&imports);
+    blocking(&shared, move || imports.notes(id, &of, from, count)).await
 }
 
 /// One card as it will come in, or as it is here when the import leaves it.
@@ -165,19 +192,20 @@ pub async fn import_card(
 ) -> Result<Option<CardAsView>, CommandError> {
     let imports = Arc::clone(&imports);
     let library = AppLibrary(Arc::clone(&shared));
-    blocking(move || imports.card(id, &path, &key, &library)).await
+    blocking(&shared, move || imports.card(id, &path, &key, &library)).await
 }
 
 /// Every tag on one of the table's rows, for its menu.
 #[tauri::command]
 pub async fn import_tags(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     id: ImportId,
     path: Vec<String>,
     card: Option<String>,
 ) -> Result<Vec<TagView>, CommandError> {
     let imports = Arc::clone(&imports);
-    blocking(move || imports.tags(id, &path, card.as_deref())).await
+    blocking(&shared, move || imports.tags(id, &path, card.as_deref())).await
 }
 
 #[tauri::command]
@@ -206,10 +234,11 @@ pub async fn import_stop(imports: tauri::State<'_, Arc<Imports>>, id: ImportId) 
 #[tauri::command]
 pub async fn import_forget(
     imports: tauri::State<'_, Arc<Imports>>,
+    shared: tauri::State<'_, Arc<Shared>>,
     id: ImportId,
 ) -> Result<(), CommandError> {
     let imports = Arc::clone(&imports);
-    blocking(move || {
+    blocking(&shared, move || {
         imports.forget(id);
         Ok(())
     })
@@ -220,8 +249,8 @@ pub async fn import_forget(
 /// Only `media/<sha-256>.txt` names are read.
 #[tauri::command]
 pub async fn media_text(shared: tauri::State<'_, Arc<Shared>>, name: String) -> Result<String, CommandError> {
-    let shared = Arc::clone(&shared);
-    blocking(move || media_text_of(&shared, &name)).await
+    let library = Arc::clone(&shared);
+    blocking(&shared, move || media_text_of(&library, &name)).await
 }
 
 /// As [`media_text`].
@@ -244,6 +273,7 @@ pub fn media_text_of(shared: &Shared, name: &str) -> Result<String, CommandError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logging::{FAILURE_LOG, FailureLog};
 
     #[test]
     fn without_a_cache_folder_imports_go_in_a_folder_of_kata_s_own() {
@@ -251,6 +281,26 @@ mod tests {
         assert_eq!(scratch_folder(Some(cache.clone())), cache.join("import"));
         let fallback = scratch_folder(None);
         assert_eq!(fallback, std::env::temp_dir().join("au.ben-dev.kata").join("import"));
+    }
+
+    #[test]
+    fn an_import_command_that_fails_is_logged_and_a_file_it_cant_read_is_not() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let shared = Arc::new(Shared::default());
+        assert!(shared.failures.set(FailureLog::new(dir.path())).is_ok());
+        // A file is where the scratch folder would go.
+        std::fs::write(dir.path().join("taken"), "").expect("a file");
+        let imports = Arc::new(Imports::new(dir.path().join("taken"), Limits::DEFAULT));
+        let begin = |name: &'static str| {
+            let imports = Arc::clone(&imports);
+            tauri::async_runtime::block_on(blocking(&shared, move || imports.begin(name, 9)))
+        };
+        assert!(matches!(begin("words.csv"), Err(CommandError::Failed { .. })));
+        assert!(matches!(begin("words.docx"), Err(CommandError::Unreadable { .. })));
+        let log = std::fs::read_to_string(dir.path().join(FAILURE_LOG)).unwrap_or_default();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        let named = "command=an_import_command_that_fails_is_logged_and_a_file_it_cant_read_is_not reason=";
+        assert!(log.contains(named), "{log}");
     }
 
     #[test]

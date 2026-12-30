@@ -84,6 +84,7 @@ pub fn handlers<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool +
         import_commands::import_plan,
         import_commands::import_cards,
         import_commands::import_card,
+        import_commands::import_notes,
         import_commands::import_tags,
         import_commands::import_start,
         import_commands::import_progress,

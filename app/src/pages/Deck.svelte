@@ -566,7 +566,10 @@
         {/if}
         {#if failed && listed > 0}
           <div class="failed">
-            <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
+            <div>
+              <p data-cards-failed role="alert">Kata couldn't read these cards.</p>
+              <p>If trying again doesn't help, close Kata and open it.</p>
+            </div>
             <button class="again" onclick={retry}>Try again</button>
           </div>
         {/if}

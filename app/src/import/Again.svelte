@@ -33,7 +33,7 @@
         {@const counts = againCounts(plan, way.choice)}
         <button type="button" class="way" aria-pressed={plan.chosen === way.choice} onclick={() => onchoose(way.choice)} data-way={way.choice}>
           <b>{way.label}</b>
-          <span>{way.says(plan)}</span>
+          {#if plan.chosen === way.choice}<span>{way.says(plan)}</span>{/if}
           <small>Adds {n(counts.add)}{#if counts.update > 0}, updates {n(counts.update)}{/if}{#if counts.read > 0}, reads {n(counts.read)} again{/if}</small>
         </button>
       {/each}
@@ -76,6 +76,7 @@
 
   .way {
     display: grid;
+    align-content: start;
     gap: 0.125rem;
     padding: 0.75rem 0.875rem;
     border: 0;

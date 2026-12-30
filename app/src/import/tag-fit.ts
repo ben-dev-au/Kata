@@ -3,7 +3,7 @@
 // measuring every row as it is drawn would hold up a long table.
 
 /** The Tags cell's room, in rem, and what a tag and "+12" take of it. */
-const ROOM = 8.75;
+const ROOM = 6.75;
 const AROUND = 1.25;
 const LETTER = 0.45;
 const MORE = 1.75;

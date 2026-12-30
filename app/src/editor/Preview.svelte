@@ -14,10 +14,12 @@
     card: CardInput;
     /** Whether the answer shows from the start. */
     answered?: boolean;
+    /** Its answer stays as it starts: nothing to press for it. */
+    fixed?: boolean;
     failedSays?: string;
   }
 
-  const { card, answered = false, failedSays = "Kata couldn't show this card. Go back to writing and try again." }: Props = $props();
+  const { card, answered = false, fixed = false, failedSays = "Kata couldn't show this card. Go back to writing and try again." }: Props = $props();
   const { library } = useApp();
   let html = $state.raw<CardPreview | null>(null);
   let failed = $state(false);
@@ -113,7 +115,7 @@
     {#if shown && (answer !== "" || card.kind === "picture")}
       <div class="answer" data-preview-answer><AskedNames html={front} asked={prompt?.cloze ?? null} />{#if answer !== ""}<CardHtml html={answer} />{/if}</div>
     {/if}
-    <button class="show" onclick={() => (shown = !shown)}>{shown ? "Hide answer" : "Show answer"}</button>
+    {#if !fixed}<button class="show" onclick={() => (shown = !shown)}>{shown ? "Hide answer" : "Show answer"}</button>{/if}
   {/if}
 </div>
 

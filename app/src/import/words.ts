@@ -76,48 +76,28 @@ export const AGAIN_WAYS: readonly { choice: AgainChoice; label: string; says: (p
   },
 ];
 
-/** Why something was left out, for a count of them. */
-export function skipWords(why: SkipWhy, count: number): string {
-  const cards = plural(count, "card");
-  switch (why) {
-    case "imageOcclusion":
-      return `${plural(count, "image occlusion note")}: Kata can't read ${count === 1 ? "its picture or shapes, so it's" : "their pictures or shapes, so they're"} left out.`;
-    case "tooLarge":
-      return `${cards} too large to bring in, even cut short.`;
-    case "noCards":
-      return `${plural(count, "note")} with no cards.`;
-    case "badId":
-      return `${plural(count, "note")} without an id Kata can read.`;
-    case "emptyFront":
-      return `${plural(count, "row")} with nothing on the front.`;
-    case "emptyBack":
-      return `${plural(count, "row")} with nothing on the back.`;
-    case "noCloze":
-      return `${cards} of a cloze type with no cloze in them.`;
-    case "repeat":
-      return `${plural(count, "row")} the same as one above.`;
-    case "alreadyHere":
-      return `${plural(count, "row")} already here.`;
-    case "deletedHere":
-      return `${plural(count, "row")} you deleted here ${count === 1 ? "stays" : "stay"} deleted.`;
-    case "pictures":
-      return `${cards} left as ${count === 1 ? "it was" : "they were"}: the file lacks ${count === 1 ? "its" : "their"} pictures, and Kata can't tell which goes where in the new text.`;
-  }
-}
+/** Why cards of a file don't come in, beside how many of them. */
+export const SKIP_WORDS: Readonly<Record<SkipWhy, string>> = {
+  imageOcclusion: "Picture or its hidden parts missing",
+  tooLarge: "Too large, even cut short",
+  noCards: "Makes no card",
+  badId: "No id to know it by",
+  emptyFront: "No front",
+  emptyBack: "No back",
+  noCloze: "Nothing hidden",
+  repeat: "Same as one above",
+  alreadyHere: "Already here",
+  deletedHere: "Deleted here",
+  pictures: "Left as it was: its pictures are missing",
+};
 
-/** Why a file a card uses doesn't come in. */
-export function notKeptWords(item: NotKept): string {
-  switch (item.why) {
-    case "sound":
-      return "a sound: sounds can't be played here yet";
-    case "notAnImage":
-      return "not an image Kata can show";
-    case "tooLarge":
-      return "larger than 20 MB";
-    case "missing":
-      return "not in the file";
-  }
-}
+/** Why a file a card uses doesn't come in, before its name. */
+export const FILE_WORDS: Readonly<Record<NotKept["why"], string>> = {
+  sound: "Sound",
+  notAnImage: "Not an image Kata can show",
+  tooLarge: "Larger than 20 MB",
+  missing: "Missing picture",
+};
 
 /** The kinds a card can come in as: a file has no wrong options to choose among. */
 export const IMPORT_KINDS: readonly CardKind[] = ["basic", "reversed", "typed", "cloze"];
@@ -132,6 +112,34 @@ export const SIDE_WORDS: Readonly<Record<FieldSide, string>> = {
   tags: "Tags",
   out: "Leave out",
 };
+
+/** What a card to check lacks, over those that lack it. */
+const CHECK_TITLES: Readonly<Partial<Record<SkipWhy, string>>> = {
+  emptyFront: "No front",
+  emptyBack: "No back",
+  noCloze: "Nothing hidden",
+  imageOcclusion: "Hidden parts missing",
+};
+
+export const checkTitle = (why: SkipWhy): string => CHECK_TITLES[why] ?? SHORT_SKIP[why];
+
+/** Where a field goes, under its name. */
+export const WHERE_WORDS: Readonly<Record<FieldSide, string>> = { front: "Front", back: "Back", extra: "Extra", picture: "Picture", tags: "Tags", out: "Left out" };
+
+/** What became of cards settled together: `given` the `side` they lacked, or let in as they are, `kept` of them now come in. */
+export function keptWords(given: number, kept: number, side: "front" | "back" | null): string {
+  if (side === null || kept >= given) return `${plural(given, "card")} kept`;
+  // The others wait for their other side, or stay out for want of it.
+  return kept <= 0 ? `${plural(given, "card")} given a ${side}` : `${plural(kept, "card")} kept, ${n(given - kept)} given a ${side}`;
+}
+
+/** The cards of the file the Import button doesn't count: those staying out, and those here already, which may bring only reviews. */
+export function staying(plan: ImportPlan): { out: number; here: number } {
+  const all = plan.rows[0];
+  if (all === undefined) return { out: 0, here: 0 };
+  const { add, update, read } = againCounts(plan, plan.chosen);
+  return { out: all.total - plan.cards - all.stays, here: Math.max(0, all.stays + plan.cards - add - update - read) };
+}
 
 /** Why a card can't come in, short enough for its row. */
 const SHORT_SKIP: Readonly<Record<SkipWhy, string>> = {

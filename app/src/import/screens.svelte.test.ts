@@ -5,12 +5,16 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { expect, test, vi } from "vitest";
 import { FakeCore } from "../core/fake";
 import type { ImportId, ImportPlan, ImportSummary, NotKept, PlanOptions } from "../core/api";
+import { Checks } from "./checks.svelte";
 import { ImportFlow } from "./flow.svelte";
 import Plan from "./Plan.svelte";
 import Summary from "./Summary.svelte";
 import TagMenu from "./TagMenu.svelte";
 import type { OpenMenu } from "./menu";
 import { setOn } from "./choices";
+
+// A card shown whole asks the shell for its library.
+vi.mock("../nav/context", async (real) => ({ ...(await real<typeof import("../nav/context")>()), useApp: () => ({ library: { core: new FakeCore() } }) }));
 
 const TWICE: NotKept[] = [
   { name: "same.png", why: "missing" },
@@ -43,7 +47,7 @@ test("a plan with a file named twice still shows", async () => {
   const target = document.createElement("div");
   const view = mount(Plan, { target, props: { flow, plan } });
   flushSync();
-  expect(target.querySelectorAll("code").length).toBeGreaterThanOrEqual(2);
+  expect(target.querySelectorAll("[data-left-out] li").length).toBeGreaterThanOrEqual(2);
   void unmount(view);
 });
 
@@ -52,7 +56,7 @@ test("the summary shows names given twice, and answers moved from the future", (
   const opened: string[] = [];
   const view = mount(Summary, { target, props: { summary: SUMMARY, plan: null, onopen: (id: string) => opened.push(id), onagain: () => undefined, ondone: () => undefined } });
   flushSync();
-  expect(target.querySelectorAll("[data-not-kept] li")).toHaveLength(4);
+  expect([...target.querySelectorAll("[data-not-kept] li")].map((li) => li.textContent.trim())).toEqual(["Same as one above3", "Missing picture: same.png", "Missing picture: same.png"]);
   expect(target.querySelector("[data-moved-from-future]")?.textContent).toContain("4 answers were dated in the future");
   // Each collection cards went to has a button to open it.
   const open = [...target.querySelectorAll<HTMLButtonElement>("[data-open-collection]")];
@@ -85,7 +89,7 @@ test("a file with a row that can't come in given twice still shows its cards", a
   const { target, close } = await shown(new File(["Term,Definition\nuno,\nuno,\ndos,two\n"], "words.csv"));
   deckAt(target, "words")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
   await vi.waitFor(() => expect(target.querySelectorAll("[data-card-row]")).toHaveLength(2));
-  expect(target.querySelector("[data-skipped=repeat]")?.textContent).toContain("1 row the same as one above");
+  expect(target.querySelector("[data-skipped=repeat]")?.textContent).toMatch(/Same as one above\s*1/u);
   close();
 });
 
@@ -263,5 +267,333 @@ test("a tag's box shows the press until its tags are read again, and goes back i
   expect(setOn(flow.choices, menu.ref).tags).toEqual({ muscle: "out" });
   expect(box().checked).toBe(false);
   void unmount(view);
+  close();
+});
+
+/** The view of cards to check, with one of them open. */
+async function checking() {
+  // Not here outside a browser.
+  Element.prototype.scrollIntoView = () => undefined;
+  const it = await shown(new File(["made-up"], "large gaps.apkg"));
+  const press = (at: string) => it.target.querySelector<HTMLElement>(at)?.click();
+  press("[data-tab=check]");
+  await vi.waitFor(() => expect(it.target.querySelector("[data-check-note]")).not.toBeNull());
+  const open = async (key: string) => {
+    press(`[data-check-row="anki:gap-${key}"]`);
+    await vi.waitFor(() => expect(it.target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe(`anki:gap-${key}`));
+  };
+  return { ...it, press, open };
+}
+
+test("cards to check that can't be read leave the list and a way to try again", async () => {
+  const { core, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importNotes.bind(core);
+  core.importNotes = () => Promise.reject(new Error("no"));
+  press("[data-check-more]");
+  await vi.waitFor(() => expect(target.textContent).toContain("couldn't be read"));
+  expect(target.querySelector('[data-check-row="anki:gap-word-1"]')).not.toBeNull();
+  expect(target.querySelector("[data-check-list]")).not.toBeNull();
+  core.importNotes = real;
+  press("[data-read-again]");
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-word-59"]')).not.toBeNull());
+  expect(target.textContent).not.toContain("couldn't be read");
+  close();
+});
+
+test("more asked for while a card is being settled doesn't hold it up", async () => {
+  const { target, press, open, close } = await checking();
+  await open("word-1");
+  press("[data-leave]");
+  press("[data-check-more]");
+  await vi.waitFor(() => expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-word-2"));
+  await open("word-3");
+  flushSync();
+  expect(target.querySelector<HTMLButtonElement>("[data-leave]")?.disabled).toBe(false);
+  close();
+});
+
+test("a card opened while another is being settled stays open", async () => {
+  const { core, flow, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importPlan.bind(core);
+  let go: () => void = () => undefined;
+  core.importPlan = async (...asked: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => (go = resolve));
+    return real(...asked);
+  };
+  press("[data-leave]");
+  await open("word-5");
+  go();
+  await vi.waitFor(() => expect(flow.planning).toBe(false));
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-word-1"]')?.textContent).toContain("Left out"));
+  expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-word-5");
+  close();
+});
+
+test("a card overtaken by another choice is still counted as settled", async () => {
+  const { core, flow, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importPlan.bind(core);
+  const held: (() => void)[] = [];
+  core.importPlan = async (...asked: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => held.push(resolve));
+    return real(...asked);
+  };
+  press("[data-leave-all]");
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  void flow.choose((c) => ({ ...c, restore: true }));
+  held[0]?.();
+  await new Promise((r) => setTimeout(r, 20));
+  held[1]?.();
+  await vi.waitFor(() => expect(target.querySelector("[data-settled]")?.textContent).toContain("60 cards left out"));
+  close();
+});
+
+test("another tab opened while a card is being settled has no word of it", async () => {
+  const { core, target, press, open, close } = await checking();
+  await open("word-1");
+  const real = core.importNotes.bind(core);
+  let go: () => void = () => undefined;
+  const wait = new Promise<void>((resolve) => (go = resolve));
+  core.importNotes = async (...asked: Parameters<typeof real>) => {
+    await wait;
+    return real(...asked);
+  };
+  const failures: unknown[] = [];
+  const onfail = (event: PromiseRejectionEvent) => failures.push(event.reason);
+  window.addEventListener("unhandledrejection", onfail);
+  press("[data-leave]");
+  await new Promise((r) => setTimeout(r, 30));
+  press("[data-tab=decks]");
+  flushSync();
+  go();
+  await new Promise((r) => setTimeout(r, 50));
+  expect([target.querySelector("[data-settled]"), failures]).toEqual([null, []]);
+  window.removeEventListener("unhandledrejection", onfail);
+  close();
+});
+
+test("what is said once all are settled is what became of them", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { flow, target, close } = await shown(new File(["made-up"], "two both gaps.apkg"));
+  const useReading = async () => {
+    target.querySelector<HTMLElement>("[data-tab=check]")?.click();
+    await vi.waitFor(() => expect(target.querySelector("[data-check-row='anki:gap-word-0']")).not.toBeNull());
+    target.querySelector<HTMLElement>("[data-check-row='anki:gap-word-0']")?.click();
+    await vi.waitFor(() => expect(target.querySelector("[data-use='1'] input")).not.toBeNull());
+    target.querySelector<HTMLElement>("[data-use='1'] input")?.click();
+    await vi.waitFor(() => expect(target.querySelector<HTMLButtonElement>("[data-keep-all]")?.disabled).toBe(false));
+    target.querySelector<HTMLElement>("[data-keep-all]")?.click();
+    await vi.waitFor(() => expect(target.querySelector("[data-settled]")).not.toBeNull());
+    return target.querySelector("[data-settled]")?.textContent;
+  };
+  // Left out for their back, then given a front: none of them comes in.
+  await flow.choose((c) => ({ ...c, groups: [{ type: "5", why: "emptyBack", settle: "out" }], fields: { "5": ["out", "out", "out", "tags"] } }));
+  const before = flow.plan?.cards;
+  expect(await useReading()).toContain("14 cards given a front");
+  expect(flow.plan?.cards).toBe(before);
+  // One of them has no meaning, so it waits for its back.
+  target.querySelector<HTMLElement>("[data-tab=decks]")?.click();
+  await flow.choose((c) => ({ ...c, groups: [], settled: new Map(), fields: { "5": ["out", "out", "back", "tags"] } }));
+  expect(await useReading()).toContain("13 cards kept, 1 given a front");
+  close();
+});
+
+test("cards here already that are given their back are said to be kept", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const core = new FakeCore();
+  const first = new ImportFlow(core, () => Promise.resolve());
+  await first.chooseFile(new File(["made-up"], "gaps.apkg"));
+  await first.choose((c) => ({ ...c, fields: { "5": ["front", "out", "back", "tags"] } }));
+  await first.start();
+  await vi.waitFor(() => expect(first.stage).toBe("done"), { timeout: 5_000 });
+  const again = await shown(new File(["made-up"], "gaps.apkg"), core);
+  await again.flow.startFresh();
+  await again.flow.again("readAgain");
+  again.target.querySelector<HTMLElement>("[data-tab=check]")?.click();
+  await vi.waitFor(() => expect(again.target.querySelector("[data-check-row='anki:gap-word-0']")).not.toBeNull());
+  again.target.querySelector<HTMLElement>("[data-check-row='anki:gap-word-0']")?.click();
+  await vi.waitFor(() => expect(again.target.querySelector("[data-use='2'] input")).not.toBeNull());
+  again.target.querySelector<HTMLElement>("[data-use='2'] input")?.click();
+  await vi.waitFor(() => expect(again.target.querySelector<HTMLButtonElement>("[data-keep-all]")?.disabled).toBe(false));
+  again.target.querySelector<HTMLElement>("[data-keep-all]")?.click();
+  await vi.waitFor(() => expect(again.target.querySelector("[data-settled]")?.textContent).toContain("11 cards kept"));
+  again.close();
+});
+
+test("a card waiting for its back shows the front it was really given", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { flow, target, close } = await shown(new File(["made-up"], "both gaps.apkg"));
+  const group = { type: "5", why: "emptyFront" } as const;
+  // Level holds nothing for it, so its front is its meaning.
+  await flow.choose((c) => ({ ...c, groups: [{ ...group, settle: { keep: { front: { field: 3 } } } }, { ...group, settle: { keep: { front: { field: 2 } } } }] }));
+  target.querySelector<HTMLElement>("[data-tab=check]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-check-more]")).not.toBeNull());
+  target.querySelector<HTMLElement>("[data-check-more]")?.click();
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-both"]')).not.toBeNull());
+  target.querySelector<HTMLElement>('[data-check-row="anki:gap-both"]')?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-both"));
+  expect(target.querySelector(".half")?.textContent).toContain("made-up meaning");
+  expect([...target.querySelectorAll("[data-use]")].map((it) => it.getAttribute("data-use"))).toEqual(["1"]);
+  close();
+});
+
+test("a field given another place since it was picked is picked no more", async () => {
+  const { flow, target, press, open, close } = await checking();
+  await open("word-1");
+  press("[data-use='2'] input");
+  await vi.waitFor(() => expect(target.querySelector<HTMLButtonElement>("[data-keep]")?.disabled).toBe(false));
+  press("[data-tab=types]");
+  flushSync();
+  await flow.choose((c) => ({ ...c, fields: { ...c.fields, "5": ["front", "out", "tags", "tags"] } }));
+  press("[data-tab=check]");
+  await vi.waitFor(() => expect(target.querySelector("[data-use='1']")).not.toBeNull());
+  expect(target.querySelector("[data-use='2']")).toBeNull();
+  expect(target.querySelector<HTMLButtonElement>("[data-keep]")?.disabled).toBe(true);
+  expect(target.querySelector("[data-keep-all]")?.textContent).toBe("Keep");
+  close();
+});
+
+test("a card left out that is far down doesn't hide the one still to settle", async () => {
+  const { flow, close } = await shown(new File(["made-up"], "huge gaps.apkg"));
+  const path = ["Made-up anatomy", "Bones"];
+  const group = { type: "5", why: "emptyBack" } as const;
+  await flow.choose((c) => ({ ...c, groups: [{ ...group, settle: "out" }], settled: new Map([["anki:gap-word-150", { ...group, path, settle: "asked" }]]) }));
+  const read = async (key: string) => {
+    const checks = new Checks(flow);
+    await checks.read(flow.plan as ImportPlan, { key: `anki:gap-word-${key}`, path, group });
+    const list = checks.lists?.find((l) => l.group.type === "5");
+    if (list === undefined) throw new Error("no list");
+    const keys = [...list.notes, ...list.beyond].map((note) => note.key);
+    expect(new Set(keys).size, "none twice").toBe(keys.length);
+    expect(checks.rest(list).hidden).toBe(300 - keys.length);
+    return ["150", key].map((k) => keys.indexOf(`anki:gap-word-${k}`));
+  };
+  // Whether the one looked at is after it, before it, near the top or among the same few.
+  for (const key of ["250", "120", "20", "152", "148"]) {
+    const [asking = -1, looked = -1] = await read(key);
+    expect(Math.min(asking, looked), key).toBeGreaterThanOrEqual(0);
+    expect(asking < looked, `${key} in the file's order`).toBe(Number(key) > 150);
+  }
+  close();
+});
+
+test("what was settled can still be undone when the plan couldn't be made again", async () => {
+  const { core, target, press, open, close } = await checking();
+  await open("word-1");
+  press("[data-leave]");
+  await vi.waitFor(() => expect(target.querySelector("[data-settled] [data-undo]")).not.toBeNull());
+  const real = core.importPlan.bind(core);
+  core.importPlan = () => Promise.reject(new Error("no"));
+  press("[data-settled] [data-undo]");
+  await vi.waitFor(() => expect(target.querySelector("[data-plan-problem]")).not.toBeNull());
+  await vi.waitFor(() => expect(target.querySelector("[data-settled]")?.textContent).toContain("left out"));
+  core.importPlan = real;
+  press("[data-settled] [data-undo]");
+  await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-word-1"]')?.textContent).not.toContain("Left out"));
+  close();
+});
+
+test("a card open to check gives way to the import's progress", async () => {
+  const { flow, target, open, close } = await checking();
+  await open("word-1");
+  const plan = target.querySelector(".plan");
+  expect(plan?.classList.contains("opened")).toBe(true);
+  flow.stage = "importing";
+  flushSync();
+  expect(plan?.classList.contains("opened")).toBe(false);
+  close();
+});
+
+test("trying a failed read again in To check goes to the card once read, and only then", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { core, flow, target, close } = await shown(new File(["made-up"], "gaps.apkg"));
+  const notes = core.importNotes.bind(core);
+  const button = () => target.querySelector<HTMLElement>("[data-read-again]");
+  const tab = target.querySelector<HTMLElement>("[data-tab=check]");
+  core.importNotes = () => Promise.reject(new Error("no"));
+  tab?.click();
+  await vi.waitFor(() => expect(button()).not.toBeNull());
+  const alert = target.querySelector("[role=alert]");
+  button()?.click();
+  await vi.waitFor(() => expect(target.querySelector("[role=alert]")).not.toBe(alert));
+  await tick();
+  // Failed again, then read for another reason: the focus stays.
+  core.importNotes = notes;
+  tab?.focus();
+  await flow.choose((c) => ({ ...c, types: { "2": { out: true } } }));
+  await vi.waitFor(() => expect(target.querySelector("[data-check-note]")).not.toBeNull());
+  expect(document.activeElement).toBe(tab);
+  core.importNotes = () => Promise.reject(new Error("no"));
+  await flow.choose((c) => ({ ...c, types: {} }));
+  await vi.waitFor(() => expect(button()).not.toBeNull());
+  core.importNotes = notes;
+  button()?.focus();
+  button()?.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(target.querySelector("[data-section=check-card] h3")));
+  close();
+});
+
+test("a card opened in the table that couldn't be read goes to its heading once it is", async () => {
+  const { core, target, close } = await shown(new File(["Term,Definition\nuno,one\n"], "words.csv"));
+  const look = core.importCard.bind(core);
+  core.importCard = () => Promise.reject(new Error("no"));
+  deckAt(target, "words")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-look]")).not.toBeNull());
+  target.querySelector<HTMLElement>("[data-look]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-card-look] [data-read-again]")).not.toBeNull());
+  core.importCard = look;
+  target.querySelector<HTMLElement>("[data-card-look] [data-read-again]")?.focus();
+  target.querySelector<HTMLElement>("[data-card-look] [data-read-again]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-card-look] [data-card-face]")).not.toBeNull());
+  await vi.waitFor(() => expect(document.activeElement).toBe(target.querySelector("[data-look-title]")));
+  close();
+});
+
+test("a row kept that makes a later one its repeat is still said to be kept", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { flow, target, close } = await shown(new File(["uno\t\tn1\ndos\t\tn3\nuno\tn1\tz\n"], "words.tsv"));
+  await flow.choose((c) => ({ ...c, roles: ["front", "back", "skip"] }));
+  target.querySelector<HTMLElement>("[data-tab=check]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-use='2'] input")).not.toBeNull());
+  target.querySelector<HTMLElement>("[data-use='2'] input")?.click();
+  await vi.waitFor(() => expect(target.querySelector<HTMLButtonElement>("[data-keep-all]")?.disabled).toBe(false));
+  target.querySelector<HTMLElement>("[data-keep-all]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-settled]")?.textContent).toContain("2 cards kept"));
+  expect(target.querySelector("[data-settled]")?.textContent).not.toContain("given");
+  close();
+});
+
+test("a preview that can't be read says so, and can be tried again", async () => {
+  const { core, target, close } = await shown(new File(["made-up"], "gaps.apkg"));
+  const preview = () => target.querySelector("[data-section=preview]");
+  const [notes, look] = [core.importNotes.bind(core), core.importCard.bind(core)];
+  core.importNotes = () => Promise.reject(new Error("no"));
+  target.querySelector<HTMLElement>("[data-tab=types]")?.click();
+  await vi.waitFor(() => expect(preview()?.textContent).toContain("This card couldn't be read."));
+  const first = preview()?.querySelector<HTMLElement>("[data-read-again]");
+  const told = preview()?.querySelector("[role=alert]");
+  first?.click();
+  await vi.waitFor(() => expect(preview()?.querySelector("[role=alert]")).not.toBe(told));
+  expect(preview()?.querySelector("[data-read-again]"), "the button stays").toBe(first);
+  core.importNotes = notes;
+  core.importCard = () => Promise.reject(new Error("no"));
+  // Found now, and still not to be shown: it isn't said that it can't come in.
+  preview()?.querySelector<HTMLElement>("[data-read-again]")?.click();
+  await vi.waitFor(() => expect(preview()?.querySelector("[data-card-unread]")).not.toBeNull());
+  expect(preview()?.textContent).not.toContain("can't come in");
+  // Failing again, it is said again, with the button still under the finger.
+  const button = preview()?.querySelector<HTMLElement>("[data-read-again]");
+  const alert = preview()?.querySelector("[role=alert]");
+  button?.focus();
+  button?.click();
+  await vi.waitFor(() => expect(preview()?.querySelector("[role=alert]")).not.toBe(alert));
+  expect(document.activeElement).toBe(button);
+  core.importCard = look;
+  button?.click();
+  await vi.waitFor(() => expect(preview()?.querySelector("[data-card-face]")).not.toBeNull());
+  expect(document.activeElement, "the button is gone").toBe(preview()?.querySelector("h3"));
+  expect(preview()?.textContent).not.toContain("couldn't be read");
   close();
 });

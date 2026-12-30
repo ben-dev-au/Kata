@@ -80,6 +80,7 @@ pub const COMMANDS: &[&str] = &[
     "import_plan",
     "import_cards",
     "import_card",
+    "import_notes",
     "import_tags",
     "import_start",
     "import_progress",

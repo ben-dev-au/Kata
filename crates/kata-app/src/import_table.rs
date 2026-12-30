@@ -3,20 +3,23 @@
 //! a row, a deck's row, a page of cards, and one card as it will come in.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
 use kata_core::store::{CardDetail, ImportCollection, SourceState, free_name};
+use kata_import::MediaEntry;
 use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
-    self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
-    Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
+    self, Added, CardState, Cell, Choices, DeckRow, Held, ImportPlan, Index, Preview, ROW_TAGS, RowChoice,
+    RowTag, Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
 };
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandError;
+use crate::import_check::CheckView;
 use crate::import_view::SkipView;
 
 /// The most cards one page of the table holds.
@@ -56,6 +59,15 @@ mirror!(
     Out
 );
 mirror!(
+    /// What a source field holds.
+    HeldView,
+    Held,
+    Nothing,
+    Words,
+    Cloze
+);
+
+mirror!(
     /// How a card's fields are read.
     TextView,
     TextAs,
@@ -85,6 +97,18 @@ mirror!(
     Here,
     Above
 );
+
+impl From<Role> for FieldSide {
+    fn from(role: Role) -> FieldSide {
+        match role {
+            Role::Front => FieldSide::Front,
+            Role::Back => FieldSide::Back,
+            Role::Extra => FieldSide::Extra,
+            Role::Tags => FieldSide::Tags,
+            Role::Skip => FieldSide::Out,
+        }
+    }
+}
 
 /// Where to import into: a collection already here by its id, a new one, or
 /// none.
@@ -169,6 +193,25 @@ impl From<&RowTag> for TagView {
     }
 }
 
+/// The cards of one source type in a deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowTypeView {
+    /// As `TypeView::id`.
+    pub id: String,
+    pub cards: u32,
+    /// Those in no deck inside it.
+    pub own: u32,
+}
+
+/// Cards of one type that lack the same, left out together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftView {
+    pub r#type: String,
+    pub why: SkipView,
+}
+
 /// A deck's row; the first, with an empty path, is everything's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,14 +222,19 @@ pub struct DeckRowView {
     pub own: u32,
     /// Those not here yet, which go to its collection.
     pub fresh: u32,
+    /// Those here already that this import doesn't write.
+    pub stays: u32,
     /// Those that take the type, text and tags chosen.
     pub takes: u32,
     pub tick: TickView,
     pub collection: CellView<usize>,
     pub kind: CellView<CardKind>,
     pub text: Option<CellView<TextView>>,
-    /// The source types of its cards, by `TypeView::id`.
-    pub types: Vec<String>,
+    /// The source types of its cards.
+    pub types: Vec<RowTypeView>,
+    /// The groups of cards lacking the same that were left out together
+    /// and have cards inside.
+    pub left: Vec<LeftView>,
     pub tags: Vec<TagView>,
     pub tag_count: u32,
 }
@@ -199,12 +247,22 @@ impl From<&DeckRow> for DeckRowView {
             cards: row.cards,
             own: row.own,
             fresh: row.fresh,
+            stays: row.stays,
             takes: row.takes,
             tick: row.tick.into(),
             collection: CellView::of(&row.collection, |c| c),
             kind: CellView::of(&row.kind, |k| k),
             text: row.text.as_ref().map(|text| CellView::of(text, TextView::from)),
-            types: row.types.clone(),
+            types: row
+                .types
+                .iter()
+                .map(|t| RowTypeView { id: t.id.clone(), cards: t.cards, own: t.own })
+                .collect(),
+            left: row
+                .left
+                .iter()
+                .map(|(id, why)| LeftView { r#type: id.clone(), why: (*why).into() })
+                .collect(),
             tags: row.tags.iter().map(TagView::from).collect(),
             tag_count: row.tag_count,
         }
@@ -238,6 +296,10 @@ pub struct CardRowView {
     pub state: StateView,
     /// Why it can't come in, for one skipped.
     pub why: Option<SkipView>,
+    /// Its source type, as `TypeView::id`; empty for text.
+    pub r#type: String,
+    /// What it lacks, or did until it was settled.
+    pub check: Option<CheckView>,
     pub tags: Vec<TagView>,
     pub tag_count: u32,
 }
@@ -252,8 +314,19 @@ pub struct CardAsView {
     pub extra: String,
     pub choices: Vec<String>,
     pub tags: Vec<String>,
-    /// The images it links, which show once it's imported.
+    /// The images it links that can't be shown until it's imported.
     pub images: u32,
+    /// What it still lacks to come in.
+    pub lacks: Option<SkipView>,
+}
+
+/// A card to show, and the pictures it names.
+pub(crate) struct Shown {
+    pub card: CardAsView,
+    /// The file's images its fields link, by name.
+    pub images: Vec<String>,
+    /// Images written into its fields, linked as `inline:<n>`.
+    pub inline: Vec<Vec<u8>>,
 }
 
 /// A file read, to plan from and to read its cards again one at a time.
@@ -261,6 +334,8 @@ pub(crate) struct Reading {
     pub source: Source,
     index: Option<Index>,
     settling: Settling,
+    /// What each field holds, by the note's place, for those looked at.
+    held: Mutex<HashMap<usize, Vec<Held>>>,
 }
 
 impl Reading {
@@ -269,7 +344,7 @@ impl Reading {
             Source::Package(package) => Some(Index::new(package)),
             Source::Text(_) | Source::Notes(_) => None,
         };
-        Reading { source, index, settling: Settling::default() }
+        Reading { source, index, settling: Settling::default(), held: Mutex::default() }
     }
 
     /// Settles a package by the cards here, `known`, before it's planned;
@@ -280,9 +355,31 @@ impl Reading {
             && self.settling.settle(package, known)
         {
             self.index = Some(Index::new(package));
+            self.held = Mutex::default();
             return true;
         }
         false
+    }
+
+    /// What each field of the notes at `notes` holds, in their order.
+    /// Whatever is chosen, they hold the same: each is read once.
+    pub(crate) fn held(&self, notes: &[usize]) -> Vec<Vec<Held>> {
+        let mut known = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let new: Vec<usize> = notes.iter().copied().filter(|note| !known.contains_key(note)).collect();
+        let read = match (&self.source, self.index()) {
+            (Source::Package(package), Some(index)) => plan::notes_held(package, index, &new),
+            _ => new.iter().map(|&at| self.fields(at).iter().map(|field| field.held).collect()).collect(),
+        };
+        known.extend(new.into_iter().zip(read));
+        notes.iter().map(|note| known[note].clone()).collect()
+    }
+
+    /// The package's picture `name`, as the package lists it.
+    pub fn picture(&self, name: &str) -> Option<MediaEntry> {
+        match &self.source {
+            Source::Package(package) => package.media.get(name).cloned(),
+            Source::Text(_) | Source::Notes(_) => None,
+        }
     }
 
     /// A package's lookups, made anew only when settling changed it.
@@ -303,9 +400,13 @@ impl Reading {
     }
 
     /// What the row of `card` shows, whether it can come in or not.
-    fn line(&self, roles: &[Role], choices: &Choices, card: &TableCard) -> String {
+    pub(crate) fn line(&self, roles: &[Role], choices: &Choices, card: &TableCard) -> String {
         if let Ok(made) = self.card(roles, choices, card) {
-            return plan::front_line(made.new.kind, &made.new.front);
+            let line = plan::front_line(made.new.kind, &made.new.front);
+            // One with nothing on its front is told by what else it has.
+            if !line.is_empty() || made.lacks != Some(SkipWhy::EmptyFront) {
+                return line;
+            }
         }
         let note = card.note;
         match &self.source {
@@ -359,6 +460,8 @@ impl Reading {
                     takes: card.takes,
                     state,
                     why,
+                    r#type: card.type_id(),
+                    check: card.check.map(CheckView::from),
                     tag_count: u32::try_from(tags.len()).unwrap_or(u32::MAX),
                     tags: tags.iter().take(ROW_TAGS).map(TagView::from).collect(),
                 }
@@ -378,10 +481,10 @@ impl Reading {
         path: &[String],
         key: &str,
         library: &L,
-    ) -> Result<Option<CardAsView>, CommandError> {
+    ) -> Result<Option<Shown>, CommandError> {
         let Some(row) = planned.plan.table.card(path, key) else { return Ok(None) };
         if let Some(here) = kept([row], library)?.into_values().next() {
-            return Ok(Some(CardAsView {
+            let card = CardAsView {
                 kind: here.kind,
                 front: here.front,
                 back: here.back,
@@ -389,17 +492,24 @@ impl Reading {
                 choices: here.choices,
                 tags: here.tags,
                 images: 0,
-            }));
+                lacks: None,
+            };
+            return Ok(Some(Shown { card, images: Vec::new(), inline: Vec::new() }));
         }
         let card = self.card(&planned.roles, &planned.choices, row).ok();
-        Ok(card.map(|card| CardAsView {
-            kind: card.new.kind,
-            front: card.new.front,
-            back: card.new.back,
-            extra: card.new.extra,
-            choices: Vec::new(),
-            tags: card.new.tags,
-            images: u32::try_from(card.images.len() + card.inline.len()).unwrap_or(u32::MAX),
+        Ok(card.map(|made| Shown {
+            card: CardAsView {
+                kind: made.new.kind,
+                front: made.new.front,
+                back: made.new.back,
+                extra: made.new.extra,
+                choices: Vec::new(),
+                tags: made.new.tags,
+                images: 0,
+                lacks: made.lacks.map(SkipView::from),
+            },
+            images: made.images,
+            inline: made.inline,
         }))
     }
 }

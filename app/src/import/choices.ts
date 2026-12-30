@@ -2,7 +2,8 @@
 // What has been chosen for an import, row by row: for everything, for a
 // deck, or for one card. A row holds only what was set on it; the core
 // follows the rows above for the rest.
-import type { AgainChoice, ColumnRole, DeckRow, FieldSide, ImportPlan, IntoChoice, IntoCollection, PlanOptions, RowChoice, TagChoice } from "../core/api";
+import type { AgainChoice, ColumnRole, DeckRow, FieldSide, GroupChoice, ImportPlan, IntoChoice, IntoCollection, PlanOptions, RowChoice, TagChoice, TypeChoice } from "../core/api";
+import type { SettledCard } from "./settle";
 
 /** A row of the table: the deck at `path` (none for everything), or the card in it with the key `card`. */
 export interface RowRef {
@@ -18,9 +19,15 @@ export interface Choices {
   readonly rows: ReadonlyMap<string, RowRef & { readonly row: RowChoice }>;
   /** Where each source type's fields go, by the type's id, for those changed. */
   readonly fields: Readonly<Record<string, FieldSide[]>>;
+  /** What each source type's cards come in as, by the type's id, for those changed. */
+  readonly types: Readonly<Record<string, TypeChoice>>;
+  /** How each card that lacks something was settled by itself, by its key. */
+  readonly settled: ReadonlyMap<string, SettledCard>;
+  /** How those of a type that lack the same were settled together. */
+  readonly groups: readonly GroupChoice[];
 }
 
-export const NONE: Choices = { rows: new Map(), fields: {} };
+export const NONE: Choices = { rows: new Map(), fields: {}, types: {}, settled: new Map(), groups: [] };
 
 /** The row for everything. */
 export const EVERYTHING: RowRef = { path: [], card: null };
@@ -165,17 +172,18 @@ export function asPlanned(choices: Choices, plan: ImportPlan): Choices {
     const into = shown.collection.value === null ? undefined : plan.collections[shown.collection.value];
     return into?.id === null && into.name !== null && isNumbered(into.name, asked) ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
   });
-  return { ...choices, rows: new Map(rows.map((ref) => [rowId(ref), ref])) };
+  const settled = new Map([...choices.settled].map(([key, card]) => [key, { ...card, path: at.get(key) ?? card.path }]));
+  return { ...choices, rows: new Map(rows.map((ref) => [rowId(ref), ref])), settled };
 }
 
-/** Whether anything is set on any row, field or column. */
-export function isAny({ rows, fields, roles }: Choices): boolean {
-  return rows.size > 0 || Object.keys(fields).length > 0 || roles !== undefined;
+/** Whether anything is set on any row, field, type, card or column. */
+export function isAny({ rows, fields, types, settled, groups, roles }: Choices): boolean {
+  return rows.size + settled.size + groups.length + Object.keys(fields).length + Object.keys(types).length > 0 || roles !== undefined;
 }
 
 /** What the core is sent. */
 export function toOptions(choices: Choices): PlanOptions {
-  const { again, restore, roles, fields } = choices;
+  const { again, restore, roles, fields, types, settled, groups } = choices;
   const rows = [...choices.rows.values()];
   return {
     ...(again === undefined ? {} : { again }),
@@ -184,11 +192,15 @@ export function toOptions(choices: Choices): PlanOptions {
     decks: rows.filter((r) => r.card === null).map(({ path, row }) => ({ path: [...path], row })),
     cards: Object.fromEntries(rows.flatMap(({ card, row }) => (card === null ? [] : [[card, row]]))),
     fields: { ...fields },
+    types: { ...types },
+    settled: Object.fromEntries([...settled].map(([key, { why, settle, held }]) => [key, { why, settle, ...(held === undefined ? {} : { held: [...held] }) }])),
+    groups: [...groups],
   };
 }
 
 /** `choices` without those of cards the file no longer has. */
 export function heldBy(choices: Choices, plan: ImportPlan): Choices {
   const has = new Set(plan.cardsAt.map(({ key }) => key));
-  return { ...choices, rows: new Map([...choices.rows].filter(([, { card }]) => card === null || has.has(card))) };
+  const settled = new Map([...choices.settled].filter(([key]) => has.has(key)));
+  return { ...choices, rows: new Map([...choices.rows].filter(([, { card }]) => card === null || has.has(card))), settled };
 }

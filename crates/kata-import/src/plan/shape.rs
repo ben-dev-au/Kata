@@ -10,6 +10,7 @@ use kata_core::prompts::prompt_keys;
 use kata_render::{all_cloze_answers, answer_alone, blank_clozes, fill_clozes};
 
 use super::SkipWhy;
+use super::check::How;
 
 /// A card's kind and sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +47,13 @@ impl Shape {
             }
             (_, Some(kind)) => Ok(Shape { kind, ..self }),
         }
+    }
+
+    /// A cloze that hides nothing, given an answer, is a question.
+    pub fn answered(self, how: &How) -> Shape {
+        let hides = self.kind != CardKind::Cloze || !prompt_keys(CardKind::Cloze, &self.front).is_empty();
+        let is_given = how.fill.back.is_some() && !self.back.trim().is_empty();
+        if hides || !is_given { self } else { Shape { kind: CardKind::Basic, ..self } }
     }
 
     fn uncloze(self, kind: CardKind) -> Shape {

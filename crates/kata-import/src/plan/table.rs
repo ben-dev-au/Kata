@@ -9,6 +9,7 @@ use kata_core::ids::{CardId, CollectionId};
 use kata_core::model::CardKind;
 use kata_core::store::{ImportCollection, SourceState};
 
+use super::check::{Check, Fill, Stands};
 use super::choices::{Choices, RowChoice, Said, TagChoice, TagRules, TextAs};
 use super::places::{Places, place_in};
 use super::{SkipWhy, count};
@@ -47,6 +48,10 @@ pub struct TableCard {
     /// Whether it takes what's chosen for it; one that doesn't stays the
     /// card it is here.
     pub takes: bool,
+    /// What it lacks, and how that stands.
+    pub check: Option<Check>,
+    /// What it was given for one side, still lacking the other.
+    pub given: Option<Box<Fill>>,
     /// The card it is here, if it's here and not deleted.
     here: Option<CardId>,
     /// Its tags, those left out included, by place in the table's names.
@@ -57,6 +62,12 @@ impl TableCard {
     /// Whether it comes in as a card not here yet, or could.
     fn is_fresh(&self) -> bool {
         self.takes && self.here.is_none()
+    }
+
+    /// Its type, as the choices name it; empty for text.
+    #[must_use]
+    pub fn type_id(&self) -> String {
+        self.source_type.map_or_else(String::new, |id| id.to_string())
     }
 
     /// The card here that takes nothing of the file's, if it is one. One
@@ -116,6 +127,8 @@ pub struct DeckRow {
     /// Those not here yet, which go to its collection; the others stay
     /// where they are.
     pub fresh: u32,
+    /// Those here already that this import doesn't write.
+    pub stays: u32,
     /// Those that take the type, text and tags chosen.
     pub takes: u32,
     pub tick: Tick,
@@ -125,13 +138,56 @@ pub struct DeckRow {
     pub kind: Cell<CardKind>,
     /// None as well when its cards stay as they are here.
     pub text: Option<Cell<TextAs>>,
-    /// The source types of its cards (`PlannedType::id`), in no order that means anything.
-    pub types: Vec<String>,
+    /// The source types of its cards, in no order that means anything.
+    pub types: Vec<RowType>,
+    /// The groups left out together that have cards inside.
+    pub left: Vec<(String, SkipWhy)>,
     /// The first [`ROW_TAGS`] of its tags that come in, those added on the
     /// row first, then those added above, then the most used.
     pub tags: Vec<RowTag>,
     /// How many tags come in.
     pub tag_count: u32,
+}
+
+/// The cards of one source type in a deck.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowType {
+    /// As `PlannedType::id`.
+    pub id: String,
+    pub cards: u32,
+    /// Those in no deck inside it.
+    pub own: u32,
+}
+
+/// The cards of one type that lack the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckGroup {
+    /// As `PlannedType::id`; empty for text.
+    pub type_id: String,
+    pub why: SkipWhy,
+    pub cards: u32,
+    /// Those still to settle.
+    pub asks: u32,
+    /// Those of them that something was said of by themselves, or that were
+    /// given their other side, each with its deck: leaving the others out
+    /// leaves them.
+    pub alone: Vec<Waiting>,
+    /// Those that were settled and come in.
+    pub kept: u32,
+    /// Those settled together, not each by itself.
+    pub together: u32,
+}
+
+/// A card still to settle, by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub key: String,
+    /// The deck it is in.
+    pub path: Vec<String>,
+    /// Its note's place in the file.
+    pub note: usize,
+    /// What it was given for its other side.
+    pub given: Option<Box<Fill>>,
 }
 
 /// How many tags a deck's row names itself.
@@ -166,6 +222,9 @@ pub(super) struct Row<'a> {
     pub state: CardState,
     pub written: bool,
     pub takes: bool,
+    pub included: bool,
+    pub check: Option<Check>,
+    pub given: Option<Box<Fill>>,
     /// The card it is here, if it's here and not deleted.
     pub here: Option<&'a SourceState>,
     /// The tags the file gives it.
@@ -195,11 +254,23 @@ impl Filling {
         if let Some(here) = row.here.map(|state| state.collection) {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
-        let Row { key, note, source_type, kind, state, written, takes, .. } = row;
+        let Row { key, note, source_type, kind, state, written, takes, included, check, given, .. } = row;
         let here = row.here.map(|state| state.card);
-        let included = said.include;
-        let card =
-            TableCard { key, note, source_type, kind, text, included, state, written, takes, here, tags };
+        let card = TableCard {
+            key,
+            note,
+            source_type,
+            kind,
+            text,
+            included,
+            state,
+            written,
+            takes,
+            check,
+            given,
+            here,
+            tags,
+        };
         if let Some(cards) = self.table.decks.get_mut(path) {
             cards.push(card);
         } else {
@@ -268,7 +339,10 @@ struct Sum {
     takes: u32,
     /// Those here already.
     here: u32,
-    types: BTreeSet<i64>,
+    stays: u32,
+    /// Each source type's cards, and those in no deck inside.
+    types: BTreeMap<i64, (u32, u32)>,
+    left: BTreeSet<(Option<i64>, SkipWhy)>,
     /// The cards that take what's chosen, and where those new here go.
     taking: Shown,
     /// The rest, as they are here.
@@ -284,7 +358,14 @@ impl Sum {
         self.fresh += u32::from(card.is_fresh());
         self.takes += u32::from(card.takes);
         self.here += u32::from(card.here.is_some());
-        self.types.extend(card.source_type);
+        self.stays += u32::from(card.here.is_some() && !card.written);
+        if let Some(id) = card.source_type {
+            let held = self.types.entry(id).or_default();
+            *held = (held.0 + 1, held.1 + 1);
+        }
+        if let Some(check) = card.check.filter(|c| c.together && c.stands == Stands::Left) {
+            self.left.insert((card.source_type, check.why));
+        }
         if card.takes { &mut self.taking } else { &mut self.staying }.card(card);
     }
 
@@ -299,10 +380,14 @@ impl Sum {
         self.total += other.total;
         self.written += other.written;
         self.here += other.here;
+        self.stays += other.stays;
         self.on += other.on;
         self.fresh += other.fresh;
         self.takes += other.takes;
-        self.types.extend(&other.types);
+        for (&id, &(cards, _)) in &other.types {
+            self.types.entry(id).or_default().0 += cards;
+        }
+        self.left.extend(&other.left);
         self.taking.add(&other.taking);
         self.staying.add(&other.staying);
     }
@@ -385,6 +470,7 @@ impl Table {
             cards: sum.written,
             own: sum.own,
             fresh: sum.fresh,
+            stays: sum.stays,
             takes: sum.takes,
             tick: tick(sum.on, sum.total),
             collection: Cell {
@@ -409,7 +495,16 @@ impl Table {
                 set: own.is_some_and(|r| r.text.is_some()),
                 differ: differ.count(path, |row| Some(row.text? != said.text?)),
             }),
-            types: sum.types.iter().map(i64::to_string).collect(),
+            types: sum
+                .types
+                .iter()
+                .map(|(id, &(cards, own))| RowType { id: id.to_string(), cards, own })
+                .collect(),
+            left: sum
+                .left
+                .iter()
+                .map(|(id, why)| (id.map_or_else(String::new, |id| id.to_string()), *why))
+                .collect(),
             tags,
             tag_count,
         }
@@ -477,13 +572,66 @@ impl Table {
         self.decks.get(path).map_or(&[], Vec::as_slice)
     }
 
+    /// Every card, each deck's together, with the deck it is in.
+    pub fn all(&self) -> impl Iterator<Item = (&[String], &TableCard)> {
+        self.decks.iter().flat_map(|(path, cards)| cards.iter().map(move |card| (path.as_slice(), card)))
+    }
+
+    /// The cards that lack something, grouped by their type and what that
+    /// is, the smallest group first.
+    #[must_use]
+    pub fn checks(&self, choices: &Choices) -> Vec<CheckGroup> {
+        let mut groups: BTreeMap<(SkipWhy, Option<i64>), CheckGroup> = BTreeMap::new();
+        for (path, card, check) in self.all().filter_map(|(path, card)| Some((path, card, card.check?))) {
+            let why = check.why;
+            let group = groups.entry((why, card.source_type)).or_insert_with(|| CheckGroup {
+                type_id: card.type_id(),
+                why,
+                cards: 0,
+                asks: 0,
+                alone: Vec::new(),
+                kept: 0,
+                together: 0,
+            });
+            group.cards += 1;
+            if check.stands == Stands::Asks {
+                group.asks += 1;
+                if card.given.is_some() || choices.settled.contains_key(&card.key) {
+                    group.alone.push(Waiting {
+                        key: card.key.clone(),
+                        path: path.to_vec(),
+                        note: card.note,
+                        given: card.given.clone(),
+                    });
+                }
+            }
+            group.kept += u32::from(check.stands == Stands::Kept);
+            group.together += u32::from(check.together);
+        }
+        let mut found: Vec<CheckGroup> = groups.into_values().collect();
+        found.sort_by_key(|group| group.cards);
+        found
+    }
+
+    /// The cards of the type `type_id` that lack the same.
+    pub fn lacking<'t>(
+        &'t self,
+        type_id: &'t str,
+        why: SkipWhy,
+    ) -> impl Iterator<Item = (&'t [String], &'t TableCard)> {
+        self.all()
+            .filter(move |(_, card)| card.check.is_some_and(|c| c.why == why) && card.type_id() == type_id)
+    }
+
     /// The deck each card with a choice of its own is in, by the card's key.
     #[must_use]
     pub fn chosen_cards(&self, choices: &Choices) -> Vec<(String, Vec<String>)> {
-        if choices.cards.is_empty() {
+        if choices.cards.is_empty() && choices.settled.is_empty() {
             return Vec::new();
         }
-        let chosen = |card: &&TableCard| choices.cards.contains_key(&card.key);
+        let chosen = |card: &&TableCard| {
+            choices.cards.contains_key(&card.key) || choices.settled.contains_key(&card.key)
+        };
         let found = |(path, cards): (&Vec<String>, &Vec<TableCard>)| -> Vec<(String, Vec<String>)> {
             cards.iter().filter(chosen).map(|card| (card.key.clone(), path.clone())).collect()
         };
