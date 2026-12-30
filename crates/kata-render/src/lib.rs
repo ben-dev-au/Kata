@@ -6,8 +6,10 @@
 //! cloze spans. Everything a card contains passes the allowlist; the only
 //! markup added after it is the cloze spans this crate builds itself.
 
+mod answer;
 mod clock;
 mod cloze;
+mod dollars;
 mod highlight;
 mod html;
 mod markdown;
@@ -22,10 +24,14 @@ mod segment;
 #[path = "../tests/common/timing.rs"]
 mod timing;
 
+pub use answer::{
+    ClozeAnswer, Reads, all_cloze_answers, as_html, cloze_answers, html_text, is_html, opens_html,
+};
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
-pub use cloze::{all_cloze_answers, blank_clozes, cloze_answers, cloze_numbers, fill_clozes};
+pub use cloze::{blank_clozes, cloze_numbers, fill_clozes};
+pub use dollars::{Piece, pieces};
 pub use picture::{Form, Image, Picture, PictureBox, box_value, picture_numbers, without_boxes};
-pub use plain::{Plain, answer_alone, hides, inside_a_line, plain_text, shown_text, unseen};
+pub use plain::{Plain, answer_alone, hides, inside_a_line, plain_text, shown_text, trimmed_lines, unseen};
 
 use std::cell::Cell;
 use std::collections::BTreeSet;

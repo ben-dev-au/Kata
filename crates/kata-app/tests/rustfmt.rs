@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use kata_app::rustfmt::{self, Rustfmt};
 
+/// Short, for a program that never ends.
 const LIMIT: Duration = Duration::from_millis(300);
+/// More than a program that ends needs, however busy the computer is.
+const AMPLE: Duration = Duration::from_secs(30);
 
 /// A stand-in program: a script with `body`, which ignores its arguments.
 /// It is run once before use: macOS checks a new program the first time it
@@ -35,7 +38,7 @@ fn rustfmt_has_a_time_limit_and_no_shell() {
     let mark = dir.path().join("ran");
     let code = format!("fn main() {{ let _ = \"$(touch {0})\"; }} `touch {0}`", mark.display());
     let echo = program(dir.path(), "echo", "cat");
-    assert_eq!(rustfmt::run(&echo, &code, 60, LIMIT), Rustfmt::Formatted { code: code.clone() });
+    assert_eq!(rustfmt::run(&echo, &code, 60, AMPLE), Rustfmt::Formatted { code: code.clone() });
     assert!(!mark.exists());
 }
 
@@ -53,7 +56,7 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
         "rustfmt",
         "cat >/dev/null; echo \"error: 'rustfmt' is not installed for the toolchain 'stable'.\" >&2; exit 1",
     );
-    assert_eq!(rustfmt::run(&proxy, "fn main() {}", 60, LIMIT), Rustfmt::Missing);
+    assert_eq!(rustfmt::run(&proxy, "fn main() {}", 60, AMPLE), Rustfmt::Missing);
     // A crash on the code is not rustfmt missing: its message is kept.
     let crash = program(
         dir.path(),
@@ -61,7 +64,7 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
         "cat >/dev/null; echo \"thread 'main' panicked at src/x.rs:1:1\" >&2; exit 101",
     );
     assert_eq!(
-        rustfmt::run(&crash, "fn main() {}", 60, LIMIT),
+        rustfmt::run(&crash, "fn main() {}", 60, AMPLE),
         Rustfmt::Failed { message: "thread 'main' panicked at src/x.rs:1:1\n".into() }
     );
     // Broken rustfmt settings (a bad rustfmt.toml above where it runs) name
@@ -71,7 +74,7 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
         "settings",
         "cat >/dev/null; echo 'Error: Decoding config file failed: Could not parse TOML' >&2; exit 1",
     );
-    assert!(matches!(rustfmt::run(&settings, "fn main() {}", 60, LIMIT), Rustfmt::Failed { .. }));
+    assert!(matches!(rustfmt::run(&settings, "fn main() {}", 60, AMPLE), Rustfmt::Failed { .. }));
     // A fault in the code names where it is.
     let picky = program(
         dir.path(),
@@ -79,7 +82,7 @@ fn a_rustfmt_that_cant_run_is_missing_not_a_fault_in_the_code() {
         "cat >/dev/null; echo 'error: expected expression, found `;`' >&2; echo ' --> <stdin>:2:13' >&2; exit 1",
     );
     assert_eq!(
-        rustfmt::run(&picky, "fn main() {}", 60, LIMIT),
+        rustfmt::run(&picky, "fn main() {}", 60, AMPLE),
         Rustfmt::Unreadable {
             line: Some(2),
             message: "error: expected expression, found `;`\n --> <stdin>:2:13\n".into()

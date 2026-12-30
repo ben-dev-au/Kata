@@ -69,6 +69,10 @@ pub(crate) const TAGS: &[&str] = &[
     "var",
 ];
 
+/// Taken out with all they hold; the tags of any other element not in `TAGS`
+/// go, and what it holds stays.
+pub(crate) const CLEARED: [&str; 6] = ["script", "style", "template", "textarea", "title", "noscript"];
+
 const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("a", &["href", "title", "id"]),
     ("abbr", &["title"]),
@@ -122,9 +126,7 @@ impl Sanitiser {
         let mut builder = Builder::empty();
         builder
             .tags(TAGS.iter().copied().collect())
-            .clean_content_tags(HashSet::from([
-                "script", "style", "template", "textarea", "title", "noscript",
-            ]))
+            .clean_content_tags(HashSet::from(CLEARED))
             .tag_attributes(
                 TAG_ATTRIBUTES
                     .iter()

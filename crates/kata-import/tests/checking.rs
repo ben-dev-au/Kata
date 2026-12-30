@@ -540,6 +540,25 @@ fn a_row_of_text_that_lacks_a_side_is_asked_about_too() {
 }
 
 #[test]
+fn a_typed_row_whose_cloze_hides_a_blank_answers_with_the_words_it_is_given() {
+    let read = text::read(b"x {{c1:: }} y\t\n", "words.tsv");
+    let roles = [Role::Front, Role::Back];
+    let planned = |choices: &Choices| {
+        plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let mut choices = asking();
+    choices.decks.insert(vec![], RowChoice { kind: Some(CardKind::Typed), ..RowChoice::default() });
+    let plan = planned(&choices);
+    assert_eq!((checks(&plan), plan.cards.len()), (vec![(String::new(), NO_BACK, 1, 1)], 0));
+    let key = plan.table.cards(&["words".to_string()])[0].key.clone();
+    choices.settled.insert(key.clone(), alone(back(With::Words("mine".into()))));
+    let plan = planned(&choices);
+    assert_eq!(came(&plan), [("x […] y".into(), "mine".into())]);
+    let seen = plan::preview_text(&read, &roles, CardKind::Basic, &choices, 0, &key).unwrap();
+    assert_eq!((seen.new.kind, seen.lacks), (CardKind::Typed, None));
+}
+
+#[test]
 fn a_row_given_one_side_shows_it_while_the_other_waits() {
     let read = text::read(b"\t\tsun\tsol\n", "words.tsv");
     let roles = [Role::Front, Role::Back, Role::Skip, Role::Skip];

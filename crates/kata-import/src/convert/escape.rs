@@ -86,7 +86,14 @@ pub(crate) fn escape_in(text: &str, open: &mut u32) -> String {
     let mut out = String::with_capacity(escaped.len() + 16);
     for c in escaped.chars() {
         match c {
-            ADDRESS => out.push_str(&links.next().unwrap_or_default()),
+            ADDRESS => {
+                let link = links.next().unwrap_or_default();
+                // A ! straight before a link's [ would make it an image.
+                if link.starts_with('[') && out.ends_with('!') {
+                    out.insert(out.len() - 1, '\\');
+                }
+                out.push_str(&link);
+            }
             c => out.push(c),
         }
     }
@@ -121,7 +128,7 @@ fn escape_text(text: &str, label: bool) -> String {
         let in_word = |at: Option<usize>| at.and_then(|k| s.get(k)).is_some_and(|x| x.is_alphanumeric());
         if c == '_' && !(in_word(i.checked_sub(1)) && in_word(Some(i + 1))) {
             second.push_str("\\_");
-        } else if c == '$' && s.get(i + 1).is_none_or(|&n| !space(n)) {
+        } else if c == '$' && s.get(i + 1).is_none_or(|n| !n.is_ascii_whitespace()) {
             second.push_str("\\$");
         } else {
             second.push(c);
@@ -148,16 +155,30 @@ fn mark_addresses(text: &str, open: &mut u32, links: &mut Vec<String>) -> String
         }
         if let Some(end) = address_at(&c, i, *open > 0) {
             let run: String = c[i..end].iter().collect();
+            let address = entities_as_written(&run);
             links.push(if starts_with_ignoring_case(&c[i..], "www.") {
-                format!("[{}](<http://{}>)", escape_label(&run), run.replace('\\', "\\\\"))
+                format!("[{}](<http://{}>)", escape_label(&run), address.replace('\\', "\\\\"))
             } else {
-                format!("<{run}>")
+                format!("<{address}>")
             });
             out.push(ADDRESS);
             i = end;
         } else {
             out.push(c[i]);
             i += 1;
+        }
+    }
+    out
+}
+
+/// An address as it is written between `<` and `>`, where Markdown still reads
+/// character references, though it reads no backslash before one.
+fn entities_as_written(address: &str) -> String {
+    let mut out = String::with_capacity(address.len());
+    for (i, c) in address.char_indices() {
+        out.push(c);
+        if c == '&' && entity_like(&address[i + 1..]) {
+            out.push_str("amp;");
         }
     }
     out
@@ -313,6 +334,10 @@ mod tests {
         assert_eq!(escape("- a"), "\\- a");
         assert_eq!(escape("12. b"), "12\\. b");
         assert_eq!(escape("#tag"), "#tag");
+        // Before a link, a ! would make it an image.
+        assert_eq!(escape("if !www.a.org"), r"if \![www.a.org](<http://www.a.org>)");
+        assert_eq!(escape(r"\!www.a.org"), r"\\\![www.a.org](<http://www.a.org>)");
+        assert_eq!(escape("!https://a.org"), "!<https://a.org>");
         assert_eq!(collapse("a \n\t b\u{a0}c"), "a b c");
         assert_eq!(wrap("  x ", "**", "**"), "  **x** ");
         assert_eq!(encode_uri("a b/ü.png"), "a%20b/%C3%BC.png");

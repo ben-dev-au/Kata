@@ -47,44 +47,9 @@ pub fn cloze_numbers(text: &str) -> BTreeSet<NonZeroU16> {
     scan(text).into_iter().map(|c| c.number).collect()
 }
 
-/// The hidden text of each cloze `number` in a field, in order, without
-/// its hint where the card shows one: what the prompt for that number asks
-/// for. Where the card shows no hint (the `::` sits in code or maths, or
-/// the hint can't stand on its own), the `::` and what follows are part of
-/// what the card shows, so they are part of the answer.
-#[must_use]
-pub fn cloze_answers(text: &str, number: NonZeroU16) -> Vec<&str> {
-    answers(text, Some(number)).remove(&number).unwrap_or_default()
-}
-
-/// [`cloze_answers`] for every cloze number in a field, by number, from
-/// one render of it.
-#[must_use]
-pub fn all_cloze_answers(text: &str) -> BTreeMap<NonZeroU16, Vec<&str>> {
-    answers(text, None)
-}
-
-/// The answers of cloze `only`, or of every cloze. The field is rendered
-/// only when an answer asked has a hint to judge.
-fn answers(text: &str, only: Option<NonZeroU16>) -> BTreeMap<NonZeroU16, Vec<&str>> {
-    let clozes = scan(text);
-    let asked = |c: &Found| only.is_none_or(|n| c.number == n);
-    let judge = clozes.iter().any(|c| asked(c) && c.hint.is_some());
-    let kept = if judge { kept_hints(text) } else { BTreeSet::new() };
-    let mut out: BTreeMap<NonZeroU16, Vec<&str>> = BTreeMap::new();
-    for (c, occurrence) in clozes.iter().zip(1u32..).filter(|(c, _)| asked(c)) {
-        let end = match c.hint {
-            Some(hint) if kept.contains(&occurrence) => hint,
-            _ => c.close_start,
-        };
-        out.entry(c.number).or_default().push(&text[c.content_start..end]);
-    }
-    out
-}
-
 /// The occurrences (from 1, in field order) whose hint the card shows,
 /// decided by the renderer itself on the field's HTML.
-fn kept_hints(text: &str) -> BTreeSet<u32> {
+pub(crate) fn kept_hints(text: &str) -> BTreeSet<u32> {
     let marked = mark(text);
     segment::kept_hints(&crate::marked_html(&marked.text), &marked.numbers)
 }
@@ -414,22 +379,22 @@ pub(crate) fn strip(text: &str) -> Cow<'_, str> {
 }
 
 /// Where one cloze sits in the text (byte offsets).
-struct Found {
-    number: NonZeroU16,
+pub(crate) struct Found {
+    pub(crate) number: NonZeroU16,
     /// Start of `{{cN::`.
     open_start: usize,
     /// Just after `{{cN::`.
-    content_start: usize,
+    pub(crate) content_start: usize,
     /// Start of the last `::` inside the content, if any.
-    hint: Option<usize>,
+    pub(crate) hint: Option<usize>,
     /// Start of the closing `}}`.
-    close_start: usize,
+    pub(crate) close_start: usize,
 }
 
 /// Finds every cloze in one pass. A cloze ends at the end of the first run
 /// of two or more `}`; a new opener before that abandons the earlier one,
 /// which stays as text (so nested clozes are never half-applied).
-fn scan(text: &str) -> Vec<Found> {
+pub(crate) fn scan(text: &str) -> Vec<Found> {
     scan_all(text).0
 }
 
