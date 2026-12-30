@@ -118,6 +118,7 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
         "$a<br>b$",
         "<script>$x$</script>",
         "<style>all of it",
+        "<svg>heat<br/>stir",
     ] {
         let front = format!("<table><tr><td>{{{{c1::{hidden}}}}}</td></tr></table>");
         assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, ""), None, "{hidden:?}");
@@ -158,6 +159,9 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
         ("<title>a</title><textarea><b>b</textarea><noscript><i>c</i></noscript>right", "right"),
         ("<template>a<template>b</template>c</template>right", "right"),
         ("<template><script></template></script>a</template>right", "right"),
+        // In a drawing a tag may close itself.
+        ("<svg><style/><title/></svg>right", "right"),
+        ("<svg><g><style>a</style></g></svg><style/>x</style>right", "right"),
         ("<template></style>a</template>right</script></template>", "right"),
     ] {
         let front = format!("<table><tr><td>{{{{c1::{hidden}}}}}</td></tr></table>");

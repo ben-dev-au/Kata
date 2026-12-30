@@ -9,7 +9,7 @@ use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
 use kata_render::{
     ClozeAnswer, Piece, Reads, all_cloze_answers, answer_alone, as_html, blank_clozes, fill_clozes,
-    html_text, opens_html, pieces, plain_text, trimmed_lines,
+    html_text, is_html, opens_html, pieces, plain_text, trimmed_lines,
 };
 
 use super::SkipWhy;
@@ -106,12 +106,17 @@ fn join_answers(answers: &[ClozeAnswer<'_>]) -> String {
     }
     // All of the line is in the block of HTML its first answer opens, where
     // only the signs of HTML count.
-    let in_html = |answer: &ClozeAnswer<'_>| match answer.reads {
-        Reads::AsWritten => answer.text.trim().replace('&', "&amp;").replace('<', "&lt;"),
-        Reads::Html => answer.text.trim().to_owned(),
-        Reads::Markdown => as_html(answer.text.trim()),
+    let in_html = |markdown: fn(&str) -> String| {
+        let written = |answer: &ClozeAnswer<'_>| match answer.reads {
+            Reads::AsWritten => answer.text.trim().replace('&', "&amp;").replace('<', "&lt;"),
+            Reads::Html => answer.text.trim().to_owned(),
+            Reads::Markdown => markdown(answer.text.trim()),
+        };
+        answers.iter().map(written).collect::<Vec<_>>().join(", ")
     };
-    answers.iter().map(in_html).collect::<Vec<_>>().join(", ")
+    let line = in_html(as_html);
+    // Where the block ends early, what follows is read as Markdown after all.
+    if is_html(&line) { line } else { in_html(str::to_owned) }
 }
 
 /// Whether `line` opens or closes a block of code. Code inside a line may start
@@ -348,6 +353,10 @@ mod tests {
             let made = shape(CardKind::Cloze, front, "", "").asked(Some(CardKind::Typed)).unwrap();
             assert_eq!((made.kind, made.back.as_str()), (CardKind::Typed, back), "{front}");
         }
+        // HTML needs none.
+        let front = "<table><tr><td>{{c1::&nbsp}} and {{c2::two}}</td></tr></table>";
+        let two = shape(CardKind::Cloze, front, "", "").asked(Some(CardKind::Typed));
+        assert_eq!(two.unwrap().back, "two");
         // In code it is what the card asks for.
         let code = shape(CardKind::Cloze, "`{{c1::&nbsp;}}`", "", "").asked(Some(CardKind::Typed));
         assert_eq!(code.unwrap().back, r"\&nbsp;");
@@ -397,6 +406,25 @@ mod tests {
                 assert_eq!(made(blank, second), format!("<div>one</div>, {shown}"));
             }
         }
+    }
+
+    /// Lines of Markdown may open a block of their own or end that of the HTML, so
+    /// they stay as they are.
+    #[test]
+    fn lines_beside_a_block_of_html_are_kept_as_written() {
+        let made = |first: &str, second: &str| {
+            let front =
+                format!("<table><tr><td>{{{{c1::{first}}}}}</td></tr></table>\n\nx {{{{c2::{second}}}}}");
+            shape(CardKind::Cloze, &front, "", "").asked(Some(CardKind::Typed)).unwrap().back
+        };
+        for lines in
+            ["so\n\n> ```\n> b*c = 2\n> ```", "x:\n\n    a*b*c\n\n    d*e*f", "one \\*a\\*\nx\\*y\\*z"]
+        {
+            assert_eq!(made("<div>one</div>", lines), format!("<div>one</div>, {lines}"));
+        }
+        // A block that ends within its answer leaves the rest to be read as Markdown.
+        assert_eq!(made("<pre>a</pre>\nb", r"x\*y\*z"), "<pre>a</pre>\nb, x\\*y\\*z");
+        assert_eq!(made("<pre>a</pre>", r"x\*y\*z"), "<pre>a</pre>, x*y*z");
     }
 
     #[test]

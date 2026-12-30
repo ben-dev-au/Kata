@@ -223,19 +223,28 @@ pub fn opens_html(markdown: &str) -> bool {
     root.first_child().is_some_and(|first| matches!(first.data().value, NodeValue::HtmlBlock(_)))
 }
 
+/// Whether all of `markdown` is one block of HTML.
+#[must_use]
+pub fn is_html(markdown: &str) -> bool {
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, markdown, &markdown::options());
+    let mut blocks = root.children().map(|block| matches!(block.data().value, NodeValue::HtmlBlock(_)));
+    blocks.next() == Some(true) && blocks.next().is_none()
+}
+
 /// `markdown`, the text of one answer, as HTML that shows in a block of it, where
-/// Markdown isn't read, what it shows in its line.
+/// Markdown isn't read, what it shows in its line. An answer of several lines is
+/// left as it is: they may hold blocks, whose own lines could end that of HTML.
 #[must_use]
 pub fn as_html(markdown: &str) -> String {
-    if let Some(text) = already_plain(markdown) {
-        return text.to_owned();
+    if already_plain(markdown).is_some() || markdown.contains(['\n', '\r']) {
+        return markdown.to_owned();
     }
     // Read as a cloze's, so a sign it starts with opens no list or heading.
     let marked = cloze::mark(&format!("{{{{c1::{markdown}}}}}"));
     let html = markdown::to_html(&marked.text, &markdown::options(), Raw::Html, &Highlighter::new()).html;
     let html = cloze::strip(html.trim());
-    let line = html.strip_prefix("<p>").and_then(|rest| rest.strip_suffix("</p>"));
-    line.filter(|line| !line.contains("<p>")).unwrap_or(&html).to_owned()
+    html.strip_prefix("<p>").and_then(|rest| rest.strip_suffix("</p>")).unwrap_or(&html).to_owned()
 }
 
 /// The text HTML shows: its entities their characters, and its tags gone, a
@@ -258,6 +267,9 @@ struct TextOnly {
     /// with all it holds is.
     templates: Cell<usize>,
     in_cleared: Cell<bool>,
+    /// How many drawings or formulas are open here, in which a tag may close
+    /// itself.
+    foreign: Cell<usize>,
 }
 
 impl TokenSink for TextOnly {
@@ -266,6 +278,11 @@ impl TokenSink for TextOnly {
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
         let shows = self.templates.get() == 0 && !self.in_cleared.get();
         match token {
+            Token::TagToken(tag) if matches!(&*tag.name, "svg" | "math") => {
+                let open = self.foreign.get();
+                let is_start = tag.kind == TagKind::StartTag && !tag.self_closing;
+                self.foreign.set(if is_start { open + 1 } else { open.saturating_sub(1) });
+            }
             Token::TagToken(tag) if CLEARED.contains(&&*tag.name) => return self.clear(&tag),
             Token::CharacterTokens(text) if shows => self.text.borrow_mut().push_str(&text),
             Token::TagToken(tag) if shows && breaks_line(&tag.name) => self.text.borrow_mut().push('\n'),
@@ -280,6 +297,9 @@ impl TextOnly {
     /// others all is text, up to the end tag.
     fn clear(&self, tag: &Tag) -> TokenSinkResult<()> {
         let opens = tag.kind == TagKind::StartTag;
+        if tag.self_closing && self.foreign.get() > 0 {
+            return TokenSinkResult::Continue;
+        }
         if &*tag.name == "template" {
             let open = self.templates.get();
             self.templates.set(if opens { open + 1 } else { open.saturating_sub(1) });
