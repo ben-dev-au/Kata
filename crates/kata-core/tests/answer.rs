@@ -113,6 +113,9 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
     }
     let bold = "<table><tr><td>{{c1::<b>heat</b> &amp; stir}}</td></tr></table>";
     assert_eq!(answer_of(CardKind::Cloze, cloze(1), bold, ""), Some(text("heat & stir")));
+    // Maths is typed without its dollars, there as anywhere.
+    let maths = "<table><tr><td>{{c1::$x^2$}}</td></tr></table>";
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), maths, ""), Some(text("x^2")));
 }
 
 /// Beside code, a cloze in prose is still read as Markdown, whatever spaces

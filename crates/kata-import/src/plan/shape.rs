@@ -7,7 +7,9 @@ use std::num::NonZeroU16;
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
-use kata_render::{ClozeAnswer, Reads, all_cloze_answers, answer_alone, blank_clozes, fill_clozes};
+use kata_render::{
+    ClozeAnswer, Reads, all_cloze_answers, answer_alone, blank_clozes, fill_clozes, starts_html_block,
+};
 
 use super::SkipWhy;
 use super::check::How;
@@ -62,8 +64,8 @@ impl Shape {
         let answer = if kind == CardKind::Typed {
             let answers = all_cloze_answers(&self.front);
             let answers: Vec<_> = answers.into_values().flatten().map(|a| outside(&a)).collect();
-            // A block of code stands apart from the answers beside it.
-            let has_block = answers.iter().any(|a| a.starts_with("```"));
+            // A block of code or HTML stands apart from the answers beside it.
+            let has_block = answers.iter().any(|a| a.starts_with("```") || starts_html_block(a));
             answers.join(if has_block { "\n\n" } else { ", " })
         } else {
             fill_clozes(&self.front).into_owned()
@@ -193,6 +195,23 @@ mod tests {
         // Words alone show there sign for sign, as they do in code.
         assert_eq!(made("a*b*c"), r"a\*b\*c");
         assert_eq!(made("- 5"), r"\- 5");
+        assert_eq!(made("$x^2$"), "$x^2$", "maths stays maths");
+        assert_eq!(made("$5 or $6"), r"\$5 or \$6");
+    }
+
+    #[test]
+    fn an_answer_after_a_block_of_html_isnt_read_as_part_of_it() {
+        let made = |first: &str| {
+            let front =
+                format!("<table><tr><td>{{{{c1::{first}}}}}</td><td>{{{{c2::a*b*c}}}}</td></tr></table>");
+            shape(CardKind::Cloze, &front, "", "").asked(Some(CardKind::Typed)).unwrap().back
+        };
+        for block in ["<ul><li>heat</li></ul>", "<pre>a</pre>", "<DIV>a</DIV>", "<h2>a</h2>"] {
+            assert_eq!(made(block), format!("{block}\n\na\\*b\\*c"));
+        }
+        for inline in ["<b>heat</b>", "one<br>two", "heat <b>it</b>"] {
+            assert_eq!(made(inline), format!("{inline}, a\\*b\\*c"));
+        }
     }
 
     #[test]

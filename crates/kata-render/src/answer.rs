@@ -120,7 +120,10 @@ fn written(text: &str, kept: &BTreeSet<u32>) -> HashMap<u32, (Cow<'static, str>,
             } else {
                 inside
             };
-            found.insert(occurrence, (Cow::Owned(cloze::strip(answer).into_owned()), reads));
+            let answer = cloze::strip(answer).into_owned();
+            // An answer that is all maths is the maths, not its dollars.
+            let reads = if reads == Reads::Html && is_maths(&answer) { Reads::Markdown } else { reads };
+            found.insert(occurrence, (Cow::Owned(answer), reads));
         }
     }
     found
@@ -146,6 +149,21 @@ fn clozes_in(literal: &str) -> Vec<(u32, &str)> {
         rest = after;
     }
     found
+}
+
+/// Whether `text` is one piece of maths, dollars and all.
+fn is_maths(text: &str) -> bool {
+    let inside = |fence: &str| text.trim().strip_prefix(fence)?.strip_suffix(fence);
+    inside("$$").or_else(|| inside("$")).is_some_and(|maths| !maths.is_empty() && !maths.contains('$'))
+}
+
+/// Whether HTML starts with a tag that opens a block: Markdown reads what
+/// follows on its lines, to the next empty one, as part of it.
+#[must_use]
+pub fn starts_html_block(html: &str) -> bool {
+    let Some(tag) = html.trim_start().strip_prefix('<') else { return false };
+    let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+    name != "br" && breaks_line(&name)
 }
 
 /// The text HTML shows: its entities their characters, and its tags gone, a
