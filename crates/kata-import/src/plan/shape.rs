@@ -76,7 +76,7 @@ impl Shape {
 fn join_answers(answers: &[ClozeAnswer<'_>]) -> String {
     let made: Vec<_> = answers.iter().map(outside).collect();
     // A block of code stands apart from the answers beside it.
-    if made.iter().any(|a| a.starts_with("```")) {
+    if made.iter().any(|answer| opens_fence(answer)) {
         return made.join("\n\n");
     }
     let line = made.join(", ");
@@ -90,6 +90,13 @@ fn join_answers(answers: &[ClozeAnswer<'_>]) -> String {
         Reads::Html | Reads::Markdown => answer.text.trim().to_owned(),
     };
     answers.iter().map(in_html).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether `markdown` starts with a block of code. Code inside a line may start
+/// with three marks too, but has its closing ones on that line.
+fn opens_fence(markdown: &str) -> bool {
+    let line = markdown.lines().next().unwrap_or_default();
+    line.starts_with("```") && !line.trim_start_matches('`').contains('`')
 }
 
 /// A cloze's answer as Markdown that shows it outside its card as inside it:
@@ -235,6 +242,18 @@ mod tests {
             assert_eq!(made(inline, "x*y*z"), format!(r"{inline}, x\*y\*z, a\*b \< c"));
         }
         assert_eq!(made("Paris", "<div>Rome</div>"), r"Paris, <div>Rome</div>, a\*b \< c");
+    }
+
+    #[test]
+    fn only_a_block_of_code_stands_apart_from_the_answers_beside_it() {
+        let made = |first: &str| {
+            let front = format!("{{{{c1::{first}}}}}\n\nor {{{{c2::two}}}}");
+            shape(CardKind::Cloze, &front, "", "").asked(Some(CardKind::Typed)).unwrap().back
+        };
+        assert_eq!(made("```\nlet a;\n```"), "```\nlet a;\n```\n\ntwo");
+        assert_eq!(made("```rust\nlet a;\n```"), "```rust\nlet a;\n```\n\ntwo");
+        // Three marks open code inside a line too, where a mark follows on it.
+        assert_eq!(made("```a``b``` here"), "```a``b``` here, two");
     }
 
     #[test]
