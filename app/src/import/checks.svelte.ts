@@ -13,7 +13,7 @@ const MORE = 100;
 export interface Listed {
   readonly group: CheckGroup;
   readonly notes: readonly ImportNote[];
-  /** Some from further down than those: the one looked at, or the first still to settle. */
+  /** Some from further down than those: the one looked at, and the first still to settle. */
   readonly beyond: readonly ImportNote[];
   /** Those still to settle with something in each field. */
   readonly holding: readonly number[];
@@ -66,19 +66,29 @@ export class Checks {
   }
 
   async #list(group: CheckGroup, wanted: Checking | null): Promise<Listed> {
-    const first = await this.#pages(group, 0, this.#most[groupId(group)] ?? FIRST);
-    const { notes } = first;
-    const isWanted = wanted !== null && isGroup(group)(wanted.group) && !notes.some((note) => note.key === wanted.key);
+    const { notes: top, holding } = await this.#pages(group, 0, this.#most[groupId(group)] ?? FIRST);
+    let notes: readonly ImportNote[] = top;
+    let beyond: { from: number; notes: readonly ImportNote[] } = { from: Infinity, notes: [] };
+    const isListed = (is: (note: ImportNote) => boolean) => notes.some(is) || beyond.notes.some(is);
+
+    /** Lists `sought` too: with everything down to it where it is near enough, and with the few after it where it isn't. */
+    const list = async (sought: NonNullable<NotesOf["seek"]>) => {
+      const found = await this.#page(group, sought === "asks" ? notes.length : 0, FIRST, sought);
+      if (found.notes.length === 0) return;
+      if (found.from >= notes.length + MORE) {
+        const more = found.notes.filter(({ key }) => !isListed((note) => note.key === key));
+        beyond = found.from < beyond.from ? { from: found.from, notes: [...more, ...beyond.notes] } : { ...beyond, notes: [...beyond.notes, ...more] };
+        return;
+      }
+      this.#most = { ...this.#most, [groupId(group)]: notes.length + MORE };
+      const rest = await this.#pages(group, notes.length, MORE);
+      notes = [...notes, ...rest.notes];
+    };
+
+    if (wanted !== null && isGroup(group)(wanted.group) && !isListed((note) => note.key === wanted.key)) await list({ card: wanted.key });
     // One still to settle is never left out of sight under "Show more".
-    const isHidden = group.asks > 0 && !notes.some(isAsking);
-    if (!isWanted && !isHidden) return { group, notes, beyond: [], holding: first.holding };
-    const found = await this.#page(group, isWanted ? 0 : notes.length, FIRST, isWanted ? { card: wanted.key } : "asks");
-    if (found.notes.length === 0) return { group, notes, beyond: [], holding: first.holding };
-    if (found.from >= notes.length + MORE) return { group, notes, beyond: found.notes, holding: first.holding };
-    // Near enough to list everything down to it.
-    this.#most = { ...this.#most, [groupId(group)]: notes.length + MORE };
-    const rest = await this.#pages(group, notes.length, MORE);
-    return { group, notes: [...notes, ...rest.notes], beyond: [], holding: first.holding };
+    if (group.asks > 0 && !isListed(isAsking)) await list("asks");
+    return { group, notes, beyond: beyond.notes, holding };
   }
 
   async #pages(group: CheckGroup, from: number, count: number): Promise<Pick<ImportNotes, "notes" | "holding">> {

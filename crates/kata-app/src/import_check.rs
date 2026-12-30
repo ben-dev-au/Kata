@@ -4,8 +4,8 @@
 
 use kata_core::model::CardKind;
 use kata_import::plan::{
-    self, Check, CheckGroup, Choices, FieldText, Fill, Settle, SkipWhy, Stands, TableCard, Tick, TypeChoice,
-    With,
+    self, Alone, Check, CheckGroup, Choices, FieldText, Fill, Settle, SkipWhy, Stands, TableCard, Tick,
+    TypeChoice, With,
 };
 use serde::{Deserialize, Serialize};
 
@@ -93,6 +93,21 @@ impl From<&SettleOption> for Settle {
     }
 }
 
+/// How one card was settled by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AloneOptions {
+    /// What it lacked then.
+    pub why: SkipView,
+    pub settle: SettleOption,
+}
+
+impl From<&AloneOptions> for Alone {
+    fn from(AloneOptions { why, settle }: &AloneOptions) -> Alone {
+        Alone { why: (*why).into(), settle: settle.into() }
+    }
+}
+
 /// How every card of a type that lacks the same was settled.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -101,6 +116,9 @@ pub struct GroupOptions {
     pub r#type: String,
     pub why: SkipView,
     pub settle: SettleOption,
+    /// Decks ticked since, by their paths: it isn't said of their cards.
+    #[serde(default)]
+    pub except: Vec<Vec<String>>,
 }
 
 /// How a card that lacks something stands.

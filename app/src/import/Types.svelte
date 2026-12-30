@@ -11,6 +11,7 @@
   import { Latest } from "./latest";
   import PickButton from "./PickButton.svelte";
   import Section from "./Section.svelte";
+  import Unread from "./Unread.svelte";
   import TypeCards from "./TypeCards.svelte";
   import TypeMenu, { type TypeColumn } from "./TypeMenu.svelte";
   import { firstWith, typesShown, type ImportView } from "./view.svelte";
@@ -19,6 +20,9 @@
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
   let menu = $state.raw<{ column: TypeColumn; from: HTMLElement } | null>(null);
   let preview = $state<HTMLElement>();
+  let failed = $state(false);
+  /** Counts each time it's asked to read the first card again. */
+  let tries = $state(0);
   const latest = new Latest();
   const types = $derived(typesShown(plan));
   const type = $derived(types.find((t) => t.id === view.type) ?? types[0]);
@@ -26,7 +30,9 @@
 
   // The first of its cards, until another is pressed.
   $effect(() => {
+    void tries;
     const id = type?.id;
+    failed = false;
     if (id === undefined || view.example !== null) return;
     const path = [...untrack(() => firstWith(plan, id)).path];
     latest.run(
@@ -34,7 +40,7 @@
       ({ notes: [note] }) => {
         if (note !== undefined && view.type === id) view.example = { key: note.key, path: note.path };
       },
-      () => undefined,
+      () => (failed = true),
     );
     return () => latest.cancel();
   });
@@ -73,7 +79,7 @@
     <div class="preview" bind:this={preview}>
       <Section title="Preview" name="preview">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="ground" role="group" aria-label="How a card will look" tabindex="0">{#if view.example}<CardFace {flow} path={view.example.path} card={view.example.key} />{/if}</div>
+        <div class="ground" role="group" aria-label="How a card will look" tabindex="0">{#if view.example}<CardFace {flow} path={view.example.path} card={view.example.key} />{:else if failed}<Unread words="This card couldn't be read." onagain={() => (tries += 1)} />{/if}</div>
       </Section>
     </div>
   </div>

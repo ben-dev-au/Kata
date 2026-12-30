@@ -302,6 +302,14 @@ test("all_given_their_front_are_asked_for_their_back_and_not_said_to_be_kept", a
   await card(page).locator("[data-use]", { hasText: "Reading" }).click();
   await card(page).locator("[data-keep-all]").click();
   await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
+  // The front of this one alone can be changed whenever it's open.
+  const key = await card(page).getAttribute("data-check-note");
+  await card(page).locator("[data-change]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the front" })).toBeVisible();
+  await expect(card(page)).toHaveAttribute("data-check-note", key ?? "");
+  await card(page).locator("[data-use]", { hasText: "Reading" }).click();
+  await card(page).locator("[data-keep]").click();
+  await expect(top(page).getByRole("heading", { name: "Choose the back" })).toBeVisible();
   await card(page).locator("[data-use]", { hasText: "Meaning" }).click();
   await card(page).locator("[data-keep-all]").click();
   await expect(settled(page)).toContainText("2 cards kept");

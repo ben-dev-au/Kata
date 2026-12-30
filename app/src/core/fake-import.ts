@@ -132,12 +132,11 @@ const TYPES: readonly SourceType[] = [
 /** A type whose cards lack a back until one is chosen, in a package of gaps. */
 const WORD_LIST = typeOf("5", "Word list", "basic", false, [["Word", "front"], ["Reading", "out"], ["Meaning", "out"], ["Level", "tags"]]);
 
-/** The cards of a package of gaps that lack something: two Basic ones, two pictures whose hidden parts are lost, and a list of words, the last with no meaning. */
-function gappedCards(words: number, both: number): SourceCard[] {
-  const path = ["Made-up anatomy", "Bones"];
-  const card = (at: string, type: string, kind: SourceCard["kind"], fields: string[]): SourceCard => ({ key: `anki:gap-${at}`, path, type, kind, fields, tags: [], text: "plain", state: "new" });
+/** The cards of a package of gaps that lack something: two Basic ones, two pictures whose hidden parts are lost, and a list of words, the last with no meaning; `split`, every other word is in Muscles. */
+function gappedCards(words: number, both: number, split: boolean): SourceCard[] {
+  const card = (at: string, type: string, kind: SourceCard["kind"], fields: string[], deck = "Bones"): SourceCard => ({ key: `anki:gap-${at}`, path: ["Made-up anatomy", deck], type, kind, fields, tags: [], text: "plain", state: "new" });
   const pictures = ["Which bone?", "Which joint?"].map((ask, i) => ({ ...card(`picture-${String(i)}`, "4", "picture", ["{{c1::image-occlusion:lost}}", "![](made-up.png)", ask, "Made-up remarks", ""]), lost: true }));
-  const list = Array.from({ length: words }, (_, i) => card(`word-${String(i)}`, "5", "basic", [`word ${String(i + 1)}`, `wurd ${String(i + 1)}`, i === words - 1 ? "" : `meaning ${String(i + 1)}`, i % 2 === 0 ? "easy" : "hard"]));
+  const list = Array.from({ length: words }, (_, i) => card(`word-${String(i)}`, "5", "basic", [`word ${String(i + 1)}`, `wurd ${String(i + 1)}`, i === words - 1 ? "" : `meaning ${String(i + 1)}`, i % 2 === 0 ? "easy" : "hard"], split && i % 2 === 1 ? "Muscles" : "Bones"));
   return [card("back", "1", "basic", ["A question with no answer", ""]), card("front", "1", "basic", ["", "An answer with no question"]), ...pictures, ...list, ...Array.from({ length: both }, (_, i) => card(i === 0 ? "both" : `both-${String(i)}`, "5", "basic", ["", "made-up reading", "made-up meaning", ""]))];
 }
 
@@ -281,7 +280,7 @@ export class FakeImports {
     const stands = (i: number): CardRow["state"] => (i < AGAIN_NEW ? "new" : i < AGAIN_NEW + AGAIN_CHANGED ? "changed" : name.includes("deleted") && i === count - 1 ? "deleted" : "same");
     const known = this.#cameIn.get(found.name);
     const gapped = name.includes("gaps");
-    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1) : [])].map((card, i): SourceCard => {
+    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1, name.includes("split")) : [])].map((card, i): SourceCard => {
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
       return here === undefined ? card : { ...card, state: stands(i), edited: i === AGAIN_EDITED, here };

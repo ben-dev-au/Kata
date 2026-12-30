@@ -70,6 +70,25 @@ pub enum Settle {
     Asked,
 }
 
+/// How one card is settled by itself, and what it lacked then: that holds
+/// though a kind or a column chosen since gives it what it lacked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alone {
+    pub why: SkipWhy,
+    pub settle: Settle,
+}
+
+/// How the cards of a type that lack the same are settled together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Together {
+    /// Its place among all of these, in the order chosen.
+    pub at: usize,
+    pub settle: Settle,
+    /// Decks ticked since: it isn't said of their cards, nor of those of the
+    /// decks inside them.
+    pub except: Vec<Vec<String>>,
+}
+
 /// How a card that lacks something stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stands {
@@ -128,9 +147,13 @@ impl<T> Settled<T> {
 pub(super) struct Asking<'c> {
     pub choices: &'c Choices,
     /// What is said of this card alone.
-    pub own: Option<&'c Settle>,
+    own: Option<&'c Settle>,
+    /// What it lacked when it was settled by itself.
+    lacked: Option<SkipWhy>,
+    /// The deck it is in.
+    path: &'c [String],
     /// Its type, as the choices name it.
-    pub type_id: String,
+    type_id: String,
 }
 
 /// Whether what a card lacks can be settled.
@@ -138,9 +161,26 @@ const fn can_be_settled(why: SkipWhy) -> bool {
     matches!(why, SkipWhy::EmptyFront | SkipWhy::EmptyBack | SkipWhy::NoCloze | SkipWhy::ImageOcclusion)
 }
 
-impl Asking<'_> {
-    fn groups(&self, why: SkipWhy) -> impl Iterator<Item = &(usize, Settle)> {
-        self.choices.groups.get(&(self.type_id.clone(), why)).into_iter().flatten()
+impl<'c> Asking<'c> {
+    /// The card kept by `key`, in the deck at `path`.
+    pub fn new(choices: &'c Choices, key: &str, path: &'c [String], type_id: String) -> Self {
+        let is_out = choices.cards.get(key).is_some_and(|row| row.include == Some(false));
+        let alone = choices.settled.get(key).filter(|_| !is_out);
+        let own = if is_out { Some(&Settle::Out) } else { alone.map(|alone| &alone.settle) };
+        let lacked = alone.filter(|alone| alone.settle != Settle::Asked).map(|alone| alone.why);
+        Asking { choices, own, lacked, path, type_id }
+    }
+
+    /// What is said of the cards of its type that lack `why`, but for what
+    /// isn't said of its deck.
+    fn groups(&self, why: SkipWhy) -> impl Iterator<Item = (usize, &Settle)> {
+        self.choices
+            .groups
+            .get(&(self.type_id.clone(), why))
+            .into_iter()
+            .flatten()
+            .filter(|said| !said.except.iter().any(|deck| self.path.starts_with(deck)))
+            .map(|said| (said.at, &said.settle))
     }
 
     /// The card as settled.
@@ -157,9 +197,12 @@ impl Asking<'_> {
             is_changed.then(|| lack_of(&make(&How { as_file: true, ..How::default() })))?
         };
         let was = as_file().filter(|why| can_be_settled(*why));
-        let Some(why) = now.or(was) else { return Settled::plain(first) };
+        // One settled by itself keeps to that though it lacks nothing now:
+        // what was chosen since to complete it isn't what was said of it.
+        let Some(why) = now.or(was).or(self.lacked) else { return Settled::plain(first) };
         let whole = why == SkipWhy::ImageOcclusion;
-        if whole && make(&How { whole, ..How::default() }).is_err() {
+        let is_out = first.is_ok() && self.own == Some(&Settle::Out);
+        if whole && !is_out && make(&How { whole, ..How::default() }).is_err() {
             return Settled::plain(first);
         }
         let as_is = |made, why, stands, together| Settled {
@@ -195,7 +238,7 @@ impl Asking<'_> {
                 let given = match settle {
                     // Those left out were the ones waiting then: none settled
                     // by itself, nor given its other side only later.
-                    Settle::Out if together && since.is_none_or(|since| since < at) => {
+                    Settle::Out if together && since.is_none_or(|since: usize| since < at) => {
                         return Settled { fill, ..as_is(Err(lacking), lacking, Stands::Left, true) };
                     }
                     Settle::Out | Settle::Asked => continue,

@@ -752,6 +752,14 @@ export interface GroupChoice {
   type: string;
   why: SkipWhy;
   settle: SettleChoice;
+  /** Decks ticked since, by their paths: it isn't said of their cards, nor of those of the decks inside them. */
+  except?: string[][];
+}
+
+/** How one card is settled by itself, and what it lacked then: that holds though something chosen since completes it. */
+export interface AloneChoice {
+  why: SkipWhy;
+  settle: SettleChoice;
 }
 
 /** The choices a plan is built with: only what was chosen. */
@@ -770,7 +778,7 @@ export interface PlanOptions {
   /** What each source type's cards come in as, by the type's id. */
   types?: Record<string, TypeChoice>;
   /** How each card that lacks something is settled, by its key. */
-  settled?: Record<string, SettleChoice>;
+  settled?: Record<string, AloneChoice>;
   groups?: GroupChoice[];
 }
 

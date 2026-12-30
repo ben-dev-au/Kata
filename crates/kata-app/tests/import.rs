@@ -743,8 +743,8 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
 
     let settled = options(serde_json::json!({
         "roles": roles,
-        "settled": { &key: { "keep": { "back": { "field": 2 } } } },
-        "groups": [{ "type": "", "why": "emptyBack", "settle": "out" }],
+        "settled": { &key: { "why": "emptyBack", "settle": { "keep": { "back": { "field": 2 } } } } },
+        "groups": [{ "type": "", "why": "emptyBack", "settle": "out", "except": [["another deck"]] }],
     }));
     let plan = imports.plan(id, &settled, library.as_ref()).unwrap();
     assert_eq!(sent(&plan), (2.into(), group(0, 1), serde_json::json!([])));

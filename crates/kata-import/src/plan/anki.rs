@@ -192,7 +192,7 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     let mut fields = match (made, lacks) {
         (Err(_), Some(why)) => {
             let whole = why == SkipWhy::ImageOcclusion;
-            let as_file = choices.settled.get(&id) == Some(&Settle::Asked);
+            let as_file = choices.alone(&id) == Some(&Settle::Asked);
             // Given one side it lacked, it shows that while the other waits.
             fields(package, index, &from, &How { whole, as_file, bare: true, fill })?
         }
@@ -238,9 +238,7 @@ impl From<'_> {
         if !self.choices.asks {
             return Settled::plain(make(&How::default()));
         }
-        let is_out = self.choices.cards.get(id).is_some_and(|row| row.include == Some(false));
-        let own = if is_out { Some(&Settle::Out) } else { self.choices.settled.get(id) };
-        Asking { choices: self.choices, own, type_id: self.note.mid.to_string() }.settle(make)
+        Asking::new(self.choices, id, self.path, self.note.mid.to_string()).settle(make)
     }
 
     /// Whether its type is a cloze, whatever kind is made of it.
@@ -379,7 +377,7 @@ impl<'a> Reader<'a> {
         let said = own.map_or_else(|| deck.clone(), |row| deck.clone().then(row));
         let (said, is_out) = said.of_type(self.choices.types.get(&note.mid.to_string()));
         // One kept by itself comes in though its type is left out.
-        let is_out = is_out && !matches!(self.choices.settled.get(&id), Some(Settle::Keep(_)));
+        let is_out = is_out && !matches!(self.choices.alone(&id), Some(Settle::Keep(_)));
         let state = self.known.get(&id);
         let gains = state.map_or_else(Vec::new, |state| gains(note, state));
         let take = self.take(note, state, &gains);
@@ -1051,7 +1049,7 @@ pub fn note_sides(package: &Package, index: &Index, choices: &Choices, at: usize
     let found = package.notes.get(at).and_then(|note| Some((note, index.types.get(&note.mid)?)));
     let Some((note, t)) = found else { return Vec::new() };
     let placed = index.placed.get(at).map_or(&[][..], Vec::as_slice);
-    let own = choices.settled.get(&source_id(package.source, &note.guid));
+    let own = choices.alone(&source_id(package.source, &note.guid));
     if own == Some(&Settle::Asked) { placed.to_vec() } else { as_chosen(t, choices, note.mid, placed) }
 }
 

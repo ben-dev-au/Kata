@@ -173,9 +173,12 @@ function written(source: SourceCard, given: readonly FieldSide[], said: Said, ho
 function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: (how: How, sides?: readonly FieldSide[]) => Made): Pick<MadeCard, "why" | "check" | "given"> & { made: Made } {
   const first = make(AS_IS);
   const isChanged = chosen.options.fields?.[source.type ?? ""] !== undefined;
-  const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null);
+  const alone = chosen.card(source.key)?.include === false ? undefined : chosen.options.settled?.[source.key];
+  // One settled by itself keeps to that though it lacks nothing now.
+  const lacked = alone === undefined || alone.settle === "asked" ? null : alone.why;
+  const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null) ?? lacked;
   if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null, given: null };
-  const own = chosen.card(source.key)?.include === false ? "out" : chosen.options.settled?.[source.key];
+  const own = chosen.card(source.key)?.include === false ? "out" : alone?.settle;
   const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together }, given: null });
   if (own === "out") return stands(first, "left", false);
   if (own === "asked") {
@@ -194,8 +197,10 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
   let since = -1;
   for (let again = true; again; ) {
     again = false;
-    for (const [at, { type, why: lacks, settle }] of (chosen.options.groups ?? []).entries()) {
+    for (const [at, { type, why: lacks, settle, except = [] }] of (chosen.options.groups ?? []).entries()) {
       if (type !== (source.type ?? "") || lacks !== lacking || settle === "asked") continue;
+      // A deck ticked since is no longer spoken of, nor those inside it.
+      if (except.some((deck) => deck.every((name, i) => source.path[i] === name))) continue;
       // Those left out were the ones waiting then: none settled by itself, nor given its other side only later.
       if (settle === "out" && (own !== undefined || at < since)) continue;
       if (settle === "out") return stands(made, "left", true, lacking);
@@ -214,7 +219,7 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
 export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Chosen, takesFile: Takes, usual: readonly FieldSide[] = sides): MadeCard {
   const back = source.state === "deleted" && chosen.options.restore === true;
   const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
-  const own = chosen.options.settled?.[source.key];
+  const own = chosen.options.settled?.[source.key]?.settle;
   // One kept by itself comes in though its type is left out.
   const include = chosen.said(source.path, source.key, typeof own === "object" ? null : source.type).include;
   const said = (takes ? chosen : NOTHING).said(source.path, source.key, source.type);

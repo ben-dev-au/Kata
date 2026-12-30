@@ -22,6 +22,8 @@
   const importing = $derived(flow.stage === "importing");
   /** "Anki type": what the file's own app calls its kinds of note. */
   const typeWords = $derived(`${plan.source} type`);
+  /** On a phone, a card open to check has the screen to itself: not while the import runs, which has its progress to show. */
+  const isOpen = $derived(!importing && view.tab === "check" && view.isCardOpen);
   let root: HTMLElement;
 
   $effect(() => {
@@ -63,11 +65,13 @@
     view.isWanted = true;
     if (await flow.choose(settled.back)) return;
     view.isWanted = false;
+    // Still to be undone, unless something else was opened meanwhile.
+    if (view.tab === "check" && view.checking === settled.card) view.settled ??= settled;
     await turnTo("[data-section=check-card] h3");
   }
 </script>
 
-<div class="plan" class:opened={view.tab === "check" && view.isCardOpen} data-card-open={!importing && view.tab === "check" && view.isCardOpen ? "" : undefined} bind:this={root}>
+<div class="plan" class:opened={isOpen} data-card-open={isOpen ? "" : undefined} bind:this={root}>
   <div class="around"><Facts
       {flow}
       {plan}
@@ -92,7 +96,7 @@
     {/if}
   {/if}
   {#if flow.problem}<p class="problem" role="alert" data-plan-problem>{flow.problem}</p>{/if}
-  {#if view.settled && view.isCardOpen}<div class="pill"><Undone words={view.settled.words} onundo={() => void undo()} /></div>{/if}
+  {#if view.settled && isOpen}<div class="pill"><Undone words={view.settled.words} onundo={() => void undo()} /></div>{/if}
   <div class="around bar"><ImportBar {flow} {plan} {view} onundo={() => void undo()} /></div>
 </div>
 

@@ -193,7 +193,7 @@ export function toOptions(choices: Choices): PlanOptions {
     cards: Object.fromEntries(rows.flatMap(({ card, row }) => (card === null ? [] : [[card, row]]))),
     fields: { ...fields },
     types: { ...types },
-    settled: Object.fromEntries([...settled].map(([key, { settle }]) => [key, settle])),
+    settled: Object.fromEntries([...settled].map(([key, { why, settle }]) => [key, { why, settle }])),
     groups: [...groups],
   };
 }

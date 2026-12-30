@@ -7,26 +7,32 @@
   import type { ImportFlow } from "./flow.svelte";
   import { Latest } from "./latest";
   import { sideOf } from "./settle";
+  import Unread from "./Unread.svelte";
   import { plural } from "./words";
 
   const { flow, path, card }: { flow: ImportFlow; path: readonly string[]; card: string } = $props();
   let look = $state.raw<CardAs | null>(null);
   let read = $state(false);
+  let failed = $state(false);
+  /** Counts each time it's asked to read it again. */
+  let tries = $state(0);
   const latest = new Latest();
   /** The side it still has nothing for. */
   const lacks = $derived(look?.lacks == null ? null : sideOf(look.lacks));
 
   $effect(() => {
     void flow.plan?.version;
+    void tries;
     latest.run(
       flow.look(path, card),
       (found) => {
         look = found;
         read = true;
+        failed = false;
       },
       () => {
         look = null;
-        read = true;
+        failed = true;
       },
     );
     return () => latest.cancel();
@@ -44,6 +50,8 @@
   {#if look.images > 0}
     <p data-look-images>{look.images === 1 ? "Its picture shows" : `${plural(look.images, "picture")} show`} once it's imported.</p>
   {/if}
+{:else if failed}
+  <div data-card-unread><Unread words="This card couldn't be read." onagain={() => (tries += 1)} /></div>
 {:else if read}
   <p>This card can't come in as things are chosen.</p>
 {/if}

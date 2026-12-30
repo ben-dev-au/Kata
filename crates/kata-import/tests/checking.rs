@@ -8,8 +8,8 @@ use kata_core::ids::{CardId, DeckId, PromptKey};
 use kata_core::model::CardKind;
 use kata_core::store::{HeldAnswers, SourceState as Here};
 use kata_import::plan::{
-    self, CardState, Choices, FieldText, Fill, ImportPlan, Index, RowChoice, Settle, Side, SkipWhy, Stands,
-    Tick, TypeChoice, With,
+    self, Alone, CardState, Choices, FieldText, Fill, ImportPlan, Index, RowChoice, Settle, Side, SkipWhy,
+    Stands, Tick, Together, TypeChoice, With,
 };
 use kata_import::text::{self, Role};
 use kata_import::{
@@ -128,9 +128,15 @@ fn front(with: With) -> Settle {
     Settle::Keep(Fill { front: Some(with), ..Fill::default() })
 }
 
+/// A card settled by itself: one given a front lacked that, and any other its back.
+fn alone(settle: Settle) -> Alone {
+    let is_front = matches!(&settle, Settle::Keep(Fill { front: Some(_), .. }));
+    Alone { why: if is_front { SkipWhy::EmptyFront } else { NO_BACK }, settle }
+}
+
 /// These, said one after the other of a group, the first of them `from` places in.
-fn said<const N: usize>(from: usize, settles: [Settle; N]) -> Vec<(usize, Settle)> {
-    (from..).zip(settles).collect()
+fn said<const N: usize>(from: usize, settles: [Settle; N]) -> Vec<Together> {
+    (from..).zip(settles).map(|(at, settle)| Together { at, settle, except: Vec::new() }).collect()
 }
 
 fn vocab() -> Package {
@@ -183,9 +189,9 @@ fn a_card_with_only_its_extra_to_show_has_an_answer() {
 #[test]
 fn a_card_is_settled_with_a_field_with_words_or_left_out() {
     let mut choices = asking();
-    choices.settled.insert(key(1), back(With::Field(2)));
-    choices.settled.insert(key(2), back(With::Words("a*b* to go".into())));
-    choices.settled.insert(key(3), Settle::Out);
+    choices.settled.insert(key(1), alone(back(With::Field(2))));
+    choices.settled.insert(key(2), alone(back(With::Words("a*b* to go".into()))));
+    choices.settled.insert(key(3), alone(Settle::Out));
     let plan = planned(&vocab(), &choices);
     let came = came(&plan);
     assert_eq!(came[0], ("uno".into(), "one".into()));
@@ -203,9 +209,9 @@ fn a_card_is_settled_with_a_field_with_words_or_left_out() {
 #[test]
 fn a_field_with_nothing_in_it_settles_nothing() {
     let mut choices = asking();
-    choices.settled.insert(key(3), back(With::Field(2)));
-    choices.settled.insert(key(1), back(With::Field(9)));
-    choices.settled.insert(key(2), back(With::Words("  ".into())));
+    choices.settled.insert(key(3), alone(back(With::Field(2))));
+    choices.settled.insert(key(1), alone(back(With::Field(9))));
+    choices.settled.insert(key(2), alone(back(With::Words("  ".into()))));
     let plan = planned(&vocab(), &choices);
     assert_eq!(checks(&plan), [("2".into(), NO_BACK, 3, 3)]);
 }
@@ -214,7 +220,7 @@ fn a_field_with_nothing_in_it_settles_nothing() {
 fn cards_lacking_the_same_are_settled_together_but_for_those_settled_alone() {
     let mut choices = asking();
     choices.groups.insert(group(VOCAB, NO_BACK), said(0, [back(With::Field(2))]));
-    choices.settled.insert(key(2), back(With::Field(1)));
+    choices.settled.insert(key(2), alone(back(With::Field(1))));
     let plan = planned(&vocab(), &choices);
     assert_eq!(came(&plan)[..2], [("uno".into(), "one".into()), ("ir".into(), "eer".into())]);
     assert_eq!(stands(&plan, 1), Some((Stands::Kept, true)));
@@ -247,7 +253,7 @@ fn a_field_chosen_for_the_type_settles_its_cards_and_one_can_be_taken_back_out()
     let plan = planned(&vocab(), &choices);
     assert_eq!(checks(&plan), [("2".into(), NO_BACK, 3, 1)], "those settled stay listed");
     assert_eq!(stands(&plan, 1), Some((Stands::Kept, true)));
-    choices.settled.insert(key(1), Settle::Asked);
+    choices.settled.insert(key(1), alone(Settle::Asked));
     let plan = planned(&vocab(), &choices);
     assert_eq!(stands(&plan, 1), Some((Stands::Asks, false)));
     assert_eq!(came(&plan)[0], ("ir".into(), "to go".into()));
@@ -256,7 +262,7 @@ fn a_field_chosen_for_the_type_settles_its_cards_and_one_can_be_taken_back_out()
 #[test]
 fn a_card_settled_alone_keeps_that_whatever_its_type_does() {
     let mut choices = asking();
-    choices.settled.insert(key(1), back(With::Words("mine".into())));
+    choices.settled.insert(key(1), alone(back(With::Words("mine".into()))));
     choices.fields.insert("2".into(), vec![Side::Front, Side::Out, Side::Back]);
     assert_eq!(came(&planned(&vocab(), &choices))[0], ("uno".into(), "mine".into()));
     choices.types.insert("2".into(), TypeChoice { kind: None, out: true });
@@ -278,24 +284,24 @@ fn a_card_lacking_both_sides_is_asked_about_one_then_the_other() {
     let package = package(&[(1, VOCAB, &["", "OO-no", "one"])]);
     let mut choices = asking();
     assert_eq!(checks(&planned(&package, &choices)), [("2".into(), SkipWhy::EmptyFront, 1, 1)]);
-    choices.settled.insert(key(1), front(With::Field(2)));
+    choices.settled.insert(key(1), alone(front(With::Field(2))));
     assert_eq!(checks(&planned(&package, &choices)), [("2".into(), NO_BACK, 1, 1)]);
     // It shows the one it was given while the other waits.
     let shown = plan::preview(&package, &Index::new(&package), &choices, 0).unwrap();
     assert_eq!((shown.new.front.as_str(), shown.lacks), ("one", Some(NO_BACK)));
     // Or was given it with its type's others.
-    let alone = choices.settled.remove(&key(1)).unwrap();
-    choices.groups.insert(("2".into(), SkipWhy::EmptyFront), said(0, [alone.clone()]));
+    let front_given = choices.settled.remove(&key(1)).unwrap().settle;
+    choices.groups.insert(("2".into(), SkipWhy::EmptyFront), said(0, [front_given.clone()]));
     let shown = plan::preview(&package, &Index::new(&package), &choices, 0).unwrap();
     assert_eq!((shown.new.front.as_str(), shown.lacks), ("one", Some(NO_BACK)));
     choices.groups.clear();
-    choices.settled.insert(key(1), alone);
+    choices.settled.insert(key(1), alone(front_given));
     // Its type may give the side it still lacks.
     choices.groups.insert(group(VOCAB, NO_BACK), said(0, [back(With::Field(9)), back(With::Field(1))]));
     assert_eq!(came(&planned(&package, &choices)), [("one".into(), "OO-no".into())]);
     choices.groups.clear();
     let both = Fill { front: Some(With::Field(2)), back: Some(With::Field(1)) };
-    choices.settled.insert(key(1), Settle::Keep(both));
+    choices.settled.insert(key(1), alone(Settle::Keep(both)));
     let plan = planned(&package, &choices);
     assert_eq!(came(&plan), [("one".into(), "OO-no".into())]);
     assert_eq!(checks(&plan), [("2".into(), SkipWhy::EmptyFront, 1, 0)]);
@@ -331,7 +337,7 @@ fn a_card_settled_by_itself_isnt_left_out_with_the_others() {
     let mut choices = asking();
     choices.groups.insert(group(VOCAB, NO_BACK), said(0, [Settle::Out]));
     // Given its front since, it is asked about its back.
-    choices.settled.insert(key(1), front(With::Field(2)));
+    choices.settled.insert(key(1), alone(front(With::Field(2))));
     let plan = planned(&package, &choices);
     assert_eq!(
         (stands(&plan, 1), stands(&plan, 2)),
@@ -363,7 +369,7 @@ fn a_cloze_note_that_hides_nothing_comes_in_as_a_question_once_answered() {
     let mut choices = asking();
     let plan = planned(&package, &choices);
     assert_eq!((checks(&plan), plan.cards.len()), (vec![("3".into(), SkipWhy::NoCloze, 1, 1)], 1));
-    choices.settled.insert(key(1), back(With::Words("Ada".into())));
+    choices.settled.insert(key(1), alone(back(With::Words("Ada".into()))));
     let plan = planned(&package, &choices);
     let card = &plan.cards[0].card;
     assert_eq!((card.new.kind, &*card.new.back, &*card.new.extra), (CardKind::Basic, "Ada", "in 1843"));
@@ -382,7 +388,7 @@ fn a_picture_whose_hidden_parts_are_lost_comes_in_whole_once_kept() {
     let plan = planned(&package, &choices);
     assert_eq!(checks(&plan), [("4".into(), SkipWhy::ImageOcclusion, 1, 1)]);
     assert_eq!(stands(&plan, 2), None, "a picture the file lacks can't be shown whole");
-    choices.settled.insert(key(1), Settle::Keep(Fill::default()));
+    choices.settled.insert(key(1), alone(Settle::Keep(Fill::default())));
     let plan = planned(&package, &choices);
     let card = &plan.cards[0].card;
     assert_eq!(card.new.kind, CardKind::Basic);
@@ -483,10 +489,10 @@ fn a_preview_shows_what_a_card_has_so_far_and_what_it_lacks() {
     let found = seen(&asking(), 0);
     assert_eq!((&*found.new.front, &*found.new.back, found.lacks), ("uno", "", Some(NO_BACK)));
     let mut choices = asking();
-    choices.settled.insert(key(1), back(With::Field(2)));
+    choices.settled.insert(key(1), alone(back(With::Field(2))));
     let found = seen(&choices, 0);
     assert_eq!((&*found.new.back, found.lacks), ("one", None));
-    choices.settled.insert(key(1), Settle::Out);
+    choices.settled.insert(key(1), alone(Settle::Out));
     assert_eq!(seen(&choices, 0).lacks, Some(NO_BACK), "one left out shows as it was");
 }
 
@@ -501,7 +507,7 @@ fn a_row_of_text_that_lacks_a_side_is_asked_about_too() {
     let plan = planned(&choices);
     assert_eq!((checks(&plan), plan.cards.len()), (vec![(String::new(), NO_BACK, 2, 2)], 1));
     let key = plan.table.cards(&["words".to_string()])[1].key.clone();
-    choices.settled.insert(key.clone(), back(With::Field(2)));
+    choices.settled.insert(key.clone(), alone(back(With::Field(2))));
     let plan = planned(&choices);
     assert_eq!(came(&plan)[1], ("luna".into(), "moon".into()));
     let seen = plan::preview_text(&read, &roles, CardKind::Basic, &choices, 1, &key).unwrap();
@@ -519,7 +525,7 @@ fn a_row_given_one_side_shows_it_while_the_other_waits() {
     let mut choices = asking();
     let plan = plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone());
     let key = plan.table.cards(&["words".to_string()])[0].key.clone();
-    choices.settled.insert(key.clone(), front(With::Field(2)));
+    choices.settled.insert(key.clone(), alone(front(With::Field(2))));
     let seen = plan::preview_text(&read, &roles, CardKind::Basic, &choices, 0, &key).unwrap();
     assert_eq!((&*seen.new.front, seen.lacks), ("sun", Some(NO_BACK)));
 }
@@ -539,7 +545,7 @@ fn a_column_of_tags_given_to_a_side_is_no_tags_of_its_row() {
     let mut choices = asking();
     assert_eq!(tags(&choices), ["moon".into(), "sky".into()].into());
     let luna = planned(&choices).table.cards(&deck)[1].key.clone();
-    choices.settled.insert(luna, back(With::Field(2)));
+    choices.settled.insert(luna, alone(back(With::Field(2))));
     assert_eq!(tags(&choices), ["sky".into()].into());
 }
 
@@ -558,4 +564,107 @@ fn a_cards_fields_are_read_as_words_to_choose_between() {
     assert_eq!(texts(1), [("[…] wrote\nit".into(), true), (String::new(), false)]);
     let leaves = &planned(&package, &asking()).types.into_iter().find(|t| t.name == "Leaves").unwrap();
     assert_eq!(leaves.shapes, Some(0));
+}
+
+#[test]
+fn a_card_settled_alone_keeps_that_though_a_kind_chosen_since_completes_it() {
+    let package =
+        package(&[(1, CLOZE, &["Who wrote it?", "in 1843"]), (1, CLOZE, &["{{c1::Ada}} wrote it", ""])]);
+    let mut choices = asking();
+    choices.types.insert("3".into(), TypeChoice { kind: Some(CardKind::Basic), out: false });
+    assert_eq!(planned(&package, &choices).cards.len(), 2, "made a question, it lacks nothing");
+    let settle = |settle| Alone { why: SkipWhy::NoCloze, settle };
+    choices.settled.insert(key(1), settle(Settle::Out));
+    let plan = planned(&package, &choices);
+    assert_eq!((plan.cards.len(), stands(&plan, 1)), (1, Some((Stands::Left, false))));
+    choices.settled.insert(key(1), settle(back(With::Words("Ada".into()))));
+    let plan = planned(&package, &choices);
+    assert_eq!(plan.cards[0].card.new.back, "Ada");
+    assert_eq!(stands(&plan, 1), Some((Stands::Kept, false)));
+    assert_eq!(stands(&plan, 2), None, "one never settled isn't listed");
+    // Asked about again, it has all it needs.
+    choices.settled.insert(key(1), settle(Settle::Asked));
+    let plan = planned(&package, &choices);
+    assert_eq!((plan.cards.len(), stands(&plan, 1)), (2, None));
+}
+
+#[test]
+fn a_row_settled_alone_keeps_that_though_a_column_chosen_since_completes_it() {
+    let read = text::read(b"q\tanswer\n", "words.tsv");
+    let planned = |roles: &[Role], choices: &Choices| {
+        plan::build_text(&read, roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let (without, with) = ([Role::Front, Role::Skip], [Role::Front, Role::Back]);
+    let mut choices = asking();
+    let key = planned(&without, &choices).table.cards(&["words".to_string()])[0].key.clone();
+    for (settle, comes) in [
+        (Settle::Out, vec![]),
+        (back(With::Words("my answer".into())), vec![("q".to_string(), "my answer".to_string())]),
+    ] {
+        choices.settled.insert(key.clone(), alone(settle));
+        assert_eq!(came(&planned(&without, &choices)), comes);
+        assert_eq!(came(&planned(&with, &choices)), comes);
+    }
+}
+
+#[test]
+fn a_deck_ticked_since_is_asked_about_and_the_others_stay_left_out() {
+    let package = vocab();
+    let verbs = vec!["Words".to_string(), "Verbs".to_string()];
+    let mut choices = asking();
+    choices.groups.insert(group(VOCAB, NO_BACK), said(0, [Settle::Out]));
+    let standing = |choices: &Choices| {
+        let plan = planned(&package, choices);
+        [1, 2, 3].map(|id| stands(&plan, id).unwrap().0)
+    };
+    assert_eq!(standing(&choices), [Stands::Left; 3]);
+    let except = |choices: &mut Choices, deck: &[String]| {
+        choices.groups.get_mut(&group(VOCAB, NO_BACK)).unwrap()[0].except = vec![deck.to_vec()];
+    };
+    except(&mut choices, &verbs);
+    assert_eq!(standing(&choices), [Stands::Left, Stands::Asks, Stands::Left]);
+    // The decks inside one go with it.
+    except(&mut choices, &verbs[..1]);
+    assert_eq!(standing(&choices), [Stands::Asks; 3]);
+    // What is said of them after reaches them.
+    except(&mut choices, &verbs);
+    let after = said(1, [back(With::Field(1))]);
+    choices.groups.get_mut(&group(VOCAB, NO_BACK)).unwrap().extend(after);
+    assert_eq!(standing(&choices), [Stands::Left, Stands::Kept, Stands::Left]);
+}
+
+#[test]
+fn a_picture_a_chosen_field_shows_that_the_file_lacks_is_said() {
+    let read = text::read(b"q\t\tanswer<img src=\"gone.png\">\n", "words.tsv");
+    let roles = [Role::Front, Role::Back, Role::Skip];
+    let mut choices = asking();
+    let planned = |choices: &Choices| {
+        plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let key = planned(&choices).table.cards(&["words".to_string()])[0].key.clone();
+    choices.settled.insert(key.clone(), alone(back(With::Field(2))));
+    assert_eq!(planned(&choices).content.missing, ["gone.png"]);
+    // Written over, a cell's picture isn't one the card misses.
+    choices.settled.insert(key, alone(back(With::Words("mine".into()))));
+    assert_eq!(planned(&choices).content.missing, [""; 0]);
+}
+
+#[test]
+fn a_row_whose_cloze_hides_nothing_is_a_question_once_answered() {
+    let read = text::read(b"{{c0::x}} is numbered 0\t\ty\n{{c1::sol}} shines\t\tz\n", "words.tsv");
+    let roles = [Role::Front, Role::Back, Role::Skip];
+    let mut choices = asking();
+    let planned = |choices: &Choices| {
+        plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let plan = planned(&choices);
+    assert_eq!(checks(&plan), [(String::new(), SkipWhy::NoCloze, 1, 1)]);
+    let keys: Vec<_> = plan.table.cards(&["words".to_string()]).iter().map(|c| c.key.clone()).collect();
+    for key in keys {
+        choices.settled.insert(key, alone(back(With::Field(2))));
+    }
+    let kinds: Vec<_> =
+        planned(&choices).cards.iter().map(|c| (c.card.new.kind, c.card.new.back.clone())).collect();
+    assert_eq!(kinds[0], (CardKind::Basic, "y".into()));
+    assert_eq!(kinds[1].0, CardKind::Cloze, "one that hides something stays so");
 }

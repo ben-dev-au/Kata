@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from "vitest";
 import type { ImportPlan } from "../core/api";
-import { AGAIN_WAYS, againCounts, editedWords, finishWords, importLabel, plural, restoresWords, size, staying, stateWords } from "./words";
+import { AGAIN_WAYS, againCounts, editedWords, finishWords, importLabel, keptWords, plural, restoresWords, size, staying, stateWords } from "./words";
 
 /** A made-up plan of `cards`, with `again` counts when the file matched. */
 function plan(cards: number, again: ImportPlan["again"] = null, chosen: ImportPlan["chosen"] = "update"): ImportPlan {
@@ -110,4 +110,12 @@ test("a card's row says how it stands, but not that all are new", () => {
   expect(stateWords({ state: "new", why: null }, plan(1, AGAIN))).toBe("New");
   expect(stateWords({ state: "changed", why: null }, plan(1, AGAIN))).toBe("Changed in Anki");
   expect(stateWords({ state: "skipped", why: "noCloze" }, plan(1))).toBe("No cloze in it");
+});
+
+test("what is said of cards settled together is what became of them", () => {
+  expect(keptWords(12, 12, "back")).toBe("12 cards kept");
+  expect(keptWords(14, 13, "front")).toBe("13 cards kept, 1 given a front");
+  expect(keptWords(2, 0, "front")).toBe("2 cards given a front");
+  // One kept as it is was given nothing.
+  expect(keptWords(1, 1, null)).toBe("1 card kept");
 });

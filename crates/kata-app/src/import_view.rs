@@ -9,11 +9,11 @@ use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
 use kata_import::apply::{ImportSummary, Progress, Stage};
-use kata_import::plan::{self, Again, CheckGroup, Choices, ImportPlan, SkipWhy, Why};
+use kata_import::plan::{self, Again, CheckGroup, Choices, ImportPlan, SkipWhy, Together, Why};
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
 
-use crate::import_check::{GroupOptions, GroupView, SettleOption, TypeOptions};
+use crate::import_check::{AloneOptions, GroupOptions, GroupView, TypeOptions};
 use crate::import_table::{DeckRowView, FieldSide, RowOptions};
 
 /// How a file's cards that are already here come in again (decision 85).
@@ -99,7 +99,7 @@ pub struct PlanOptions {
     pub types: HashMap<String, TypeOptions>,
     /// How each card that lacks something was settled, by its key.
     #[serde(default)]
-    pub settled: HashMap<String, SettleOption>,
+    pub settled: HashMap<String, AloneOptions>,
     /// How those of a type that lack the same were settled together.
     #[serde(default)]
     pub groups: Vec<GroupOptions>,
@@ -132,10 +132,10 @@ impl PlanOptions {
             types: self.types.iter().map(|(id, said)| (id.clone(), (*said).into())).collect(),
             // The person is there to settle what a card lacks.
             asks: true,
-            settled: self.settled.iter().map(|(key, settle)| (key.clone(), settle.into())).collect(),
+            settled: self.settled.iter().map(|(key, alone)| (key.clone(), alone.into())).collect(),
             groups: self.groups.iter().enumerate().fold(HashMap::new(), |mut groups, (at, g)| {
                 let of: &mut Vec<_> = groups.entry((g.r#type.clone(), g.why.into())).or_default();
-                of.push((at, (&g.settle).into()));
+                of.push(Together { at, settle: (&g.settle).into(), except: g.except.clone() });
                 groups
             }),
             taken: HashSet::new(),

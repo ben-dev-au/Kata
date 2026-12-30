@@ -63,6 +63,8 @@ function isSettled(value: unknown): boolean {
 
 const isListOf = (value: unknown, is: (one: unknown) => boolean) => value === undefined || (Array.isArray(value) && value.every(is));
 
+const isGroup = (value: unknown) => isSettled(value) && isListOf((value as Record<string, unknown>)["except"], isWords);
+
 function isTypes(value: unknown): boolean {
   return value === undefined || (isObject(value) && Object.values(value).every((t) => isObject(t) && (t["kind"] === undefined || typeof t["kind"] === "string") && (t["out"] === undefined || typeof t["out"] === "boolean")));
 }
@@ -73,7 +75,7 @@ const isSettledCard = (value: unknown) => Array.isArray(value) && typeof value[0
 function isKept(value: unknown): value is Kept {
   if (!isObject(value) || typeof value["file"] !== "string") return false;
   const { rows, fields, columns, types, settled, groups, named } = value;
-  return (named === undefined || (isObject(named) && Object.values(named).every(isWords))) && isTypes(types) && isListOf(settled, isSettledCard) && isListOf(groups, isSettled) && Array.isArray(rows) && rows.every(isRow) && isObject(fields) && Object.values(fields).every(isWords) && (columns === undefined || (isObject(columns) && isWords(columns["names"]) && isWords(columns["roles"])));
+  return (named === undefined || (isObject(named) && Object.values(named).every(isWords))) && isTypes(types) && isListOf(settled, isSettledCard) && isListOf(groups, isGroup) && Array.isArray(rows) && rows.every(isRow) && isObject(fields) && Object.values(fields).every(isWords) && (columns === undefined || (isObject(columns) && isWords(columns["names"]) && isWords(columns["roles"])));
 }
 
 function all(storage?: Storage): Kept[] {

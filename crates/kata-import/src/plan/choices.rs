@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
 
-use super::check::Settle;
+use super::check::{Alone, Settle, Together};
 use super::{Again, Side, SkipWhy};
 
 /// How a card's fields are read.
@@ -70,12 +70,11 @@ pub struct Choices {
     /// no one, it comes in without.
     pub asks: bool,
     /// How each card that lacks something is settled, by its key.
-    pub settled: HashMap<String, Settle>,
+    pub settled: HashMap<String, Alone>,
     /// The same for every card of a type that lacks the same, by the type's
-    /// id (empty for text), each with its place among all of them in the
-    /// order chosen: it settles those the ones before it left. A card settled
-    /// alone keeps to that.
-    pub groups: HashMap<(String, SkipWhy), Vec<(usize, Settle)>>,
+    /// id (empty for text), in the order chosen: each settles
+    /// those the ones before it left. A card settled alone keeps to that.
+    pub groups: HashMap<(String, SkipWhy), Vec<Together>>,
     /// The names top decks here in no collection have
     /// (`Library::loose_decks_in_use`): one of the file's goes beside such
     /// a deck, never into it, unless the file's cards are in it already.
@@ -89,6 +88,11 @@ impl From<Again> for Choices {
 }
 
 impl Choices {
+    /// How the card kept by `key` is settled by itself.
+    pub(super) fn alone(&self, key: &str) -> Option<&Settle> {
+        self.settled.get(key).map(|alone| &alone.settle)
+    }
+
     /// What the deck at `path` is told, by its own row and those above it.
     pub(super) fn at(&self, path: &[String]) -> Said {
         (0..=path.len()).filter_map(|depth| self.decks.get(&path[..depth])).fold(Said::default(), Said::then)

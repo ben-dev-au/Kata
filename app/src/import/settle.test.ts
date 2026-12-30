@@ -188,6 +188,55 @@ test("a deck ticked brings back what was left out by itself there, and nothing i
   expect(alone.settled.size).toBe(0);
 });
 
+/** Every other word is in Muscles, the last of them with no meaning. */
+const MUSCLES = ["Made-up anatomy", "Muscles"];
+async function standing(flow: ImportFlow, path: string[]): Promise<string[]> {
+  return [...new Set((await flow.cards(path, 0, 50)).filter((r) => r.type === WORDS.type).map((r) => r.check?.stands ?? "none"))];
+}
+
+test("a deck ticked asks about its own cards, and those left out with them in another stay out", async () => {
+  const { flow, plan, type, ask } = await gaps("split gaps.apkg");
+  const stands = async () => [...(await standing(flow, BONES)), ...(await standing(flow, MUSCLES))];
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  expect(await stands()).toEqual(["left", "left"]);
+  await flow.choose((c) => tickDeck(c, plan(), BONES, true));
+  expect([await stands(), ask("5", "emptyBack")]).toEqual([["asks", "left"], "6 of 12 6"]);
+  // Kept, only those asked about are: the type's field would bring in the others too.
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, kept("emptyBack", { field: MEANING })));
+  expect([await stands(), flow.choices.fields]).toEqual([["kept", "left"], {}]);
+  // One of the others taken back is asked about by itself, and one here goes back with the rest.
+  await flow.choose((c) => tickDeck(c, plan(), MUSCLES, true));
+  expect(await stands()).toEqual(["kept", "kept", "asks"]);
+  await flow.choose((c) => undoAll(c, type(), WORDS));
+  expect(ask("5", "emptyBack")).toBe("12 of 12 0");
+});
+
+test("the deck around those ticked asks about them all, and nothing is said of the group any more", async () => {
+  const { flow, plan, type } = await gaps("split gaps.apkg");
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  await flow.choose((c) => tickDeck(c, plan(), BONES, true));
+  expect(flow.choices.groups).toEqual([{ ...WORDS, settle: "out", except: [BONES] }]);
+  await flow.choose((c) => tickDeck(c, plan(), ["Made-up anatomy"], true));
+  expect([await standing(flow, BONES), await standing(flow, MUSCLES)]).toEqual([["asks"], ["asks"]]);
+  expect(flow.choices.groups).toEqual([]);
+});
+
+test("a card settled by itself keeps that though a column chosen since completes it", async () => {
+  for (const [settle, comes] of [["out", []], [kept("emptyBack", { words: "my answer" }), ["my answer"]]] as const) {
+    const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
+    await flow.pasteText("one\tfirst answer\ntwo\tsecond answer\n");
+    await flow.role(1, "skip");
+    const row = async () => (await flow.cards(flow.plan?.rows.at(-1)?.path ?? [], 0, 5))[0];
+    const { key } = (await row()) ?? { key: "" };
+    const path = flow.plan?.rows.at(-1)?.path ?? [];
+    await flow.choose((c) => settleOne(c, { path, card: key }, { type: "", why: "emptyBack" }, settle));
+    await flow.role(1, "back");
+    expect([(await row())?.included, flow.plan?.cards]).toEqual([comes.length > 0, comes.length + 1]);
+    expect((await row())?.check?.stands).toBe(comes.length > 0 ? "kept" : "left");
+    if (comes.length > 0) expect((await flow.look(path, key))?.back).toBe(comes[0]);
+  }
+});
+
 test("a field chosen for one card takes the place of its type's", async () => {
   const { flow, plan, type } = await gaps();
   await flow.choose((c) => settleAll(plan())(c, type(), WORDS, kept("emptyBack", { field: MEANING })));

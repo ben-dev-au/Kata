@@ -485,6 +485,17 @@ test("fields chosen by their places are let go once the type has others", async 
   expect([Object.keys(other?.fields ?? {}), [...(other?.settled.keys() ?? [])]]).toEqual([[], ["anki:gap-word-1", "anki:gap-word-2"]]);
 });
 
+test("the decks ticked since cards were left out are kept with that, and one damaged isn't read", async () => {
+  const core = new FakeCore();
+  const plan = (await choosing(core, "gaps.apkg")).plan as ImportPlan;
+  const out = { type: "5", why: "emptyBack", settle: "out", except: [[...BONES.path]] } as const;
+  const left = { ...NONE, groups: [{ ...out, except: [[...BONES.path]] }] };
+  remember(plan, left);
+  expect(recall(plan, [])?.groups).toEqual([out]);
+  remember(plan, { ...NONE, groups: [{ ...out, except: [3] as unknown as string[][] }] });
+  expect(recall(plan, [])).toBeNull();
+});
+
 test("a choice taken back by hand doesn't come back with the file", async () => {
   const core = new FakeCore();
   const flow = await choosing(core);

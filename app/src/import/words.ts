@@ -126,6 +126,13 @@ export const checkTitle = (why: SkipWhy): string => CHECK_TITLES[why] ?? SHORT_S
 /** Where a field goes, under its name. */
 export const WHERE_WORDS: Readonly<Record<FieldSide, string>> = { front: "Front", back: "Back", extra: "Extra", picture: "Picture", tags: "Tags", out: "Left out" };
 
+/** What became of cards settled together: `given` the `side` they lacked, or let in as they are, `kept` of them now come in. */
+export function keptWords(given: number, kept: number, side: "front" | "back" | null): string {
+  if (side === null || kept >= given) return `${plural(given, "card")} kept`;
+  // The others wait for their other side, or stay out for want of it.
+  return kept <= 0 ? `${plural(given, "card")} given a ${side}` : `${plural(kept, "card")} kept, ${n(given - kept)} given a ${side}`;
+}
+
 /** The cards of the file the Import button doesn't count: those staying out, and those here already, which may bring only reviews. */
 export function staying(plan: ImportPlan): { out: number; here: number } {
   const all = plan.rows[0];

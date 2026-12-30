@@ -22,8 +22,6 @@
     typeWords: string;
     /** The names of its fields. */
     names: readonly string[];
-    /** What is said of this card by itself. */
-    own: SettleChoice | undefined;
     /** What was picked or typed for cards since looked away from. */
     drafts: Map<string, Draft>;
     /** What is shown is from before the last choice. */
@@ -32,7 +30,7 @@
     onundo: (all: boolean) => void;
   }
 
-  const { flow, note, list, type, typeWords, names, own, drafts, behind, onsettle, onundo }: Props = $props();
+  const { flow, note, list, type, typeWords, names, drafts, behind, onsettle, onundo }: Props = $props();
   const id = $props.id();
   /** The field chosen by its place, or words of one's own. */
   const { why, stands, together } = $derived(note.check ?? { why: list.group.why, stands: "asks" as const, together: false });
@@ -49,16 +47,18 @@
   /** The side it doesn't lack now, and what that was given if it lacked it too: for this card, or with the others. */
   const other = $derived(side === null ? null : side === "front" ? "back" : "front");
   const before = $derived(other === null ? undefined : note.given?.[other]);
-  const isMine = $derived(typeof own === "object" && other !== null && own.keep[other] !== undefined);
+  
   /** Fields with something in them that no side but Extra shows. */
   const free = $derived(note.fields.map((field, at) => ({ field, at })).filter(({ field, at }) => field.holds && !(before !== undefined && "field" in before && before.field === at) && (note.sides[at] === "out" || note.sides[at] === "extra")));
+  /** One given another place since it was picked is there to pick no more. */
+  const field = $derived(typeof picked === "number" && free.some(({ at }) => at === picked) ? picked : null);
   const isOwn = $derived(picked === "own" || free.length === 0);
-  const given = $derived<WithChoice | null>(isOwn ? (typed.trim() === "" ? null : { words: typed.trim() }) : typeof picked === "number" ? { field: picked } : null);
+  const given = $derived<WithChoice | null>(isOwn ? (typed.trim() === "" ? null : { words: typed.trim() }) : field === null ? null : { field });
   const isReady = $derived(side === null || given !== null);
-  const isField = $derived(given !== null && "field" in given);
+  
   const title = $derived(stands === "kept" ? "Kept" : stands === "left" ? "Left out" : side === null ? "Whole picture shows" : `${free.length > 0 ? "Choose" : "Write"} the ${word}`);
   /** Those the field chosen would keep: one with nothing in it stays to check. */
-  const holds = $derived(typeof picked === "number" ? (list.holding[picked] ?? 0) : list.group.asks);
+  const holds = $derived(field !== null ? (list.holding[field] ?? 0) : list.group.asks);
   function showing(at: "front" | "back") {
     return note.fields.filter((field, i) => note.sides[i] === at && (field.holds || field.picture !== null));
   }
@@ -69,7 +69,7 @@
     <h4 id="{id}-{at}">{SIDE_WORDS[at]}</h4>
     {#if at !== side}
       {#if before !== undefined && "words" in before}<p dir="auto">{before.words}</p>{:else}{#each before === undefined ? showing(at) : note.fields.slice(before.field, before.field + 1) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}{/if}
-      {#if isMine}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
+      {#if before !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
     {:else if free.length > 0}
       <div class="ways" role="radiogroup" aria-label="Choose the {word}">
         {#each free as { field, at: place } (place)}
@@ -105,7 +105,7 @@
         <button type="button" class="link" disabled={behind} onclick={() => onsettle("out", false)} data-leave>Leave out</button>
         {#if list.group.asks > 1}
           <span>All {n(list.group.asks)}</span>
-          <button type="button" class="btn" disabled={(side !== null && !isField) || holds === 0 || behind} onclick={() => onsettle(kept(why, given), true)} data-keep-all>{typeof picked === "number" ? `Use ${names[picked] ?? ""}${holds < list.group.asks ? ` (${n(holds)})` : ""}` : "Keep"}</button>
+          <button type="button" class="btn" disabled={(side !== null && field === null) || holds === 0 || behind} onclick={() => onsettle(kept(why, given), true)} data-keep-all>{field !== null ? `Use ${names[field] ?? ""}${holds < list.group.asks ? ` (${n(holds)})` : ""}` : "Keep"}</button>
           <button type="button" class="link" disabled={behind} onclick={() => onsettle("out", true)} data-leave-all>Leave out</button>
         {/if}
       {:else}
