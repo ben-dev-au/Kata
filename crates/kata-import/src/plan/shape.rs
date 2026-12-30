@@ -7,10 +7,12 @@ use std::num::NonZeroU16;
 use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
-use kata_render::{all_cloze_answers, answer_alone, blank_clozes, fill_clozes};
+use kata_render::{ClozeAnswer, Reads, all_cloze_answers, answer_alone, blank_clozes, fill_clozes};
 
 use super::SkipWhy;
 use super::check::How;
+use crate::convert::code::fence;
+use crate::convert::escape::escape;
 
 /// A card's kind and sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +61,27 @@ impl Shape {
     fn uncloze(self, kind: CardKind) -> Shape {
         let answer = if kind == CardKind::Typed {
             let answers = all_cloze_answers(&self.front);
-            answers.into_values().flatten().map(answer_alone).collect::<Vec<_>>().join(", ")
+            let answers: Vec<_> = answers.into_values().flatten().map(|a| outside(&a)).collect();
+            // A block of code stands apart from the answers beside it.
+            let has_block = answers.iter().any(|a| a.starts_with("```"));
+            answers.join(if has_block { "\n\n" } else { ", " })
         } else {
             fill_clozes(&self.front).into_owned()
         };
         let front = blank_clozes(&self.front, false).into_owned();
         Shape { kind, front, back: answer, extra: join_two(self.back, self.extra) }
+    }
+}
+
+/// A cloze's answer as Markdown that shows it outside its card as inside it:
+/// one from code with its signs escaped, or as a block when it has lines.
+fn outside(answer: &ClozeAnswer<'_>) -> String {
+    match answer.reads {
+        Reads::Markdown => answer_alone(&answer.text).into_owned(),
+        Reads::AsWritten if answer.text.trim().contains('\n') => {
+            fence(answer.text.trim_matches(['\n', '\r']), "")
+        }
+        Reads::AsWritten => escape(answer.text.trim()),
     }
 }
 
@@ -136,6 +153,21 @@ mod tests {
         assert_eq!(made("High:\n{{c1::>140}}", CardKind::Basic), "High:\n\\>140");
         assert_eq!(made("{{c1::1945}}. It ended", CardKind::Basic), "1945\\. It ended");
         assert_eq!(made("- {{c1::one}}\n- two", CardKind::Basic), "- one\n- two", "its own list stays one");
+    }
+
+    #[test]
+    fn an_answer_from_code_shows_as_it_was_written_outside_it() {
+        let made =
+            |front: &str| shape(CardKind::Cloze, front, "", "").asked(Some(CardKind::Typed)).unwrap().back;
+        assert_eq!(made("```\n{{c1::return a*b*c}}\n```"), r"return a\*b\*c");
+        assert_eq!(made("```\n{{c1::    - a*b*c}}\n```"), r"\- a\*b\*c");
+        assert_eq!(made("`{{c1::snake_case}}` is {{c2::*one*}}"), "snake_case, *one*");
+        // An indent from code or from prose makes no code of the answers after it.
+        assert_eq!(made("```\n{{c1::    return x}}\n```\n{{c2::**y**}}"), "return x, **y**");
+        assert_eq!(made("It is {{c1::    **x**}} or {{c2::**y**}}"), "**x**, **y**");
+        // Several lines keep their shape, and stand apart from other answers.
+        let lines = "```\n{{c1::def f():\n    return a*b*c}}\nf() == {{c2::2*x*y}}\n```";
+        assert_eq!(made(lines), "```\ndef f():\n    return a*b*c\n```\n\n2\\*x\\*y");
     }
 
     #[test]

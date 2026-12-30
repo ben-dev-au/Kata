@@ -4,7 +4,7 @@
 //! The HTML is parsed as a browser parses it; nothing in it runs, and
 //! scripts, styles and event attributes never reach the Markdown.
 
-mod code;
+pub(crate) mod code;
 mod dom;
 pub(crate) mod escape;
 pub(crate) mod images;

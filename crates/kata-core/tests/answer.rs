@@ -74,6 +74,48 @@ fn a_cloze_that_starts_like_markdown_is_answered_as_it_shows() {
     }
 }
 
+/// Code, maths and blocks of HTML show their signs as they are written, so
+/// that is what is typed.
+#[test]
+fn a_cloze_in_code_is_answered_as_it_is_written() {
+    for (front, shown) in [
+        ("```python\n{{c1::return a*b*c}}\n```", "return a*b*c"),
+        ("```\n{{c1::    - a*b*c}}\n```", "- a*b*c"),
+        ("~~~\n{{c1::# *note*}}\n~~~", "# *note*"),
+        ("```\nx = {{c1::__init__}}\n```", "__init__"),
+        ("- a:\n\n  ```\n  {{c1::a*b*c}}\n  ```", "a*b*c"),
+        ("> ```\n> {{c1::`a` | [b](c)}}\n> ```", "`a` | [b](c)"),
+        ("a:\n\n    {{c1::a*b*c}}", "a*b*c"),
+        ("Use `{{c1::a*b*c}}` here", "a*b*c"),
+        ("`{{c1::&amp;}}` and `{{c2::x}}`", "&amp;"),
+        ("$x = {{c1::a*b*c}}$", "a*b*c"),
+        ("$$\n{{c1::a_1*b_2*c}}\n$$", "a_1*b_2*c"),
+        ("<pre>\n{{c1::<b>a*b*c</b> &amp; d}}\n</pre>", "a*b*c & d"),
+    ] {
+        let answer = answer_of(CardKind::Cloze, cloze(1), front, "").expect(front);
+        assert_eq!(answer, text(shown), "{front:?}");
+        assert!(typed_matches(&answer, shown, Accents::Count));
+    }
+}
+
+/// Beside code, a cloze in prose is still read as Markdown, whatever spaces
+/// it starts with.
+#[test]
+fn a_cloze_in_prose_is_no_code() {
+    for (front, shown) in [
+        ("`a*b` is {{c1::**five**}}", "five"),
+        ("It is {{c1::    **five**}} here", "five"),
+        ("It is {{c1::\t[five](url)}} here", "five"),
+        ("```\nx\n```\n{{c1::- *a*}}", "- a"),
+        ("<code>{{c1::*a*}}</code>", "a"),
+    ] {
+        assert_eq!(answer_of(CardKind::Cloze, cloze(1), front, ""), Some(text(shown)), "{front:?}");
+    }
+    // One number in both.
+    let both = "{{c1::*a*}} is `{{c1::*b*}}`";
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), both, ""), Some(text("a \u{2026} *b*")));
+}
+
 #[test]
 fn long_or_many_lined_answers_have_none() {
     let sixty = "a".repeat(ANSWER_CHARS);

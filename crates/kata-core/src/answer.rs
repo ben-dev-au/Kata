@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A prompt's answer as plain text, and whether a typed answer matches it.
 
-use kata_render::{Picture, answer_alone, cloze_answers, plain_text};
+use kata_render::{ClozeAnswer, Picture, Plain, cloze_answers, plain_text};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::ids::PromptKey;
@@ -56,20 +56,26 @@ pub fn answer_of(kind: CardKind, key: PromptKey, front: &str, back: &str) -> Opt
     short_answer(&fields)
 }
 
-/// The plain answer that a cloze's `places` make, each read as the card shows
-/// it: inside a line, where `> 5` is no quote.
-pub(crate) fn cloze_answer(places: &[&str]) -> Option<Answer> {
-    let places: Vec<_> = places.iter().map(|place| answer_alone(place)).collect();
-    short_answer(&places.iter().map(AsRef::as_ref).collect::<Vec<_>>())
+/// The plain answer that a cloze's `places` make, joined with " … ", each
+/// read as the card shows it: in code sign for sign, and inside a line, where
+/// `> 5` is no quote.
+pub(crate) fn cloze_answer(places: &[ClozeAnswer<'_>]) -> Option<Answer> {
+    short(places, |place| &place.text, ClozeAnswer::plain)
 }
 
-/// The plain answer `fields` make (several are a cloze's places, joined
-/// with " … "), if it is short enough to ask and can be typed.
+/// The plain answer `fields` make, if it is short enough to ask and can be
+/// typed.
 pub(crate) fn short_answer(fields: &[&str]) -> Option<Answer> {
-    if fields.is_empty() || fields.iter().any(|f| f.len() > MAX_FIELD_BYTES) {
+    short(fields, |field| field, |field| plain_text(field))
+}
+
+/// The answer `sources` make together, each with its text and that text as
+/// plain text, if it is short enough to ask and can be typed.
+fn short<T>(sources: &[T], text: impl Fn(&T) -> &str, plain: impl Fn(&T) -> Plain) -> Option<Answer> {
+    if sources.is_empty() || sources.iter().any(|s| text(s).len() > MAX_FIELD_BYTES) {
         return None;
     }
-    let parts: Vec<_> = fields.iter().map(|f| plain_text(f)).collect();
+    let parts: Vec<_> = sources.iter().map(plain).collect();
     if parts.iter().any(|p| p.text.is_empty()) {
         return None;
     }

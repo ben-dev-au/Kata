@@ -49,7 +49,7 @@ pub fn shown_text(markdown: &str, text_of: impl Fn(&str) -> String) -> String {
 /// `text` trimmed, when Markdown would leave it as it is: one line, with
 /// nothing that marks up text inline, and no start that opens a block.
 /// Most short answers are like this, and skip the parse.
-fn already_plain(text: &str) -> Option<&str> {
+pub(crate) fn already_plain(text: &str) -> Option<&str> {
     const INLINE: &[char] =
         &['\\', '`', '*', '_', '~', '[', ']', '<', '>', '!', '&', '$', '|', '\n', '\r', '\0'];
     if text.contains(INLINE) {
@@ -89,7 +89,12 @@ fn written<'a>(root: &'a AstNode<'a>, text_of: impl Fn(&str) -> String) -> Strin
             },
         }
     }
-    out.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
+    trimmed_lines(&out)
+}
+
+/// The lines of `text`, each trimmed, less the empty ones.
+pub(crate) fn trimmed_lines(text: &str) -> String {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the document is one paragraph holding only one inline code span.
@@ -141,16 +146,12 @@ pub fn inside_a_line(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The answer of a cloze as Markdown that shows it, on its own, as it does
-/// inside its line. Spaces before a sign go too, as they would make the two
-/// a block of code; before anything else they may be code's own indent, which
-/// keeps what follows as it is.
+/// The answer of a cloze in prose as Markdown that shows it, on its own, as
+/// it does inside its line. Spaces before it go, as they would make it a
+/// block of code.
 #[must_use]
 pub fn answer_alone(answer: &str) -> Cow<'_, str> {
-    match block_marker(answer) {
-        Some(_) => inside_a_line(answer.trim_start_matches([' ', '\t'])),
-        None => Cow::Borrowed(answer),
-    }
+    inside_a_line(answer.trim_start_matches([' ', '\t']))
 }
 
 /// The bidirectional embeddings, overrides and isolates, and the
