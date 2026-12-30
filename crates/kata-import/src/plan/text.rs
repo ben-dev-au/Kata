@@ -53,7 +53,7 @@ pub fn row_prefix(name: &str) -> Option<String> {
 }
 
 /// A row's key: `prefix` then its parts, hashed.
-pub(super) fn row_key<'a>(prefix: &str, parts: impl IntoIterator<Item = (u8, &'a str)>) -> String {
+fn row_key<'a>(prefix: &str, parts: impl IntoIterator<Item = (u8, &'a str)>) -> String {
     let mut hasher = Sha256::new();
     for (what, part) in parts {
         hasher.update([what]);
@@ -170,8 +170,8 @@ fn settled(
     if !choices.asks {
         return Settled::plain(make(&How::default()));
     }
-    // A row's key is what it reads: changed, it's another row.
-    Asking::new(choices, key, path, String::new(), String::new).settle(make)
+    // A row's key is what it reads: mended, it's another row.
+    Asking::new(choices, key, path, String::new(), |_| false).settle(make)
 }
 
 /// The rows below the header.
@@ -530,7 +530,7 @@ impl<'a> TextPlan<'a> {
             included,
             check,
             given,
-            reads: None,
+
             here,
             tags: &tags,
         };
@@ -748,7 +748,7 @@ fn tag_ends(mut after: &str) -> bool {
 }
 
 /// Whether the front holds a `{{c1::..}}` cloze.
-fn has_cloze(front: &str) -> bool {
+pub(super) fn has_cloze(front: &str) -> bool {
     front.match_indices("{{c").any(|(i, _)| {
         let rest = &front[i + 3..];
         let digits = rest.chars().take_while(char::is_ascii_digit).count();

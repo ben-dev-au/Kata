@@ -100,15 +100,14 @@ pub struct AloneOptions {
     /// What it lacked then.
     pub why: SkipView,
     pub settle: SettleOption,
-    /// What the card read then, as the plan said, if that was in an earlier
-    /// import.
+    /// Which of its fields held something then.
     #[serde(default)]
-    pub reads: Option<String>,
+    pub held: Option<Vec<bool>>,
 }
 
 impl From<&AloneOptions> for Alone {
-    fn from(AloneOptions { why, settle, reads }: &AloneOptions) -> Alone {
-        Alone { why: (*why).into(), settle: settle.into(), reads: reads.clone() }
+    fn from(AloneOptions { why, settle, held }: &AloneOptions) -> Alone {
+        Alone { why: (*why).into(), settle: settle.into(), held: held.clone() }
     }
 }
 
@@ -171,6 +170,8 @@ pub struct GroupView {
     pub asks: u32,
     /// Those of them settled by themselves, or given their other side.
     pub alone: Vec<CardAt>,
+    /// Those that were settled and come in.
+    pub kept: u32,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
@@ -182,7 +183,8 @@ impl From<&CheckGroup> for GroupView {
             why: group.why.into(),
             cards: group.cards,
             asks: group.asks,
-            alone: group.alone.iter().cloned().map(|(key, path)| CardAt { key, path, reads: None }).collect(),
+            alone: group.alone.iter().cloned().map(|(key, path)| CardAt { key, path }).collect(),
+            kept: group.kept,
             together: group.together,
         }
     }

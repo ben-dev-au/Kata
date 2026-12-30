@@ -506,6 +506,65 @@ test("a card open to check gives way to the import's progress", async () => {
   close();
 });
 
+test("trying a failed read again in To check goes to the card once read, and only then", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { core, flow, target, close } = await shown(new File(["made-up"], "gaps.apkg"));
+  const notes = core.importNotes.bind(core);
+  const button = () => target.querySelector<HTMLElement>("[data-read-again]");
+  const tab = target.querySelector<HTMLElement>("[data-tab=check]");
+  core.importNotes = () => Promise.reject(new Error("no"));
+  tab?.click();
+  await vi.waitFor(() => expect(button()).not.toBeNull());
+  const alert = target.querySelector("[role=alert]");
+  button()?.click();
+  await vi.waitFor(() => expect(target.querySelector("[role=alert]")).not.toBe(alert));
+  await tick();
+  // Failed again, then read for another reason: the focus stays.
+  core.importNotes = notes;
+  tab?.focus();
+  await flow.choose((c) => ({ ...c, types: { "2": { out: true } } }));
+  await vi.waitFor(() => expect(target.querySelector("[data-check-note]")).not.toBeNull());
+  expect(document.activeElement).toBe(tab);
+  core.importNotes = () => Promise.reject(new Error("no"));
+  await flow.choose((c) => ({ ...c, types: {} }));
+  await vi.waitFor(() => expect(button()).not.toBeNull());
+  core.importNotes = notes;
+  button()?.focus();
+  button()?.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(target.querySelector("[data-section=check-card] h3")));
+  close();
+});
+
+test("a card opened in the table that couldn't be read goes to its heading once it is", async () => {
+  const { core, target, close } = await shown(new File(["Term,Definition\nuno,one\n"], "words.csv"));
+  const look = core.importCard.bind(core);
+  core.importCard = () => Promise.reject(new Error("no"));
+  deckAt(target, "words")?.querySelector<HTMLElement>("[data-open-deck]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-look]")).not.toBeNull());
+  target.querySelector<HTMLElement>("[data-look]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-card-look] [data-read-again]")).not.toBeNull());
+  core.importCard = look;
+  target.querySelector<HTMLElement>("[data-card-look] [data-read-again]")?.focus();
+  target.querySelector<HTMLElement>("[data-card-look] [data-read-again]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-card-look] [data-card-face]")).not.toBeNull());
+  await vi.waitFor(() => expect(document.activeElement).toBe(target.querySelector("[data-look-title]")));
+  close();
+});
+
+test("a row kept that makes a later one its repeat is still said to be kept", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { flow, target, close } = await shown(new File(["uno\t\tn1\ndos\t\tn3\nuno\tn1\tz\n"], "words.tsv"));
+  await flow.choose((c) => ({ ...c, roles: ["front", "back", "skip"] }));
+  target.querySelector<HTMLElement>("[data-tab=check]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-use='2'] input")).not.toBeNull());
+  target.querySelector<HTMLElement>("[data-use='2'] input")?.click();
+  await vi.waitFor(() => expect(target.querySelector<HTMLButtonElement>("[data-keep-all]")?.disabled).toBe(false));
+  target.querySelector<HTMLElement>("[data-keep-all]")?.click();
+  await vi.waitFor(() => expect(target.querySelector("[data-settled]")?.textContent).toContain("2 cards kept"));
+  expect(target.querySelector("[data-settled]")?.textContent).not.toContain("given");
+  close();
+});
+
 test("a preview that can't be read says so, and can be tried again", async () => {
   const { core, target, close } = await shown(new File(["made-up"], "gaps.apkg"));
   const preview = () => target.querySelector("[data-section=preview]");
@@ -513,6 +572,11 @@ test("a preview that can't be read says so, and can be tried again", async () =>
   core.importNotes = () => Promise.reject(new Error("no"));
   target.querySelector<HTMLElement>("[data-tab=types]")?.click();
   await vi.waitFor(() => expect(preview()?.textContent).toContain("This card couldn't be read."));
+  const first = preview()?.querySelector<HTMLElement>("[data-read-again]");
+  const told = preview()?.querySelector("[role=alert]");
+  first?.click();
+  await vi.waitFor(() => expect(preview()?.querySelector("[role=alert]")).not.toBe(told));
+  expect(preview()?.querySelector("[data-read-again]"), "the button stays").toBe(first);
   core.importNotes = notes;
   core.importCard = () => Promise.reject(new Error("no"));
   // Found now, and still not to be shown: it isn't said that it can't come in.

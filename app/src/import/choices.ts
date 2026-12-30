@@ -161,10 +161,10 @@ export function isNumbered(name: string, chosen: string): boolean {
 
 /** `choices` as `plan`, made with them, has them: each new collection by the name it will get, and each card in the deck the file has it in now. A card with no row, as when the columns make it one with another, keeps what was said of it. */
 export function asPlanned(choices: Choices, plan: ImportPlan): Choices {
-  const at = new Map(plan.cardsAt.map((card) => [card.key, card]));
+  const at = new Map(plan.cardsAt.map(({ key, path }) => [key, path]));
   const rows = [...choices.rows.values()].flatMap((ref) => {
     if (ref.card !== null) {
-      return [{ ...ref, path: at.get(ref.card)?.path ?? ref.path }];
+      return [{ ...ref, path: at.get(ref.card) ?? ref.path }];
     }
     const asked = newName(ref.row.collection);
     const shown = rowAt(plan.rows, ref.path);
@@ -172,12 +172,7 @@ export function asPlanned(choices: Choices, plan: ImportPlan): Choices {
     const into = shown.collection.value === null ? undefined : plan.collections[shown.collection.value];
     return into?.id === null && into.name !== null && isNumbered(into.name, asked) ? [{ ...ref, row: { ...ref.row, collection: { name: into.name } } }] : [ref];
   });
-  const settled = new Map(
-    [...choices.settled].map(([key, card]) => {
-      const { path = card.path, reads = card.reads } = at.get(key) ?? {};
-      return [key, { ...card, path, ...(reads === undefined ? {} : { reads }) }];
-    }),
-  );
+  const settled = new Map([...choices.settled].map(([key, card]) => [key, { ...card, path: at.get(key) ?? card.path }]));
   return { ...choices, rows: new Map(rows.map((ref) => [rowId(ref), ref])), settled };
 }
 
@@ -198,7 +193,7 @@ export function toOptions(choices: Choices): PlanOptions {
     cards: Object.fromEntries(rows.flatMap(({ card, row }) => (card === null ? [] : [[card, row]]))),
     fields: { ...fields },
     types: { ...types },
-    settled: Object.fromEntries([...settled].map(([key, { why, settle, reads }]) => [key, { why, settle, ...(reads === undefined ? {} : { reads }) }])),
+    settled: Object.fromEntries([...settled].map(([key, { why, settle, held }]) => [key, { why, settle, ...(held === undefined ? {} : { held: [...held] }) }])),
     groups: [...groups],
   };
 }

@@ -390,3 +390,16 @@ test("a row left out by itself doesn't leave another like it to come in", async 
   // It has a back by now, and isn't shown as one with none.
   expect(await flow.look(ref.path, ref.card)).toMatchObject({ back: "one", lacks: null });
 });
+
+test("a deck unticked and ticked again, or of a type left out, asks about its cards at the first press", async () => {
+  for (const isTypeOut of [false, true]) {
+    const { flow, plan, type, ask } = await gaps("split gaps.apkg");
+    if (!isTypeOut) await flow.choose((c) => tickDeck(c, plan(), BONES, false));
+    await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+    if (isTypeOut) await flow.choose((c) => setTypeKind(c, "5", "out"));
+    await flow.choose((c) => tickDeck(c, plan(), BONES, true));
+    expect(ask("5", "emptyBack"), String(isTypeOut)).toBe(isTypeOut ? "6 of 6 0" : "6 of 12 6");
+    if (isTypeOut) await flow.choose((c) => setTypeKind(c, "5", null));
+    expect(ask("5", "emptyBack"), "those in Muscles are still left out").toBe("6 of 12 6");
+  }
+});

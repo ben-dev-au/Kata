@@ -54,6 +54,26 @@ impl Fill {
         placed
     }
 
+    /// Those of these for the sides a card lacks: the one it lacks as
+    /// `why` says, then any other `next` says it lacks once given that.
+    fn for_lacks(&self, why: SkipWhy, next: impl Fn(&Fill) -> Option<SkipWhy>) -> Fill {
+        let mut fill = Fill::default();
+        let mut lacking = Some(why);
+        while let Some(why) = lacking {
+            let (given, side) = match why {
+                SkipWhy::EmptyFront => (&mut fill.front, &self.front),
+                SkipWhy::EmptyBack | SkipWhy::NoCloze => (&mut fill.back, &self.back),
+                _ => break,
+            };
+            if given.is_some() || side.is_none() {
+                break;
+            }
+            given.clone_from(side);
+            lacking = next(&fill);
+        }
+        fill
+    }
+
     /// The words written for `side`.
     pub(super) fn words(&self, side: Side) -> Option<&str> {
         match if side == Side::Front { &self.front } else { &self.back } {
@@ -81,10 +101,9 @@ pub enum Settle {
 pub struct Alone {
     pub why: SkipWhy,
     pub settle: Settle,
-    /// What the card read then, by [`TableCard::reads`](super::TableCard),
-    /// if it was settled in an earlier import. Mended in the file since, it
-    /// is held to nothing it lacked before.
-    pub reads: Option<String>,
+    /// Which of its fields held something then, if that is known. Mended in
+    /// the file since, it is held to nothing it no longer lacks.
+    pub held: Option<Vec<bool>>,
 }
 
 /// How the cards of a type that lack the same are settled together.
@@ -145,6 +164,12 @@ impl<T> Settled<T> {
         Settled { made, check: None, fill: Fill::default() }
     }
 
+    /// What the card itself lacks, whatever words the others were given.
+    fn still_lacks(&self) -> Option<SkipWhy> {
+        let is_given = [Side::Front, Side::Back].iter().any(|side| self.fill.words(*side).is_some());
+        self.check.filter(|c| c.stands != Stands::Kept || is_given).map(|c| c.why)
+    }
+
     /// What it was given for one side while it waits for the other.
     pub fn given(&self) -> Option<Box<Fill>> {
         let is_asked = self.check.is_some_and(|c| c.stands == Stands::Asks);
@@ -159,6 +184,8 @@ pub(super) struct Asking<'c> {
     own: Option<&'c Settle>,
     /// What it lacked when it was settled by itself.
     lacked: Option<SkipWhy>,
+    /// Whether it was mended in its file since.
+    is_mended: bool,
     /// The deck it is in.
     path: &'c [String],
     /// Its type, as the choices name it.
@@ -171,23 +198,23 @@ const fn can_be_settled(why: SkipWhy) -> bool {
 }
 
 impl<'c> Asking<'c> {
-    /// The card kept by `key`, in the deck at `path`, which reads as `reads`
-    /// says.
+    /// The card kept by `key`, in the deck at `path`; `is_mended` tells
+    /// whether its file was mended since it was settled by itself.
     pub fn new(
         choices: &'c Choices,
         key: &str,
         path: &'c [String],
         type_id: String,
-        reads: impl FnOnce() -> String,
+        is_mended: impl FnOnce(&Alone) -> bool,
     ) -> Self {
         let is_out = choices.cards.get(key).is_some_and(|row| row.include == Some(false));
         let alone = choices.settled.get(key).filter(|_| !is_out);
         let own = if is_out { Some(&Settle::Out) } else { alone.map(|alone| &alone.settle) };
         // Nothing chosen for a type gives a picture its hidden parts.
         let holds = |alone: &&Alone| alone.settle != Settle::Asked && alone.why != SkipWhy::ImageOcclusion;
-        let is_as_it_was = |alone: &&Alone| alone.reads.as_ref().is_none_or(|was| *was == reads());
-        let lacked = alone.filter(holds).filter(is_as_it_was).map(|alone| alone.why);
-        Asking { choices, own, lacked, path, type_id }
+        let lacked = alone.filter(holds).map(|alone| alone.why);
+        let is_mended = lacked.is_some() && alone.is_some_and(is_mended);
+        Asking { choices, own, lacked, is_mended, path, type_id }
     }
 
     /// What is said of the cards of its type that lack `why`, but for what
@@ -204,6 +231,34 @@ impl<'c> Asking<'c> {
 
     /// The card as settled.
     pub fn settle<T>(&self, make: impl Fn(&How) -> Result<T, SkipWhy>) -> Settled<T> {
+        let Some(why) = self.lacked.filter(|_| self.is_mended) else {
+            return self.settled(self.own, self.lacked, &make);
+        };
+        // Mended since: what was said of it holds only for what it still lacks.
+        let without = self.settled(None, None, &make);
+        let Some(lacking) = without.still_lacks() else { return without };
+        match self.own {
+            Some(Settle::Keep(fill)) => {
+                let fill =
+                    fill.for_lacks(lacking, |fill| make(&How { fill: fill.clone(), ..How::default() }).err());
+                if fill == Fill::default() {
+                    without
+                } else {
+                    self.settled(Some(&Settle::Keep(fill)), None, &make)
+                }
+            }
+            own if lacking == why => self.settled(own, None, &make),
+            _ => without,
+        }
+    }
+
+    /// The card with `own` said of it alone, when it lacked `lacked`.
+    fn settled<T>(
+        &self,
+        own: Option<&Settle>,
+        lacked: Option<SkipWhy>,
+        make: &impl Fn(&How) -> Result<T, SkipWhy>,
+    ) -> Settled<T> {
         let first = make(&How::default());
         let lack_of = |made: &Result<T, SkipWhy>| made.as_ref().err().copied();
         let now = lack_of(&first);
@@ -218,9 +273,9 @@ impl<'c> Asking<'c> {
         let was = as_file().filter(|why| can_be_settled(*why));
         // One settled by itself keeps to that though it lacks nothing now:
         // what was chosen since to complete it isn't what was said of it.
-        let Some(why) = now.or(was).or(self.lacked) else { return Settled::plain(first) };
+        let Some(why) = now.or(was).or(lacked) else { return Settled::plain(first) };
         let whole = why == SkipWhy::ImageOcclusion;
-        let is_out = first.is_ok() && self.own == Some(&Settle::Out);
+        let is_out = first.is_ok() && own == Some(&Settle::Out);
         if whole && !is_out && make(&How { whole, ..How::default() }).is_err() {
             return Settled::plain(first);
         }
@@ -229,7 +284,7 @@ impl<'c> Asking<'c> {
             check: Some(Check { why, stands, together }),
             fill: Fill::default(),
         };
-        let mut fill = match self.own {
+        let mut fill = match own {
             Some(Settle::Out) => return as_is(Err(why), why, Stands::Left, false),
             Some(Settle::Asked) => {
                 let why = was.unwrap_or(why);
@@ -239,7 +294,7 @@ impl<'c> Asking<'c> {
             None if now.is_none() => return as_is(first, why, Stands::Kept, true),
             None => Fill::default(),
         };
-        let together = self.own.is_none();
+        let together = own.is_none();
         let keep = |fill: &Fill| make(&How { fill: fill.clone(), whole, ..How::default() });
         let mut lacking = why;
         if !together {

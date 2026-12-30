@@ -13,7 +13,7 @@ use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
-use super::check::{Asking, Check, Fill, How, Settle, Settled, Stands, lacks_answer};
+use super::check::{Alone, Asking, Check, Fill, How, Settle, Settled, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::place::{Holds, place, usual};
@@ -21,7 +21,8 @@ use super::places::{Here, Places};
 use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
 use super::table::{CardState, Filling, Row};
-use super::text::row_key;
+use super::text::has_cloze;
+
 use super::{
     Again, AgainCounts, ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
     SkipWhy, Skips, Why, count, deck_name, dedupe, field_tags, source_prefix,
@@ -193,8 +194,10 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     let mut fields = match (made, lacks) {
         (Err(_), Some(why)) => {
             let whole = why == SkipWhy::ImageOcclusion;
-            let as_file = choices.alone(&id) == Some(&Settle::Asked);
-            let mut how = How { whole, as_file, bare: false, fill };
+            let mut how = How { whole, as_file: true, bare: false, fill };
+            // Asked again, it shows as the file has it, if that lacks something.
+            how.as_file = choices.alone(&id) == Some(&Settle::Asked)
+                && self::fields(package, index, &from, &how).is_err();
             // One left out may have all it needs by now.
             lacks = if whole { lacks } else { self::fields(package, index, &from, &how).err() };
             // Given one side it lacked, it shows that while the other waits.
@@ -205,11 +208,6 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     };
     dedupe(&mut fields.changes.linked);
     Ok(Preview { new: fields.new, lacks, images: fields.changes.linked, inline: fields.inline })
-}
-
-/// What the note's fields hold, told apart from what they hold once changed.
-fn reads(note: &Note) -> String {
-    row_key("", note.fields.iter().map(|field| (0, field.as_str())))
 }
 
 /// The kind a note's type makes: an optional reverse the note never made
@@ -249,7 +247,17 @@ impl From<'_> {
             return Settled::plain(make(&How::default()));
         }
         let type_id = self.note.mid.to_string();
-        Asking::new(self.choices, id, self.path, type_id, || reads(self.note)).settle(make)
+        let is_mended = |alone: &Alone| self.is_mended(package, index, alone);
+        Asking::new(self.choices, id, self.path, type_id, is_mended).settle(make)
+    }
+
+    /// Whether a field that held nothing when the note was settled holds
+    /// something now, or its question hides something where it hid nothing.
+    fn is_mended(&self, package: &Package, index: &Index, alone: &Alone) -> bool {
+        let Some(held) = &alone.held else { return false };
+        let mut asked = self.note.fields.iter().zip(self.placed).filter(|(_, side)| **side == Side::Front);
+        let hides = alone.why == SkipWhy::NoCloze && asked.any(|(field, _)| has_cloze(field));
+        hides || fields_of(package, index, self.note).iter().zip(held).any(|(now, was)| now.holds && !was)
     }
 
     /// Whether its type is a cloze, whatever kind is made of it.
@@ -583,10 +591,7 @@ impl<'a> Planner<'a> {
             included: read.included,
             check: read.check,
             given: read.given.clone(),
-            reads: read
-                .check
-                .filter(|_| self.choices.settled.contains_key(&read.id))
-                .map(|_| reads(read.note)),
+
             here: state.filter(|state| !state.deleted),
             tags: &tags,
         };
@@ -1041,8 +1046,11 @@ impl FieldText {
 /// not words, so read as nothing.
 #[must_use]
 pub fn note_fields(package: &Package, index: &Index, at: usize) -> Vec<FieldText> {
-    let found = package.notes.get(at).and_then(|note| Some((note, index.types.get(&note.mid)?)));
-    let Some((note, t)) = found else { return Vec::new() };
+    package.notes.get(at).map_or_else(Vec::new, |note| fields_of(package, index, note))
+}
+
+fn fields_of(package: &Package, index: &Index, note: &Note) -> Vec<FieldText> {
+    let Some(t) = index.types.get(&note.mid) else { return Vec::new() };
     let read = |(i, html): (usize, &String)| {
         if html.trim().is_empty() || html.contains(occlusion::MARK) {
             return FieldText::default();

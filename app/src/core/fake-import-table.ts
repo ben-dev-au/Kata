@@ -2,7 +2,7 @@
 // The stand-in core's import table: what each of a file's cards becomes as
 // things are chosen, and the row each deck shows for it. The rules are the
 // importer's (`crates/kata-import/src/plan`), kept simple.
-import type { CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
+import type { AloneChoice, CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
 
 /** Tags a deck's row names itself. */
 const ROW_TAGS = 8;
@@ -45,8 +45,6 @@ export interface MadeCard {
   given: SidesGiven | null;
   /** What it lacks as it shows. */
   lacks: SkipWhy | null;
-  /** What it reads, while how it was settled by itself holds; none for text. */
-  reads: string | null;
   /** Its tags, those left out included. */
   tags: { name: string; kept: boolean }[];
   /** Whether it takes what is chosen; one that doesn't stays as it is here. */
@@ -186,25 +184,52 @@ function written(source: SourceCard, given: readonly FieldSide[], said: Said, ho
   return { why, input, tags };
 }
 
-/** What a package's card reads: changed in its file, it reads otherwise. */
-const readsOf = (source: SourceCard) => source.fields.join("\u0000");
+type Settling = Pick<MadeCard, "why" | "check" | "given"> & { made: Made };
+type Maker = (how: How, sides?: readonly FieldSide[]) => Made;
+
+/** Whether a field that held nothing when the card was settled holds something now, or its question hides something where it hid nothing. */
+function isMended(source: SourceCard, { why, held }: AloneChoice, usual: readonly FieldSide[]): boolean {
+  if (held === undefined || source.type === null) return false;
+  if (why === "noCloze" && source.fields.some((field, i) => usual[i] === "front" && field.search(CLOZE) >= 0)) return true;
+  return fieldsOf({ source }).some((field, i) => field.holds && held[i] === false);
+}
 
 /** A card as it is settled, alone or with its type's others, and how it stands if it lacks something. */
-function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: (how: How, sides?: readonly FieldSide[]) => Made): Pick<MadeCard, "why" | "check" | "given"> & { made: Made } {
+function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: Maker): Settling {
+  const isUnticked = chosen.card(source.key)?.include === false;
+  const alone = isUnticked ? undefined : chosen.options.settled?.[source.key];
+  // One settled by itself keeps to that though it lacks nothing now.
+  const lacked = alone === undefined || alone.settle === "asked" || alone.why === "imageOcclusion" ? null : alone.why;
+  const said = (own: SettleChoice | undefined, was: SkipWhy | null) => settledAs(source, chosen, usual, make, own, was);
+  if (alone === undefined || lacked === null || !isMended(source, alone, usual)) return said(isUnticked ? "out" : alone?.settle, lacked);
+  // Mended since: what was said of it holds only for what it still lacks.
+  const without = said(undefined, null);
+  const isGiven = Object.values(without.fill).some((given) => "words" in given);
+  const lacking = without.check !== null && (without.check.stands !== "kept" || isGiven) ? without.check.why : null;
+  if (lacking === null) return without;
+  if (typeof alone.settle !== "object") return lacking === lacked ? said(alone.settle, null) : without;
+  const keep: SidesGiven = {};
+  for (let why: SkipWhy | null = lacking; why !== null; why = make({ fill: keep, whole: false }).why) {
+    const side: "front" | "back" = why === "emptyFront" ? "front" : "back";
+    const given: WithChoice | undefined = alone.settle.keep[side];
+    if (keep[side] !== undefined || given === undefined) break;
+    keep[side] = given;
+  }
+  return Object.keys(keep).length === 0 ? without : said({ keep }, null);
+}
+
+/** The card with `own` said of it alone, when it lacked `lacked`; `fill`, what it was given. */
+function settledAs(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: Maker, own: SettleChoice | undefined, lacked: SkipWhy | null): Settling & { fill: SidesGiven } {
   const first = make(AS_IS);
   const isChanged = chosen.options.fields?.[source.type ?? ""] !== undefined;
-  const alone = chosen.card(source.key)?.include === false ? undefined : chosen.options.settled?.[source.key];
-  // One settled by itself keeps to that though it lacks nothing now, unless it was mended in its file since.
-  const isAsItWas = alone?.reads === undefined || alone.reads === readsOf(source);
-  const lacked = alone === undefined || alone.settle === "asked" || alone.why === "imageOcclusion" || !isAsItWas ? null : alone.why;
   const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null) ?? lacked;
-  if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null, given: null };
-  const own = chosen.card(source.key)?.include === false ? "out" : alone?.settle;
-  const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together }, given: null });
+  if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null, given: null, fill: {} };
+  const stands = (made: Made, how: CardCheck["stands"], together: boolean, lacking = why, fill: SidesGiven = {}) => ({ made, why: how === "kept" ? made.why : lacking, check: { why: lacking, stands: how, together }, given: null, fill });
   if (own === "out") return stands(first, "left", false);
   if (own === "asked") {
     const was = make(AS_IS, usual);
-    return stands(was, "asks", false, was.why ?? why);
+    // As the file has it, if that lacks something.
+    return stands(was.why === null ? first : was, "asks", false, was.why ?? why);
   }
   if (own === undefined && first.why === null) return stands(first, "kept", true);
   const keep = (fill: How["fill"]) => make({ fill, whole: why === "imageOcclusion" });
@@ -229,13 +254,13 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
       // The field that fills its other side can't fill this one too.
       if (given.front !== undefined && given.back !== undefined && "field" in given.front && "field" in given.back && given.front.field === given.back.field) continue;
       const next = keep(given);
-      if (next.why === null) return stands(next, "kept", own === undefined);
+      if (next.why === null) return stands(next, "kept", own === undefined, why, given);
       if (next.why === lacking) continue;
       [made, lacking, fill, again, since] = [next, next.why, given, true, at];
       break;
     }
   }
-  return { ...stands(made, "asks", false, lacking), given: Object.keys(fill).length === 0 ? null : fill };
+  return { ...stands(made, "asks", false, lacking, fill), given: Object.keys(fill).length === 0 ? null : fill };
 }
 
 /** `source` as `chosen` makes it, its fields going to `sides`, or to `usual` unless chosen. One that takes none of it stays as it is here. */
@@ -262,7 +287,7 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const check = found?.check ?? null;
   const included = include && check?.stands !== "left";
   const state = why === null || check !== null ? (back ? "new" : source.state) : "skipped";
-  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, given: found?.given ?? null, lacks: check === null ? why : unmade, reads: check !== null && own !== undefined && !isText ? readsOf(source) : null, tags, takes, written: included && takes && why === null };
+  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, given: found?.given ?? null, lacks: check === null ? why : unmade, tags, takes, written: included && takes && why === null };
 }
 
 /** The cards of each type that lack the same, the smallest group first. */
@@ -271,8 +296,8 @@ export function checksOf(cards: readonly MadeCard[], settled: PlanOptions["settl
   for (const { source, check, given } of cards) {
     if (check === null) continue;
     const id = `${check.why} ${source.type ?? ""}`;
-    const group = groups.get(id) ?? { type: source.type ?? "", why: check.why, cards: 0, asks: 0, alone: [], together: 0 };
-    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path }] : group.alone, together: group.together + (check.together ? 1 : 0) });
+    const group = groups.get(id) ?? { type: source.type ?? "", why: check.why, cards: 0, asks: 0, alone: [], kept: 0, together: 0 };
+    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path }] : group.alone, kept: group.kept + (check.stands === "kept" ? 1 : 0), together: group.together + (check.together ? 1 : 0) });
   }
   return [...groups.values()].sort((a, b) => a.cards - b.cards);
 }
@@ -280,7 +305,7 @@ export function checksOf(cards: readonly MadeCard[], settled: PlanOptions["settl
 const PICTURE = /!\[[^\]]*\]\(([^)]+)\)/;
 
 /** Each of the card's fields, as it reads. */
-export function fieldsOf({ source: { fields } }: MadeCard): FieldText[] {
+export function fieldsOf({ source: { fields } }: Pick<MadeCard, "source">): FieldText[] {
   return fields.map((field) => {
     const isShapes = field.includes("image-occlusion:");
     return { text: isShapes ? "" : blanked(field).replace(PICTURE, "").trim(), picture: PICTURE.exec(field)?.[1] ?? null, holds: !isShapes && field !== "" };

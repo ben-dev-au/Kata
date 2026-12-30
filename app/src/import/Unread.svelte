@@ -21,7 +21,7 @@
   });
 
   function again({ currentTarget }: MouseEvent & { currentTarget: HTMLElement }) {
-    heading = currentTarget.closest("[data-section]")?.querySelector("h3") ?? null;
+    heading = currentTarget.closest("[data-section], [data-card-look]")?.querySelector<HTMLElement>("h3, [data-look-title]") ?? null;
     onagain();
   }
 </script>

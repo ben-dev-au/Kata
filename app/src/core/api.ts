@@ -760,8 +760,8 @@ export interface GroupChoice {
 export interface AloneChoice {
   why: SkipWhy;
   settle: SettleChoice;
-  /** What the card read then, as the plan said, if that was in an earlier import: mended in its file since, it is held to nothing it lacked. */
-  reads?: string;
+  /** Which of its fields held something then: mended in its file since, it is held to nothing it no longer lacks. */
+  held?: boolean[];
 }
 
 /** The choices a plan is built with: only what was chosen. */
@@ -851,6 +851,8 @@ export interface CheckGroup {
   asks: number;
   /** Those of them something was said of by themselves, or that were given their other side: leaving the others out leaves them. */
   alone: { key: string; path: string[] }[];
+  /** Those that were settled and come in. */
+  kept: number;
   /** Those settled together, not each by itself. */
   together: number;
 }
@@ -1006,8 +1008,8 @@ export interface ImportPlan {
   cards: number;
   /** The table: everything, then each deck after the one it is in. */
   rows: DeckRow[];
-  /** The deck each card with a choice of its own is in, by the card's key; and what one settled by itself reads, while that holds. */
-  cardsAt: { key: string; path: string[]; reads?: string }[];
+  /** The deck each card with a choice of its own is in, by the card's key. */
+  cardsAt: { key: string; path: string[] }[];
   types: SourceType[];
   /** The cards that lack something, by their type and what that is, the smallest group first. */
   checks: CheckGroup[];

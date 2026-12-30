@@ -204,8 +204,8 @@ export class FakeImports {
   #dropped: ImportId | null = null;
   /** Batches an import writes before it waits, for tests; `null` for no wait. */
   #pauseAfter: number | null = null;
-  /** The backs given since, in the files packages were made from, to their cards by their keys. */
-  readonly #mended = new Map<string, string>();
+  /** The fields written since, in the files packages were made from, by their cards' keys. */
+  readonly #mended = new Map<string, { at: number; text: string }>();
 
   #add(name: string, text: string | null): ImportId {
     // As the core: at most MAX_OPEN, letting go of the oldest not running.
@@ -283,11 +283,11 @@ export class FakeImports {
     const known = this.#cameIn.get(found.name);
     const gapped = name.includes("gaps");
     const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1, name.includes("split")) : [])].map((made, i): SourceCard => {
-      const back = this.#mended.get(made.key);
-      const card = back === undefined ? made : { ...made, fields: made.fields.map((field, at) => (at === 1 ? back : field)) };
+      const mended = this.#mended.get(made.key);
+      const card = mended === undefined ? made : { ...made, fields: made.fields.map((field, at) => (at === mended.at ? mended.text : field)) };
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
-      return here === undefined ? card : { ...card, state: stands(i), edited: i === AGAIN_EDITED, here };
+      return here === undefined ? card : { ...card, state: mended === undefined ? stands(i) : "changed", edited: i === AGAIN_EDITED, here };
     });
     const types = [...TYPES, ...(gapped ? [WORD_LIST] : [])].map((type): SourceType => {
       const fields = type.fields.map((f, i) => ({ ...f, side: chosen.options.fields?.[type.id]?.[i] ?? f.side }));
@@ -390,7 +390,7 @@ export class FakeImports {
       collections: places.collections.map((c) => (c === "nowhere" ? { id: null, name: null } : "id" in c ? { id: c.id, name: here.find((h) => h.id === c.id)?.name ?? "" } : { id: null, name: c.name })),
       cards: cards.filter((c) => c.written).length,
       rows,
-      cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined || chosen.options.settled?.[c.source.key] !== undefined).map((c) => ({ key: c.source.key, path: c.source.path, ...(c.reads === null ? {} : { reads: c.reads }) })),
+      cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined || chosen.options.settled?.[c.source.key] !== undefined).map((c) => ({ key: c.source.key, path: c.source.path})),
       skipped: [...skips].map(([why, count]) => ({ why, count })),
       comesBack: [],
     };
@@ -580,8 +580,8 @@ export class FakeImports {
     this.#pauseAfter = null;
   }
 
-  /** Tests: the package's card kept by `key` has `back` from now on. */
-  mend(key: string, back: string): void {
-    this.#mended.set(key, back);
+  /** Tests: the package's card kept by `key` has `text` in its field `at` from now on. */
+  mend(key: string, at: number, text: string): void {
+    this.#mended.set(key, { at, text });
   }
 }

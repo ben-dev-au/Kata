@@ -9,7 +9,7 @@
 
 <div class="look" data-card-look>
   <div class="head">
-    <span>How this card will look</span>
+    <span tabindex="-1" data-look-title>How this card will look</span>
     <button type="button" onclick={onclose}>Close</button>
   </div>
   <CardFace {flow} {path} {card} />

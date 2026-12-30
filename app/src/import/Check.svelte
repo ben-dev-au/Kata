@@ -10,7 +10,7 @@
   import type { Choices } from "./choices";
   import Count from "./Count.svelte";
   import type { ImportFlow } from "./flow.svelte";
-  import { askAgain, askForSide, settleAll, settleOne, sideOf, takeBack, undoAll } from "./settle";
+  import { askAgain, askForSide, settleAll, settleOne, sideOf, takeBack, undoAll, waiting } from "./settle";
   import Unread from "./Unread.svelte";
   import { draftId, type ImportView } from "./view.svelte";
   import { checkTitle, keptWords, n, plural } from "./words";
@@ -72,9 +72,12 @@
   }
 
   /** Reads the cards again, and goes to the one open once they are. */
-  function again() {
+  async function again() {
+    const { failures } = checks;
     view.isWanted = true;
-    void show();
+    await show();
+    // Failed again, nothing is to take the focus later.
+    if (checks.failures > failures) view.isWanted = false;
   }
 
   const toHeading = async () => {
@@ -127,7 +130,8 @@
     const before = plan;
     const name = nameOf(note);
     const ref = { path: note.path, card: note.key };
-    const back = await change((c) => (all ? settleAll(c, type, { ...from.group, alone }, choice) : settleOne(c, ref, from.group, choice)));
+    const held = note.fields.map((f) => f.holds);
+    const back = await change((c) => (all ? settleAll(c, type, { ...from.group, alone }, choice) : settleOne(c, ref, from.group, choice, held)));
     const now = flow.plan;
     if (back === null || now === null) {
       settling = false;
@@ -137,7 +141,7 @@
     /** Those that lack this no more, though they may wait for their other side. */
     const count = listed - (now.checks.find((g) => groupId(g) === groupId(from.group))?.asks ?? 0);
     const isOut = choice === "out";
-    const words = !all ? `${name} ${isOut ? "left out" : "kept"}` : isOut ? `${plural(count, "card")} left out` : keptWords(count, now.cards - before.cards, sideOf(from.group.why));
+    const words = !all ? `${name} ${isOut ? "left out" : "kept"}` : isOut ? `${plural(count, "card")} left out` : keptWords(count, count - Math.max(0, waiting(now, from.group) - waiting(before, from.group)), sideOf(from.group.why));
     const it = await checks.find(from, now).catch(() => null);
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
@@ -193,12 +197,12 @@
 
 <div class="check" class:opened={view.isCardOpen} bind:this={root} data-check>
   {#if checks.lists === null}
-    {#if checks.failures > 0}<div class="failed"><Unread words="These cards couldn't be read." failures={checks.failures} onagain={again} /></div>{/if}
+    {#if checks.failures > 0}<div class="failed"><Unread words="These cards couldn't be read." failures={checks.failures} onagain={() => void again()} /></div>{/if}
   {:else if lists.length === 0}
     <h3>Nothing to check</h3>
   {:else}
     <nav aria-label="Cards to check">
-      {#if checks.failures > 0}<div class="failed"><Unread words="These cards couldn't be read." failures={checks.failures} onagain={again} /></div>{/if}
+      {#if checks.failures > 0}<div class="failed"><Unread words="These cards couldn't be read." failures={checks.failures} onagain={() => void again()} /></div>{/if}
       {#each lists as one (groupId(one.group))}
         {@const { hidden, next } = checks.rest(one)}
         <section data-check-group={groupId(one.group)}>

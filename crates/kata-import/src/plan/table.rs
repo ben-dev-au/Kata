@@ -52,9 +52,6 @@ pub struct TableCard {
     pub check: Option<Check>,
     /// What it was given for one side, still lacking the other.
     pub given: Option<Box<Fill>>,
-    /// What it reads, told apart from what it reads once changed, while how
-    /// it was settled by itself holds; none for text, whose key tells that.
-    pub reads: Option<String>,
     /// The card it is here, if it's here and not deleted.
     here: Option<CardId>,
     /// Its tags, those left out included, by place in the table's names.
@@ -175,6 +172,8 @@ pub struct CheckGroup {
     /// given their other side, each with its deck: leaving the others out
     /// leaves them.
     pub alone: Vec<(String, Vec<String>)>,
+    /// Those that were settled and come in.
+    pub kept: u32,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
@@ -214,7 +213,6 @@ pub(super) struct Row<'a> {
     pub included: bool,
     pub check: Option<Check>,
     pub given: Option<Box<Fill>>,
-    pub reads: Option<String>,
     /// The card it is here, if it's here and not deleted.
     pub here: Option<&'a SourceState>,
     /// The tags the file gives it.
@@ -244,9 +242,7 @@ impl Filling {
         if let Some(here) = row.here.map(|state| state.collection) {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
-        let Row {
-            key, note, source_type, kind, state, written, takes, included, check, given, reads, ..
-        } = row;
+        let Row { key, note, source_type, kind, state, written, takes, included, check, given, .. } = row;
         let here = row.here.map(|state| state.card);
         let card = TableCard {
             key,
@@ -260,7 +256,6 @@ impl Filling {
             takes,
             check,
             given,
-            reads,
             here,
             tags,
         };
@@ -583,6 +578,7 @@ impl Table {
                 cards: 0,
                 asks: 0,
                 alone: Vec::new(),
+                kept: 0,
                 together: 0,
             });
             group.cards += 1;
@@ -592,6 +588,7 @@ impl Table {
                     group.alone.push((card.key.clone(), path.to_vec()));
                 }
             }
+            group.kept += u32::from(check.stands == Stands::Kept);
             group.together += u32::from(check.together);
         }
         let mut found: Vec<CheckGroup> = groups.into_values().collect();
@@ -609,16 +606,19 @@ impl Table {
             .filter(move |(_, card)| card.check.is_some_and(|c| c.why == why) && card.type_id() == type_id)
     }
 
-    /// Each card with a choice of its own, with the deck it is in.
+    /// The deck each card with a choice of its own is in, by the card's key.
     #[must_use]
-    pub fn chosen_cards(&self, choices: &Choices) -> Vec<(&TableCard, &[String])> {
+    pub fn chosen_cards(&self, choices: &Choices) -> Vec<(String, Vec<String>)> {
         if choices.cards.is_empty() && choices.settled.is_empty() {
             return Vec::new();
         }
         let chosen = |card: &&TableCard| {
             choices.cards.contains_key(&card.key) || choices.settled.contains_key(&card.key)
         };
-        self.all().filter(|(_, card)| chosen(card)).map(|(path, card)| (card, path)).collect()
+        let found = |(path, cards): (&Vec<String>, &Vec<TableCard>)| -> Vec<(String, Vec<String>)> {
+            cards.iter().filter(chosen).map(|card| (card.key.clone(), path.clone())).collect()
+        };
+        self.decks.iter().flat_map(found).collect()
     }
 
     /// The card in the deck at `path` with this key.
