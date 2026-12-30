@@ -756,12 +756,15 @@ export interface GroupChoice {
   except?: string[][];
 }
 
+/** What a field of a note holds: words or a picture, or a cloze that hides something. */
+export type FieldHeld = "nothing" | "words" | "cloze";
+
 /** How one card is settled by itself, and what it lacked then: that holds though something chosen since completes it. */
 export interface AloneChoice {
   why: SkipWhy;
   settle: SettleChoice;
-  /** Which of its fields held something then: mended in its file since, it is held to nothing it no longer lacks. */
-  held?: boolean[];
+  /** What each of its fields held then: mended in its file since, it is held to nothing it no longer lacks. */
+  held?: FieldHeld[];
 }
 
 /** The choices a plan is built with: only what was chosen. */
@@ -850,7 +853,7 @@ export interface CheckGroup {
   /** Those still to settle. */
   asks: number;
   /** Those of them something was said of by themselves, or that were given their other side: leaving the others out leaves them. */
-  alone: { key: string; path: string[] }[];
+  alone: { key: string; path: string[]; /** What each of its fields holds. */ held: FieldHeld[] }[];
   /** Those that were settled and come in. */
   kept: number;
   /** Those settled together, not each by itself. */
@@ -946,8 +949,8 @@ export interface FieldText {
   text: string;
   /** The picture it shows, by its `media/` address, or by the file's name for it when it can't be shown yet. */
   picture: string | null;
-  /** Whether it would give a card anything. */
-  holds: boolean;
+  /** What it would give a card. */
+  held: FieldHeld;
 }
 
 /** One note, with its fields. */

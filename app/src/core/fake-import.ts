@@ -205,7 +205,7 @@ export class FakeImports {
   /** Batches an import writes before it waits, for tests; `null` for no wait. */
   #pauseAfter: number | null = null;
   /** The fields written since, in the files packages were made from, by their cards' keys. */
-  readonly #mended = new Map<string, { at: number; text: string }>();
+  readonly #mended = new Map<string, ReadonlyMap<number, string>>();
 
   #add(name: string, text: string | null): ImportId {
     // As the core: at most MAX_OPEN, letting go of the oldest not running.
@@ -284,7 +284,7 @@ export class FakeImports {
     const gapped = name.includes("gaps");
     const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1, name.includes("split")) : [])].map((made, i): SourceCard => {
       const mended = this.#mended.get(made.key);
-      const card = mended === undefined ? made : { ...made, fields: made.fields.map((field, at) => (at === mended.at ? mended.text : field)) };
+      const card = mended === undefined ? made : { ...made, fields: made.fields.map((field, at) => mended.get(at) ?? field) };
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
       return here === undefined ? card : { ...card, state: mended === undefined ? stands(i) : "changed", edited: i === AGAIN_EDITED, here };
@@ -347,8 +347,9 @@ export class FakeImports {
       const front = fields.filter((_, at) => sides[at] === "front").join("\n\n");
       const source: SourceCard = { key, path: [name], type: null, kind: HAS_CLOZE.test(front) ? "cloze" : "basic", fields, tags: [], text: notes ? null : "plain", state: card === undefined ? "new" : "same", ...(card === undefined ? {} : { here: card }) };
       const made = make(source, sides, chosen, () => false);
-      const read = make({ ...source, state: "new" }, sides, asDeck, () => false);
-      const sameAs = read.why === null ? `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}` : row;
+      // Where its deck makes nothing of it, by what it was given.
+      const read = [asDeck, chosen].map((by) => make({ ...source, state: "new" }, sides, by, () => false)).find(({ why }) => why === null);
+      const sameAs = read === undefined ? row : `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}`;
       if (seen.has(sameAs)) {
         repeats += 1;
         return [];
@@ -435,7 +436,7 @@ export class FakeImports {
     return {
       notes: all.slice(from, from + Math.min(count, MAX_IMPORT_CARDS)).map((card) => noteOf(card, sides.get(type) ?? [], chosen)),
       from,
-      holding: "deck" in within || from > 0 || seek !== undefined ? [] : (asks[0] ?? []).map((_, i) => asks.filter((fields) => fields[i]?.holds === true).length),
+      holding: "deck" in within || from > 0 || seek !== undefined ? [] : (asks[0] ?? []).map((_, i) => asks.filter((fields) => (fields[i]?.held ?? "nothing") !== "nothing").length),
     };
   }
 
@@ -582,6 +583,6 @@ export class FakeImports {
 
   /** Tests: the package's card kept by `key` has `text` in its field `at` from now on. */
   mend(key: string, at: number, text: string): void {
-    this.#mended.set(key, { at, text });
+    this.#mended.set(key, new Map(this.#mended.get(key)).set(at, text));
   }
 }

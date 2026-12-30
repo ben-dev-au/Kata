@@ -732,7 +732,7 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
     assert_eq!(page["holding"], serde_json::json!([2, 0, 2]));
     let first = &page["notes"][0];
     assert_eq!(first["front"], "luna");
-    assert_eq!(first["fields"][2], serde_json::json!({ "text": "moon", "picture": null, "holds": true }));
+    assert_eq!(first["fields"][2], serde_json::json!({ "text": "moon", "picture": null, "held": "words" }));
     assert_eq!(first["sides"], serde_json::json!(["front", "back", "out"]));
     let key = first["key"].as_str().unwrap().to_owned();
     let path = vec!["words".to_string()];
@@ -741,6 +741,13 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
 
     assert_eq!(first["given"], serde_json::Value::Null);
 
+    // One asked about by itself is told with what its fields hold.
+    let asked = options(
+        serde_json::json!({ "roles": roles, "settled": { &key: { "why": "emptyBack", "settle": "asked" } } }),
+    );
+    let plan = imports.plan(id, &asked, library.as_ref()).unwrap();
+    let alone = serde_json::json!([{ "key": key, "path": ["words"], "held": ["words", "nothing", "words"] }]);
+    assert_eq!(sent(&plan).1[0]["alone"], alone);
     let settled = options(serde_json::json!({
         "roles": roles,
         "settled": { &key: { "why": "emptyBack", "settle": { "keep": { "back": { "field": 2 } } } } },

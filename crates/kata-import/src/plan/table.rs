@@ -171,11 +171,21 @@ pub struct CheckGroup {
     /// Those of them that something was said of by themselves, or that were
     /// given their other side, each with its deck: leaving the others out
     /// leaves them.
-    pub alone: Vec<(String, Vec<String>)>,
+    pub alone: Vec<Waiting>,
     /// Those that were settled and come in.
     pub kept: u32,
     /// Those settled together, not each by itself.
     pub together: u32,
+}
+
+/// A card still to settle, by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub key: String,
+    /// The deck it is in.
+    pub path: Vec<String>,
+    /// Its note's place in the file.
+    pub note: usize,
 }
 
 /// How many tags a deck's row names itself.
@@ -585,7 +595,7 @@ impl Table {
             if check.stands == Stands::Asks {
                 group.asks += 1;
                 if card.given.is_some() || choices.settled.contains_key(&card.key) {
-                    group.alone.push((card.key.clone(), path.to_vec()));
+                    group.alone.push(Waiting { key: card.key.clone(), path: path.to_vec(), note: card.note });
                 }
             }
             group.kept += u32::from(check.stands == Stands::Kept);

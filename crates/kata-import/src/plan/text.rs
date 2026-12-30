@@ -748,7 +748,7 @@ fn tag_ends(mut after: &str) -> bool {
 }
 
 /// Whether the front holds a `{{c1::..}}` cloze.
-pub(super) fn has_cloze(front: &str) -> bool {
+fn has_cloze(front: &str) -> bool {
     front.match_indices("{{c").any(|(i, _)| {
         let rest = &front[i + 3..];
         let digits = rest.chars().take_while(char::is_ascii_digit).count();

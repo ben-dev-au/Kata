@@ -13,7 +13,7 @@ use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
-use super::check::{Alone, Asking, Check, Fill, How, Settle, Settled, Stands, lacks_answer};
+use super::check::{Alone, Asking, Check, Fill, Held, How, Settle, Settled, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
 use super::place::{Holds, place, usual};
@@ -21,7 +21,6 @@ use super::places::{Here, Places};
 use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
 use super::table::{CardState, Filling, Row};
-use super::text::has_cloze;
 
 use super::{
     Again, AgainCounts, ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
@@ -251,13 +250,12 @@ impl From<'_> {
         Asking::new(self.choices, id, self.path, type_id, is_mended).settle(make)
     }
 
-    /// Whether a field that held nothing when the note was settled holds
-    /// something now, or its question hides something where it hid nothing.
+    /// Whether a field holds more than when the note was settled: one its
+    /// type has gained since held nothing then.
     fn is_mended(&self, package: &Package, index: &Index, alone: &Alone) -> bool {
         let Some(held) = &alone.held else { return false };
-        let mut asked = self.note.fields.iter().zip(self.placed).filter(|(_, side)| **side == Side::Front);
-        let hides = alone.why == SkipWhy::NoCloze && asked.any(|(field, _)| has_cloze(field));
-        hides || fields_of(package, index, self.note).iter().zip(held).any(|(now, was)| now.holds && !was)
+        let was = held.iter().copied().chain(std::iter::repeat(Held::Nothing));
+        fields_of(package, index, self.note).iter().zip(was).any(|(now, was)| now.held > was)
     }
 
     /// Whether its type is a cloze, whatever kind is made of it.
@@ -1026,8 +1024,8 @@ pub struct FieldText {
     pub text: String,
     /// The first of the file's pictures it shows that Kata keeps, by name.
     pub picture: Option<String>,
-    /// Whether it would give a card anything.
-    pub holds: bool,
+    /// What it would give a card.
+    pub held: Held,
 }
 
 /// The most characters of a field shown to choose by.
@@ -1038,7 +1036,8 @@ impl FieldText {
     #[must_use]
     pub fn of_words(words: &str) -> FieldText {
         let text: String = words.trim().chars().take(FIELD_CHARS).collect();
-        FieldText { holds: !text.is_empty(), text, picture: None }
+        let held = if text.is_empty() { Held::Nothing } else { Held::Words };
+        FieldText { text, picture: None, held }
     }
 }
 
@@ -1061,8 +1060,15 @@ fn fields_of(package: &Package, index: &Index, note: &Note) -> Vec<FieldText> {
         let (markdown, changes) =
             converted(package.source, Some(text_of(t)), &html, &options, &mut Vec::new());
         let words = kata_render::plain_text(&kata_render::blank_clozes(&markdown, false)).text;
+        let held = if markdown.trim().is_empty() {
+            Held::Nothing
+        } else if prompt_keys(CardKind::Cloze, &markdown).is_empty() {
+            Held::Words
+        } else {
+            Held::Cloze
+        };
         FieldText {
-            holds: !markdown.trim().is_empty(),
+            held,
             picture: changes.linked.into_iter().find(|name| kept(package, name).is_ok()),
             ..FieldText::of_words(&words)
         }

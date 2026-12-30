@@ -8,8 +8,8 @@ use kata_core::ids::{CardId, DeckId, PromptKey};
 use kata_core::model::CardKind;
 use kata_core::store::{HeldAnswers, SourceState as Here};
 use kata_import::plan::{
-    self, Alone, CardState, Choices, FieldText, Fill, ImportPlan, Index, RowChoice, Settle, Side, SkipWhy,
-    Stands, Tick, Together, TypeChoice, With,
+    self, Alone, CardState, Choices, FieldText, Fill, Held, ImportPlan, Index, RowChoice, Settle, Side,
+    SkipWhy, Stands, Tick, Together, TypeChoice, Waiting, With,
 };
 use kata_import::text::{self, Role};
 use kata_import::{
@@ -344,7 +344,10 @@ fn a_card_settled_by_itself_isnt_left_out_with_the_others() {
         (Some((Stands::Asks, false)), Some((Stands::Left, true)))
     );
     let checks = plan.table.checks(&choices);
-    assert_eq!((checks[0].asks, &checks[0].alone[..]), (1, &[(key(1), vec!["Words".to_string()])][..]));
+    assert_eq!(
+        (checks[0].asks, &checks[0].alone[..]),
+        (1, &[Waiting { key: key(1), path: vec!["Words".to_string()], note: 0 }][..])
+    );
     // The same when its front came with its type's others, after they were left out.
     choices.settled.clear();
     choices.groups.insert(group(VOCAB, SkipWhy::EmptyFront), said(1, [front(With::Field(2))]));
@@ -567,7 +570,7 @@ fn a_cards_fields_are_read_as_words_to_choose_between() {
     ]);
     let index = Index::new(&package);
     let read = |at| plan::note_fields(&package, &index, at);
-    let texts = |at| read(at).into_iter().map(|f| (f.text, f.holds)).collect::<Vec<_>>();
+    let texts = |at| read(at).into_iter().map(|f| (f.text, f.held != Held::Nothing)).collect::<Vec<_>>();
     assert_eq!(texts(0)[2..], [("Which vein?".into(), true), (String::new(), false)]);
     assert_eq!(read(0)[1].picture.as_deref(), Some("leaf.png"));
     assert_eq!(read(0)[0], FieldText::default(), "shapes are no words");
@@ -700,6 +703,20 @@ fn a_row_settled_alone_is_still_the_same_as_one_like_it() {
 }
 
 #[test]
+fn rows_given_the_same_words_by_themselves_are_one_card() {
+    let read = text::read(b"uno\t\tn1\nuno\t\tn2\n", "words.tsv");
+    let roles = [Role::Front, Role::Back, Role::Skip];
+    let planned = |choices: &Choices| {
+        plan::build_text(&read, &roles, CardKind::Basic, &HashMap::new(), choices.clone())
+    };
+    let mut choices = asking();
+    for card in planned(&choices).table.cards(&["words".to_string()]) {
+        choices.settled.insert(card.key.clone(), alone(back(With::Words("mine".into()))));
+    }
+    assert_eq!(came(&planned(&choices)), pairs(&[("uno", "mine")]));
+}
+
+#[test]
 fn a_card_left_out_that_lacks_nothing_now_is_shown_whole() {
     let read = text::read(b"uno\tone\n", "words.tsv");
     let mut choices = asking();
@@ -750,7 +767,7 @@ fn after_mending(mid: i64, before: &[&[&str]], after: &[&[&str]], choices: &mut 
     let (was, now) = (file(before), file(after));
     let index = Index::new(&was);
     for at in 0..before.len() {
-        let held = plan::note_fields(&was, &index, at).iter().map(|field| field.holds).collect();
+        let held = plan::note_fields(&was, &index, at).iter().map(|field| field.held).collect();
         if let Some(alone) = choices.settled.get_mut(&key(i64::try_from(at).unwrap() + 1)) {
             alone.held = Some(held);
         }
@@ -809,6 +826,86 @@ fn a_card_mended_in_part_keeps_what_it_was_given_for_the_rest() {
     }
     let plan = after_mending(BASIC, &[&["", ""], &["", ""]], &[&["front", ""], &["", "back"]], &mut choices);
     assert_eq!(came(&plan), pairs(&[("front", "my back"), ("my front", "back")]));
+}
+
+#[test]
+fn a_side_a_chosen_field_fills_since_isnt_given_the_words_written_for_it() {
+    let words = |words: &str| Some(With::Words(words.into()));
+    for has_group_back in [false, true] {
+        let mut choices = asking();
+        choices.fields.insert("1".into(), vec![Side::Front, Side::Back]);
+        choices.groups.insert(group(BASIC, SkipWhy::EmptyFront), said(0, [front(With::Field(1))]));
+        if has_group_back {
+            choices.groups.insert(group(BASIC, NO_BACK), said(1, [back(With::Words("for all".into()))]));
+        }
+        let both = Settle::Keep(Fill { front: words("my front"), back: words("my back") });
+        choices.settled.insert(key(1), Alone { why: SkipWhy::EmptyFront, ..alone(both) });
+        let plan = after_mending(BASIC, &[&["", ""]], &[&["", "a question"]], &mut choices);
+        assert_eq!(came(&plan), pairs(&[("a question", "my back")]), "{has_group_back}");
+    }
+}
+
+#[test]
+fn a_field_its_type_gained_since_mends_a_card() {
+    let mut choices = asking();
+    choices.settled.insert(key(1), Alone { held: Some(vec![Held::Words]), ..alone(Settle::Out) });
+    let plan = planned(&package(&[(1, BASIC, &["sol", "sun"])]), &choices);
+    assert_eq!(came(&plan), pairs(&[("sol", "sun")]));
+}
+
+#[test]
+fn a_card_that_became_a_cloze_since_is_held_to_nothing() {
+    for settle in [Settle::Out, back(With::Words("mine".into()))] {
+        let mut choices = asking();
+        choices
+            .settled
+            .insert(key(1), Alone { held: Some(vec![Held::Words, Held::Nothing]), ..alone(settle) });
+        let plan = planned(&package(&[(1, CLOZE, &["{{c1::Ada}} wrote it", ""])]), &choices);
+        assert_eq!(came(&plan), pairs(&[("{{c1::Ada}} wrote it", "")]));
+    }
+}
+
+#[test]
+fn a_cloze_settled_while_its_front_was_elsewhere_keeps_that_once_it_is_back() {
+    let note: [&[&str]; 1] = [&["{{c1::Ada}} wrote it", "x"]];
+    let mut choices = asking();
+    choices.settled.insert(key(1), Alone { why: SkipWhy::NoCloze, ..alone(Settle::Out) });
+    assert_eq!(after_mending(CLOZE, &note, &note, &mut choices).cards.len(), 0);
+}
+
+#[test]
+fn a_card_still_lacking_the_side_it_was_given_keeps_that_while_asked_for_its_other() {
+    let mut choices = asking();
+    choices.settled.insert(key(1), alone(back(With::Words("mine".into()))));
+    let plan = after_mending(VOCAB, &[&["sol", "", ""]], &[&["", "x", ""]], &mut choices);
+    let card = &plan.table.cards(&["Words".to_string()])[0];
+    assert_eq!(card.check.map(|c| (c.why, c.stands)), Some((SkipWhy::EmptyFront, Stands::Asks)));
+    assert_eq!(card.given.as_deref(), Some(&Fill { back: Some(With::Words("mine".into())), front: None }));
+    // Left out for that side, it stays so.
+    choices.settled.insert(key(1), alone(Settle::Out));
+    let plan = after_mending(VOCAB, &[&["sol", "", ""]], &[&["", "x", ""]], &mut choices);
+    assert_eq!(plan.table.checks(&choices).iter().map(|g| g.asks).sum::<u32>(), 0);
+}
+
+#[test]
+fn a_cloze_closed_since_is_held_to_nothing() {
+    let mut choices = asking();
+    choices.settled.insert(key(1), Alone { why: SkipWhy::NoCloze, ..alone(Settle::Out) });
+    let plan =
+        after_mending(CLOZE, &[&["{{c1::Ada} wrote it", ""]], &[&["{{c1::Ada}} wrote it", ""]], &mut choices);
+    assert_eq!(came(&plan), pairs(&[("{{c1::Ada}} wrote it", "")]));
+}
+
+#[test]
+fn a_cloze_that_hides_nothing_yet_is_no_mending() {
+    let mut choices = asking();
+    choices.types.insert("3".into(), TypeChoice { kind: Some(CardKind::Basic), out: false });
+    choices.settled.insert(key(1), Alone { why: SkipWhy::NoCloze, ..alone(Settle::Out) });
+    // Numbered nought, or never closed.
+    for front in ["{{c0::Ada}} wrote it", "{{c1::Ada} wrote it"] {
+        let note: [&[&str]; 1] = [&[front, "x"]];
+        assert_eq!(after_mending(CLOZE, &note, &note, &mut choices).cards.len(), 0, "{front}");
+    }
 }
 
 #[test]

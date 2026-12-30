@@ -54,24 +54,31 @@ impl Fill {
         placed
     }
 
-    /// Those of these for the sides a card lacks: the one it lacks as
-    /// `why` says, then any other `next` says it lacks once given that.
-    fn for_lacks(&self, why: SkipWhy, next: impl Fn(&Fill) -> Option<SkipWhy>) -> Fill {
-        let mut fill = Fill::default();
-        let mut lacking = Some(why);
-        while let Some(why) = lacking {
-            let (given, side) = match why {
-                SkipWhy::EmptyFront => (&mut fill.front, &self.front),
-                SkipWhy::EmptyBack | SkipWhy::NoCloze => (&mut fill.back, &self.back),
+    /// Those of these that name a field.
+    fn by_field(&self) -> Fill {
+        let field = |with: &Option<With>| with.clone().filter(|with| matches!(with, With::Field(_)));
+        Fill { front: field(&self.front), back: field(&self.back) }
+    }
+
+    /// `given`, with these for the sides a card still lacks, and all it
+    /// lacks, as `lacks` says of it given so much.
+    fn for_lacks(&self, given: &Fill, lacks: impl Fn(&Fill) -> Option<SkipWhy>) -> (Fill, Vec<SkipWhy>) {
+        let (mut fill, mut tried, mut lacking) = (given.clone(), given.clone(), Vec::new());
+        while let Some(why) = lacks(&tried) {
+            let (own, given, side) = match why {
+                SkipWhy::EmptyFront => (&self.front, &mut fill.front, &mut tried.front),
+                SkipWhy::EmptyBack | SkipWhy::NoCloze => (&self.back, &mut fill.back, &mut tried.back),
                 _ => break,
             };
-            if given.is_some() || side.is_none() {
+            if side.is_some() {
                 break;
             }
-            given.clone_from(side);
-            lacking = next(&fill);
+            lacking.push(why);
+            given.clone_from(own);
+            // With nothing for this side, any words tell whether it lacks its other.
+            *side = own.clone().or_else(|| Some(With::Words("?".into())));
         }
-        fill
+        (fill, lacking)
     }
 
     /// The words written for `side`.
@@ -101,9 +108,20 @@ pub enum Settle {
 pub struct Alone {
     pub why: SkipWhy,
     pub settle: Settle,
-    /// Which of its fields held something then, if that is known. Mended in
-    /// the file since, it is held to nothing it no longer lacks.
-    pub held: Option<Vec<bool>>,
+    /// What each of its fields held then, if that is known. Mended in the
+    /// file since, it is held to nothing it no longer lacks.
+    pub held: Option<Vec<Held>>,
+}
+
+/// What a field of a note holds: of two, the greater can give a card more.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    #[default]
+    Nothing,
+    /// Words, or a picture.
+    Words,
+    /// A cloze that hides something.
+    Cloze,
 }
 
 /// How the cards of a type that lack the same are settled together.
@@ -162,12 +180,6 @@ impl<T> Settled<T> {
     /// One that lacks nothing that can be settled.
     pub fn plain(made: Result<T, SkipWhy>) -> Self {
         Settled { made, check: None, fill: Fill::default() }
-    }
-
-    /// What the card itself lacks, whatever words the others were given.
-    fn still_lacks(&self) -> Option<SkipWhy> {
-        let is_given = [Side::Front, Side::Back].iter().any(|side| self.fill.words(*side).is_some());
-        self.check.filter(|c| c.stands != Stands::Kept || is_given).map(|c| c.why)
     }
 
     /// What it was given for one side while it waits for the other.
@@ -236,20 +248,17 @@ impl<'c> Asking<'c> {
         };
         // Mended since: what was said of it holds only for what it still lacks.
         let without = self.settled(None, None, &make);
-        let Some(lacking) = without.still_lacks() else { return without };
-        match self.own {
+        let lacks = |fill: &Fill| make(&How { fill: fill.clone(), ..How::default() }).err();
+        // Words written for the others are no part of the card.
+        let fields = without.fill.by_field();
+        let own = match self.own {
             Some(Settle::Keep(fill)) => {
-                let fill =
-                    fill.for_lacks(lacking, |fill| make(&How { fill: fill.clone(), ..How::default() }).err());
-                if fill == Fill::default() {
-                    without
-                } else {
-                    self.settled(Some(&Settle::Keep(fill)), None, &make)
-                }
+                let (fill, _) = fill.for_lacks(&fields, lacks);
+                (fill != fields).then_some(Settle::Keep(fill))
             }
-            own if lacking == why => self.settled(own, None, &make),
-            _ => without,
-        }
+            own => own.filter(|_| Fill::default().for_lacks(&fields, lacks).1.contains(&why)).cloned(),
+        };
+        own.map_or(without, |own| self.settled(Some(&own), None, &make))
     }
 
     /// The card with `own` said of it alone, when it lacked `lacked`.

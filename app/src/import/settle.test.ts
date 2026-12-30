@@ -403,3 +403,15 @@ test("a deck unticked and ticked again, or of a type left out, asks about its ca
     expect(ask("5", "emptyBack"), "those in Muscles are still left out").toBe("6 of 12 6");
   }
 });
+
+test("once each deck of a type is ticked, its cards aren't said to be left out any more", async () => {
+  const { flow, plan, type, ask } = await gaps("split gaps.apkg");
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  await flow.choose((c) => tickDeck(c, plan(), BONES, true));
+  expect(flow.choices.groups).toHaveLength(1);
+  await flow.choose((c) => tickDeck(c, plan(), [...BONES.slice(0, -1), "Muscles"], true));
+  expect(flow.choices.groups).toEqual([]);
+  // So a field chosen for all of them is the type's own again.
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, kept("emptyBack", { field: MEANING })));
+  expect([type()?.lacks, ask("5", "emptyBack")]).toEqual([null, "1 of 12 11"]);
+});

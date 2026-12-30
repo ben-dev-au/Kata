@@ -4,13 +4,13 @@
 
 use kata_core::model::CardKind;
 use kata_import::plan::{
-    self, Alone, Check, CheckGroup, Choices, FieldText, Fill, Settle, SkipWhy, Stands, TableCard, Tick,
-    TypeChoice, With,
+    self, Alone, Check, CheckGroup, Choices, FieldText, Fill, Held, Settle, SkipWhy, Stands, TableCard, Tick,
+    TypeChoice, Waiting, With,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::import_table::{FieldSide, MAX_CARDS, Planned, Reading, TagView};
-use crate::import_view::{CardAt, SkipView};
+use crate::import_table::{FieldSide, HeldView, MAX_CARDS, Planned, Reading, TagView};
+use crate::import_view::SkipView;
 
 /// What a source type's cards were chosen to come in as.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -100,14 +100,15 @@ pub struct AloneOptions {
     /// What it lacked then.
     pub why: SkipView,
     pub settle: SettleOption,
-    /// Which of its fields held something then.
+    /// What each of its fields held then.
     #[serde(default)]
-    pub held: Option<Vec<bool>>,
+    pub held: Option<Vec<HeldView>>,
 }
 
 impl From<&AloneOptions> for Alone {
     fn from(AloneOptions { why, settle, held }: &AloneOptions) -> Alone {
-        Alone { why: (*why).into(), settle: settle.into(), held: held.clone() }
+        let held = held.as_ref().map(|held| held.iter().map(|&held| held.into()).collect());
+        Alone { why: (*why).into(), settle: settle.into(), held }
     }
 }
 
@@ -169,21 +170,37 @@ pub struct GroupView {
     /// Those still to settle.
     pub asks: u32,
     /// Those of them settled by themselves, or given their other side.
-    pub alone: Vec<CardAt>,
+    pub alone: Vec<WaitingView>,
     /// Those that were settled and come in.
     pub kept: u32,
     /// Those settled together, not each by itself.
     pub together: u32,
 }
 
-impl From<&CheckGroup> for GroupView {
-    fn from(group: &CheckGroup) -> GroupView {
+/// A card still to settle by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingView {
+    pub key: String,
+    pub path: Vec<String>,
+    /// What each of its fields holds.
+    pub held: Vec<HeldView>,
+}
+
+impl GroupView {
+    /// `held` tells what each field of the note at a place holds.
+    pub(crate) fn new(group: &CheckGroup, held: impl Fn(usize) -> Vec<Held>) -> GroupView {
+        let waiting = |card: &Waiting| WaitingView {
+            key: card.key.clone(),
+            path: card.path.clone(),
+            held: held(card.note).into_iter().map(HeldView::from).collect(),
+        };
         GroupView {
             r#type: group.type_id.clone(),
             why: group.why.into(),
             cards: group.cards,
             asks: group.asks,
-            alone: group.alone.iter().cloned().map(|(key, path)| CardAt { key, path }).collect(),
+            alone: group.alone.iter().map(waiting).collect(),
             kept: group.kept,
             together: group.together,
         }
@@ -229,13 +246,13 @@ pub struct FieldTextView {
     /// The address of the picture it shows, if it can be shown now; until
     /// then, the file's name for it.
     pub picture: Option<String>,
-    /// Whether it would give a card anything.
-    pub holds: bool,
+    /// What it would give a card.
+    pub held: HeldView,
 }
 
 impl From<FieldText> for FieldTextView {
-    fn from(FieldText { text, picture, holds }: FieldText) -> FieldTextView {
-        FieldTextView { text, picture, holds }
+    fn from(FieldText { text, picture, held }: FieldText) -> FieldTextView {
+        FieldTextView { text, picture, held: held.into() }
     }
 }
 
@@ -304,7 +321,7 @@ impl Reading {
             key: card.key.clone(),
             path: path.to_vec(),
             front: self.line(roles, choices, card),
-            fields: self.fields(card).into_iter().map(FieldTextView::from).collect(),
+            fields: self.fields(card.note).into_iter().map(FieldTextView::from).collect(),
             sides: self.sides(planned, choices, card),
             check: card.check.map(CheckView::from),
             given: card.given.as_deref().map(FillOptions::from),
@@ -312,13 +329,13 @@ impl Reading {
         }
     }
 
-    /// Each field, or column, of the note `card` was made from.
-    pub(crate) fn fields(&self, card: &TableCard) -> Vec<FieldText> {
+    /// Each field, or column, of the note at `note` in the file.
+    pub(crate) fn fields(&self, note: usize) -> Vec<FieldText> {
         use kata_import::file::Source;
         match (&self.source, self.index()) {
-            (Source::Package(package), Some(index)) => plan::note_fields(package, index, card.note),
+            (Source::Package(package), Some(index)) => plan::note_fields(package, index, note),
             (Source::Text(text), _) => {
-                let row = text.rows.get(card.note + usize::from(text.header));
+                let row = text.rows.get(note + usize::from(text.header));
                 row.map_or_else(Vec::new, |row| row.iter().map(|cell| FieldText::of_words(cell)).collect())
             }
             _ => Vec::new(),

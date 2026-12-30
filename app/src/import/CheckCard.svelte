@@ -50,7 +50,7 @@
   const before = $derived(other === null ? undefined : note.given?.[other]);
   
   /** Fields with something in them that no side but Extra shows. */
-  const free = $derived(note.fields.map((field, at) => ({ field, at })).filter(({ field, at }) => field.holds && !(before !== undefined && "field" in before && before.field === at) && (note.sides[at] === "out" || note.sides[at] === "extra")));
+  const free = $derived(note.fields.map((field, at) => ({ field, at })).filter(({ field, at }) => field.held !== "nothing" && !(before !== undefined && "field" in before && before.field === at) && (note.sides[at] === "out" || note.sides[at] === "extra")));
   /** One given another place since it was picked is there to pick no more. */
   const field = $derived(typeof picked === "number" && free.some(({ at }) => at === picked) ? picked : null);
   const isOwn = $derived(picked === "own" || free.length === 0);
@@ -61,7 +61,7 @@
   /** Those the field chosen would keep: one with nothing in it stays to check. */
   const holds = $derived(field !== null ? (list.holding[field] ?? 0) : list.group.asks);
   function showing(at: "front" | "back") {
-    return note.fields.filter((field, i) => note.sides[i] === at && (field.holds || field.picture !== null));
+    return note.fields.filter((field, i) => note.sides[i] === at && (field.held !== "nothing" || field.picture !== null));
   }
 </script>
 

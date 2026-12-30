@@ -2,7 +2,7 @@
 // Cards that lack something: how one is settled, alone or with every other
 // of its type that lacks the same, and how that is taken back. A type's
 // fields and kind are chosen here too: filling a side settles its cards.
-import type { CardKind, CardRow, CheckGroup, DeckRow, FieldSide, GroupChoice, ImportPlan, SettleChoice, SkipWhy, SourceType, WithChoice } from "../core/api";
+import type { CardKind, CardRow, CheckGroup, DeckRow, FieldHeld, FieldSide, GroupChoice, ImportNote, ImportPlan, SettleChoice, SidesGiven, SkipWhy, SourceType, WithChoice } from "../core/api";
 import { rowAt, rowId, setOn, tick, type Choices, type RowRef } from "./choices";
 
 /** Cards of one type that lack the same. */
@@ -12,14 +12,16 @@ export type GroupRef = Pick<CheckGroup, "type" | "why">;
 export interface SettledCard extends GroupRef {
   readonly path: readonly string[];
   readonly settle: SettleChoice;
-  /** Which of its fields held something then. */
-  readonly held?: readonly boolean[];
+  /** What each of its fields held then. */
+  readonly held?: readonly FieldHeld[];
 }
 
 /** The side a card must be given to be kept; none for one kept as it is. */
 export function sideOf(why: SkipWhy): "front" | "back" | null {
   return why === "imageOcclusion" ? null : why === "emptyFront" ? "front" : "back";
 }
+
+const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
 const isOf = (group: GroupRef) => (other: GroupRef) => other.type === group.type && other.why === group.why;
 
@@ -62,11 +64,20 @@ function both(before: SettleChoice | undefined, settle: SettleChoice): SettleCho
   return typeof before === "object" && typeof settle === "object" ? { keep: { ...before.keep, ...settle.keep } } : settle;
 }
 
-/** The card `ref`, which lacks what `group` does, settled by itself; `held`, which of its fields hold something. */
-export function settleOne(choices: Choices, ref: RowRef & { card: string }, group: GroupRef, settle: SettleChoice, held?: readonly boolean[]): Choices {
+/** What `before` gave of what the plan has it given: a side its file has since filled is the file's. */
+function stillGiven(before: SettleChoice | undefined, given: SidesGiven | null): SettleChoice | undefined {
+  if (typeof before !== "object") return before;
+  return { keep: Object.fromEntries(Object.entries(before.keep).filter(([side, mine]) => isSame(given?.[side as keyof SidesGiven], mine))) };
+}
+
+/** The card `ref`, which lacks what `group` does, settled by itself; `note`, as the plan has it. */
+export function settleOne(choices: Choices, ref: RowRef & { card: string }, group: GroupRef, settle: SettleChoice, note?: Pick<ImportNote, "fields" | "given">): Choices {
   // Left out by its box in the table, it is no longer said there.
   const ticked = setOn(choices, ref).include === false ? tick(choices, ref, true) : choices;
-  return withCard(ticked, ref.card, { path: ref.path, type: group.type, why: group.why, settle: both(choices.settled.get(ref.card)?.settle, settle), ...(held === undefined ? {} : { held }) });
+  const before = choices.settled.get(ref.card)?.settle;
+  const card = { path: ref.path, type: group.type, why: group.why };
+  if (note === undefined) return withCard(ticked, ref.card, { ...card, settle: both(before, settle) });
+  return withCard(ticked, ref.card, { ...card, settle: both(stillGiven(before, note.given), settle), held: note.fields.map((field) => field.held) });
 }
 
 /** Whether `settle` names a field, by its place. */
@@ -96,13 +107,14 @@ export function settleAll(choices: Choices, type: SourceType | undefined, group:
   // Left out everywhere: in a deck ticked since, others are asked about too.
   const isLeft = out.some(({ except = [] }) => except.length === 0);
   // What is said of the others doesn't reach one settled by itself.
-  for (const { key, path } of group.alone) {
+  for (const { key, path, held } of group.alone) {
     const card = settled.get(key);
     if (card === undefined) {
       // Given its other side since the others were left out: kept, it is so by itself.
-      if (isLeft && settle !== "out") settled.set(key, { path, type: group.type, why: group.why, settle });
+      if (isLeft && settle !== "out") settled.set(key, { path, type: group.type, why: group.why, settle, held });
     } else if (card.settle === "asked" && !isCovered(choices, group, path)) settled.delete(key);
-    else settled.set(key, { ...card, settle: both(card.settle, settle) });
+    // What it was given before is held to what its fields held then.
+    else settled.set(key, { ...card, settle: both(card.settle, settle), held: card.settle === "asked" ? held : (card.held ?? held) });
   }
   const rest = { ...choices, settled };
   // With the others left out, those were all there were.
@@ -125,8 +137,6 @@ export function undoAll(choices: Choices, type: SourceType | undefined, group: G
   const now = sidesOf(rest, type);
   return type.fields.reduce((all, { usual }, at) => ((now[at] === side) !== (usual === side) ? setField(all, type, at, usual) : all), rest);
 }
-
-const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
 /** `now` with each entry that changed from `before` to `after` as it was. */
 function entriesBack<K, V>(now: ReadonlyMap<K, V>, before: ReadonlyMap<K, V>, after: ReadonlyMap<K, V>): Map<K, V> {
@@ -193,16 +203,19 @@ function forced(choices: Choices, ref: RowRef): Choices {
   return { ...choices, rows: new Map(choices.rows).set(rowId(ref), { path: ref.path, card: ref.card, row: { ...setOn(choices, ref), include: true } }) };
 }
 
+/** Whether the deck of `row` itself has cards of `type`. */
+const holdsType = (row: DeckRow, type: string) => (type === "" ? row.own > 0 : row.types.some(({ id, own }) => id === type && own > 0));
+
 /** Whether the deck of `row`, or one inside it, has cards of `type`; those of text have none. */
 const hasType = (row: DeckRow, type: string) => type === "" || row.types.some(({ id }) => id === type);
 
 /** `choices` with none of `group` in the deck at `path` left out together; any kept together stay so, and any left out in another deck. */
 function withoutOut(choices: Choices, plan: ImportPlan, group: GroupRef, path: readonly string[]): Choices {
   // By the types elsewhere, not by what is left out there: a deck unticked says nothing of that, and still is to keep it.
-  const isElsewhere = plan.rows.some((row) => !isInside(row.path, path) && (!isInside(path, row.path) || row.own > 0) && hasType(row, group.type));
+  const elsewhere = plan.rows.filter((row) => !isInside(row.path, path) && holdsType(row, group.type));
   const groups = choices.groups.flatMap((g) => {
     if (g.settle !== "out" || !isOf(group)(g) || !reaches(g, path)) return [g];
-    return isElsewhere ? [{ ...g, except: [...(g.except ?? []).filter((deck) => !isInside(deck, path)), [...path]] }] : [];
+    return elsewhere.some((row) => reaches(g, row.path)) ? [{ ...g, except: [...(g.except ?? []).filter((deck) => !isInside(deck, path)), [...path]] }] : [];
   });
   return { ...choices, groups };
 }

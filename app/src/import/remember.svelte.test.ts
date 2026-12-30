@@ -2,12 +2,12 @@
 // A file imported again starts from what was chosen for it, where that
 // still holds, and never gets stuck on it.
 import { beforeEach, expect, test, vi } from "vitest";
-import { CoreError, type ImportId, type ImportPlan, type PlanOptions } from "../core/api";
+import { CoreError, type FieldHeld, type ImportId, type ImportPlan, type PlanOptions } from "../core/api";
 import { FakeCore } from "../core/fake";
 import { EVERYTHING, NONE, set, setOn, tick, type RowRef } from "./choices";
 import { ImportFlow } from "./flow.svelte";
 import { cameIn, recall, remember } from "./remember";
-import { settleOne, toggleField } from "./settle";
+import { askAgain, settleAll, settleOne, toggleField } from "./settle";
 
 const BONES: RowRef = { path: ["Made-up anatomy", "Bones"], card: null };
 const file = (name = "made-up.apkg") => new File(["made-up"], name);
@@ -486,11 +486,14 @@ test("fields chosen by their places are let go once the type has others", async 
   expect([Object.keys(other?.fields ?? {}), [...(other?.settled.keys() ?? [])]]).toEqual([[], ["anki:gap-word-1", "anki:gap-word-2"]]);
 });
 
+/** A note whose fields hold these. */
+const holding = (...held: FieldHeld[]) => ({ given: null, fields: held.map((held) => ({ text: "", picture: null, held })) });
+
 test("a card mended in its file since is held to nothing said of it before", async () => {
   const core = new FakeCore();
   const flow = await choosing(core, "gaps.apkg");
   const back = { path: BONES.path, card: "anki:gap-back" };
-  await flow.choose((c) => settleOne(c, back, { type: "1", why: "emptyBack" }, "out", [true, false]));
+  await flow.choose((c) => settleOne(c, back, { type: "1", why: "emptyBack" }, "out", holding("words", "nothing")));
   await importing(flow);
   // The file as it was: still left out.
   const again = await choosing(core, "gaps.apkg");
@@ -512,7 +515,7 @@ test("a card mended where its type's back was chosen comes in with it, though le
   // The last of the words has no meaning.
   const word = { path: BONES.path, card: "anki:gap-word-11" };
   await flow.choose((c) => ({ ...c, fields: { "5": ["front", "out", "back", "tags"] } }));
-  const planning = flow.choose((c) => settleOne(c, word, { type: "5", why: "emptyBack" }, "out", [true, true, false, true]));
+  const planning = flow.choose((c) => settleOne(c, word, { type: "5", why: "emptyBack" }, "out", holding("words", "words", "nothing", "words")));
   await flow.forget();
   await planning;
   const standing = async () => (await (await choosing(core, "gaps.apkg")).cards(BONES.path, 0, 50)).find((c) => c.key === word.card);
@@ -521,6 +524,42 @@ test("a card mended where its type's back was chosen comes in with it, though le
   expect((await standing())?.check?.stands, "still no meaning").toBe("left");
   core.mendCard(word.card, 2, "a meaning since");
   expect((await standing())?.included).toBe(true);
+});
+
+test.each([true, false])("a card given its other side has the file's own beside it, if it was mended (%s) since", async (isMended) => {
+  const core = new FakeCore();
+  const front = { path: BONES.path, card: "anki:gap-front" };
+  core.mendCard(front.card, 1, "");
+  const give = async (of: ImportFlow, side: "front" | "back", words: string) => {
+    const why = side === "front" ? "emptyFront" : "emptyBack";
+    const { notes } = await of.notes({ type: "1", within: { lacking: why } }, 0, 50);
+    await of.choose((c) => settleOne(c, front, { type: "1", why }, { keep: { [side]: { words } } }, notes.find((n) => n.key === front.card)));
+  };
+  const flow = await choosing(core, "gaps.apkg");
+  await give(flow, "front", "my front");
+  await importing(flow);
+  if (isMended) core.mendCard(front.card, 0, "file front");
+  const again = await choosing(core, "gaps.apkg");
+  await give(again, "back", "my back");
+  expect(await again.look(front.path, front.card)).toMatchObject({ front: isMended ? "file front" : "my front", back: "my back" });
+});
+
+test("cards asked about again and then left out with the others come in once mended", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "gaps.apkg");
+  const group = { type: "1", why: "emptyBack" } as const;
+  const back = { path: BONES.path, card: "anki:gap-back" };
+  const all = () => {
+    const plan = flow.plan as ImportPlan;
+    return flow.choose((c) => settleAll(c, plan.types.find((t) => t.id === "1"), { ...group, alone: plan.checks.find((g) => g.type === "1" && g.why === "emptyBack")?.alone ?? [] }, "out"));
+  };
+  await all();
+  await flow.choose((c) => askAgain(c, back, group));
+  await all();
+  await importing(flow);
+  core.mendCard(back.card, 1, "An answer since");
+  const mended = await choosing(core, "gaps.apkg");
+  expect((await mended.cards(BONES.path, 0, 50)).find((c) => c.key === back.card)?.included).toBe(true);
 });
 
 test("the decks ticked since cards were left out are kept with that, and one damaged isn't read", async () => {

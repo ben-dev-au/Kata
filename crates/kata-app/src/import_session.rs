@@ -492,7 +492,8 @@ impl Imports {
             Source::Text(_) | Source::Notes(_) => InFileView::default(),
         };
         let name = |id| names.get(&id).cloned().unwrap_or_default();
-        let view = import_view::plan_view(&plan, &choices, &session.name, options.again, name, columns);
+        let held = |note| read.held(note);
+        let view = import_view::plan_view(&plan, &choices, &session.name, options.again, name, columns, held);
         let comes_back = library
             .with(|lib| {
                 apply::puts_back(

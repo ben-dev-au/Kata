@@ -12,8 +12,8 @@ use kata_import::MediaEntry;
 use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
-    self, Added, CardState, Cell, Choices, DeckRow, ImportPlan, Index, Preview, ROW_TAGS, RowChoice, RowTag,
-    Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
+    self, Added, CardState, Cell, Choices, DeckRow, Held, ImportPlan, Index, Preview, ROW_TAGS, RowChoice,
+    RowTag, Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
 };
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,15 @@ mirror!(
     Tags,
     Out
 );
+mirror!(
+    /// What a source field holds.
+    HeldView,
+    Held,
+    Nothing,
+    Words,
+    Cloze
+);
+
 mirror!(
     /// How a card's fields are read.
     TextView,
@@ -325,8 +334,8 @@ pub(crate) struct Reading {
     pub source: Source,
     index: Option<Index>,
     settling: Settling,
-    /// Which fields hold something, by the note's place, for those looked at.
-    holds: Mutex<HashMap<usize, Vec<bool>>>,
+    /// What each field holds, by the note's place, for those looked at.
+    held: Mutex<HashMap<usize, Vec<Held>>>,
 }
 
 impl Reading {
@@ -335,7 +344,7 @@ impl Reading {
             Source::Package(package) => Some(Index::new(package)),
             Source::Text(_) | Source::Notes(_) => None,
         };
-        Reading { source, index, settling: Settling::default(), holds: Mutex::default() }
+        Reading { source, index, settling: Settling::default(), held: Mutex::default() }
     }
 
     /// Settles a package by the cards here, `known`, before it's planned;
@@ -346,7 +355,7 @@ impl Reading {
             && self.settling.settle(package, known)
         {
             self.index = Some(Index::new(package));
-            self.holds = Mutex::default();
+            self.held = Mutex::default();
             return true;
         }
         false
@@ -355,11 +364,16 @@ impl Reading {
     /// Adds which fields of the note `card` was made from hold something to
     /// `holding`. Whatever is chosen, they hold the same: each is read once.
     pub(crate) fn count_holding(&self, card: &TableCard, holding: &mut Vec<u32>) {
-        let mut known = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
-        let holds =
-            known.entry(card.note).or_insert_with(|| self.fields(card).iter().map(|f| f.holds).collect());
-        holding.resize(holding.len().max(holds.len()), 0);
-        holding.iter_mut().zip(holds).for_each(|(n, holds)| *n += u32::from(*holds));
+        let held = self.held(card.note);
+        holding.resize(holding.len().max(held.len()), 0);
+        holding.iter_mut().zip(held).for_each(|(n, held)| *n += u32::from(held != Held::Nothing));
+    }
+
+    /// What each field of the note at `note` holds.
+    pub(crate) fn held(&self, note: usize) -> Vec<Held> {
+        let mut known = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = || self.fields(note).iter().map(|field| field.held).collect();
+        known.entry(note).or_insert_with(read).clone()
     }
 
     /// The package's picture `name`, as the package lists it.

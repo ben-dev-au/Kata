@@ -25,12 +25,12 @@ use kata_core::store::{ImportCard, ImportCollection};
 pub use anki::{
     FIELD_CHARS, FieldText, Index, Preview, build, build_with, in_file, note_fields, note_sides, preview,
 };
-pub use check::{Alone, Check, Fill, Settle, Stands, Together, With};
+pub use check::{Alone, Check, Fill, Held, Settle, Stands, Together, With};
 pub use choices::{Choices, RowChoice, TagChoice, TextAs, TypeChoice};
 pub(crate) use classify::{on_front, plainly_on_front};
 pub use settle::Settling;
 pub use table::{
-    Added, CardState, Cell, CheckGroup, DeckRow, ROW_TAGS, RowTag, RowType, Table, TableCard, Tick,
+    Added, CardState, Cell, CheckGroup, DeckRow, ROW_TAGS, RowTag, RowType, Table, TableCard, Tick, Waiting,
 };
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 

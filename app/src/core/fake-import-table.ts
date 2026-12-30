@@ -2,7 +2,7 @@
 // The stand-in core's import table: what each of a file's cards becomes as
 // things are chosen, and the row each deck shows for it. The rules are the
 // importer's (`crates/kata-import/src/plan`), kept simple.
-import type { AloneChoice, CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
+import type { AloneChoice, CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldHeld, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
 
 /** Tags a deck's row names itself. */
 const ROW_TAGS = 8;
@@ -63,7 +63,8 @@ interface Said {
 
 const key = (path: readonly string[]): string => path.join("\u0000");
 
-const CLOZE = /\{\{c\d+::(.*?)(?:::(.*?))?\}\}/g;
+/** Numbered from one: nought asks nothing. */
+const CLOZE = /\{\{c0*[1-9]\d*::(.*?)(?:::(.*?))?\}\}/g;
 const blanked = (text: string): string => text.replace(CLOZE, "[…]");
 
 /** What `text`'s clozes hide, by their numbers. */
@@ -187,11 +188,28 @@ function written(source: SourceCard, given: readonly FieldSide[], said: Said, ho
 type Settling = Pick<MadeCard, "why" | "check" | "given"> & { made: Made };
 type Maker = (how: How, sides?: readonly FieldSide[]) => Made;
 
-/** Whether a field that held nothing when the card was settled holds something now, or its question hides something where it hid nothing. */
-function isMended(source: SourceCard, { why, held }: AloneChoice, usual: readonly FieldSide[]): boolean {
+/** What a field can hold, each giving a card more than the one before. */
+const HELD: readonly FieldHeld[] = ["nothing", "words", "cloze"];
+
+/** Whether a field holds more than when the card was settled: one its type has gained since held nothing then. */
+function isMended(source: SourceCard, { held }: AloneChoice): boolean {
   if (held === undefined || source.type === null) return false;
-  if (why === "noCloze" && source.fields.some((field, i) => usual[i] === "front" && field.search(CLOZE) >= 0)) return true;
-  return fieldsOf({ source }).some((field, i) => field.holds && held[i] === false);
+  return fieldsOf({ source }).some((field, i) => HELD.indexOf(field.held) > HELD.indexOf(held[i] ?? "nothing"));
+}
+
+/** `given`, with what `own` has for the sides a card still lacks, and all it lacks, as `lacks` says of it given so much. */
+function forLacks(own: SidesGiven, given: SidesGiven, lacks: (fill: SidesGiven) => SkipWhy | null): { fill: SidesGiven; lacking: SkipWhy[] } {
+  const [fill, tried, lacking]: [SidesGiven, SidesGiven, SkipWhy[]] = [{ ...given }, { ...given }, []];
+  for (let why = lacks(tried); why !== null && why !== "imageOcclusion"; why = lacks(tried)) {
+    const side = why === "emptyFront" ? "front" : "back";
+    if (tried[side] !== undefined) break;
+    lacking.push(why);
+    const mine = own[side];
+    if (mine !== undefined) fill[side] = mine;
+    // With nothing for this side, any words tell whether it lacks its other.
+    tried[side] = mine ?? { words: "?" };
+  }
+  return { fill, lacking };
 }
 
 /** A card as it is settled, alone or with its type's others, and how it stands if it lacks something. */
@@ -201,21 +219,14 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
   // One settled by itself keeps to that though it lacks nothing now.
   const lacked = alone === undefined || alone.settle === "asked" || alone.why === "imageOcclusion" ? null : alone.why;
   const said = (own: SettleChoice | undefined, was: SkipWhy | null) => settledAs(source, chosen, usual, make, own, was);
-  if (alone === undefined || lacked === null || !isMended(source, alone, usual)) return said(isUnticked ? "out" : alone?.settle, lacked);
+  if (alone === undefined || lacked === null || !isMended(source, alone)) return said(isUnticked ? "out" : alone?.settle, lacked);
   // Mended since: what was said of it holds only for what it still lacks.
   const without = said(undefined, null);
-  const isGiven = Object.values(without.fill).some((given) => "words" in given);
-  const lacking = without.check !== null && (without.check.stands !== "kept" || isGiven) ? without.check.why : null;
-  if (lacking === null) return without;
-  if (typeof alone.settle !== "object") return lacking === lacked ? said(alone.settle, null) : without;
-  const keep: SidesGiven = {};
-  for (let why: SkipWhy | null = lacking; why !== null; why = make({ fill: keep, whole: false }).why) {
-    const side: "front" | "back" = why === "emptyFront" ? "front" : "back";
-    const given: WithChoice | undefined = alone.settle.keep[side];
-    if (keep[side] !== undefined || given === undefined) break;
-    keep[side] = given;
-  }
-  return Object.keys(keep).length === 0 ? without : said({ keep }, null);
+  // Words written for the others are no part of the card.
+  const fields = Object.fromEntries(Object.entries(without.fill).filter(([, given]) => "field" in given)) as SidesGiven;
+  const { fill, lacking } = forLacks(typeof alone.settle === "object" ? alone.settle.keep : {}, fields, (fill) => make({ fill, whole: false }).why);
+  if (typeof alone.settle !== "object") return lacking.includes(lacked) ? said(alone.settle, null) : without;
+  return Object.keys(fill).length === Object.keys(fields).length ? without : said({ keep: fill }, null);
 }
 
 /** The card with `own` said of it alone, when it lacked `lacked`; `fill`, what it was given. */
@@ -249,7 +260,7 @@ function settledAs(source: SourceCard, chosen: Chosen, usual: readonly FieldSide
       if (except.some((deck) => deck.every((name, i) => source.path[i] === name))) continue;
       // Those left out were the ones waiting then: none settled by itself, nor given its other side only later.
       if (settle === "out" && (own !== undefined || at < since)) continue;
-      if (settle === "out") return stands(made, "left", true, lacking);
+      if (settle === "out") return stands(made, "left", true, lacking, fill);
       const given = { ...settle.keep, ...fill };
       // The field that fills its other side can't fill this one too.
       if (given.front !== undefined && given.back !== undefined && "field" in given.front && "field" in given.back && given.front.field === given.back.field) continue;
@@ -297,7 +308,7 @@ export function checksOf(cards: readonly MadeCard[], settled: PlanOptions["settl
     if (check === null) continue;
     const id = `${check.why} ${source.type ?? ""}`;
     const group = groups.get(id) ?? { type: source.type ?? "", why: check.why, cards: 0, asks: 0, alone: [], kept: 0, together: 0 };
-    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path }] : group.alone, kept: group.kept + (check.stands === "kept" ? 1 : 0), together: group.together + (check.together ? 1 : 0) });
+    groups.set(id, { ...group, cards: group.cards + 1, asks: group.asks + (check.stands === "asks" ? 1 : 0), alone: check.stands === "asks" && (given !== null || settled[source.key] !== undefined) ? [...group.alone, { key: source.key, path: source.path, held: fieldsOf({ source }).map((field) => field.held) }] : group.alone, kept: group.kept + (check.stands === "kept" ? 1 : 0), together: group.together + (check.together ? 1 : 0) });
   }
   return [...groups.values()].sort((a, b) => a.cards - b.cards);
 }
@@ -308,7 +319,7 @@ const PICTURE = /!\[[^\]]*\]\(([^)]+)\)/;
 export function fieldsOf({ source: { fields } }: Pick<MadeCard, "source">): FieldText[] {
   return fields.map((field) => {
     const isShapes = field.includes("image-occlusion:");
-    return { text: isShapes ? "" : blanked(field).replace(PICTURE, "").trim(), picture: PICTURE.exec(field)?.[1] ?? null, holds: !isShapes && field !== "" };
+    return { text: isShapes ? "" : blanked(field).replace(PICTURE, "").trim(), picture: PICTURE.exec(field)?.[1] ?? null, held: isShapes || field === "" ? "nothing" : field.search(CLOZE) >= 0 ? "cloze" : "words" };
   });
 }
 

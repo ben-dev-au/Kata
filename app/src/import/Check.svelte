@@ -130,8 +130,8 @@
     const before = plan;
     const name = nameOf(note);
     const ref = { path: note.path, card: note.key };
-    const held = note.fields.map((f) => f.holds);
-    const back = await change((c) => (all ? settleAll(c, type, { ...from.group, alone }, choice) : settleOne(c, ref, from.group, choice, held)));
+    const card = note;
+    const back = await change((c) => (all ? settleAll(c, type, { ...from.group, alone }, choice) : settleOne(c, ref, from.group, choice, card)));
     const now = flow.plan;
     if (back === null || now === null) {
       settling = false;

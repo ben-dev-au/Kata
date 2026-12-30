@@ -9,7 +9,7 @@ use kata_core::ids::CollectionId;
 use kata_core::model::CardKind;
 use kata_core::store::ImportCollection;
 use kata_import::apply::{ImportSummary, Progress, Stage};
-use kata_import::plan::{self, Again, CheckGroup, Choices, ImportPlan, SkipWhy, Together, Why};
+use kata_import::plan::{self, Again, CheckGroup, Choices, Held, ImportPlan, SkipWhy, Together, Why};
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
 
@@ -478,7 +478,7 @@ impl From<SkipView> for SkipWhy {
 }
 
 /// What the page is told of `plan`, made with `choices`. `name` names a
-/// collection already here.
+/// collection already here; `held` tells what each field of a note holds.
 pub fn plan_view(
     plan: &ImportPlan,
     choices: &Choices,
@@ -486,6 +486,7 @@ pub fn plan_view(
     chosen: AgainChoice,
     name: impl Fn(CollectionId) -> String,
     columns: Option<ColumnsView>,
+    held: impl Fn(usize) -> Vec<Held>,
 ) -> PlanView {
     let checks = plan.table.checks(choices);
     PlanView {
@@ -510,7 +511,7 @@ pub fn plan_view(
             .map(|(key, path)| CardAt { key, path })
             .collect(),
         types: plan.types.iter().map(type_view).collect(),
-        checks: checks.iter().map(GroupView::from).collect(),
+        checks: checks.iter().map(|group| GroupView::new(group, &held)).collect(),
         in_file: InFileView::default(),
         content: ContentView { removed: plan.content.removed, read_as_text: plan.content.read_as_text },
         progress: ProgressView {
