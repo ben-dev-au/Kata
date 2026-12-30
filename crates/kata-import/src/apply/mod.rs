@@ -627,7 +627,7 @@ fn relink(field: &mut String, links: &HashMap<String, String>, dropped: &HashSet
     }
     if field.contains("src=\"") {
         *field = rewrite(field, "src=\"", '"', None, |out, target| {
-            let target = target.replace("&#x27;", "'").replace("&#39;", "'").replace("&amp;", "&");
+            let target = target.replace("&amp;", "&");
             if gone(&target) {
                 // The whole `<img ..>` goes.
                 if let Some(start) = out.rfind('<') {
@@ -745,7 +745,6 @@ mod tests {
             ("a%20(1).png", "media/ee.png"),
             ("a(b(c)).png", "media/ff.png"),
             ("a(.png", "media/gg.png"),
-            ("b's.png", "media/hh.png"),
         ]
         .into_iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -764,14 +763,6 @@ mod tests {
             relinked(r#"![h](heart.png "A heart") ![](a%20b.png 'b')"#, &[]),
             r#"![h](media/aa.png "A heart") ![](media/bb.png 'b')"#
         );
-    }
-
-    #[test]
-    fn a_name_is_relinked_however_html_writes_its_signs() {
-        for src in ["b's.png", "b&#x27;s.png", "b&#39;s.png"] {
-            assert_eq!(relinked(&format!(r#"<img src="{src}">"#), &[]), r#"<img src="media/hh.png">"#);
-        }
-        assert_eq!(relinked(r#"<img src="x&amp;y.png">"#, &[]), r#"<img src="media/dd.png">"#);
     }
 
     #[test]

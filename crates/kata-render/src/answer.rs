@@ -223,6 +223,9 @@ pub fn opens_html(markdown: &str) -> bool {
     root.first_child().is_some_and(|first| matches!(first.data().value, NodeValue::HtmlBlock(_)))
 }
 
+/// How comrak writes `'` in HTML.
+const APOSTROPHE: &str = "&#x27;";
+
 /// Whether all of `markdown` is one block of HTML.
 #[must_use]
 pub fn is_html(markdown: &str) -> bool {
@@ -243,7 +246,12 @@ pub fn as_html(markdown: &str) -> String {
     // Read as a cloze's, so a sign it starts with opens no list or heading.
     let marked = cloze::mark(&format!("{{{{c1::{markdown}}}}}"));
     let html = markdown::to_html(&marked.text, &markdown::options(), Raw::Html, &Highlighter::new()).html;
-    let html = cloze::strip(html.trim());
+    let mut html = cloze::strip(html.trim());
+    // comrak writes `'` as an entity, which a search for a picture's name isn't
+    // made for. An answer that holds one itself keeps it.
+    if !markdown.contains(APOSTROPHE) {
+        html = Cow::Owned(html.replace(APOSTROPHE, "'"));
+    }
     html.strip_prefix("<p>").and_then(|rest| rest.strip_suffix("</p>")).unwrap_or(&html).to_owned()
 }
 
@@ -278,10 +286,10 @@ impl TokenSink for TextOnly {
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
         let shows = self.templates.get() == 0 && !self.in_cleared.get();
         match token {
-            Token::TagToken(tag) if matches!(&*tag.name, "svg" | "math") => {
+            Token::TagToken(tag) if matches!(&*tag.name, "svg" | "math") && !tag.self_closing => {
                 let open = self.foreign.get();
-                let is_start = tag.kind == TagKind::StartTag && !tag.self_closing;
-                self.foreign.set(if is_start { open + 1 } else { open.saturating_sub(1) });
+                let opens = tag.kind == TagKind::StartTag;
+                self.foreign.set(if opens { open + 1 } else { open.saturating_sub(1) });
             }
             Token::TagToken(tag) if CLEARED.contains(&&*tag.name) => return self.clear(&tag),
             Token::CharacterTokens(text) if shows => self.text.borrow_mut().push_str(&text),

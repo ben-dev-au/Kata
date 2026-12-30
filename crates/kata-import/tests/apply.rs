@@ -451,8 +451,14 @@ const LEAF: &[u8] = b"\x89PNG\r\n\x1a\nmade-up leaf";
 
 /// A package of one note, changed at `modified`, with the files given.
 fn note(front: &str, back: &str, modified: i64, media: &[(&str, &[u8])]) -> Vec<u8> {
+    note_after("", front, back, modified, media)
+}
+
+/// [`note`], in a collection changed by `sql` first.
+fn note_after(sql: &str, front: &str, back: &str, modified: i64, media: &[(&str, &[u8])]) -> Vec<u8> {
     let bytes = common::legacy_with(|c| {
         c.execute_batch(common::LEGACY_SCHEMA).unwrap();
+        c.execute_batch(sql).unwrap();
         c.execute(
             "INSERT INTO notes VALUES (1, 'g1', 7, ?1, '', ?2 || char(31) || ?3)",
             (modified, front, back),
@@ -492,6 +498,45 @@ fn twice(
     assert_eq!(names, known);
     let updated = run(&plan, Some(&mut files), &lib, None).updated;
     (was, first(&lib), says, updated)
+}
+
+/// An answer after a list is written as HTML, its picture too: it is found there
+/// as it is in Markdown, whatever is in its name.
+#[test]
+fn a_typed_card_keeps_a_picture_among_its_answers() {
+    const CLOZE: &str = r#"UPDATE col SET models = replace(replace(replace(models,
+        '"type": 0', '"type": 1'), '{{Front}}', '{{cloze:Front}}'), '{{Back}}', '{{cloze:Front}}<br>{{Back}}')"#;
+    let of = |name: &str, modified: i64, media: &[(&str, &[u8])]| {
+        let front = format!(
+            "<table><tr><td colspan=\"2\">{{{{c1::<ul><li>heat</li></ul>}}}}</td></tr></table>\
+             <div>{{{{c2::see <img src=\"{name}\">}}}}</div>"
+        );
+        note_after(CLOZE, &front, "b", modified, media)
+    };
+    for name in ["cell.png", "Bell's cell.png", "a&b.png"] {
+        for again in [Again::Update, Again::ReadAgain, Again::Replace] {
+            let choices = |again: Again| {
+                let mut choices: Choices = again.into();
+                let kind = Some(kata_core::model::CardKind::Typed);
+                choices.types.insert("7".into(), plan::TypeChoice { kind, out: false });
+                choices
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let lib = library(dir.path());
+            let (one, mut files) = package(dir.path(), &of(name, 5, &[(name, CELL)]));
+            run(
+                &plan::build(&one, &HashMap::new(), choices(Again::Update), NOW),
+                Some(&mut files),
+                &lib,
+                None,
+            );
+            let was = first(&lib).back;
+            assert!(was.contains("<img src=\"media/"), "{name}: {was}");
+            let (two, mut files) = package(dir.path(), &of(name, 6, &[]));
+            run(&plan::build(&two, &known(&lib), choices(again), NOW), Some(&mut files), &lib, None);
+            assert_eq!(first(&lib).back, was, "{name} {again:?}");
+        }
+    }
 }
 
 #[test]
