@@ -3,7 +3,7 @@
      Changing a choice builds it again. Import writes it, with Stop. -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import type { CardRow, ImportPlan } from "../core/api";
+  import type { ImportPlan } from "../core/api";
   import Again from "./Again.svelte";
   import Check from "./Check.svelte";
   import Columns from "./Columns.svelte";
@@ -15,7 +15,7 @@
   import Table from "./Table.svelte";
   import Types from "./Types.svelte";
   import Undone from "./Undone.svelte";
-  import { ImportView } from "./view.svelte";
+  import { ImportView, type Checking } from "./view.svelte";
 
   const { flow, plan }: { flow: ImportFlow; plan: ImportPlan } = $props();
   const view = new ImportView(untrack(() => plan));
@@ -44,10 +44,9 @@
     await turnTo("[data-pick=which]");
   }
 
-  async function toCheck(card: CardRow, path: readonly string[]) {
-    if (card.check === null) return;
+  async function toCheck(card: Checking) {
     view.show("check", plan);
-    view.checking = { key: card.key, path, group: { type: card.type, why: card.check.why } };
+    view.checking = card;
     view.isCardOpen = true;
     // Its heading takes the focus once it's read.
     view.isWanted = true;
@@ -91,7 +90,7 @@
     {:else if view.tab === "check"}
       <Check {flow} {plan} {view} {typeWords} />
     {:else}
-      {#if plan.rows.length > 1}<Table {flow} {plan} {view} ontype={(id) => void toType(id)} oncheck={(card, path) => void toCheck(card, path)} />{/if}
+      {#if plan.rows.length > 1}<Table {flow} {plan} {view} ontype={(id) => void toType(id)} oncheck={(card) => void toCheck(card)} />{/if}
       <NotComing {plan} />
     {/if}
   {/if}

@@ -21,8 +21,8 @@
   import { fitting } from "./tag-fit";
   import TickBox from "./TickBox.svelte";
   import { deckTree, fullName, named, type Deck } from "./tree";
-  import type { ImportView } from "./view.svelte";
-  import { checkTitle, n, plural, stateWords, TEXT_WORDS } from "./words";
+  import type { Checking, ImportView } from "./view.svelte";
+  import { checkTitle, n, plural, stateWords, TEXT_WORDS, toCheckWords } from "./words";
 
   interface Props {
     flow: ImportFlow;
@@ -30,8 +30,8 @@
     view: ImportView;
     /** Shows a source type's fields. */
     ontype: (id: string) => void;
-    /** Shows a card to check, in the deck at `path`. */
-    oncheck: (card: CardRow, path: readonly string[]) => void;
+    /** Shows a card to check. */
+    oncheck: (card: Checking) => void;
   }
 
   const { flow, plan, view, ontype, oncheck }: Props = $props();
@@ -99,10 +99,16 @@
   {@const intoWords = into ? (into.name ?? NO_COLLECTION) : "Mixed"}
   {@const kindWords = row.kind.value === null ? "Mixed" : kindOf(row.kind.value).name}
   {@const tagWords = row.tags.map((t) => t.name).join(", ")}
-  <div class="row" class:all={deck === null} class:top={row.path.length === 1} class:deep={row.path.length > 3} class:off role="row" data-row={row.path.join("/")}>
+  <div class="row" class:all={deck === null} class:top={row.path.length === 1} class:deep={row.path.length > 3} class:asking={deck !== null && row.asks !== null} class:off role="row" data-row={row.path.join("/")}>
     <div class="cell name" role="rowheader" style:--depth={Math.max(0, row.path.length - 1)}>
       {@render box(row.tick, name, (on) => void flow.choose((choices) => tickDeck(choices, plan, row.path, on)))}
-      {#if deck && row.total > 0}<DeckName {deck} inside={deck.inside.length} open={open.has(deck.id)} ontoggle={() => toggle(deck.id)} />{:else}<b class="open">{named(row)}</b>{/if}
+      <div class="titled">
+        {#if deck && row.total > 0}<DeckName {deck} inside={deck.inside.length} open={open.has(deck.id)} ontoggle={() => toggle(deck.id)} />{:else}<b class="open">{named(row)}</b>{/if}
+        {#if deck && row.asks}
+          {@const { cards, first } = row.asks}
+          <button type="button" class="to-check" aria-label="{toCheckWords(cards)} in {name}" data-check-deck onclick={() => oncheck({ key: first.key, path: first.path, group: { type: first.type, why: first.why } })}><span>{toCheckWords(cards)}</span></button>
+        {/if}
+      </div>
     </div>
     <div class="cell number" role="cell" title="{n(row.cards)} of {plural(row.total, "card")} come in" data-row-cards>{n(row.cards)}</div>
     {#snippet collection()}{#if into?.name !== null}<Icon name="folder" />{/if}{@render value(row.collection, intoWords)}{#if isNew && row.collection.differ === 0}<em>New</em>{/if}{/snippet}
@@ -148,7 +154,7 @@
     </div>
     <div class="cell number" role="cell"></div>
     {#if asks !== null}
-      <div class="cell" role="cell"><button type="button" class="value asks" aria-label="{checkTitle(asks)}: check {name}" data-check-card onclick={() => oncheck(card, deck.row.path)}>{checkTitle(asks)}</button></div>
+      <div class="cell" role="cell"><button type="button" class="value asks" aria-label="{checkTitle(asks)}: check {name}" data-check-card onclick={() => oncheck({ key: card.key, path: deck.row.path, group: { type: card.type, why: asks } })}>{checkTitle(asks)}</button></div>
     {:else}<div class="cell state" role="cell" data-card-state>{stateWords(card, plan)}</div>{/if}
     {#snippet kind()}<span class="words">{kindOf(card.kind).name}</span>{/snippet}
     {@render cell(ref, "kind", name, card, !card.included || !card.takes || card.kind === "picture", own.kind !== undefined, kindOf(card.kind).name, kind)}
@@ -332,6 +338,63 @@
     font-weight: 700;
   }
 
+  /* A name and what is beside it, which goes under it where both don't fit. */
+  .titled {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .to-check {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-height: 1.75rem;
+    margin-inline-start: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+
+  /* As the number on To check, which it opens. */
+  .to-check span {
+    padding: 0 0.5rem;
+    border-radius: 999px;
+    background: var(--select);
+    color: var(--ink);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.5rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .to-check:hover span {
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  /* With the count under the name, the rest of the row lines up with the name. */
+  .asking {
+    --line-height: 2.75rem;
+  }
+
+  .asking > .cell:not(.name) {
+    align-self: start;
+    min-height: var(--line-height);
+  }
+
+  .asking > .name {
+    align-items: start;
+  }
+
+  .asking > .name :global(:is(label, [data-open-deck])) {
+    min-height: var(--line-height);
+  }
+
   .under {
     min-width: var(--least);
   }
@@ -346,6 +409,33 @@
 
   :global(.app:not(.wide)) :is(.open, .value) {
     min-height: 2.75rem;
+  }
+
+  :global(.app.wide) .asking.top {
+    --line-height: 3rem;
+  }
+
+  /* Under every name, in line with it, and big enough to press. */
+  :global(.app:not(.wide)) .titled > :global([data-open-deck]) {
+    flex-basis: 100%;
+  }
+
+  :global(.app:not(.wide)) .to-check {
+    align-items: start;
+    min-height: 2.75rem;
+    margin-inline: 1.375rem auto;
+  }
+
+  /* Text so large the name has the width to itself: so has the count. */
+  @container (max-width: 14rem) {
+    :global(.app:not(.wide)) .to-check {
+      flex-shrink: 1;
+      margin-inline-start: 0;
+    }
+
+    .to-check span {
+      white-space: normal;
+    }
   }
 
   :global(.app:not(.wide)) .collection .value > :global(.icon) {

@@ -123,6 +123,9 @@ const CHECK_TITLES: Readonly<Partial<Record<SkipWhy, string>>> = {
 
 export const checkTitle = (why: SkipWhy): string => CHECK_TITLES[why] ?? SHORT_SKIP[why];
 
+/** How many cards of a deck are still to settle, beside its name. */
+export const toCheckWords = (count: number): string => `${n(count)} to check`;
+
 /** Where a field goes, under its name. */
 export const WHERE_WORDS: Readonly<Record<FieldSide, string>> = { front: "Front", back: "Back", extra: "Extra", picture: "Picture", tags: "Tags", out: "Left out" };
 

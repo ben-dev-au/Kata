@@ -70,6 +70,11 @@ impl TableCard {
         self.source_type.map_or_else(String::new, |id| id.to_string())
     }
 
+    /// What it lacks, while that is still to settle.
+    fn asks(&self) -> Option<SkipWhy> {
+        self.check.filter(|check| check.stands == Stands::Asks).map(|check| check.why)
+    }
+
     /// The card here that takes nothing of the file's, if it is one. One
     /// that would, but can't be made, is shown as the file has it, with why.
     #[must_use]
@@ -142,11 +147,32 @@ pub struct DeckRow {
     pub types: Vec<RowType>,
     /// The groups left out together that have cards inside.
     pub left: Vec<(String, SkipWhy)>,
+    /// Its cards still to settle; none when there are none.
+    pub asks: Option<RowAsks>,
     /// The first [`ROW_TAGS`] of its tags that come in, those added on the
     /// row first, then those added above, then the most used.
     pub tags: Vec<RowTag>,
     /// How many tags come in.
     pub tag_count: u32,
+}
+
+/// The cards still to settle in a deck and the decks inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowAsks {
+    pub cards: u32,
+    /// Where they start: the deck's own come before those inside it.
+    pub first: AskingCard,
+}
+
+/// A card still to settle, and what it lacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskingCard {
+    pub key: String,
+    /// The deck it is in.
+    pub path: Vec<String>,
+    /// As `PlannedType::id`; empty for text.
+    pub type_id: String,
+    pub why: SkipWhy,
 }
 
 /// The cards of one source type in a deck.
@@ -343,6 +369,8 @@ struct Sum {
     /// Each source type's cards, and those in no deck inside.
     types: BTreeMap<i64, (u32, u32)>,
     left: BTreeSet<(Option<i64>, SkipWhy)>,
+    /// Those still to settle.
+    asks: u32,
     /// The cards that take what's chosen, and where those new here go.
     taking: Shown,
     /// The rest, as they are here.
@@ -363,6 +391,7 @@ impl Sum {
             let held = self.types.entry(id).or_default();
             *held = (held.0 + 1, held.1 + 1);
         }
+        self.asks += u32::from(card.asks().is_some());
         if let Some(check) = card.check.filter(|c| c.together && c.stands == Stands::Left) {
             self.left.insert((card.source_type, check.why));
         }
@@ -388,6 +417,7 @@ impl Sum {
             self.types.entry(id).or_default().0 += cards;
         }
         self.left.extend(&other.left);
+        self.asks += other.asks;
         self.taking.add(&other.taking);
         self.staying.add(&other.staying);
     }
@@ -505,9 +535,24 @@ impl Table {
                 .iter()
                 .map(|(id, why)| (id.map_or_else(String::new, |id| id.to_string()), *why))
                 .collect(),
+            asks: self.asks(path, sum.asks),
             tags,
             tag_count,
         }
+    }
+
+    /// The `cards` still to settle at `path` and in the decks inside it.
+    fn asks(&self, path: &[String], cards: u32) -> Option<RowAsks> {
+        if cards == 0 {
+            return None;
+        }
+        let first = self.within(path).find_map(|(deck, held)| {
+            held.iter().find_map(|card| {
+                let why = card.asks()?;
+                Some(AskingCard { key: card.key.clone(), path: deck.clone(), type_id: card.type_id(), why })
+            })
+        })?;
+        Some(RowAsks { cards, first })
     }
 
     /// Every tag on the cards at `path` and in the decks inside it, left
@@ -594,7 +639,7 @@ impl Table {
                 together: 0,
             });
             group.cards += 1;
-            if check.stands == Stands::Asks {
+            if card.asks().is_some() {
                 group.asks += 1;
                 if card.given.is_some() || choices.settled.contains_key(&card.key) {
                     group.alone.push(Waiting {

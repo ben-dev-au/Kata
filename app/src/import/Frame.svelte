@@ -275,6 +275,11 @@
       box-shadow: none;
     }
 
+    /* A column like the others now, to be scrolled back to. */
+    :global(.app:not(.wide)) .head > :global(.name) {
+      scroll-snap-align: start;
+    }
+
     .scroll :global(.name)::after {
       display: none;
     }

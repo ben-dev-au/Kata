@@ -8,8 +8,8 @@ use kata_core::ids::{CardId, DeckId, PromptKey};
 use kata_core::model::CardKind;
 use kata_core::store::{HeldAnswers, SourceState as Here};
 use kata_import::plan::{
-    self, Alone, CardState, Choices, FieldText, Fill, Held, ImportPlan, Index, RowChoice, Settle, Side,
-    SkipWhy, Stands, Tick, Together, TypeChoice, Waiting, With,
+    self, Alone, CardState, Choices, DeckRow, FieldText, Fill, Held, ImportPlan, Index, RowChoice, Settle,
+    Side, SkipWhy, Stands, Tick, Together, TypeChoice, Waiting, With,
 };
 use kata_import::text::{self, Role};
 use kata_import::{
@@ -500,6 +500,50 @@ fn a_type_says_what_it_lacks_and_a_decks_row_how_many_of_each_it_holds() {
     let held = |at: usize| rows[at].types.iter().map(|t| (&*t.id, t.cards, t.own)).collect::<Vec<_>>();
     assert_eq!(held(1), [("1", 1, 1), ("2", 3, 2)]);
     assert_eq!(held(2), [("2", 1, 1)]);
+}
+
+#[test]
+fn a_decks_row_counts_the_cards_still_to_check_and_names_the_first() {
+    let mut package = package(&[
+        (1, BASIC, &["sol", "sun"]),
+        (2, VOCAB, &["ir", "eer", ""]),
+        (2, BASIC, &["ver", ""]),
+        (1, BASIC, &["", "moon"]),
+    ]);
+    package.decks.insert(3, vec!["Other".to_string()]);
+    package.notes.push(Note { id: 9, guid: "g9".into(), ..package.notes[0].clone() });
+    package.cards.push(SourceCard { id: 90, note: 9, deck: 3, ..package.cards[0].clone() });
+    let (words, verbs) = (vec!["Words".to_string()], vec!["Words".to_string(), "Verbs".to_string()]);
+    let asked = |choices: &Choices| {
+        let plan = planned(&package, choices);
+        let all: u32 = plan.table.checks(choices).iter().map(|g| g.asks).sum();
+        let rows = plan.table.rows(choices, &plan.collections);
+        assert_eq!(rows[0].asks.as_ref().map_or(0, |a| a.cards), all, "as many as are listed to check");
+        let told =
+            |row: &DeckRow| row.asks.clone().map(|a| (a.cards, a.first.key, a.first.path, a.first.why));
+        rows.iter().map(|row| (row.path.join("/"), told(row))).collect::<Vec<_>>()
+    };
+    let vocab_first = Some((2, key(2), verbs.clone(), NO_BACK));
+    let mut choices = asking();
+    assert_eq!(
+        asked(&choices),
+        [
+            (String::new(), Some((3, key(4), words.clone(), SkipWhy::EmptyFront))),
+            ("Other".into(), None),
+            // Its own before those inside it.
+            ("Words".into(), Some((3, key(4), words, SkipWhy::EmptyFront))),
+            ("Words/Verbs".into(), vocab_first.clone()),
+        ]
+    );
+    // One settled is no longer counted, kept or left out; nor one of a deck left out.
+    choices.settled.insert(key(4), alone(front(With::Words("luna".into()))));
+    choices.settled.insert(key(3), alone(Settle::Out));
+    let one = Some((1, key(2), verbs.clone(), NO_BACK));
+    assert_eq!(asked(&choices)[2..], [("Words".into(), one.clone()), ("Words/Verbs".into(), one)]);
+    choices.decks.insert(verbs, RowChoice { include: Some(false), ..RowChoice::default() });
+    assert!(asked(&choices).iter().all(|(_, told)| told.is_none()));
+    // With no one to ask, none waits.
+    assert!(asked(&Choices::default()).iter().all(|(_, told)| told.is_none()));
 }
 
 #[test]
