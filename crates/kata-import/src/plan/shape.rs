@@ -8,7 +8,7 @@ use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
 use kata_render::{
-    ClozeAnswer, Reads, all_cloze_answers, answer_alone, blank_clozes, fill_clozes, starts_html_block,
+    ClozeAnswer, Reads, all_cloze_answers, answer_alone, blank_clozes, fill_clozes, opens_html,
 };
 
 use super::SkipWhy;
@@ -63,16 +63,33 @@ impl Shape {
     fn uncloze(self, kind: CardKind) -> Shape {
         let answer = if kind == CardKind::Typed {
             let answers = all_cloze_answers(&self.front);
-            let answers: Vec<_> = answers.into_values().flatten().map(|a| outside(&a)).collect();
-            // A block of code or HTML stands apart from the answers beside it.
-            let has_block = answers.iter().any(|a| a.starts_with("```") || starts_html_block(a));
-            answers.join(if has_block { "\n\n" } else { ", " })
+            join_answers(&answers.into_values().flatten().collect::<Vec<_>>())
         } else {
             fill_clozes(&self.front).into_owned()
         };
         let front = blank_clozes(&self.front, false).into_owned();
         Shape { kind, front, back: answer, extra: join_two(self.back, self.extra) }
     }
+}
+
+/// The answers of a card as one text that shows each as its card does.
+fn join_answers(answers: &[ClozeAnswer<'_>]) -> String {
+    let made: Vec<_> = answers.iter().map(outside).collect();
+    // A block of code stands apart from the answers beside it.
+    if made.iter().any(|a| a.starts_with("```")) {
+        return made.join("\n\n");
+    }
+    let line = made.join(", ");
+    if !opens_html(&line) {
+        return line;
+    }
+    // All of the line is in the block of HTML its first answer opens, where
+    // only the signs of HTML count.
+    let in_html = |answer: &ClozeAnswer<'_>| match answer.reads {
+        Reads::AsWritten => answer.text.trim().replace('&', "&amp;").replace('<', "&lt;"),
+        Reads::Html | Reads::Markdown => answer.text.trim().to_owned(),
+    };
+    answers.iter().map(in_html).collect::<Vec<_>>().join(", ")
 }
 
 /// A cloze's answer as Markdown that shows it outside its card as inside it:
@@ -200,18 +217,24 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_after_a_block_of_html_isnt_read_as_part_of_it() {
-        let made = |first: &str| {
-            let front =
-                format!("<table><tr><td>{{{{c1::{first}}}}}</td><td>{{{{c2::a*b*c}}}}</td></tr></table>");
+    fn an_answer_beside_a_block_of_html_shows_as_it_did_in_its_card() {
+        let made = |first: &str, second: &str| {
+            let cells = format!("<td>{{{{c1::{first}}}}}</td><td>{{{{c2::{second}}}}}</td>");
+            let front = format!("<table><tr>{cells}</tr></table>\n\n`{{{{c3::a*b < c}}}}`");
             shape(CardKind::Cloze, &front, "", "").asked(Some(CardKind::Typed)).unwrap().back
         };
-        for block in ["<ul><li>heat</li></ul>", "<pre>a</pre>", "<DIV>a</DIV>", "<h2>a</h2>"] {
-            assert_eq!(made(block), format!("{block}\n\na\\*b\\*c"));
+        // What follows a block on its line is in it, and Markdown isn't read there.
+        for block in
+            ["<ul><li>heat</li></ul>", "<pre>a</pre>", "<DIV>a</DIV>", "<center>a</center>", "</li><li>a"]
+        {
+            assert_eq!(made(block, "x*y*z"), format!("{block}, x*y*z, a*b &lt; c"));
+            assert_eq!(made(block, "https://a.org/x_y"), format!("{block}, https://a.org/x_y, a*b &lt; c"));
         }
-        for inline in ["<b>heat</b>", "one<br>two", "heat <b>it</b>"] {
-            assert_eq!(made(inline), format!("{inline}, a\\*b\\*c"));
+        // Anywhere else on a line, HTML opens no block.
+        for inline in ["<b>heat</b>", "one<br>two", r#"<img src="a.png">"#] {
+            assert_eq!(made(inline, "x*y*z"), format!(r"{inline}, x\*y\*z, a\*b \< c"));
         }
+        assert_eq!(made("Paris", "<div>Rome</div>"), r"Paris, <div>Rome</div>, a\*b \< c");
     }
 
     #[test]

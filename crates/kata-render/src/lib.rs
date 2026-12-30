@@ -23,7 +23,7 @@ mod segment;
 #[path = "../tests/common/timing.rs"]
 mod timing;
 
-pub use answer::{ClozeAnswer, Reads, all_cloze_answers, cloze_answers, starts_html_block};
+pub use answer::{ClozeAnswer, Reads, all_cloze_answers, cloze_answers, opens_html};
 pub use clock::{MAX_FIELD_TIME, RenderClock, SLOW_FIELD_TIME};
 pub use cloze::{blank_clozes, cloze_numbers, fill_clozes};
 pub use picture::{Form, Image, Picture, PictureBox, box_value, picture_numbers, without_boxes};

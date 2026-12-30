@@ -157,13 +157,16 @@ fn is_maths(text: &str) -> bool {
     inside("$$").or_else(|| inside("$")).is_some_and(|maths| !maths.is_empty() && !maths.contains('$'))
 }
 
-/// Whether HTML starts with a tag that opens a block: Markdown reads what
-/// follows on its lines, to the next empty one, as part of it.
+/// Whether `markdown` starts with a block of HTML, in which nothing else is
+/// read as Markdown.
 #[must_use]
-pub fn starts_html_block(html: &str) -> bool {
-    let Some(tag) = html.trim_start().strip_prefix('<') else { return false };
-    let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
-    name != "br" && breaks_line(&name)
+pub fn opens_html(markdown: &str) -> bool {
+    if !markdown.trim_start().starts_with('<') {
+        return false;
+    }
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, markdown, &markdown::options());
+    root.first_child().is_some_and(|first| matches!(first.data().value, NodeValue::HtmlBlock(_)))
 }
 
 /// The text HTML shows: its entities their characters, and its tags gone, a
