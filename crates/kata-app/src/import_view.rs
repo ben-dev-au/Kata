@@ -188,6 +188,10 @@ pub struct PlanView {
 pub struct CardAt {
     pub key: String,
     pub path: Vec<String>,
+    /// What the card reads, while how it was settled by itself holds: to be
+    /// told if it's settled so again in a later import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reads: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -507,7 +511,11 @@ pub fn plan_view(
             .table
             .chosen_cards(choices)
             .into_iter()
-            .map(|(key, path)| CardAt { key, path })
+            .map(|(card, path)| CardAt {
+                key: card.key.clone(),
+                path: path.to_vec(),
+                reads: card.reads.clone(),
+            })
             .collect(),
         types: plan.types.iter().map(type_view).collect(),
         checks: checks.iter().map(GroupView::from).collect(),

@@ -204,6 +204,8 @@ export class FakeImports {
   #dropped: ImportId | null = null;
   /** Batches an import writes before it waits, for tests; `null` for no wait. */
   #pauseAfter: number | null = null;
+  /** The backs given since, in the files packages were made from, to their cards by their keys. */
+  readonly #mended = new Map<string, string>();
 
   #add(name: string, text: string | null): ImportId {
     // As the core: at most MAX_OPEN, letting go of the oldest not running.
@@ -280,7 +282,9 @@ export class FakeImports {
     const stands = (i: number): CardRow["state"] => (i < AGAIN_NEW ? "new" : i < AGAIN_NEW + AGAIN_CHANGED ? "changed" : name.includes("deleted") && i === count - 1 ? "deleted" : "same");
     const known = this.#cameIn.get(found.name);
     const gapped = name.includes("gaps");
-    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1, name.includes("split")) : [])].map((card, i): SourceCard => {
+    const all = [...madeUpCards(count, name.includes("deep")), ...(gapped ? gappedCards(name.includes("huge") ? 300 : name.includes("large") ? 60 : 12, !name.includes("both") ? 0 : name.includes("two") ? 2 : 1, name.includes("split")) : [])].map((made, i): SourceCard => {
+      const back = this.#mended.get(made.key);
+      const card = back === undefined ? made : { ...made, fields: made.fields.map((field, at) => (at === 1 ? back : field)) };
       if (!matched || card.why !== undefined) return card;
       const here = known?.get(card.key);
       return here === undefined ? card : { ...card, state: stands(i), edited: i === AGAIN_EDITED, here };
@@ -330,7 +334,7 @@ export class FakeImports {
     // What a row says of itself, not what it asks: changed, it's the same row.
     const said = new Set((header ? (all[0] ?? []) : []).flatMap((heading, i) => (["tags", "deck", "type", "id"].includes(heading.toLowerCase()) ? [i] : [])));
     // A row told something of its own is the same as another by what its deck makes of it.
-    const asDeck = new Chosen({ ...chosen.options, cards: {} });
+    const asDeck = new Chosen({ ...chosen.options, cards: {}, settled: {} });
     let repeats = 0;
     let stay = 0;
     const cards = body.flatMap((fields, i) => {
@@ -343,7 +347,7 @@ export class FakeImports {
       const front = fields.filter((_, at) => sides[at] === "front").join("\n\n");
       const source: SourceCard = { key, path: [name], type: null, kind: HAS_CLOZE.test(front) ? "cloze" : "basic", fields, tags: [], text: notes ? null : "plain", state: card === undefined ? "new" : "same", ...(card === undefined ? {} : { here: card }) };
       const made = make(source, sides, chosen, () => false);
-      const read = make({ ...source, state: "new" }, sides, chosen.card(key) === undefined ? chosen : asDeck, () => false);
+      const read = make({ ...source, state: "new" }, sides, asDeck, () => false);
       const sameAs = read.why === null ? `${read.input.front.toLowerCase()}\u0000${read.input.back.toLowerCase()}` : row;
       if (seen.has(sameAs)) {
         repeats += 1;
@@ -386,7 +390,7 @@ export class FakeImports {
       collections: places.collections.map((c) => (c === "nowhere" ? { id: null, name: null } : "id" in c ? { id: c.id, name: here.find((h) => h.id === c.id)?.name ?? "" } : { id: null, name: c.name })),
       cards: cards.filter((c) => c.written).length,
       rows,
-      cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined || chosen.options.settled?.[c.source.key] !== undefined).map((c) => ({ key: c.source.key, path: c.source.path })),
+      cardsAt: cards.filter((c) => chosen.card(c.source.key) !== undefined || chosen.options.settled?.[c.source.key] !== undefined).map((c) => ({ key: c.source.key, path: c.source.path, ...(c.reads === null ? {} : { reads: c.reads }) })),
       skipped: [...skips].map(([why, count]) => ({ why, count })),
       comesBack: [],
     };
@@ -574,5 +578,10 @@ export class FakeImports {
 
   resume(): void {
     this.#pauseAfter = null;
+  }
+
+  /** Tests: the package's card kept by `key` has `back` from now on. */
+  mend(key: string, back: string): void {
+    this.#mended.set(key, back);
   }
 }

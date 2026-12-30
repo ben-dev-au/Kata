@@ -485,6 +485,21 @@ test("fields chosen by their places are let go once the type has others", async 
   expect([Object.keys(other?.fields ?? {}), [...(other?.settled.keys() ?? [])]]).toEqual([[], ["anki:gap-word-1", "anki:gap-word-2"]]);
 });
 
+test("a card mended in its file since is held to nothing said of it before", async () => {
+  const core = new FakeCore();
+  const flow = await choosing(core, "gaps.apkg");
+  const back = { path: BONES.path, card: "anki:gap-back" };
+  await flow.choose((c) => settleOne(c, back, { type: "1", why: "emptyBack" }, "out"));
+  await importing(flow);
+  // The file as it was: still left out.
+  const again = await choosing(core, "gaps.apkg");
+  const standing = async (of: ImportFlow) => (await of.cards(BONES.path, 0, 50)).find((c) => c.key === back.card);
+  expect((await standing(again))?.included).toBe(false);
+  core.mendCard(back.card, "An answer since");
+  const mended = await choosing(core, "gaps.apkg");
+  expect(await standing(mended)).toMatchObject({ included: true, check: null });
+});
+
 test("the decks ticked since cards were left out are kept with that, and one damaged isn't read", async () => {
   const core = new FakeCore();
   const plan = (await choosing(core, "gaps.apkg")).plan as ImportPlan;

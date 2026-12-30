@@ -69,7 +69,7 @@ function isTypes(value: unknown): boolean {
   return value === undefined || (isObject(value) && Object.values(value).every((t) => isObject(t) && (t["kind"] === undefined || typeof t["kind"] === "string") && (t["out"] === undefined || typeof t["out"] === "boolean")));
 }
 
-const isSettledCard = (value: unknown) => Array.isArray(value) && typeof value[0] === "string" && isSettled(value[1]) && isWords((value[1] as Record<string, unknown>)["path"]);
+const isSettledCard = (value: unknown) => Array.isArray(value) && typeof value[0] === "string" && isSettled(value[1]) && isWords((value[1] as Record<string, unknown>)["path"]) && ["string", "undefined"].includes(typeof (value[1] as Record<string, unknown>)["reads"]);
 
 /** Whether `value`, read from the device, is what was kept for a file: it may be damaged. */
 function isKept(value: unknown): value is Kept {

@@ -33,6 +33,11 @@ impl Fill {
         }
     }
 
+    /// Whether both sides are asked of the one field.
+    fn is_one_field(&self) -> bool {
+        matches!((&self.front, &self.back), (Some(With::Field(front)), Some(With::Field(back))) if front == back)
+    }
+
     /// Where the fields go once these take their sides: whatever filled a
     /// side before gives way.
     pub(super) fn placed(&self, sides: &[Side]) -> Vec<Side> {
@@ -76,6 +81,10 @@ pub enum Settle {
 pub struct Alone {
     pub why: SkipWhy,
     pub settle: Settle,
+    /// What the card read then, by [`TableCard::reads`](super::TableCard),
+    /// if it was settled in an earlier import. Mended in the file since, it
+    /// is held to nothing it lacked before.
+    pub reads: Option<String>,
 }
 
 /// How the cards of a type that lack the same are settled together.
@@ -162,12 +171,22 @@ const fn can_be_settled(why: SkipWhy) -> bool {
 }
 
 impl<'c> Asking<'c> {
-    /// The card kept by `key`, in the deck at `path`.
-    pub fn new(choices: &'c Choices, key: &str, path: &'c [String], type_id: String) -> Self {
+    /// The card kept by `key`, in the deck at `path`, which reads as `reads`
+    /// says.
+    pub fn new(
+        choices: &'c Choices,
+        key: &str,
+        path: &'c [String],
+        type_id: String,
+        reads: impl FnOnce() -> String,
+    ) -> Self {
         let is_out = choices.cards.get(key).is_some_and(|row| row.include == Some(false));
         let alone = choices.settled.get(key).filter(|_| !is_out);
         let own = if is_out { Some(&Settle::Out) } else { alone.map(|alone| &alone.settle) };
-        let lacked = alone.filter(|alone| alone.settle != Settle::Asked).map(|alone| alone.why);
+        // Nothing chosen for a type gives a picture its hidden parts.
+        let holds = |alone: &&Alone| alone.settle != Settle::Asked && alone.why != SkipWhy::ImageOcclusion;
+        let is_as_it_was = |alone: &&Alone| alone.reads.as_ref().is_none_or(|was| *was == reads());
+        let lacked = alone.filter(holds).filter(is_as_it_was).map(|alone| alone.why);
         Asking { choices, own, lacked, path, type_id }
     }
 
@@ -244,6 +263,10 @@ impl<'c> Asking<'c> {
                     Settle::Out | Settle::Asked => continue,
                     Settle::Keep(given) => fill.or(given),
                 };
+                // The field that fills its other side can't fill this one too.
+                if given.is_one_field() {
+                    continue;
+                }
                 match keep(&given) {
                     Ok(card) => {
                         return Settled { fill: given, ..as_is(Ok(card), why, Stands::Kept, together) };

@@ -1612,7 +1612,13 @@ fn a_chosen_card_is_found_wherever_the_file_has_it_now() {
         choices.cards.insert(key.into(), RowChoice { include: Some(false), ..RowChoice::default() });
     }
     let (plan, _) = plan_with(&choices);
-    assert_eq!(plan.table.chosen_cards(&choices), [("anki:ser".to_string(), path("Spanish/Verbs"))]);
+    let chosen: Vec<_> = plan
+        .table
+        .chosen_cards(&choices)
+        .into_iter()
+        .map(|(card, path)| (card.key.clone(), path.to_vec()))
+        .collect();
+    assert_eq!(chosen, [("anki:ser".to_string(), path("Spanish/Verbs"))]);
 }
 
 #[test]

@@ -52,6 +52,9 @@ pub struct TableCard {
     pub check: Option<Check>,
     /// What it was given for one side, still lacking the other.
     pub given: Option<Box<Fill>>,
+    /// What it reads, told apart from what it reads once changed, while how
+    /// it was settled by itself holds; none for text, whose key tells that.
+    pub reads: Option<String>,
     /// The card it is here, if it's here and not deleted.
     here: Option<CardId>,
     /// Its tags, those left out included, by place in the table's names.
@@ -211,6 +214,7 @@ pub(super) struct Row<'a> {
     pub included: bool,
     pub check: Option<Check>,
     pub given: Option<Box<Fill>>,
+    pub reads: Option<String>,
     /// The card it is here, if it's here and not deleted.
     pub here: Option<&'a SourceState>,
     /// The tags the file gives it.
@@ -240,7 +244,9 @@ impl Filling {
         if let Some(here) = row.here.map(|state| state.collection) {
             put(self.stay.entry(path.to_vec()).or_default(), here);
         }
-        let Row { key, note, source_type, kind, state, written, takes, included, check, given, .. } = row;
+        let Row {
+            key, note, source_type, kind, state, written, takes, included, check, given, reads, ..
+        } = row;
         let here = row.here.map(|state| state.card);
         let card = TableCard {
             key,
@@ -254,6 +260,7 @@ impl Filling {
             takes,
             check,
             given,
+            reads,
             here,
             tags,
         };
@@ -602,19 +609,16 @@ impl Table {
             .filter(move |(_, card)| card.check.is_some_and(|c| c.why == why) && card.type_id() == type_id)
     }
 
-    /// The deck each card with a choice of its own is in, by the card's key.
+    /// Each card with a choice of its own, with the deck it is in.
     #[must_use]
-    pub fn chosen_cards(&self, choices: &Choices) -> Vec<(String, Vec<String>)> {
+    pub fn chosen_cards(&self, choices: &Choices) -> Vec<(&TableCard, &[String])> {
         if choices.cards.is_empty() && choices.settled.is_empty() {
             return Vec::new();
         }
         let chosen = |card: &&TableCard| {
             choices.cards.contains_key(&card.key) || choices.settled.contains_key(&card.key)
         };
-        let found = |(path, cards): (&Vec<String>, &Vec<TableCard>)| -> Vec<(String, Vec<String>)> {
-            cards.iter().filter(chosen).map(|card| (card.key.clone(), path.clone())).collect()
-        };
-        self.decks.iter().flat_map(found).collect()
+        self.all().filter(|(_, card)| chosen(card)).map(|(path, card)| (card, path)).collect()
     }
 
     /// The card in the deck at `path` with this key.

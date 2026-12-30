@@ -43,6 +43,10 @@ export interface MadeCard {
   check: CardCheck | null;
   /** What it was given for one side, while it waits for the other. */
   given: SidesGiven | null;
+  /** What it lacks as it shows. */
+  lacks: SkipWhy | null;
+  /** What it reads, while how it was settled by itself holds; none for text. */
+  reads: string | null;
   /** Its tags, those left out included. */
   tags: { name: string; kept: boolean }[];
   /** Whether it takes what is chosen; one that doesn't stays as it is here. */
@@ -132,11 +136,32 @@ const AS_IS: How = { fill: {}, whole: false };
 
 type Made = { why: SkipWhy | null; input: CardInput; tags: MadeCard["tags"] };
 
+/** Makes `input` the kind `asked` where it can be; whether it is a cloze that hides nothing. */
+function shape(source: SourceCard, input: CardInput, asked: CardKind | undefined, isAnswered: boolean): boolean {
+  const hasCloze = input.front.search(CLOZE) >= 0;
+  const own = source.type !== null ? source.kind : hasCloze ? "cloze" : "basic";
+  const isCloze = own === "cloze" && (hasCloze || !isAnswered);
+  input.kind = isCloze ? "cloze" : own === "cloze" ? "basic" : own;
+  const all = () => [input.back, input.extra].filter((text) => text !== "").join("\n\n");
+  if (asked === undefined || asked === "cloze") {
+    if (isCloze && !hasCloze) return true;
+    if (asked === "cloze" && hasCloze) input.kind = "cloze";
+  } else if (isCloze && hasCloze) {
+    Object.assign(input, { kind: asked, extra: all(), back: asked === "typed" ? hidden(input.front) : input.front.replace(CLOZE, "$1"), front: blanked(input.front) });
+  } else {
+    // One with no back can't be asked the other way, nor typed.
+    input.kind = asked !== "basic" && input.back === "" ? "basic" : asked;
+  }
+  if (input.kind === "cloze" && source.type !== null) Object.assign(input, { extra: all(), back: "" });
+  return false;
+}
+
 /** The card's fields as `sides` and `how` have them, or why they don't make a card. */
 function written(source: SourceCard, given: readonly FieldSide[], said: Said, how: How): Made {
   const sides = [...given];
   const at = (withThis: WithChoice | undefined) => (withThis !== undefined && "field" in withThis ? withThis.field : -1);
-  for (const to of ["front", "back"] as const) {
+  // One field asked for both: in text it is the front, in a package the back.
+  for (const to of source.type === null ? (["back", "front"] as const) : (["front", "back"] as const)) {
     if (how.fill[to] === undefined) continue;
     // What filled the side before gives way.
     sides.forEach((now, i) => (sides[i] = i === at(how.fill[to]) && now !== "picture" ? to : now === to ? "out" : now));
@@ -144,38 +169,34 @@ function written(source: SourceCard, given: readonly FieldSide[], said: Said, ho
   const side = (wanted: FieldSide) => source.fields.filter((text, i) => sides[i] === wanted && text !== "").join("\n\n");
   const words = (withThis: WithChoice | undefined, else_: string) => (withThis !== undefined && "words" in withThis ? withThis.words : else_);
   const input: CardInput = { kind: source.kind, front: words(how.fill.front, side("front")), back: words(how.fill.back, side("back")), extra: side("extra"), choices: [] };
-  const hasCloze = input.front.search(CLOZE) >= 0;
+  let isBare = false;
   if (source.kind === "picture") {
     // The picture under its question, then the boxes over it; it stays a picture card whatever is asked.
     const [boxes = "", picture = ""] = source.fields.filter((_, i) => sides[i] === "picture");
     input.front = [input.front, picture, how.whole ? "" : boxes].filter((text) => text !== "").join("\n\n");
     if (how.whole) Object.assign(input, { kind: "basic", back: input.back === "" ? input.extra : input.back, extra: input.back === "" ? "" : input.extra });
-  } else if (source.kind === "cloze" && !hasCloze) {
-    input.kind = "basic";
-  } else if (said.kind === "cloze" ? hasCloze : said.kind !== undefined) {
-    if (hasCloze && said.kind !== "cloze") {
-      input.extra = [input.back, input.extra].filter((text) => text !== "").join("\n\n");
-      input.back = said.kind === "typed" ? hidden(input.front) : input.front.replace(CLOZE, "$1");
-      input.front = blanked(input.front);
-    }
-    const oneSided = input.back === "" && (said.kind === "reversed" || said.kind === "typed");
-    input.kind = oneSided ? "basic" : (said.kind ?? source.kind);
+  } else {
+    isBare = shape(source, input, said.kind, how.fill.back !== undefined && input.back !== "");
   }
   const offered = new Set([...source.tags, ...side("tags").split(/[\s,]+/).filter((t) => t !== ""), ...said.add]);
   const tags = [...offered].map((name) => ({ name, kept: !said.out.has(name) }));
   input.tags = tags.filter((t) => t.kept).map((t) => t.name);
-  const lacksBack = input.back === "" && input.extra === "" && input.kind === "basic" && !how.whole;
-  const why = source.lost === true && !how.whole ? "imageOcclusion" : input.front === "" ? "emptyFront" : lacksBack ? (source.kind === "cloze" ? "noCloze" : "emptyBack") : null;
+  const lacksBack = input.back === "" && (source.type === null || input.extra === "") && input.kind !== "cloze" && input.kind !== "picture" && !how.whole;
+  const why = source.lost === true && !how.whole ? "imageOcclusion" : input.front === "" ? "emptyFront" : isBare ? "noCloze" : lacksBack ? "emptyBack" : null;
   return { why, input, tags };
 }
+
+/** What a package's card reads: changed in its file, it reads otherwise. */
+const readsOf = (source: SourceCard) => source.fields.join("\u0000");
 
 /** A card as it is settled, alone or with its type's others, and how it stands if it lacks something. */
 function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[], make: (how: How, sides?: readonly FieldSide[]) => Made): Pick<MadeCard, "why" | "check" | "given"> & { made: Made } {
   const first = make(AS_IS);
   const isChanged = chosen.options.fields?.[source.type ?? ""] !== undefined;
   const alone = chosen.card(source.key)?.include === false ? undefined : chosen.options.settled?.[source.key];
-  // One settled by itself keeps to that though it lacks nothing now.
-  const lacked = alone === undefined || alone.settle === "asked" ? null : alone.why;
+  // One settled by itself keeps to that though it lacks nothing now, unless it was mended in its file since.
+  const isAsItWas = alone?.reads === undefined || alone.reads === readsOf(source);
+  const lacked = alone === undefined || alone.settle === "asked" || alone.why === "imageOcclusion" || !isAsItWas ? null : alone.why;
   const why = first.why ?? (isChanged ? make(AS_IS, usual).why : null) ?? lacked;
   if (why === null || !SETTLED.has(why)) return { made: first, why: first.why, check: null, given: null };
   const own = chosen.card(source.key)?.include === false ? "out" : alone?.settle;
@@ -205,6 +226,8 @@ function settled(source: SourceCard, chosen: Chosen, usual: readonly FieldSide[]
       if (settle === "out" && (own !== undefined || at < since)) continue;
       if (settle === "out") return stands(made, "left", true, lacking);
       const given = { ...settle.keep, ...fill };
+      // The field that fills its other side can't fill this one too.
+      if (given.front !== undefined && given.back !== undefined && "field" in given.front && "field" in given.back && given.front.field === given.back.field) continue;
       const next = keep(given);
       if (next.why === null) return stands(next, "kept", own === undefined);
       if (next.why === lacking) continue;
@@ -221,12 +244,13 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const takes = source.state === "new" || back || takesFile(source.state, source.edited === true);
   const own = chosen.options.settled?.[source.key]?.settle;
   // One kept by itself comes in though its type is left out.
-  const include = chosen.said(source.path, source.key, typeof own === "object" ? null : source.type).include;
+  const type = typeof own === "object" ? null : source.type;
+  const include = chosen.said(source.path, source.key, type).include;
   const said = (takes ? chosen : NOTHING).said(source.path, source.key, source.type);
   const stays = !takes && source.here !== undefined;
   const isText = source.type === null;
-  // Only a card alone left out is still listed; one of a deck left out isn't.
-  const isAsked = source.why === undefined && takes && (include || chosen.card(source.key)?.include === false);
+  // Only a card alone left out is still listed; one of a deck or a type left out isn't.
+  const isAsked = source.why === undefined && takes && (include || (chosen.card(source.key)?.include === false && chosen.said(source.path, null, type).include));
   const found = isAsked ? settled(source, chosen, usual, (how, by = sides) => written(source, by, said, how)) : null;
   const { input, tags, why: unmade } = found?.made ?? written(source, sides, said, AS_IS);
   // A package's card that stays isn't read; a row of text always is.
@@ -238,7 +262,7 @@ export function make(source: SourceCard, sides: readonly FieldSide[], chosen: Ch
   const check = found?.check ?? null;
   const included = include && check?.stands !== "left";
   const state = why === null || check !== null ? (back ? "new" : source.state) : "skipped";
-  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, given: found?.given ?? null, tags, takes, written: included && takes && why === null };
+  return { source, input, included, text: source.text === null || (!takes && source.state !== "deleted") ? null : (said.text ?? source.text), state, why, check, given: found?.given ?? null, lacks: check === null ? why : unmade, reads: check !== null && own !== undefined && !isText ? readsOf(source) : null, tags, takes, written: included && takes && why === null };
 }
 
 /** The cards of each type that lack the same, the smallest group first. */
@@ -456,5 +480,5 @@ export function cardAs(card: MadeCard): CardAs | null {
   const { kind, front, back, extra, choices, tags = [] } = card.input;
   const stays = card.source.here !== undefined && !card.takes;
   if (card.why !== null && card.check === null && !stays) return null;
-  return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length, lacks: stays ? null : card.why };
+  return { kind, front, back, extra, choices, tags, images: stays ? 0 : (`${front}${back}${extra}`.match(/!\[/g) ?? []).length, lacks: stays ? null : card.lacks };
 }

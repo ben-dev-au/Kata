@@ -21,6 +21,7 @@ use super::places::{Here, Places};
 use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
 use super::table::{CardState, Filling, Row};
+use super::text::row_key;
 use super::{
     Again, AgainCounts, ImportPlan, Joins, MediaPlan, PlannedCard, PlannedDeck, PlannedType, Progress, Side,
     SkipWhy, Skips, Why, count, deck_name, dedupe, field_tags, source_prefix,
@@ -188,18 +189,27 @@ pub fn preview(package: &Package, index: &Index, choices: &Choices, at: usize) -
     let kind = made_kind(t.kind, &cards);
     let from = From { note, t, kind, placed, path: &path, said: &said, choices };
     let Settled { made, check, fill } = from.settled(package, index, &id);
-    let lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
+    let mut lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
     let mut fields = match (made, lacks) {
         (Err(_), Some(why)) => {
             let whole = why == SkipWhy::ImageOcclusion;
             let as_file = choices.alone(&id) == Some(&Settle::Asked);
+            let mut how = How { whole, as_file, bare: false, fill };
+            // One left out may have all it needs by now.
+            lacks = if whole { lacks } else { self::fields(package, index, &from, &how).err() };
             // Given one side it lacked, it shows that while the other waits.
-            fields(package, index, &from, &How { whole, as_file, bare: true, fill })?
+            how.bare = true;
+            self::fields(package, index, &from, &how)?
         }
         (made, _) => made?,
     };
     dedupe(&mut fields.changes.linked);
     Ok(Preview { new: fields.new, lacks, images: fields.changes.linked, inline: fields.inline })
+}
+
+/// What the note's fields hold, told apart from what they hold once changed.
+fn reads(note: &Note) -> String {
+    row_key("", note.fields.iter().map(|field| (0, field.as_str())))
 }
 
 /// The kind a note's type makes: an optional reverse the note never made
@@ -238,7 +248,8 @@ impl From<'_> {
         if !self.choices.asks {
             return Settled::plain(make(&How::default()));
         }
-        Asking::new(self.choices, id, self.path, self.note.mid.to_string()).settle(make)
+        let type_id = self.note.mid.to_string();
+        Asking::new(self.choices, id, self.path, type_id, || reads(self.note)).settle(make)
     }
 
     /// Whether its type is a cloze, whatever kind is made of it.
@@ -375,7 +386,11 @@ impl<'a> Reader<'a> {
         // listed as left out, unless its deck is too.
         let is_asked_in = self.choices.asks && deck.include;
         let said = own.map_or_else(|| deck.clone(), |row| deck.clone().then(row));
-        let (said, is_out) = said.of_type(self.choices.types.get(&note.mid.to_string()));
+        let of_type = self.choices.types.get(&note.mid.to_string());
+        let (said, is_out) = said.of_type(of_type);
+        // Unticked itself in a deck that is in, it is the card that is out.
+        let is_unticked = own.is_some_and(|row| row.include == Some(false));
+        let is_out = if is_unticked { deck.of_type(of_type).1 } else { is_out };
         // One kept by itself comes in though its type is left out.
         let is_out = is_out && !matches!(self.choices.alone(&id), Some(Settle::Keep(_)));
         let state = self.known.get(&id);
@@ -568,6 +583,10 @@ impl<'a> Planner<'a> {
             included: read.included,
             check: read.check,
             given: read.given.clone(),
+            reads: read
+                .check
+                .filter(|_| self.choices.settled.contains_key(&read.id))
+                .map(|_| reads(read.note)),
             here: state.filter(|state| !state.deleted),
             tags: &tags,
         };
@@ -969,7 +988,7 @@ fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fi
         None => front,
     };
     let kind = if how.whole { CardKind::Basic } else { *kind };
-    let shape = Shape { kind, front, back, extra }.answered(how.fill.back.is_some());
+    let shape = Shape { kind, front, back, extra }.answered(how);
     let Shape { kind, front, back, extra } = match shape.clone().asked(said.kind) {
         Ok(made) if !choices.asks || how.whole || !lacks_answer(made.kind, &made.back, &made.extra) => made,
         Ok(made) if how.bare => made,

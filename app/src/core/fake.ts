@@ -2158,6 +2158,11 @@ export class FakeCore implements CoreApi {
     return this.#imports.drop(name, text);
   }
 
+  /** Tests: a package's card kept by `key` was given `back` where it was made. */
+  mendCard(key: string, back: string): void {
+    this.#imports.mend(key, back);
+  }
+
   /** Tests: imports write `batches` and then wait, until `resumeImport`. */
   pauseImportAfter(batches: number): void {
     this.#imports.pauseAfter(batches);

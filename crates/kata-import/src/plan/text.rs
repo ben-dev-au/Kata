@@ -53,7 +53,7 @@ pub fn row_prefix(name: &str) -> Option<String> {
 }
 
 /// A row's key: `prefix` then its parts, hashed.
-fn row_key<'a>(prefix: &str, parts: impl IntoIterator<Item = (u8, &'a str)>) -> String {
+pub(super) fn row_key<'a>(prefix: &str, parts: impl IntoIterator<Item = (u8, &'a str)>) -> String {
     let mut hasher = Sha256::new();
     for (what, part) in parts {
         hasher.update([what]);
@@ -90,7 +90,10 @@ pub fn build_text(
         let key = plan.apart(row_of(text, prefix.as_deref(), at));
         let said = plan.said(&key.key);
         let read = |said: &Said, how: &How| read_row(text, roles, kind, at, said, how);
-        let as_deck = plan.as_deck(&key, |said| read(said, &How::default()));
+        // Kept by no key of its own, it is settled as the others are.
+        let as_deck = plan.as_deck(&key, |said| {
+            settled(&choices, &plan.deck, "", said, |how| read(said, how)).made.ok().map(|made| made.same())
+        });
         let mut row = read(&said, &How::default());
         let settled = settled(&choices, &plan.deck, &key.key, &said, |how| read(&said, how));
         if let Ok(Made { new, .. }) = &settled.made {
@@ -122,10 +125,13 @@ pub fn preview_text(
     let said = said_of(choices, &deck, key);
     let read = |how: &How| read_row(text, roles, kind, at, &said, how);
     let Settled { made, check, fill } = settled(choices, &deck, key, &said, read);
-    let lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
+    let mut lacks = check.filter(|c| c.stands != Stands::Kept).map(|c| c.why);
     let (new, inline) = match (made, lacks) {
         (Err(_), Some(_)) => {
-            let row = read(&How { fill, ..How::default() });
+            let how = How { fill, ..How::default() };
+            // One left out may have all it needs by now.
+            lacks = read(&how).card(&said).err();
+            let row = read(&how);
             let inline = row.inline.clone();
             (row.bare(&said), inline)
         }
@@ -140,6 +146,12 @@ struct Made {
     inline: Vec<Vec<u8>>,
     /// What converting the cells it shows changed.
     changes: Changes,
+}
+
+impl Made {
+    fn same(&self) -> Same {
+        same(&self.new, hashed(&self.inline))
+    }
 }
 
 /// The card the row kept by `key` makes as settled.
@@ -158,7 +170,8 @@ fn settled(
     if !choices.asks {
         return Settled::plain(make(&How::default()));
     }
-    Asking::new(choices, key, path, String::new()).settle(make)
+    // A row's key is what it reads: changed, it's another row.
+    Asking::new(choices, key, path, String::new(), String::new).settle(make)
 }
 
 /// The rows below the header.
@@ -233,7 +246,7 @@ fn read_row(text: &TextSource, roles: &[Role], kind: CardKind, at: usize, said: 
     }
     let [front, back, extra] = sides.map(|parts| parts.join("\n\n"));
     let kind = if !is_picture && has_cloze(&front) { CardKind::Cloze } else { kind };
-    read.shape = Some(Shape { kind, front, back, extra }.answered(how.fill.back.is_some()));
+    read.shape = Some(Shape { kind, front, back, extra }.answered(how));
     read
 }
 
@@ -251,7 +264,7 @@ pub fn build_notes(
     for (at, note) in notes.cards.iter().enumerate() {
         let key = plan.apart(note_key(note, prefix.as_deref(), at));
         let said = plan.said(&key.key);
-        let as_deck = plan.as_deck(&key, |_| read_note(note));
+        let as_deck = plan.as_deck(&key, |said| Some(same(&read_note(note).card(said).ok()?, hashed(&[]))));
         let made = read_note(note).card(&said);
         let made = made.map(|new| Made { new, inline: Vec::new(), changes: Changes::default() });
         plan.card(at, read_note(note), Settled::plain(made), as_deck, key, &said);
@@ -451,11 +464,9 @@ impl<'a> TextPlan<'a> {
 
     /// The text of a row told something of its own, as it would be without:
     /// one the same as another still is, whatever is chosen for either.
-    fn as_deck(&self, key: &RowKey, read: impl FnOnce(&Said) -> Read) -> Option<Same> {
-        self.choices.cards.get(&key.key)?;
-        let read = read(&self.deck_said);
-        let inline = hashed(&read.inline);
-        read.card(&self.deck_said).ok().map(|new| same(&new, inline))
+    fn as_deck(&self, RowKey { key, .. }: &RowKey, make: impl FnOnce(&Said) -> Option<Same>) -> Option<Same> {
+        let has_own = self.choices.cards.contains_key(key) || self.choices.settled.contains_key(key);
+        if has_own { make(&self.deck_said) } else { None }
     }
 
     fn card(
@@ -471,10 +482,9 @@ impl<'a> TextPlan<'a> {
         let given = settled.given();
         let Settled { made, check, .. } = settled;
 
-        let (tags, text) = (read.tags.clone(), read.text);
-        let file_kind = read.shape.as_ref().map_or(CardKind::Basic, |s| s.kind);
-        let text_of =
-            as_deck.or_else(|| made.as_ref().ok().map(|made| same(&made.new, hashed(&made.inline))));
+        let Read { tags, text, shape, .. } = read;
+        let file_kind = shape.map_or(CardKind::Basic, |s| s.kind);
+        let text_of = as_deck.or_else(|| made.as_ref().ok().map(Made::same));
         let repeats = text_of.map_or(again, |text| !self.seen.insert(text));
         if repeats {
             return self.skips.add(SkipWhy::Repeat, 1);
@@ -520,6 +530,7 @@ impl<'a> TextPlan<'a> {
             included,
             check,
             given,
+            reads: None,
             here,
             tags: &tags,
         };
