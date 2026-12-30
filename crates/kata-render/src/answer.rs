@@ -30,8 +30,11 @@ pub struct ClozeAnswer<'a> {
 pub enum Reads {
     /// As Markdown, inside its line.
     Markdown,
-    /// Sign for sign, as code, maths and blocks of HTML are.
+    /// Sign for sign, as code and maths are.
     AsWritten,
+    /// As HTML, in a block of it: its tags and entities count, and no sign
+    /// of Markdown does.
+    Html,
 }
 
 impl ClozeAnswer<'_> {
@@ -41,6 +44,7 @@ impl ClozeAnswer<'_> {
         match self.reads {
             Reads::Markdown => plain_text(&answer_alone(&self.text)),
             Reads::AsWritten => Plain { text: trimmed_lines(&self.text), code: false },
+            Reads::Html => Plain { text: trimmed_lines(&html_text(&self.text)), code: false },
         }
     }
 }
@@ -76,8 +80,7 @@ fn answers(text: &str, only: Option<NonZeroU16>) -> BTreeMap<NonZeroU16, Vec<Clo
     let mut written = if may_hold_code(text) && has_signs() { written(text, &kept) } else { HashMap::new() };
     let mut out: BTreeMap<NonZeroU16, Vec<ClozeAnswer<'_>>> = BTreeMap::new();
     for (c, occurrence) in clozes.iter().zip(1u32..).filter(|(c, _)| asked(c)) {
-        let shown = written.remove(&occurrence).map(|shown| (Cow::Owned(shown), Reads::AsWritten));
-        let (text, reads) = shown.unwrap_or_else(|| {
+        let (text, reads) = written.remove(&occurrence).unwrap_or_else(|| {
             let end = c.hint.filter(|_| kept.contains(&occurrence)).unwrap_or(c.close_start);
             (Cow::Borrowed(&text[c.content_start..end]), Reads::Markdown)
         });
@@ -92,23 +95,23 @@ fn may_hold_code(text: &str) -> bool {
     text.contains(['`', '~', '$', '<', '\t']) || text.contains("    ")
 }
 
-/// What the card shows of each cloze that sits whole in code, maths or a
-/// block of HTML, by its occurrence: read from the parsed field, so without
+/// Each cloze that sits whole in code, maths or a block of HTML, by its
+/// occurrence, and how that reads: taken from the parsed field, so without
 /// the marks of a quote or list the code is in. `kept` are the occurrences
 /// whose hint the card shows.
-fn written(text: &str, kept: &BTreeSet<u32>) -> HashMap<u32, String> {
+fn written(text: &str, kept: &BTreeSet<u32>) -> HashMap<u32, (Cow<'static, str>, Reads)> {
     let marked = cloze::mark(text);
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &marked.text, &markdown::options());
     let mut found = HashMap::new();
     for node in root.descendants() {
         let node = node.data();
-        let (literal, is_html) = match &node.value {
-            NodeValue::Code(code) => (&code.literal, false),
-            NodeValue::CodeBlock(code) => (&code.literal, false),
-            NodeValue::Math(math) => (&math.literal, false),
-            NodeValue::MathBlock(math) => (&math.literal, false),
-            NodeValue::HtmlBlock(html) => (&html.literal, true),
+        let (literal, reads) = match &node.value {
+            NodeValue::Code(code) => (&code.literal, Reads::AsWritten),
+            NodeValue::CodeBlock(code) => (&code.literal, Reads::AsWritten),
+            NodeValue::Math(math) => (&math.literal, Reads::AsWritten),
+            NodeValue::MathBlock(math) => (&math.literal, Reads::AsWritten),
+            NodeValue::HtmlBlock(html) => (&html.literal, Reads::Html),
             _ => continue,
         };
         for (occurrence, inside) in clozes_in(literal) {
@@ -117,8 +120,7 @@ fn written(text: &str, kept: &BTreeSet<u32>) -> HashMap<u32, String> {
             } else {
                 inside
             };
-            let answer = cloze::strip(answer);
-            found.insert(occurrence, if is_html { html_text(&answer) } else { answer.into_owned() });
+            found.insert(occurrence, (Cow::Owned(cloze::strip(answer).into_owned()), reads));
         }
     }
     found
@@ -146,7 +148,8 @@ fn clozes_in(literal: &str) -> Vec<(u32, &str)> {
     found
 }
 
-/// The text HTML shows: its tags gone, its entities their characters.
+/// The text HTML shows: its entities their characters, and its tags gone, a
+/// new line where one starts or ends a line of its own.
 fn html_text(html: &str) -> String {
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(html));
@@ -164,11 +167,49 @@ impl TokenSink for TextOnly {
     type Handle = ();
 
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
-        if let Token::CharacterTokens(text) = token {
-            self.0.borrow_mut().push_str(&text);
+        match token {
+            Token::CharacterTokens(text) => self.0.borrow_mut().push_str(&text),
+            Token::TagToken(tag) if breaks_line(&tag.name) => self.0.borrow_mut().push('\n'),
+            _ => {}
         }
         TokenSinkResult::Continue
     }
+}
+
+/// Whether what follows a tag of this name stands on a line of its own, or
+/// in another cell. Of the tags a card may hold.
+fn breaks_line(tag: &str) -> bool {
+    matches!(
+        tag,
+        "blockquote"
+            | "br"
+            | "dd"
+            | "details"
+            | "div"
+            | "dl"
+            | "dt"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "hr"
+            | "li"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+            | "ul"
+    )
 }
 
 #[cfg(test)]
@@ -181,7 +222,7 @@ mod tests {
 
     #[test]
     fn an_answer_says_whether_its_card_reads_it_as_markdown() {
-        use Reads::{AsWritten, Markdown};
+        use Reads::{AsWritten, Html, Markdown};
         for (field, text, reads) in [
             ("{{c1::*a*}}", "*a*", Markdown),
             ("`x` {{c1::*a*}}", "*a*", Markdown),
@@ -190,9 +231,9 @@ mod tests {
             ("${{c1::*a*}}$", "*a*", AsWritten),
             // The code's own lines, without the marks of the quote it is in.
             ("> ```\n> {{c1::*a*\n> *b*}}\n> ```", "*a*\n*b*", AsWritten),
-            ("<div>\n{{c1::<i>*a*</i> &lt;}}\n</div>", "*a* <", AsWritten),
+            ("<div>\n{{c1::<i>*a*</i> &lt;}}\n</div>", "<i>*a*</i> &lt;", Html),
             // A hint goes where the card shows one, as it does in HTML but not in code.
-            ("<div>\n{{c1::*a*::hint}}\n</div>", "*a*", AsWritten),
+            ("<div>\n{{c1::*a*::hint}}\n</div>", "*a*", Html),
             ("`{{c1::*a*::b}}`", "*a*::b", AsWritten),
             // One that starts or ends outside the code isn't in it.
             ("{{c1::`*a*`}}", "`*a*`", Markdown),

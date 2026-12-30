@@ -98,6 +98,23 @@ fn a_cloze_in_code_is_answered_as_it_is_written() {
     }
 }
 
+/// A list, a picture or lines in a block of HTML are no short answer: their
+/// words never run together into one.
+#[test]
+fn a_cloze_with_lines_in_html_is_not_asked() {
+    for hidden in [
+        "<ul><li>heat</li><li>stir</li></ul>",
+        "heat<br>stir",
+        "<p>heat</p><p>stir</p>",
+        r#"<img src="a.png">"#,
+    ] {
+        let front = format!("<table><tr><td>{{{{c1::{hidden}}}}}</td></tr></table>");
+        assert_eq!(answer_of(CardKind::Cloze, cloze(1), &front, ""), None, "{hidden:?}");
+    }
+    let bold = "<table><tr><td>{{c1::<b>heat</b> &amp; stir}}</td></tr></table>";
+    assert_eq!(answer_of(CardKind::Cloze, cloze(1), bold, ""), Some(text("heat & stir")));
+}
+
 /// Beside code, a cloze in prose is still read as Markdown, whatever spaces
 /// it starts with.
 #[test]

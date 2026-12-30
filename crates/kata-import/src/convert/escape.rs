@@ -86,7 +86,14 @@ pub(crate) fn escape_in(text: &str, open: &mut u32) -> String {
     let mut out = String::with_capacity(escaped.len() + 16);
     for c in escaped.chars() {
         match c {
-            ADDRESS => out.push_str(&links.next().unwrap_or_default()),
+            ADDRESS => {
+                let link = links.next().unwrap_or_default();
+                // A ! straight before a link's [ would make it an image.
+                if link.starts_with('[') && out.ends_with('!') {
+                    out.insert(out.len() - 1, '\\');
+                }
+                out.push_str(&link);
+            }
             c => out.push(c),
         }
     }
@@ -313,6 +320,10 @@ mod tests {
         assert_eq!(escape("- a"), "\\- a");
         assert_eq!(escape("12. b"), "12\\. b");
         assert_eq!(escape("#tag"), "#tag");
+        // Before a link, a ! would make it an image.
+        assert_eq!(escape("if !www.a.org"), r"if \![www.a.org](<http://www.a.org>)");
+        assert_eq!(escape(r"\!www.a.org"), r"\\\![www.a.org](<http://www.a.org>)");
+        assert_eq!(escape("!https://a.org"), "!<https://a.org>");
         assert_eq!(collapse("a \n\t b\u{a0}c"), "a b c");
         assert_eq!(wrap("  x ", "**", "**"), "  **x** ");
         assert_eq!(encode_uri("a b/ü.png"), "a%20b/%C3%BC.png");

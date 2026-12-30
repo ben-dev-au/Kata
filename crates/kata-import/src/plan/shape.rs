@@ -74,14 +74,19 @@ impl Shape {
 }
 
 /// A cloze's answer as Markdown that shows it outside its card as inside it:
-/// one from code with its signs escaped, or as a block when it has lines.
+/// one from code with its signs escaped, or as a block when it has lines, and
+/// one from a block of HTML as that HTML.
 fn outside(answer: &ClozeAnswer<'_>) -> String {
     match answer.reads {
         Reads::Markdown => answer_alone(&answer.text).into_owned(),
         Reads::AsWritten if answer.text.trim().contains('\n') => {
             fence(answer.text.trim_matches(['\n', '\r']), "")
         }
-        Reads::AsWritten => escape(answer.text.trim()),
+        // Words with no tag would be read as Markdown outside their block.
+        Reads::Html if answer.text.contains(['<', '&', '\n', '\r']) => {
+            answer_alone(&answer.text).into_owned()
+        }
+        Reads::AsWritten | Reads::Html => escape(answer.text.trim()),
     }
 }
 
@@ -168,6 +173,26 @@ mod tests {
         // Several lines keep their shape, and stand apart from other answers.
         let lines = "```\n{{c1::def f():\n    return a*b*c}}\nf() == {{c2::2*x*y}}\n```";
         assert_eq!(made(lines), "```\ndef f():\n    return a*b*c\n```\n\n2\\*x\\*y");
+    }
+
+    #[test]
+    fn an_answer_from_a_block_of_html_keeps_its_pictures_lists_and_lines() {
+        let made = |answer: &str| {
+            let front = format!("<table><tr><td colspan=\"2\">{{{{c1::{answer}}}}}</td></tr></table>");
+            shape(CardKind::Cloze, &front, "", "").asked(Some(CardKind::Typed)).unwrap().back
+        };
+        for html in [
+            r#"<img src="heart.png">"#,
+            "Paris<br>(<b>Seine</b>)",
+            "<ul><li>heat</li><li>stir</li></ul>",
+            "a &lt; b",
+            "one\ntwo",
+        ] {
+            assert_eq!(made(html), html);
+        }
+        // Words alone show there sign for sign, as they do in code.
+        assert_eq!(made("a*b*c"), r"a\*b\*c");
+        assert_eq!(made("- 5"), r"\- 5");
     }
 
     #[test]
