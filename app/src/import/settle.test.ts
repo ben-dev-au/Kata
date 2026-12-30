@@ -429,8 +429,8 @@ test("settling all tells each card settled by itself what its fields hold now", 
   expect(settled(settleAll(plan())(flow.choices, type(), WORDS, back))).toEqual({ path: BONES, ...WORDS, settle: back, held });
   // Said of it when its fields held something else.
   const before = (settle: SettleChoice): Choices => ({ ...flow.choices, settled: new Map([[both.card, { ...front, settle, held: ["words", "words", "nothing", "nothing"] }]]) });
-  for (const settle of ["asked", "out"] as const) expect(settled(settleAll(plan())(before(settle), type(), WORDS, back))).toMatchObject({ settle: back, held });
+  for (const settle of ["asked", "out"] as const) expect(settled(settleAll(plan())(before(settle), type(), WORDS, back))).toEqual({ path: BONES, ...WORDS, settle: back, held });
   // Of what it was given, only what the plan has it given stays.
-  expect(settled(settleAll(plan())(before(kept("emptyFront", { field: 1 })), type(), WORDS, back))).toMatchObject({ settle: { keep: { front: { field: 1 }, back: { field: MEANING } } }, held });
-  expect(settled(settleAll(plan())(before(kept("emptyFront", { words: "mine" })), type(), WORDS, back))).toEqual({ ...front, settle: back, held });
+  expect(settled(settleAll(plan())(before(kept("emptyFront", { field: 1 })), type(), WORDS, back))).toEqual({ path: BONES, ...WORDS, settle: { keep: { front: { field: 1 }, back: { field: MEANING } } }, held });
+  expect(settled(settleAll(plan())(before(kept("emptyFront", { words: "mine" })), type(), WORDS, back))).toEqual({ path: BONES, ...WORDS, settle: back, held });
 });

@@ -70,14 +70,18 @@ function stillGiven(before: SettleChoice | undefined, given: SidesGiven | null):
   return { keep: Object.fromEntries(Object.entries(before.keep).filter(([side, mine]) => isSame(given?.[side as keyof SidesGiven], mine))) };
 }
 
+/** The card at `path`, settled by itself when it lacked what `group` does and its fields held `held`; `given`, what the plan had `before` give it. */
+function settledAs(path: readonly string[], group: GroupRef, before: SettledCard | undefined, settle: SettleChoice, { held, given }: Pick<CheckGroup["alone"][number], "held" | "given">): SettledCard {
+  return { path, type: group.type, why: group.why, settle: both(stillGiven(before?.settle, given), settle), held };
+}
+
 /** The card `ref`, which lacks what `group` does, settled by itself; `note`, as the plan has it. */
 export function settleOne(choices: Choices, ref: RowRef & { card: string }, group: GroupRef, settle: SettleChoice, note?: Pick<ImportNote, "fields" | "given">): Choices {
   // Left out by its box in the table, it is no longer said there.
   const ticked = setOn(choices, ref).include === false ? tick(choices, ref, true) : choices;
-  const before = choices.settled.get(ref.card)?.settle;
-  const card = { path: ref.path, type: group.type, why: group.why };
-  if (note === undefined) return withCard(ticked, ref.card, { ...card, settle: both(before, settle) });
-  return withCard(ticked, ref.card, { ...card, settle: both(stillGiven(before, note.given), settle), held: note.fields.map((field) => field.held) });
+  const before = choices.settled.get(ref.card);
+  if (note === undefined) return withCard(ticked, ref.card, { path: ref.path, type: group.type, why: group.why, settle: both(before?.settle, settle) });
+  return withCard(ticked, ref.card, settledAs(ref.path, group, before, settle, { held: note.fields.map((field) => field.held), given: note.given }));
 }
 
 /** Whether `settle` names a field, by its place. */
@@ -107,13 +111,13 @@ export function settleAll(choices: Choices, type: SourceType | undefined, group:
   // Left out everywhere: in a deck ticked since, others are asked about too.
   const isLeft = out.some(({ except = [] }) => except.length === 0);
   // What is said of the others doesn't reach one settled by itself.
-  for (const { key, path, held, given } of group.alone) {
+  for (const { key, path, ...now } of group.alone) {
     const card = settled.get(key);
     if (card === undefined) {
       // Given its other side since the others were left out: kept, it is so by itself.
-      if (isLeft && settle !== "out") settled.set(key, { path, type: group.type, why: group.why, settle, held });
+      if (isLeft && settle !== "out") settled.set(key, settledAs(path, group, card, settle, now));
     } else if (card.settle === "asked" && !isCovered(choices, group, path)) settled.delete(key);
-    else settled.set(key, { ...card, settle: both(stillGiven(card.settle, given), settle), held });
+    else settled.set(key, settledAs(path, group, card, settle, now));
   }
   const rest = { ...choices, settled };
   // With the others left out, those were all there were.

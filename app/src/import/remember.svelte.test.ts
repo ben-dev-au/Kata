@@ -574,6 +574,21 @@ test("cards asked about again and then left out with the others come in once men
   expect((await mended.cards(BONES.path, 0, 50)).find((c) => c.key === back.card)?.included).toBe(true);
 });
 
+test("a card given its front, then left out with the others for its back, is asked about once it has one", async () => {
+  const core = new FakeCore();
+  const both = { path: BONES.path, card: "anki:gap-front" };
+  const group = { type: "1", why: "emptyBack" } as const;
+  core.mendCard(both.card, 1, "");
+  const flow = await choosing(core, "gaps.apkg");
+  await flow.choose((c) => settleOne(c, both, { type: "1", why: "emptyFront" }, { keep: { front: { words: "my front" } } }, holding("nothing", "nothing")));
+  const alone = (flow.plan as ImportPlan).checks.find((g) => g.type === "1" && g.why === "emptyBack")?.alone ?? [];
+  await flow.choose((c) => settleAll(c, undefined, { ...group, alone }, "out"));
+  await importing(flow);
+  core.mendCard(both.card, 1, "a back since");
+  const row = (await (await choosing(core, "gaps.apkg")).cards(BONES.path, 0, 50)).find((c) => c.key === both.card);
+  expect(row?.check).toMatchObject({ why: "emptyFront", stands: "asks" });
+});
+
 test("the decks ticked since cards were left out are kept with that, and one damaged isn't read", async () => {
   const core = new FakeCore();
   const plan = (await choosing(core, "gaps.apkg")).plan as ImportPlan;
