@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use kata_core::ids::PromptKey;
-use kata_core::model::CardKind;
-use kata_import::plan::{self, Again, Choices, ImportPlan, Index, Side, SkipWhy};
+use kata_core::model::{CardKind, Grade};
+use kata_import::plan::{self, Again, Choices, ImportPlan, Index, RowChoice, Side, SkipWhy};
 use kata_import::{
     MediaEntry, Note, NoteType, Package, SourceCard, SourceKind, SourceReview, SourceState, Template,
 };
@@ -103,11 +103,46 @@ fn a_note_with_nothing_the_first_card_asks_from_asks_as_the_next_that_can() {
             (vec![SEEN, typed], CardKind::Typed),
         ] {
             let came = one(&TERMS, &cards, &[blank, "leaf", "green"], &[1]);
-            assert_eq!(came, (kind, "leaf".into(), "green".into(), vec![]), "{blank:?} {cards:?}");
+            let answers = vec![(PromptKey::Front, 1)];
+            assert_eq!(came, (kind, "leaf".into(), "green".into(), answers), "{blank:?} {cards:?}");
         }
     }
     let plan = planned(&package(&TERMS, &[SEEN, TERM, TURNED], &[(&["", "", ""], &[1])]));
     assert_eq!((plan.cards.len(), plan.skipped), (0, vec![(SkipWhy::EmptyFront, 1)]));
+}
+
+/// The question on the front keeps its own answers, its schedule, not those of
+/// another card.
+#[test]
+fn a_note_asked_as_a_later_card_takes_that_cards_answers() {
+    let fields = ["Word", "Meaning", "Class", "Audio"];
+    let cards = [
+        ("{{Audio}} {{Class}} {{type:Word}}", "{{Word}} {{Meaning}}"),
+        ("{{Meaning}} {{Class}} {{type:Word}}", "{{Word}}"),
+    ];
+    let asked = |audio: &str, sides: Option<Vec<Side>>, kind: Option<CardKind>| {
+        let mut package = package(&fields, &cards, &[(&["inu", "dog", "noun", audio], &[0, 1])]);
+        package.reviews[0].grade = 1;
+        let mut choices = Choices::default();
+        choices.decks.insert(vec![], RowChoice { kind, ..RowChoice::default() });
+        choices.fields.extend(sides.map(|sides| ("8".to_string(), sides)));
+        let card = plan::build(&package, &HashMap::new(), choices, NOW).cards.remove(0).card;
+        let answers: Vec<_> = card.reviews.iter().map(|r| (r.key, r.at_ms - ANSWERED, r.grade)).collect();
+        (card.new.front, answers)
+    };
+    let (first, later) = ((PromptKey::Front, 0, Grade::Again), (PromptKey::Front, 1, Grade::Good));
+    let (front, answers) = asked(SOUND, None, None);
+    assert!(front.contains("dog"), "{front}");
+    assert_eq!(answers, [later]);
+    // Whatever is chosen of another field, or of its kind.
+    let mut sides = vec![Side::Back, Side::Front, Side::Extra, Side::Out];
+    assert_eq!(asked(SOUND, Some(sides.clone()), None).1, [later]);
+    sides[2] = Side::Out;
+    assert_eq!(asked(SOUND, Some(sides), Some(CardKind::Reversed)).1, [later]);
+    // One the first card can ask has the first's, as ever.
+    let (front, answers) = asked("Which pet?", None, None);
+    assert!(front.contains("Which pet?"), "{front}");
+    assert_eq!(answers, [first]);
 }
 
 #[test]

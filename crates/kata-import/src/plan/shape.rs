@@ -154,19 +154,19 @@ fn outside(answer: &ClozeAnswer<'_>) -> String {
 }
 
 /// The prompt that a source card, the `ord`th its type makes, answers on a
-/// Kata card of `kind`. `first` is the lowest its note has, and `cloze`
-/// whether its type is a cloze: made another kind, its first card's answers
-/// go to the front.
-pub(super) fn prompt_for(kind: CardKind, ord: u32, first: u32, cloze: bool) -> Option<PromptKey> {
+/// Kata card of `kind`. `asker` is the one that asks what the front does, and
+/// `cloze` whether its type is a cloze, whose first card's answers go to the
+/// front of one made another kind.
+pub(super) fn prompt_for(kind: CardKind, ord: u32, asker: u32, cloze: bool) -> Option<PromptKey> {
     match (kind, ord) {
         (CardKind::Cloze | CardKind::Picture, n) => n
             .checked_add(1)
             .and_then(|n| u16::try_from(n).ok())
             .and_then(NonZeroU16::new)
             .map(PromptKey::Cloze),
-        (_, n) if cloze => (n == first).then_some(PromptKey::Front),
-        (_, 0) => Some(PromptKey::Front),
-        (CardKind::Reversed, 1) => Some(PromptKey::Back),
+        (_, n) if n == asker => Some(PromptKey::Front),
+        // Only the first card is the second's turned round.
+        (CardKind::Reversed, 1) if !cloze && asker == 0 => Some(PromptKey::Back),
         _ => None,
     }
 }

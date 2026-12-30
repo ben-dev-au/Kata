@@ -24,6 +24,9 @@ pub(crate) struct Classified {
     /// Where they can go, for each note to take one of: the last is with all
     /// the cards' questions at once.
     pub ways: Vec<Vec<Side>>,
+    /// Which of the type's cards asks as each way does, by place; the last,
+    /// all of them at once, goes by the first.
+    pub askers: Vec<u32>,
     /// How many cards its templates make of a note.
     pub cards: usize,
     /// A picture card's own two fields.
@@ -193,25 +196,27 @@ fn most_have_shapes<'n>(notes: impl Iterator<Item = &'n Note>) -> bool {
 
 /// Where a type's fields can go: by what each of its cards asks, the first
 /// card before the rest, and last as `together`, with all of them asked at
-/// once, whether or not that is one card's way too.
+/// once, whether or not that is one card's way too. With each, the place of
+/// the card that asks so.
 fn ways(
     t: &NoteType,
     kind: CardKind,
     clozes: &HashSet<String>,
     shown: &HashSet<String>,
     together: Vec<Side>,
-) -> Vec<Vec<Side>> {
-    let mut ways: Vec<Vec<Side>> = match kind {
+) -> (Vec<Vec<Side>>, Vec<u32>) {
+    let mut ways: Vec<(Vec<Side>, u32)> = match kind {
         CardKind::Basic | CardKind::Typed => {
-            (0..t.templates.len()).filter_map(|card| as_asked(t, card, shown)).collect()
+            let cards = (0..).zip(0..t.templates.len());
+            cards.filter_map(|(ord, card)| Some((as_asked(t, card, shown)?, ord))).collect()
         }
-        CardKind::Cloze => as_clozed(t, clozes, shown).into_iter().collect(),
+        CardKind::Cloze => as_clozed(t, clozes, shown).into_iter().map(|sides| (sides, 0)).collect(),
         CardKind::Reversed | CardKind::Picture | CardKind::MultipleChoice => Vec::new(),
     };
     let mut met = HashSet::new();
-    ways.retain(|sides| met.insert(sides.clone()));
-    ways.push(together);
-    ways
+    ways.retain(|(sides, _)| met.insert(sides.clone()));
+    ways.push((together, 0));
+    ways.into_iter().unzip()
 }
 
 /// Which of the type's fields its templates show as code; `is_markdown` when
@@ -331,13 +336,14 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
     let shown =
         |i: usize| sides.get(i).is_some_and(|side| !matches!(side, Side::Out | Side::Tags | Side::Picture));
     let markdown = said || mostly_markdown(notes, |i| shown(i) && !code[i]);
-    let ways = ways(t, kind, &cloze_fields, &named, sides);
+    let (ways, askers) = ways(t, kind, &cloze_fields, &named, sides);
     Classified {
         kind,
         stock,
         styled: !t.css.is_empty() && !stock,
         sides: ways[0].clone(),
         ways,
+        askers,
         cards: t.templates.len(),
         picture,
         code,

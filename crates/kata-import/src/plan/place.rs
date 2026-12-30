@@ -66,6 +66,14 @@ fn is_seen(c: char) -> bool {
     !(c.is_whitespace() || c.is_control() || unseen(c) || hides(c))
 }
 
+/// Where a note's fields go, and which of its type's cards, by place, asks the
+/// question that puts on the front: the one whose answers it takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Placed {
+    pub sides: Vec<Side>,
+    pub asker: u32,
+}
+
 /// Where `note`'s fields go. `held` says what each gives a card, by place.
 ///
 /// Its type's first way that asks and tells something is taken over the last,
@@ -73,11 +81,11 @@ fn is_seen(c: char) -> bool {
 /// of only a number or a mark. Where Kata can't show all it asks,
 /// the rest may only be a hint: it is taken then only if the last way would
 /// tell its answer with the question, of a type of several cards.
-pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) -> Vec<Side> {
-    let Some((together, ways)) = t.ways.split_last() else { return Vec::new() };
+pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) -> Placed {
+    let Some((together, ways)) = t.ways.split_last() else { return Placed::default() };
     let asks = || (0..together.len()).any(|i| together[i] == Side::Front && held(i) == Holds::Something);
     if ways.iter().all(|sides| sides == together) && (t.kind != CardKind::Basic || asks()) {
-        return together.clone();
+        return Placed { sides: together.clone(), asker: 0 };
     }
     let held: Vec<Holds> = (0..note.fields.len()).map(held).collect();
     let any = |sides: &[Side], side: Side, held_as: &[Holds]| {
@@ -98,9 +106,10 @@ pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) 
             && keeps_clozes(sides)
     };
     for asked in [Holds::Something, Holds::Signs] {
-        let found = ways.iter().find(|sides| any(sides, Side::Front, &[asked]) && is_better(sides));
-        if let Some(sides) = found {
-            return sides.clone();
+        let mut each = ways.iter().zip(&t.askers);
+        let found = each.find(|(sides, _)| any(sides, Side::Front, &[asked]) && is_better(sides));
+        if let Some((sides, &asker)) = found {
+            return Placed { sides: sides.clone(), asker };
         }
     }
     let mut sides = together.clone();
@@ -117,7 +126,7 @@ pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) 
             sides[first] = Side::Front;
         }
     }
-    sides
+    Placed { sides, asker: 0 }
 }
 
 /// Where most of a type's notes have their fields, the first met of any as
