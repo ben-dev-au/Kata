@@ -146,6 +146,19 @@ impl Shared {
         }
     }
 
+    /// `answer`, logged as `command`'s if it failed for a reason the screen
+    /// doesn't give.
+    pub(crate) fn logged<T>(
+        &self,
+        command: &str,
+        answer: Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        if let (Err(error), Some(log)) = (&answer, self.failures.get()) {
+            log.note(command, error);
+        }
+        answer
+    }
+
     /// The one change to the libraries under way (opening one in the open
     /// one's place, or restoring one) until the returned guard is dropped:
     /// a second, which would read or replace the library mid-change, is

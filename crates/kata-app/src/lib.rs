@@ -159,10 +159,7 @@ where
     .await
     .map_err(|e| CommandError::Failed { message: e.to_string() })?;
     timing.mark(Mark::FirstAnswer);
-    if let (Err(error), Some(log)) = (&answer, failures.failures.get()) {
-        log.note(command, error);
-    }
-    answer
+    failures.logged(command, answer)
 }
 
 #[tauri::command]
