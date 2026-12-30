@@ -162,6 +162,7 @@ fn a_cloze_with_lines_in_html_is_not_asked() {
         // In a drawing a tag may close itself.
         ("<svg><style/><title/></svg>right", "right"),
         ("<svg><svg/><style/></svg>right", "right"),
+        ("<svg/><style/>x</style>right", "right"),
         ("<svg><g><style>a</style></g></svg><style/>x</style>right", "right"),
         ("<template></style>a</template>right</script></template>", "right"),
     ] {

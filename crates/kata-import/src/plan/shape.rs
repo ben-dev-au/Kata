@@ -402,6 +402,7 @@ mod tests {
                 ("- *two*", "- <em>two</em>"),
                 ("___", "___"),
                 // A picture's name is as the importer looks for it.
+                ("<abbr title='it&#x27;s'>x</abbr> *a*", "<abbr title='it&#x27;s'>x</abbr> <em>a</em>"),
                 ("it's ![](b's.png)", r#"it's <img src="b's.png" alt="" />"#),
                 ("`a::b` & c", "<code>a::b</code> &amp; c"),
             ] {
