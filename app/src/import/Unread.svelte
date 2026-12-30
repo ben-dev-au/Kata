@@ -1,10 +1,32 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Said in place of what couldn't be read, with a way to read it again. -->
 <script lang="ts">
-  const { words, onagain }: { words: string; onagain: () => void } = $props();
+  import { onDestroy } from "svelte";
+
+  interface Props {
+    words: string;
+    /** How many times in a row it couldn't be: each is said. */
+    failures: number;
+    onagain: () => void;
+  }
+
+  const { words, failures, onagain }: Props = $props();
+  /** The heading over it, once pressed: there when this is gone. */
+  let heading: HTMLElement | null = null;
+
+  onDestroy(() => {
+    const to = heading;
+    // Read now, and the button that asked gone with this.
+    if (to !== null) queueMicrotask(() => document.activeElement === document.body && to.focus({ preventScroll: true }));
+  });
+
+  function again({ currentTarget }: MouseEvent & { currentTarget: HTMLElement }) {
+    heading = currentTarget.closest("[data-section]")?.querySelector("h3") ?? null;
+    onagain();
+  }
 </script>
 
-<p role="alert">{words} <button type="button" onclick={onagain} data-read-again>Try again</button></p>
+<p>{#key failures}<span role="alert">{words}</span>{/key} <button type="button" onclick={again} data-read-again>Try again</button></p>
 
 <style>
   p {

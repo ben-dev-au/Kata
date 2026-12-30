@@ -27,7 +27,8 @@
     /** What is shown is from before the last choice. */
     behind: boolean;
     onsettle: (settle: SettleChoice, all: boolean) => void;
-    onundo: (all: boolean) => void;
+    /** With a side, what that was given is taken back. */
+    onundo: (all: boolean, side?: "front" | "back") => void;
   }
 
   const { flow, note, list, type, typeWords, names, drafts, behind, onsettle, onundo }: Props = $props();
@@ -69,7 +70,7 @@
     <h4 id="{id}-{at}">{SIDE_WORDS[at]}</h4>
     {#if at !== side}
       {#if before !== undefined && "words" in before}<p dir="auto">{before.words}</p>{:else}{#each before === undefined ? showing(at) : note.fields.slice(before.field, before.field + 1) as field, i (i)}<p><FieldValue {field} whole /></p>{/each}{/if}
-      {#if before !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false)} data-change>Change</button>{/if}
+      {#if before !== undefined}<button type="button" class="link" disabled={behind} onclick={() => onundo(false, at)} data-change>Change</button>{/if}
     {:else if free.length > 0}
       <div class="ways" role="radiogroup" aria-label="Choose the {word}">
         {#each free as { field, at: place } (place)}

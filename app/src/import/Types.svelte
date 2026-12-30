@@ -20,7 +20,8 @@
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
   let menu = $state.raw<{ column: TypeColumn; from: HTMLElement } | null>(null);
   let preview = $state<HTMLElement>();
-  let failed = $state(false);
+  /** The type whose first card couldn't be read, and how many times in a row. */
+  let unread = $state({ type: "", failures: 0 });
   /** Counts each time it's asked to read the first card again. */
   let tries = $state(0);
   const latest = new Latest();
@@ -32,15 +33,15 @@
   $effect(() => {
     void tries;
     const id = type?.id;
-    failed = false;
     if (id === undefined || view.example !== null) return;
     const path = [...untrack(() => firstWith(plan, id)).path];
     latest.run(
       flow.notes({ type: id, within: { deck: path } }, 0, 1),
       ({ notes: [note] }) => {
+        unread = { type: "", failures: 0 };
         if (note !== undefined && view.type === id) view.example = { key: note.key, path: note.path };
       },
-      () => (failed = true),
+      () => (unread = { type: id, failures: unread.type === id ? unread.failures + 1 : 1 }),
     );
     return () => latest.cancel();
   });
@@ -79,7 +80,7 @@
     <div class="preview" bind:this={preview}>
       <Section title="Preview" name="preview">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="ground" role="group" aria-label="How a card will look" tabindex="0">{#if view.example}<CardFace {flow} path={view.example.path} card={view.example.key} />{:else if failed}<Unread words="This card couldn't be read." onagain={() => (tries += 1)} />{/if}</div>
+        <div class="ground" role="group" aria-label="How a card will look" tabindex="0">{#if view.example}<CardFace {flow} path={view.example.path} card={view.example.key} />{:else if unread.type === type.id}<Unread words="This card couldn't be read." failures={unread.failures} onagain={() => (tries += 1)} />{/if}</div>
       </Section>
     </div>
   </div>

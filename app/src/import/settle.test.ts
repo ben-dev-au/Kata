@@ -352,3 +352,41 @@ test("a type left out comes back where a deck or card is ticked, and its kind gi
   await flow.choose((c) => toggleField(c, type(), MEANING, "back"));
   expect(flow.choices.fields, "as it usually is").toEqual({});
 });
+
+test("a deck ticked asks about its cards unticked one by one, though those of its type are left out elsewhere", async () => {
+  const { flow, plan, type, ask } = await gaps("split gaps.apkg");
+  const muscles = ["Made-up anatomy", "Muscles"];
+  const words = (await flow.cards(BONES, 0, 50)).filter((r) => r.type === "5");
+  for (const word of words) await flow.choose((c) => tickCard(c, plan(), BONES, word, false));
+  await flow.choose((c) => settleAll(plan())(c, type(), WORDS, "out"));
+  expect(ask("5", "emptyBack")).toBe("0 of 12 6");
+  await flow.choose((c) => tickDeck(c, plan(), BONES, true));
+  expect(ask("5", "emptyBack"), "those in Muscles stay out").toBe("6 of 12 6");
+  expect(plan().rows.find((r) => r.path.at(-1) === "Bones")?.tick).toBe("on");
+  await flow.choose((c) => tickDeck(c, plan(), muscles, true));
+  expect(ask("5", "emptyBack")).toBe("12 of 12 0");
+});
+
+test("a field given to a card's front isn't given to its back with the others", async () => {
+  const { flow, plan, type, ask } = await gaps("both gaps.apkg");
+  const reading = kept("emptyFront", { field: 1 });
+  await flow.choose((c) => settleAll(plan())(settleOne(c, card("word-0"), WORDS, "out"), undefined, WORDS, kept("emptyBack", { field: 1 })));
+  await flow.choose((c) => settleOne(c, card("both"), { type: "5", why: "emptyFront" }, reading));
+  // It has its front, and is asked for a back of its own.
+  expect([ask("5", "emptyFront"), type().lacks]).toEqual(["none", "back"]);
+  const { notes } = await flow.notes({ type: "5", within: { lacking: "emptyBack" }, seek: { card: "anki:gap-both" } }, 0, 1);
+  expect(notes[0]).toMatchObject({ key: "anki:gap-both", check: { stands: "asks" }, given: { front: { field: 1 } } });
+});
+
+test("a row left out by itself doesn't leave another like it to come in", async () => {
+  const flow = new ImportFlow(new FakeCore(), () => Promise.resolve());
+  await flow.chooseFile(new File(["uno\tone\nuno\tone\ndos\ttwo"], "words.tsv"));
+  await flow.choose((c) => ({ ...c, roles: ["front", "skip"] }));
+  const [row] = await flow.cards(["words"], 0, 5);
+  const ref = { path: ["words"], card: row?.key ?? "" };
+  await flow.choose((c) => settleOne(c, ref, { type: "", why: "emptyBack" }, "out"));
+  await flow.choose((c) => ({ ...c, roles: ["front", "back"] }));
+  expect([flow.plan?.cards, flow.plan?.skipped]).toEqual([1, [{ why: "repeat", count: 1 }]]);
+  // It has a back by now, and isn't shown as one with none.
+  expect(await flow.look(ref.path, ref.card)).toMatchObject({ back: "one", lacks: null });
+});

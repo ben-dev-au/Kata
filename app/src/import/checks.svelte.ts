@@ -32,7 +32,7 @@ function together(groups: readonly CheckGroup[]): CheckGroup[] {
 
 export class Checks {
   lists = $state.raw<readonly Listed[] | null>(null);
-  failed = $state(false);
+  failures = $state(0);
   /** The plan the lists are of. */
   readFor = $state<number>();
   readonly #flow: ImportFlow;
@@ -53,10 +53,10 @@ export class Checks {
       if (mine !== this.#asked) return false;
       this.lists = lists;
       this.readFor = plan.version;
-      this.failed = false;
+      this.failures = 0;
       return true;
     } catch {
-      if (mine === this.#asked) this.failed = true;
+      if (mine === this.#asked) this.failures += 1;
       return false;
     }
   }

@@ -13,7 +13,7 @@
   import { askAgain, askForSide, settleAll, settleOne, sideOf, takeBack, undoAll } from "./settle";
   import Unread from "./Unread.svelte";
   import { draftId, type ImportView } from "./view.svelte";
-  import { checkTitle, keptWords, n, plural, staying } from "./words";
+  import { checkTitle, keptWords, n, plural } from "./words";
 
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
   const checks = new Checks(untrack(() => flow));
@@ -49,7 +49,7 @@
     const wanted = view.checking;
     if (!(await checks.read(plan, wanted))) {
       // On a phone an open card hides the way out.
-      if (checks.failed && checks.lists === null) view.isCardOpen = false;
+      if (checks.failures > 0 && checks.lists === null) view.isCardOpen = false;
       return;
     }
     if (isGone) return;
@@ -69,6 +69,12 @@
       view.isWanted = false;
       await toHeading();
     }
+  }
+
+  /** Reads the cards again, and goes to the one open once they are. */
+  function again() {
+    view.isWanted = true;
+    void show();
   }
 
   const toHeading = async () => {
@@ -131,7 +137,7 @@
     /** Those that lack this no more, though they may wait for their other side. */
     const count = listed - (now.checks.find((g) => groupId(g) === groupId(from.group))?.asks ?? 0);
     const isOut = choice === "out";
-    const words = !all ? `${name} ${isOut ? "left out" : "kept"}` : isOut ? `${plural(count, "card")} left out` : keptWords(count, staying(before).out - staying(now).out, sideOf(from.group.why));
+    const words = !all ? `${name} ${isOut ? "left out" : "kept"}` : isOut ? `${plural(count, "card")} left out` : keptWords(count, now.cards - before.cards, sideOf(from.group.why));
     const it = await checks.find(from, now).catch(() => null);
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
@@ -149,14 +155,13 @@
     else await toHeading();
   }
 
-  async function undo(all: boolean) {
+  /** Takes back how the card open was settled, or, while it waits for its other side, what it was given for `side`. */
+  async function undo(all: boolean, side?: "front" | "back") {
     const from = view.checking;
     if (from === null || note === undefined || settling) return;
     view.settled = null;
     const ref = { path: note.path, card: note.key };
     let isListed = true;
-    /** The side it was given, for one still waiting for its other: that is what is taken back. */
-    const side = note.check?.stands !== "asks" ? undefined : note.given?.front !== undefined ? "front" : note.given?.back !== undefined ? "back" : undefined;
     const back = await change((c) => (all ? undoAll(c, type, from.group) : side === undefined ? askAgain(c, ref, from.group) : askForSide(c, ref, from.group.type, side)));
     const now = flow.plan;
     if (back !== null && now !== null) {
@@ -188,12 +193,12 @@
 
 <div class="check" class:opened={view.isCardOpen} bind:this={root} data-check>
   {#if checks.lists === null}
-    {#if checks.failed}<div class="failed"><Unread words="These cards couldn't be read." onagain={() => void show()} /></div>{/if}
+    {#if checks.failures > 0}<div class="failed"><Unread words="These cards couldn't be read." failures={checks.failures} onagain={again} /></div>{/if}
   {:else if lists.length === 0}
     <h3>Nothing to check</h3>
   {:else}
     <nav aria-label="Cards to check">
-      {#if checks.failed}<div class="failed"><Unread words="These cards couldn't be read." onagain={() => void show()} /></div>{/if}
+      {#if checks.failures > 0}<div class="failed"><Unread words="These cards couldn't be read." failures={checks.failures} onagain={again} /></div>{/if}
       {#each lists as one (groupId(one.group))}
         {@const { hidden, next } = checks.rest(one)}
         <section data-check-group={groupId(one.group)}>
@@ -210,7 +215,7 @@
     <div class="side">
       <button type="button" class="back" onclick={() => void toList()} data-check-list><Icon name="back" />To check</button>
       {#if note && list}
-        {#key `${note.key} ${note.check?.why ?? ""}`}<CheckCard {flow} {note} {list} {type} {typeWords} {names} drafts={view.drafts} behind={settling || flow.planning || checks.readFor !== plan.version} onsettle={(choice, all) => void settle(choice, all)} onundo={(all) => void undo(all)} />{/key}
+        {#key `${note.key} ${note.check?.why ?? ""}`}<CheckCard {flow} {note} {list} {type} {typeWords} {names} drafts={view.drafts} behind={settling || flow.planning || checks.readFor !== plan.version} onsettle={(choice, all) => void settle(choice, all)} onundo={(all, side) => void undo(all, side)} />{/key}
       {/if}
     </div>
   {/if}

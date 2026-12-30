@@ -13,7 +13,8 @@
   const { flow, path, card }: { flow: ImportFlow; path: readonly string[]; card: string } = $props();
   let look = $state.raw<CardAs | null>(null);
   let read = $state(false);
-  let failed = $state(false);
+  /** How many times in a row it couldn't be read. */
+  let failures = $state(0);
   /** Counts each time it's asked to read it again. */
   let tries = $state(0);
   const latest = new Latest();
@@ -28,11 +29,11 @@
       (found) => {
         look = found;
         read = true;
-        failed = false;
+        failures = 0;
       },
       () => {
         look = null;
-        failed = true;
+        failures += 1;
       },
     );
     return () => latest.cancel();
@@ -50,8 +51,8 @@
   {#if look.images > 0}
     <p data-look-images>{look.images === 1 ? "Its picture shows" : `${plural(look.images, "picture")} show`} once it's imported.</p>
   {/if}
-{:else if failed}
-  <div data-card-unread><Unread words="This card couldn't be read." onagain={() => (tries += 1)} /></div>
+{:else if failures > 0}
+  <div data-card-unread><Unread words="This card couldn't be read." {failures} onagain={() => (tries += 1)} /></div>
 {:else if read}
   <p>This card can't come in as things are chosen.</p>
 {/if}

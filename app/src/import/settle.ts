@@ -12,6 +12,8 @@ export type GroupRef = Pick<CheckGroup, "type" | "why">;
 export interface SettledCard extends GroupRef {
   readonly path: readonly string[];
   readonly settle: SettleChoice;
+  /** What it read then. */
+  readonly reads?: string;
 }
 
 /** The side a card must be given to be kept; none for one kept as it is. */
@@ -202,7 +204,10 @@ export function tickDeck(choices: Choices, plan: ImportPlan, path: readonly stri
   if (!on) return ticked;
   const row = rowAt(plan.rows, path);
   const hasTypeOut = plan.types.some((t) => t.out && row?.types.some(({ id }) => id === t.id));
-  const now = (row?.left ?? []).reduce((all, group) => withoutOut(all, plan, group, path), hasTypeOut ? forced(ticked, ref) : ticked);
+  // One left out by its own box, as those of its type are elsewhere, isn't left out with them instead.
+  const isUnticked = [...choices.rows.values()].some((r) => r.card !== null && isInside(r.path, path) && r.row.include === false);
+  const left: readonly GroupRef[] = isUnticked ? choices.groups.filter((g) => g.settle === "out") : (row?.left ?? []);
+  const now = left.reduce((all, group) => withoutOut(all, plan, group, path), hasTypeOut ? forced(ticked, ref) : ticked);
   const isStillOut = (card: SettledCard) => now.groups.some((g) => g.type === card.type && g.settle === "out" && reaches(g, card.path));
   // One left out by itself isn't left out with those of another deck instead.
   const settled = [...now.settled].flatMap(([key, card]): [string, SettledCard][] => (card.settle !== "out" || !isInside(card.path, path) ? [[key, card]] : isStillOut(card) ? [[key, { ...card, settle: "asked" }]] : []));
