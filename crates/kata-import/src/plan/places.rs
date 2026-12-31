@@ -277,6 +277,8 @@ mod tests {
             decks: decks(collection, at).into(),
             version: 0,
             answers_to: 0,
+            answered: None,
+            shows: None,
             edited_since: false,
             deleted: false,
             tags: Vec::new(),

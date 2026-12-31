@@ -12,8 +12,8 @@ use kata_import::MediaEntry;
 use kata_import::apply::LibraryAccess;
 use kata_import::file::Source;
 use kata_import::plan::{
-    self, Added, CardState, Cell, Choices, DeckRow, Held, ImportPlan, Index, Preview, ROW_TAGS, RowChoice,
-    RowTag, Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
+    self, Added, AskingCard, CardState, Cell, Choices, DeckRow, Held, ImportPlan, Index, Preview, ROW_TAGS,
+    RowAsks, RowChoice, RowTag, Settling, Side, SkipWhy, TableCard, TagChoice, TextAs, Tick,
 };
 use kata_import::text::Role;
 use serde::{Deserialize, Serialize};
@@ -212,6 +212,37 @@ pub struct LeftView {
     pub why: SkipView,
 }
 
+/// The cards still to settle in a deck and the decks inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowAsksView {
+    pub cards: u32,
+    /// The deck's own come before those inside it.
+    pub first: AskingCardView,
+}
+
+/// A card still to settle, and what it lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskingCardView {
+    pub key: String,
+    /// The deck it is in.
+    pub path: Vec<String>,
+    /// As `TypeView::id`; empty for text.
+    pub r#type: String,
+    pub why: SkipView,
+}
+
+impl From<&RowAsks> for RowAsksView {
+    fn from(asks: &RowAsks) -> RowAsksView {
+        let AskingCard { key, path, type_id, why } = asks.first.clone();
+        RowAsksView {
+            cards: asks.cards,
+            first: AskingCardView { key, path, r#type: type_id, why: why.into() },
+        }
+    }
+}
+
 /// A deck's row; the first, with an empty path, is everything's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +266,8 @@ pub struct DeckRowView {
     /// The groups of cards lacking the same that were left out together
     /// and have cards inside.
     pub left: Vec<LeftView>,
+    /// Its cards still to settle; none when there are none.
+    pub asks: Option<RowAsksView>,
     pub tags: Vec<TagView>,
     pub tag_count: u32,
 }
@@ -263,6 +296,7 @@ impl From<&DeckRow> for DeckRowView {
                 .iter()
                 .map(|(id, why)| LeftView { r#type: id.clone(), why: (*why).into() })
                 .collect(),
+            asks: row.asks.as_ref().map(RowAsksView::from),
             tags: row.tags.iter().map(TagView::from).collect(),
             tag_count: row.tag_count,
         }

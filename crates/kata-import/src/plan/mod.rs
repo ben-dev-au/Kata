@@ -31,7 +31,8 @@ pub use choices::{Choices, RowChoice, TagChoice, TextAs, TypeChoice};
 pub(crate) use classify::{on_front, plainly_on_front};
 pub use settle::Settling;
 pub use table::{
-    Added, CardState, Cell, CheckGroup, DeckRow, ROW_TAGS, RowTag, RowType, Table, TableCard, Tick, Waiting,
+    Added, AskingCard, CardState, Cell, CheckGroup, DeckRow, ROW_TAGS, RowAsks, RowTag, RowType, Table,
+    TableCard, Tick, Waiting,
 };
 pub use text::{build_notes, build_text, preview_notes, preview_text, row_prefix};
 

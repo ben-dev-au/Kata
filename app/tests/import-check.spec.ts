@@ -160,6 +160,81 @@ test("a_card_to_check_says_so_in_its_row_and_opens_from_there", async ({ page })
   await expect(top(page).getByRole("heading", { name: "Write the front" })).toBeVisible();
 });
 
+test("a_deck_says_how_many_of_its_cards_are_to_check_and_leads_to_the_first", async ({ page }) => {
+  await openImport(page);
+  await choose(page, "gaps split.apkg");
+  const count = (path: string) => row(page, path).locator("[data-check-deck]");
+  await expect(tab(page, "check")).toContainText("16");
+  // Said of a deck with those inside it, closed or open; the tab says it for everything.
+  await expect(count("Made-up anatomy")).toHaveText("16 to check");
+  await expect(count("Made-up anatomy/Bones")).toHaveText("10 to check");
+  await expect(count("Made-up anatomy/Muscles")).toHaveText("6 to check");
+  await expect(count("")).toHaveCount(0);
+  await count("Made-up anatomy/Muscles").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-1");
+  await expect(top(page).locator("[data-section=check-card] h3")).toBeFocused();
+  await card(page).locator("[data-leave]").click();
+  await expect(tab(page, "check")).toContainText("15");
+  // The rest of that deck's come next, though another's is next in the list.
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-3");
+  await card(page).locator("[data-leave]").click();
+  await expect(card(page)).toHaveAttribute("data-check-note", "anki:gap-word-5");
+  if (isPhone(page)) await top(page).locator("[data-check-list]").click();
+  await tab(page, "decks").click();
+  await expect(count("Made-up anatomy")).toHaveText("14 to check");
+  await expect(count("Made-up anatomy/Muscles")).toHaveText("4 to check");
+  // A deck left out has nothing to check.
+  await row(page, "Made-up anatomy/Bones").locator("[data-tick-row]").click();
+  await expect(count("Made-up anatomy/Bones")).toHaveCount(0);
+  await expect(count("Made-up anatomy")).toHaveText("4 to check");
+});
+
+test("a_decks_name_keeps_its_room_beside_the_count_to_check", async ({ page }) => {
+  if (!isPhone(page)) await page.setViewportSize({ width: 900, height: 860 });
+  await openImport(page);
+  await choose(page, "gaps split.apkg");
+  const at = row(page, "Made-up anatomy");
+  await expect(at.locator("[data-check-deck]")).toBeVisible();
+  const { name, off } = await at.evaluate((e) => {
+    const middle = (of: string) => ((b) => (b === undefined ? NaN : b.top + b.height / 2))(e.querySelector(of)?.getBoundingClientRect());
+    return { name: e.querySelector("[data-open-deck] b")?.getBoundingClientRect().width ?? 0, off: ["[data-tick-row]", "[data-cell=collection]"].map((of) => Math.abs(middle(of) - middle("[data-open-deck] b"))) };
+  });
+  expect(name).toBeGreaterThan(80);
+  // The rest of the row lines up with the name, not with the count under it.
+  for (const by of off) expect(by).toBeLessThan(2);
+});
+
+test("a_count_to_check_starts_under_its_decks_name_and_stays_in_its_column", async ({ page }) => {
+  await page.setViewportSize(isPhone(page) ? { width: 320, height: 640 } : { width: 900, height: 860 });
+  await openImport(page);
+  await choose(page, "gaps split.apkg");
+  const counts = top(page).locator("[data-check-deck]");
+  await expect(counts).toHaveCount(3);
+  for (const count of await counts.all()) {
+    const { under, before, room } = await count.evaluate((e) => {
+      const [pill, name, cell] = [e.querySelector("span"), e.parentElement?.querySelector("b"), e.closest(".name")].map((of) => of?.getBoundingClientRect() ?? new DOMRect());
+      return { under: (pill?.top ?? 0) >= (name?.bottom ?? 0), before: (pill?.left ?? 0) - (name?.left ?? 0), room: (cell?.right ?? 0) - (pill?.right ?? 0) };
+    });
+    // Where there's no room for that it starts further back.
+    if (under) expect(isPhone(page) ? Math.max(0, before) : Math.abs(before)).toBeLessThan(2);
+    expect(room).toBeGreaterThanOrEqual(2);
+  }
+});
+
+test("a_phones_table_goes_back_to_the_names_at_large_text", async ({ page }) => {
+  test.skip(!isPhone(page), "A phone's table.");
+  await openImport(page);
+  await choose(page, "gaps split.apkg");
+  await setTextSize(page, "200%");
+  const deck = row(page, "Made-up anatomy");
+  await deck.locator("[data-cell=kind]").scrollIntoViewIfNeeded();
+  await deck.evaluate((e) => e.closest(".scroll")?.scrollTo(0, 0));
+  await page.waitForTimeout(300);
+  await expect(deck.locator("[data-open-deck]")).toBeInViewport({ ratio: 0.9 });
+  const count = deck.locator("[data-check-deck]");
+  expect(await count.evaluate((e) => e.getBoundingClientRect().right - (e.closest(".name")?.getBoundingClientRect().right ?? 0))).toBeLessThanOrEqual(0);
+});
+
 test("a_types_fields_are_set_and_its_cards_shown_by_them", async ({ page }) => {
   await openImport(page);
   await choose(page, "gaps.apkg");

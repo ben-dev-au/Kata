@@ -24,8 +24,8 @@ pub(crate) struct Classified {
     /// Where they can go, for each note to take one of: the last is with all
     /// the cards' questions at once.
     pub ways: Vec<Vec<Side>>,
-    /// How many cards its templates make of a note.
-    pub cards: usize,
+    /// The fields each of the cards its templates make asks from, by place.
+    pub asked: Vec<Vec<usize>>,
     /// A picture card's own two fields.
     pub picture: Option<PictureFields>,
     /// Fields the templates show as code.
@@ -130,6 +130,13 @@ pub(crate) fn only_on_answer(t: &NoteType) -> Vec<usize> {
     let told: HashSet<String> = backs.filter(|r| !r.section).map(|r| r.field).collect();
     let fields = t.fields.iter().enumerate();
     fields.filter(|(_, f)| told.contains(*f) && !asked.contains(*f)).map(|(i, _)| i).collect()
+}
+
+/// The fields `t`'s card at `card` shows with its question, by place.
+fn asked_by(t: &NoteType, card: usize) -> Vec<usize> {
+    let shown = refs(&t.templates[card].front).filter(|r| !r.section && !r.typed);
+    let shown: HashSet<String> = shown.map(|r| r.field).collect();
+    (0..t.fields.len()).filter(|&i| shown.contains(&t.fields[i])).collect()
 }
 
 /// Where a type's fields go when the front asks only from what its card at
@@ -338,7 +345,7 @@ pub(crate) fn classify<'n>(t: &NoteType, notes: impl Iterator<Item = &'n Note> +
         styled: !t.css.is_empty() && !stock,
         sides: ways[0].clone(),
         ways,
-        cards: t.templates.len(),
+        asked: (0..t.templates.len()).map(|card| asked_by(t, card)).collect(),
         picture,
         code,
         markdown,

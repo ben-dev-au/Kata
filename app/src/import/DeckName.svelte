@@ -16,10 +16,11 @@
 <style>
   button {
     display: flex;
-    flex: 1;
+    flex: 1 1 auto;
     align-items: center;
     gap: 0.375rem;
     min-width: 0;
+    max-width: 100%;
     min-height: 2.25rem;
     padding: 0;
     border: 0;

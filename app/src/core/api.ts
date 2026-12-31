@@ -868,6 +868,13 @@ export interface RowType {
   own: number;
 }
 
+/** The cards still to settle in a deck and the decks inside it. */
+export interface RowAsks {
+  cards: number;
+  /** The first of them: the deck's own come before those inside it. */
+  first: { key: string; path: string[]; /** The type's id; empty for text. */ type: string; why: SkipWhy };
+}
+
 /** A deck's row; the first, with an empty path, is everything's. */
 export interface DeckRow {
   path: string[];
@@ -893,6 +900,8 @@ export interface DeckRow {
   types: RowType[];
   /** The groups of cards lacking the same that were left out together and have cards inside. */
   left: { type: string; why: SkipWhy }[];
+  /** Its cards still to settle; `null` when there are none. */
+  asks: RowAsks | null;
   /** The first few of its tags that come in, those added first, then the most used. */
   tags: RowTag[];
   /** How many of its tags come in. */

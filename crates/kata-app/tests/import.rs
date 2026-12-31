@@ -736,6 +736,10 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
     assert_eq!(first["sides"], serde_json::json!(["front", "back", "out"]));
     let key = first["key"].as_str().unwrap().to_owned();
     let path = vec!["words".to_string()];
+    // Its deck's row counts them, and says where they start.
+    let first_asking = serde_json::json!({ "key": key, "path": path, "type": "", "why": "emptyBack" });
+    let asks = serde_json::json!({ "cards": 2, "first": first_asking });
+    assert_eq!(serde_json::to_value(&plan.rows[1].asks).unwrap(), asks);
     let shown = imports.card(id, &path, &key, library.as_ref()).unwrap().unwrap();
     assert_eq!((&*shown.front, &*shown.back, shown.lacks.is_some()), ("luna", "", true));
 
@@ -759,6 +763,7 @@ fn cards_that_lack_a_side_are_listed_with_their_fields_and_settled() {
         serde_json::to_value(&plan.rows[0].left).unwrap(),
         serde_json::json!([{ "type": "", "why": "emptyBack" }])
     );
+    assert!(plan.rows.iter().all(|row| row.asks.is_none()));
     assert_eq!(plan.cards_at.iter().map(|at| &at.key).collect::<Vec<_>>(), [&key]);
     imports.start(id, plan.version, Arc::clone(&library)).unwrap();
     assert!(matches!(finished(&imports, id), RunView::Done { .. }));

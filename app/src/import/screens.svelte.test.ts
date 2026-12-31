@@ -12,6 +12,7 @@ import Summary from "./Summary.svelte";
 import TagMenu from "./TagMenu.svelte";
 import type { OpenMenu } from "./menu";
 import { setOn } from "./choices";
+import { tickDeck } from "./settle";
 
 // A card shown whole asks the shell for its library.
 vi.mock("../nav/context", async (real) => ({ ...(await real<typeof import("../nav/context")>()), useApp: () => ({ library: { core: new FakeCore() } }) }));
@@ -328,6 +329,39 @@ test("a card opened while another is being settled stays open", async () => {
   await vi.waitFor(() => expect(flow.planning).toBe(false));
   await vi.waitFor(() => expect(target.querySelector('[data-check-row="anki:gap-word-1"]')?.textContent).toContain("Left out"));
   expect(target.querySelector("[data-check-note]")?.getAttribute("data-check-note")).toBe("anki:gap-word-5");
+  close();
+});
+
+test("a card settled as the list closes leaves the deck opened since to go on", async () => {
+  Element.prototype.scrollIntoView = () => undefined;
+  const { core, flow, target, close } = await shown(new File(["made-up"], "split gaps.apkg"));
+  const press = (at: string) => target.querySelector<HTMLElement>(at)?.click();
+  const muscles = ["Made-up anatomy", "Muscles"];
+  const count = '[data-row="Made-up anatomy/Muscles"] [data-check-deck]';
+  const at = () => target.querySelector("[data-check-note]")?.getAttribute("data-check-note");
+  await flow.choose((c) => tickDeck(c, flow.plan as ImportPlan, muscles, false));
+  press("[data-tab=check]");
+  await vi.waitFor(() => expect(at()).toBe("anki:gap-back"));
+  // Settled with that deck left out, and the next card slow to be found.
+  const real = core.importNotes.bind(core);
+  const held: (() => void)[] = [];
+  core.importNotes = async (...asked: Parameters<typeof real>) => {
+    await new Promise<void>((resolve) => held.push(resolve));
+    return real(...asked);
+  };
+  press("[data-leave]");
+  await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+  core.importNotes = real;
+  press("[data-tab=decks]");
+  await flow.choose((c) => tickDeck(c, flow.plan as ImportPlan, muscles, true));
+  flushSync();
+  press(count);
+  await vi.waitFor(() => expect(at()).toBe("anki:gap-word-1"));
+  for (const go of held) go();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  press("[data-leave]");
+  await vi.waitFor(() => expect(target.querySelector("[data-settled]")).not.toBeNull());
+  expect(at(), "the deck's next, before the list's").toBe("anki:gap-word-3");
   close();
 });
 

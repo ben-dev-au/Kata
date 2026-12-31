@@ -2,7 +2,7 @@
 // The stand-in core's import table: what each of a file's cards becomes as
 // things are chosen, and the row each deck shows for it. The rules are the
 // importer's (`crates/kata-import/src/plan`), kept simple.
-import type { AloneChoice, CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldHeld, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
+import type { AloneChoice, CardAs, CardCheck, CardInput, CardKind, CardRow, CheckGroup, DeckRow, FieldHeld, FieldSide, FieldText, ImportNote, IntoChoice, PlanOptions, RowAsks, RowChoice, RowTag, SettleChoice, SidesGiven, SkipWhy, TableCell, TextAs, Tick, WithChoice } from "./api";
 
 /** Tags a deck's row names itself. */
 const ROW_TAGS = 8;
@@ -483,10 +483,18 @@ export function rowsOf(cards: readonly MadeCard[], places: Places, chosen: Chose
         return { id, cards: of.length, own: of.filter((c) => c.source.path.length === path.length).length };
       }),
       left: checksOf(inside.filter((c) => c.check?.together === true && c.check.stands === "left")).map(({ type, why }) => ({ type, why })),
+      asks: asksOf(inside),
       tags: tags.slice(0, ROW_TAGS),
       tagCount: tags.length,
     };
   });
+}
+
+/** Those of `inside` still to settle: a deck's own before those inside it, whatever the file's order. */
+function asksOf(inside: readonly MadeCard[]): RowAsks | null {
+  const asking = inside.flatMap(({ source, check }) => (check?.stands === "asks" ? [{ key: source.key, path: source.path, type: source.type ?? "", why: check.why }] : []));
+  const [first] = [...asking].sort((a, b) => (key(a.path) < key(b.path) ? -1 : key(a.path) > key(b.path) ? 1 : 0));
+  return first === undefined ? null : { cards: asking.length, first };
 }
 
 /** The cards of the deck at `path` itself. */

@@ -3,6 +3,9 @@
 //! holds alone, before any choice and whatever else is in its file, so that
 //! importing it again never moves it.
 
+use std::num::NonZeroU16;
+
+use kata_core::ids::PromptKey;
 use kata_core::model::CardKind;
 use kata_core::prompts::prompt_keys;
 use kata_render::{hides, shown_text, unseen};
@@ -26,6 +29,11 @@ pub(super) enum Holds {
 
 impl Holds {
     const LOST: [Holds; 3] = [Holds::Sound, Holds::LostPicture, Holds::Signs];
+
+    /// Whether it leaves something on the card.
+    pub fn is_shown(self) -> bool {
+        matches!(self, Holds::Something | Holds::Signs)
+    }
 
     /// Of a field that is its own words, or blank; none of one to be read
     /// first, as it may hold a tag, a sound or a character never shown.
@@ -94,7 +102,7 @@ pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) 
     };
     let is_better = |sides: &[Side]| {
         (t.kind == CardKind::Cloze || any(sides, Side::Back, &[Holds::Something, Holds::Signs]))
-            && (!any(sides, Side::Front, &Holds::LOST) || t.cards > 1 && tells_at_once(sides))
+            && (!any(sides, Side::Front, &Holds::LOST) || t.asked.len() > 1 && tells_at_once(sides))
             && keeps_clozes(sides)
     };
     for asked in [Holds::Something, Holds::Signs] {
@@ -118,6 +126,82 @@ pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) 
         }
     }
     sides
+}
+
+/// Which of a type's cards, by place, ask what the sides of a note's Kata
+/// card do: the ones whose answers they take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Askers {
+    pub front: u32,
+    /// The one that asks the back of a card asked both ways.
+    pub back: Option<u32>,
+    /// The number of the first blank, of a question made a cloze.
+    pub blank: NonZeroU16,
+}
+
+impl Askers {
+    /// The type's first card, and its second as the first turned round.
+    pub const FIRST: Askers = Askers { front: 0, back: Some(1), blank: NonZeroU16::MIN };
+
+    /// One card alone.
+    pub fn only(ord: u32) -> Askers {
+        Askers { front: ord, back: None, ..Askers::FIRST }
+    }
+
+    /// These, but for `ord` asking the side `key` does. Where it asked the
+    /// other, the two are turned round.
+    pub fn with(self, key: PromptKey, ord: u32) -> Askers {
+        let Askers { front, back, blank } = self;
+        match key {
+            PromptKey::Back if front == ord => Askers { front: back.unwrap_or(0), back: Some(ord), blank },
+            PromptKey::Back => Askers { front, back: Some(ord), blank },
+            _ if back == Some(ord) => Askers { front: ord, back: Some(front), blank },
+            _ => Askers { front: ord, back, blank },
+        }
+    }
+
+    /// Of a note with its fields on `sides` and the cards `ords`, made a card
+    /// of `kind`; `held` says what each field gives a card. The first where
+    /// none asks just that.
+    pub fn of(
+        t: &Classified,
+        kind: CardKind,
+        ords: &[u32],
+        sides: &[Side],
+        held: impl Fn(usize) -> Holds,
+    ) -> Askers {
+        let on = |side: Side| (0..sides.len()).filter(move |&i| sides[i] == side);
+        let is_first = t.asked.first().is_some_and(|asked| on(Side::Front).eq(asked.iter().copied()));
+        let is_told_apart = kind == CardKind::Reversed && t.asked.len() > 2;
+        // What fields hold takes reading them, and nearly every note is this.
+        if *ords == [0] || is_first && ords.contains(&0) && !is_told_apart {
+            return Askers::FIRST;
+        }
+        let held: Vec<Holds> = (0..sides.len()).map(held).collect();
+        let is_shown = |i: &usize| held[*i].is_shown();
+        // One that asks all this side shows, and nothing the other tells: one
+        // that asks with nothing lost that this side doesn't have, before the
+        // rest.
+        let asks = |side: Side, other: Side, but: Option<u32>| {
+            let shown: Vec<usize> = on(side).filter(is_shown).collect();
+            let fits = |ord: &&u32| {
+                let asked = t.asked.get(**ord as usize);
+                Some(**ord) != but
+                    && !shown.is_empty()
+                    && asked.is_some_and(|asked| {
+                        shown.iter().all(|i| asked.contains(i))
+                            && !asked.iter().any(|i| sides[*i] == other && is_shown(i))
+                    })
+            };
+            let loses = |ord: &&u32| {
+                t.asked[**ord as usize].iter().any(|&i| sides[i] != side && Holds::LOST.contains(&held[i]))
+            };
+            ords.iter().filter(fits).min_by_key(loses).copied()
+        };
+        let front = asks(Side::Front, Side::Back, None).unwrap_or(0);
+        let back = asks(Side::Back, Side::Front, Some(front)).or((front == 0).then_some(1));
+        Askers { front, back, blank: NonZeroU16::MIN }
+    }
 }
 
 /// Where most of a type's notes have their fields, the first met of any as

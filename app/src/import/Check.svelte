@@ -12,7 +12,7 @@
   import type { ImportFlow } from "./flow.svelte";
   import { askAgain, askForSide, settleAll, settleOne, sideOf, takeBack, undoAll, waiting } from "./settle";
   import Unread from "./Unread.svelte";
-  import { draftId, type ImportView } from "./view.svelte";
+  import { draftId, firstIn, type ImportView } from "./view.svelte";
   import { checkTitle, keptWords, n, plural } from "./words";
 
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
@@ -90,6 +90,7 @@
 
   async function open(one: Listed, card: ImportNote) {
     view.settled = null;
+    view.deck = null;
     view.checking = { key: card.key, path: card.path, group: one.group };
     view.isCardOpen = true;
     if (isPhone()) await toHeading();
@@ -143,9 +144,14 @@
     const isOut = choice === "out";
     const words = !all ? `${name} ${isOut ? "left out" : "kept"}` : isOut ? `${plural(count, "card")} left out` : keptWords(count, count - Math.max(0, waiting(now, from.group) - waiting(before, from.group)), sideOf(from.group.why));
     const it = await checks.find(from, now).catch(() => null);
+    // The deck may be another by now, opened from its count.
+    if (isGone) return;
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
-    const next = isHalfway ? it.card : await checks.after(from, now).catch(() => null);
+    // A deck's own come before those of the others.
+    const nextInDeck = view.deck && firstIn(now, view.deck);
+    if (nextInDeck === null) view.deck = null;
+    const next = isHalfway ? it.card : (nextInDeck ?? (await checks.after(from, now).catch(() => null)));
     await checks.read(now, next ?? from);
     if (isGone) return;
     // What was opened meanwhile stays open.

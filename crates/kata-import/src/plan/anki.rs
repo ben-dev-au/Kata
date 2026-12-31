@@ -6,17 +6,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::num::NonZeroU16;
 
 use kata_core::event::SourceMark;
 use kata_core::ids::PromptKey;
 use kata_core::model::{CardKind, Grade, NewCard};
 use kata_core::prompts::prompt_keys;
+use kata_core::store::media::is_image_name;
 use kata_core::store::{ImportCard, ImportReview, MAX_SOURCE_ID_BYTES, SourceState};
 
 use super::check::{Alone, Asking, Check, Fill, Held, How, Settle, Settled, Stands, lacks_answer};
 use super::choices::{Choices, Said, TextAs};
 use super::classify::{Classified, PictureFields, classify};
-use super::place::{Holds, place, usual};
+use super::place::{Askers, Holds, place, usual};
 use super::places::{Here, Places};
 use super::settle::settled;
 use super::shape::{Shape, join_two, prompt_for};
@@ -263,6 +265,29 @@ impl From<'_> {
         self.kind == CardKind::Cloze
     }
 
+    /// Whether each of its type's cards asks one part of it: one made another
+    /// kind, or shown whole, takes the answers to its first part.
+    fn is_by_part(&self) -> bool {
+        matches!(self.kind, CardKind::Cloze | CardKind::Picture)
+    }
+
+    /// Which of `cards` ask what it does as a card of `kind` with its fields
+    /// on `sides`.
+    fn askers(
+        &self,
+        package: &Package,
+        index: &Index,
+        cards: &[&SourceCard],
+        sides: &[Side],
+        kind: CardKind,
+    ) -> Askers {
+        if self.is_by_part() {
+            return Askers::only(cards.first().map_or(0, |c| c.ord));
+        }
+        let ords: Vec<u32> = cards.iter().map(|c| c.ord).collect();
+        Askers::of(self.t, kind, &ords, sides, |i| held(package, &index.media, self.t, self.note, i))
+    }
+
     /// How its fields are read; none when the source has only one way.
     fn text(&self, source: SourceKind, chosen: Option<TextAs>) -> Option<TextAs> {
         (source == SourceKind::Anki).then(|| chosen.unwrap_or_else(|| text_of(self.t)))
@@ -274,6 +299,8 @@ struct Fields {
     new: NewCard,
     changes: Changes,
     inline: Vec<Vec<u8>>,
+    /// Whose answers it takes.
+    askers: Askers,
 }
 
 /// A note read, before the plan takes it.
@@ -297,6 +324,9 @@ struct Read<'a> {
     take: Take,
     /// The questions it asks that the picture's card here doesn't.
     gains: Vec<PromptKey>,
+    /// Whose answers the card here takes with its own fields kept; none when
+    /// the file has no answer for it.
+    here: Option<Askers>,
     /// The card it makes, or why it can't; none when the plan won't write
     /// one, so its fields weren't read.
     fields: Option<Result<Fields, SkipWhy>>,
@@ -405,7 +435,7 @@ impl<'a> Reader<'a> {
         let kind = made_kind(t.kind, &cards);
         let included = said.include && !is_out;
         let choices = self.choices;
-        let (fields, check, given) = (None, None, None);
+        let (fields, check, given, here) = (None, None, None, None);
         let mut read = Read {
             note,
             t,
@@ -421,9 +451,13 @@ impl<'a> Reader<'a> {
             given,
             take,
             gains,
+            here,
             fields,
         };
         if take == Take::Nothing || is_out || !(included || is_asked_in) {
+            read.here = state
+                .filter(|state| included && self.has_answers_for(&read, state))
+                .map(|state| self.askers_here(&read, state));
             return Ok(read);
         }
         let from = read.from();
@@ -440,6 +474,149 @@ impl<'a> Reader<'a> {
         Ok(read)
     }
 
+    /// Whose answers a card here that keeps its own fields goes on taking.
+    /// Its sides may be ones this file's note no longer makes, or a person's
+    /// own, so they are told by the last answer it took: whose that was, and
+    /// which side it was to. A card first given the answers to nothing but a
+    /// sound changes to those of the card that asks its question.
+    fn askers_here(&self, read: &Read, state: &SourceState) -> Askers {
+        let from = read.from();
+        let mut filed = from.askers(self.package, self.index, &read.cards, read.placed, state.kind);
+        if from.is_by_part() {
+            return filed;
+        }
+        let is_last = |r: &SourceReview| r.at_ms == state.answers_to && grade(r.grade).is_some();
+        let gave = read.cards.iter().filter(|c| self.index.answers(self.package, c.id).any(is_last));
+        let gave: Vec<u32> = gave.map(|c| c.ord).collect();
+        if let Some(PromptKey::Cloze(blank)) = state.answered {
+            filed.blank = blank;
+        }
+        if let Some(shows) = &state.shows {
+            filed.blank = first_blank(state.kind, &shows[0]).unwrap_or(filed.blank);
+            if let Some(made) = self.askers_made(read, state.kind, shows) {
+                return Askers { blank: filed.blank, ..made };
+            }
+        }
+        // The note may be another version of the one the card was made of, or
+        // lack a picture that one had: then the first card is as likely.
+        let is_same = read.note.modified_s == state.version;
+        let first = Askers { blank: filed.blank, ..Askers::FIRST };
+        let (Some(key), Some(&ord)) = (state.answered, gave.first()) else {
+            let is_sure =
+                filed.front == 0 || is_same && !self.first_asks(read, |held| held == Holds::LostPicture);
+            return if is_sure { filed } else { first };
+        };
+        let is_back = key == PromptKey::Back;
+        let was = if is_back { filed.back } else { Some(filed.front) };
+        match ord {
+            _ if was.is_some_and(|was| gave.contains(&was)) => filed,
+            0 if !is_back => {
+                let is_heard = !self.first_asks(read, |held| !matches!(held, Holds::Nothing | Holds::Sound));
+                if is_same && is_heard { filed } else { first }
+            }
+            // Its front was given by a person: what its back asks isn't known.
+            _ if !is_back && !self.gives_front(read) => Askers::only(ord),
+            _ => filed.with(key, ord),
+        }
+    }
+
+    /// Whose answers a card here of `kind` takes by what it `shows` in front
+    /// and on its back. None when no field of the note asks its front.
+    fn askers_made(&self, read: &Read, kind: CardKind, shows: &[String; 2]) -> Option<Askers> {
+        // With the first card alone there is no other to follow.
+        if read.cards.iter().all(|c| c.ord == 0) {
+            return None;
+        }
+        let sides = self.sides_made(read, shows)?;
+        Some(read.from().askers(self.package, self.index, &read.cards, &sides, kind))
+    }
+
+    /// Where the note's fields went on a card that `shows` this in front and
+    /// on its back: as chosen now, as the file has them, turned round, or one
+    /// field to each. Where its back was edited here, its front alone says.
+    fn sides_made(&self, read: &Read, shows: &[String; 2]) -> Option<Vec<Side>> {
+        let from = read.from();
+        let [front, back] = shows.each_ref().map(|side| Stored::read(side));
+        let made = |sides: &[Side]| {
+            let (mut changes, mut inline) = (Changes::default(), Vec::new());
+            texts(self.package, self.index, &from, sides, &mut changes, &mut inline)
+        };
+        let turned = read.placed.iter().map(|side| match side {
+            Side::Front => Side::Back,
+            Side::Back => Side::Front,
+            other => *other,
+        });
+        let chosen = as_chosen(read.t, self.choices, read.note.mid, read.placed);
+        let on = |front: usize, others: Side| {
+            (0..read.placed.len()).map(|i| if i == front { Side::Front } else { others }).collect::<Vec<_>>()
+        };
+        let alone = || {
+            let text = |i| {
+                let [text, ..] = made(&on(i, Side::Out));
+                text
+            };
+            (0..read.placed.len()).map(text).collect::<Vec<String>>()
+        };
+        let alone = std::cell::LazyCell::new(alone);
+        let mut asking = Vec::new();
+        for (sides, is_guess) in [(chosen, false), (read.placed.to_vec(), false), (turned.collect(), true)] {
+            let [asks, tells, _] = made(&sides);
+            // Another picture may be the one a card asks with.
+            let is_other = |text: &String| *text != asks && front.is_of(text);
+            if !front.is_of(&asks) || is_guess && alone.iter().any(is_other) {
+                continue;
+            }
+            if back.is_of(&tells) {
+                return Some(sides);
+            }
+            asking.push(sides);
+        }
+        // Fields that could each be the one only by their pictures' names
+        // don't say which it was.
+        let field = |side: &Stored, but: Option<usize>| {
+            let mut fields = (0..alone.len()).filter(|&i| Some(i) != but && side.is_of(&alone[i]));
+            let first = fields.next()?;
+            fields.all(|i| alone[i] == alone[first]).then_some(first)
+        };
+        let asked = field(&front, None);
+        if let Some(asked) = asked
+            && let Some(told) = field(&back, Some(asked))
+        {
+            let mut sides = on(asked, Side::Out);
+            sides[told] = Side::Back;
+            return Some(sides);
+        }
+        // The file's own before what is chosen now, which may be since.
+        let as_file = asking.iter().position(|sides| sides == read.placed).unwrap_or(0);
+        let whole = (as_file < asking.len()).then(|| asking.swap_remove(as_file));
+        // A card that asks any field besides may be asking what this one told.
+        whole.or_else(|| asked.map(|asked| on(asked, Side::Back)))
+    }
+
+    /// Whether the first card's question has a field that gives a card what
+    /// `is` says.
+    fn first_asks(&self, read: &Read, is: impl Fn(Holds) -> bool) -> bool {
+        read.t.asked.first().into_iter().flatten().any(|&i| is(self.held(read, i)))
+    }
+
+    /// Whether the note's own fields give its front something to show.
+    fn gives_front(&self, read: &Read) -> bool {
+        (0..read.placed.len()).any(|i| read.placed[i] == Side::Front && self.held(read, i).is_shown())
+    }
+
+    fn held(&self, read: &Read, i: usize) -> Holds {
+        held(self.package, &self.index.media, read.t, read.note, i)
+    }
+
+    /// Whether the file has any answer a card here may take: one past its
+    /// mark, or held only as undone. A picture card's come from several
+    /// files, so its mark says too little.
+    fn has_answers_for(&self, read: &Read, state: &SourceState) -> bool {
+        let is_new = |r: &SourceReview| r.at_ms > state.answers_to;
+        let any = |c: &&SourceCard| self.index.answers(self.package, c.id).any(is_new);
+        state.kind == CardKind::Picture || !state.undone.is_empty() || read.cards.iter().any(any)
+    }
+
     /// What the card here, if there is one, takes of the file's, as chosen.
     fn take(&self, note: &Note, state: Option<&SourceState>, gains: &[PromptKey]) -> Take {
         let all = match state {
@@ -454,6 +631,64 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+/// The number of the first blank `front` asks, on a cloze card.
+fn first_blank(kind: CardKind, front: &str) -> Option<NonZeroU16> {
+    let keys = (kind == CardKind::Cloze).then(|| prompt_keys(kind, front))?;
+    let blanks =
+        keys.into_iter().filter_map(|key| if let PromptKey::Cloze(n) = key { Some(n) } else { None });
+    blanks.min()
+}
+
+/// A field as the library has it: its text up to its first picture, and after
+/// each, as a picture goes by the name the library gave it.
+struct Stored<'a> {
+    first: &'a str,
+    after: Vec<&'a str>,
+}
+
+impl<'a> Stored<'a> {
+    fn read(field: &'a str) -> Self {
+        let mut parts = Vec::new();
+        let (mut from, mut at) = (0, 0);
+        while let Some(start) = field[at..].find(STORED).map(|i| at + i) {
+            at = start + STORED.len();
+            let name =
+                field[at..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).next().unwrap_or("");
+            if is_image_name(name) {
+                parts.push(&field[from..start]);
+                at += name.len();
+                from = at;
+            }
+        }
+        parts.push(&field[from..]);
+        let after = parts.split_off(1);
+        Stored { first: parts[0], after }
+    }
+
+    /// Whether it was stored of the field `made`.
+    fn is_of(&self, made: &str) -> bool {
+        let Some(mut rest) = made.strip_prefix(self.first) else { return false };
+        let Some((last, between)) = self.after.split_last() else { return rest.is_empty() };
+        for part in between {
+            let Some((name, after)) = rest.split_once(part) else { return false };
+            if !is_one_name(name) {
+                return false;
+            }
+            rest = after;
+        }
+        rest.strip_suffix(last).is_some_and(is_one_name)
+    }
+}
+
+/// Whether `text`, where a picture's name is, is no more than that.
+fn is_one_name(text: &str) -> bool {
+    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>');
+    !text.is_empty() && !text.contains(ends) && !text.contains("](")
+}
+
+/// Before the name of a picture in the library.
+const STORED: &str = "media/";
 
 /// Whether a card here, not deleted, takes the file's version of `note`.
 fn takes_fields(again: Again, note: &Note, state: &SourceState) -> bool {
@@ -562,7 +797,7 @@ impl<'a> Planner<'a> {
             _ => {
                 self.counts.deleted_in_kata += u32::from(state.is_some());
                 match made {
-                    Some(made) => self.new_card(&from, &read.cards, source, made),
+                    Some(made) => self.new_card(&from, &read, source, made),
                     None => Made { state: CardState::Deleted, kind: None, written: false },
                 }
             }
@@ -589,7 +824,6 @@ impl<'a> Planner<'a> {
             included: read.included,
             check: read.check,
             given: read.given.clone(),
-
             here: state.filter(|state| !state.deleted),
             tags: &tags,
         };
@@ -597,12 +831,12 @@ impl<'a> Planner<'a> {
     }
 
     /// The note's graded answers, each once, as Kata prompts' answers.
-    fn answers(&self, cards: &[&SourceCard], kind: CardKind, cloze: bool) -> Vec<ImportReview> {
-        let first = cards.first().map_or(0, |c| c.ord);
+    fn answers(&self, read: &Read, kind: CardKind, askers: Askers) -> Vec<ImportReview> {
+        let by_part = read.from().is_by_part();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for card in cards {
-            let Some(key) = prompt_for(kind, card.ord, first, cloze) else { continue };
+        for card in &read.cards {
+            let Some(key) = prompt_for(kind, card.ord, askers, by_part) else { continue };
             for r in self.index.answers(self.package, card.id) {
                 let Some(grade) = grade(r.grade) else { continue };
                 if seen.insert((key, r.at_ms)) {
@@ -617,7 +851,7 @@ impl<'a> Planner<'a> {
     fn new_card(
         &mut self,
         from: &From,
-        cards: &[&SourceCard],
+        read: &Read,
         source: SourceMark,
         made: Result<Fields, SkipWhy>,
     ) -> Made {
@@ -629,9 +863,8 @@ impl<'a> Planner<'a> {
         if kind == CardKind::Picture && !shows_picture(self.package, &fields) {
             return self.skipped(SkipWhy::ImageOcclusion);
         }
-        // A picture shown whole takes the answers to its first part.
-        let first_only = from.is_cloze() || from.kind == CardKind::Picture;
-        let mut answers = self.answers(cards, kind, first_only);
+        let cards = &read.cards;
+        let mut answers = self.answers(read, kind, fields.askers);
         keep_shown(&mut answers, &fields.new);
         let added = (!answers.is_empty()).then(|| {
             let made = match self.package.source {
@@ -685,7 +918,7 @@ impl<'a> Planner<'a> {
         state: &SourceState,
         fields: Option<Result<Fields, SkipWhy>>,
     ) -> Made {
-        let Read { cards, take, gains, .. } = read;
+        let Read { take, gains, .. } = read;
         let stands = standing(from.note, Some(state), gains);
         let changed = stands == CardState::Changed;
         let mut made = Made { state: stands, kind: None, written: false };
@@ -729,12 +962,12 @@ impl<'a> Planner<'a> {
                 }
                 source.version = state.version;
             }
-            let first_only = from.is_cloze() || from.kind == CardKind::Picture;
-            let mut answers = state.to_take(&self.answers(cards, fields.new.kind, first_only));
+            let mut answers = state.to_take(&self.answers(read, fields.new.kind, fields.askers));
             keep_shown(&mut answers, &fields.new);
             (fields.new, fields.changes, fields.inline, answers)
         } else {
-            let mut answers = state.to_take(&self.answers(cards, state.kind, from.is_cloze()));
+            let Some(askers) = read.here else { return made };
+            let mut answers = state.to_take(&self.answers(read, state.kind, askers));
             // An answer to what the card doesn't ask waits until it does.
             let is_asked = |r: &ImportReview| state.kind != CardKind::Picture || state.asks.contains(&r.key);
             answers.retain(is_asked);
@@ -930,24 +1163,19 @@ fn held(package: &Package, media: &BTreeSet<String>, t: &Classified, note: &Note
     Holds::of(&markdown, &changes, shows_picture)
 }
 
-/// The note's fields as a card made as `how` says, or why it can't be one.
-fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fields, SkipWhy> {
-    let From { note, t, kind, path, said, choices, .. } = from;
-    let mut sides = from.sides(how);
-    // A shape among ordinary clozes has no picture to lie on.
-    let shaped = |(field, side): (&String, &Side)| *side == Side::Front && field.contains(occlusion::MARK);
-    if t.kind == CardKind::Cloze && note.fields.iter().zip(&sides).any(shaped) {
-        if !how.whole {
-            return Err(SkipWhy::ImageOcclusion);
-        }
-        let marked = sides.iter_mut().zip(&note.fields).filter(|(_, field)| field.contains(occlusion::MARK));
-        marked.for_each(|(side, _)| *side = Side::Out);
-    }
+/// The front, back and extra a note's fields make, each on its side of `sides`.
+fn texts(
+    package: &Package,
+    index: &Index,
+    from: &From,
+    sides: &[Side],
+    changes: &mut Changes,
+    inline: &mut Vec<Vec<u8>>,
+) -> [String; 3] {
+    let From { note, t, path, .. } = from;
     let field_names = &package.types[&note.mid].fields;
     let hint = language_from_deck(path);
     let mut parts: [Vec<(&str, String)>; 3] = Default::default();
-    let mut changes = Changes::default();
-    let mut inline = Vec::new();
     for (i, side) in sides.iter().enumerate() {
         let slot = match side {
             Side::Front => 0,
@@ -963,7 +1191,7 @@ fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fi
         let text = from.text(package.source, from.said.text);
         let mut said = Vec::new();
         for html in html.split(occlusion::BETWEEN) {
-            let (markdown, field_changes) = converted(package.source, text, html, &options, &mut inline);
+            let (markdown, field_changes) = converted(package.source, text, html, &options, inline);
             changes.add(field_changes);
             // Two parts may say the same in other tags.
             if !markdown.is_empty() && !said.contains(&markdown) {
@@ -974,7 +1202,25 @@ fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fi
             parts[slot].push((field_names.get(i).map_or("", String::as_str), said.join("\n\n")));
         }
     }
-    let [front, back, extra] = parts.map(|parts| join(&parts));
+    parts.map(|parts| join(&parts))
+}
+
+/// The note's fields as a card made as `how` says, or why it can't be one.
+fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fields, SkipWhy> {
+    let From { note, t, kind, said, choices, .. } = from;
+    let mut sides = from.sides(how);
+    // A shape among ordinary clozes has no picture to lie on.
+    let shaped = |(field, side): (&String, &Side)| *side == Side::Front && field.contains(occlusion::MARK);
+    if t.kind == CardKind::Cloze && note.fields.iter().zip(&sides).any(shaped) {
+        if !how.whole {
+            return Err(SkipWhy::ImageOcclusion);
+        }
+        let marked = sides.iter_mut().zip(&note.fields).filter(|(_, field)| field.contains(occlusion::MARK));
+        marked.for_each(|(side, _)| *side = Side::Out);
+    }
+    let mut changes = Changes::default();
+    let mut inline = Vec::new();
+    let [front, back, extra] = texts(package, index, from, &sides, &mut changes, &mut inline);
     let mut or_words = |side, field: String| match how.fill.words(side) {
         Some(words) => {
             let text = from.text(package.source, said.text);
@@ -1010,7 +1256,9 @@ fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fi
     file.extend(tag_fields(package, from));
     let mut tags = said.tags.offered(&file);
     tags.retain(|t| !said.tags.leaves_out(t));
-    let fields = Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline };
+    let mut askers = from.askers(package, index, &index.cards(package, note.id), &sides, kind);
+    askers.blank = first_blank(kind, &front).unwrap_or(askers.blank);
+    let fields = Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline, askers };
     if how.whole && !shows_any_picture(package, &fields) {
         return Err(SkipWhy::ImageOcclusion);
     }
@@ -1276,4 +1524,36 @@ fn types(package: &Package, index: &Index, choices: &Choices) -> Vec<PlannedType
         .collect();
     out.sort_by(|a, b| b.notes.cmp(&a.notes).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_is_known_by_its_words_whatever_its_pictures_are_called() {
+        let stored = |field: &str| {
+            let named = field.replace('1', &format!("media/{}.png", "1a".repeat(32)));
+            named.replace('2', &format!("media/{}.svg", "2b".repeat(32)))
+        };
+        let is_same = |made: &str, field: &str| Stored::read(&stored(field)).is_of(made);
+        assert!(is_same("dog", "dog"));
+        assert!(is_same("a ![](x%20(3).png \"A dog\") b", "a ![](1 \"A dog\") b"));
+        assert!(is_same("![](x.png) and <img src=\"y.svg\">", "![](1) and <img src=\"2\">"));
+        assert!(!is_same("dog", "cat"));
+        assert!(!is_same("dog ![](x.png)", "cat ![](1)"));
+        assert!(!is_same("![](x.png) dog", "![](1) cat"));
+        assert!(!is_same("![](x.png) or ![](y.svg)", "![](1) and ![](2)"));
+        // A picture is one name, never the words and pictures up to another.
+        assert!(!is_same("![](x.png) or ![](y.svg)", "![](1)"));
+        assert!(!is_same("![](x.png)![](y.svg)", "![](1)"));
+        assert!(!is_same("<img src=\"x.png\" alt=\"y\">", "<img src=\"1\">"));
+        assert!(!is_same("![](x.png \"A dog\")", "![](1)"));
+        assert!(!is_same("![](x.png \"A dog\") and ![](y.svg)", "![](1) and ![](2)"));
+        assert!(!is_same("![]() and ![](y.svg)", "![](1) and ![](2)"));
+        // One name can't be both the words before a picture and those after.
+        assert!(!is_same("![](", "![](1![]("));
+        // A link to a file of someone's own is words like any other.
+        assert!(!Stored::read("[a](media/c.png)").is_of("[a](media/b.png)"));
+    }
 }
