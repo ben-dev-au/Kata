@@ -465,6 +465,7 @@ fn a_card_here_is_never_emptied_unasked_and_one_left_as_it_is_isnt_listed() {
         version,
         answers_to: 0,
         answered: None,
+        shows: None,
         edited_since: false,
         deleted: false,
         tags: vec![],

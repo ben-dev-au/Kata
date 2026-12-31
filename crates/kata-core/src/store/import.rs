@@ -218,6 +218,9 @@ pub struct SourceState {
     /// front where one of both was. None when it was from the future, and so
     /// is held at another time.
     pub answered: Option<PromptKey>,
+    /// The card's front and back, where [`Self::answered`] is none: they say
+    /// which of the source's fields each was made of. None for a picture.
+    pub shows: Option<[String; 2]>,
     /// A content field was edited after the card last took the file's.
     pub edited_since: bool,
     pub deleted: bool,
@@ -369,11 +372,13 @@ impl Library {
     /// # Errors
     /// Database errors.
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
+        // The last column is a picture's front, after a `p`, the question
+        // answered last, after a `k`, or else the front and back, after an `s`.
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags,
-                    CASE c.kind WHEN 'picture' THEN c.front ELSE
-                      (SELECT max(r.key) FROM reviews r INDEXED BY reviews_by_prompt
-                       WHERE r.at = c.source_answers AND r.card = c.id) END
+                    coalesce(CASE c.kind WHEN 'picture' THEN 'p' || c.front ELSE
+                      (SELECT 'k' || max(r.key) FROM reviews r INDEXED BY reviews_by_prompt
+                       WHERE r.at = c.source_answers AND r.card = c.id) END, 's' || c.front || char(0) || c.back)
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
@@ -392,6 +397,7 @@ impl Library {
                     version: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     answers_to: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                     answered: None,
+                    shows: None,
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
                     tags: Vec::new(),
@@ -408,13 +414,15 @@ impl Library {
             ))
         })?;
         for row in rows {
-            let (source, mut state, deck, kind, tags, front_or_key) = row?;
+            let (source, mut state, deck, kind, tags, shown_or_key) = row?;
             state.kind = kind.as_deref().map_or(Ok(CardKind::Basic), kind_from_text)?;
-            match front_or_key {
-                Some(front) if state.kind == CardKind::Picture => {
-                    state.asks = prompt_keys(CardKind::Picture, &front);
+            match shown_or_key.as_deref().and_then(|text| text.split_at_checked(1)) {
+                Some(("k", key)) => state.answered = key.parse().ok(),
+                Some(("p", front)) => state.asks = prompt_keys(CardKind::Picture, front),
+                Some((_, sides)) => {
+                    state.shows = sides.split_once('\0').map(|(front, back)| [front.into(), back.into()]);
                 }
-                key => state.answered = key.and_then(|key| key.parse().ok()),
+                None => {}
             }
             state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
             if let Some(deck) = deck {

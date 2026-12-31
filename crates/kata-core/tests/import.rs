@@ -239,7 +239,7 @@ fn a_card_says_which_side_its_sources_last_answer_was_to() {
     let to = |key, at_ms| ImportReview { key, ..answer(at_ms) };
     let (front, back) = (PromptKey::Front, PromptKey::Back);
     let came: [(&str, Vec<ImportReview>, Option<PromptKey>); 5] = [
-        ("front", vec![to(back, T0 - 2 * DAY_MS), to(front, T0 - DAY_MS)], Some(front)),
+        ("kfront", vec![to(back, T0 - 2 * DAY_MS), to(front, T0 - DAY_MS)], Some(front)),
         ("back", vec![to(front, T0 - 2 * DAY_MS), to(back, T0 - DAY_MS)], Some(back)),
         ("both", vec![to(back, T0 - DAY_MS), to(front, T0 - DAY_MS)], Some(front)),
         ("later", vec![to(front, T0 - DAY_MS), to(back, T0 + DAY_MS)], None),
@@ -256,7 +256,11 @@ fn a_card_says_which_side_its_sources_last_answer_was_to() {
         lib.review_at(prompt, Grade::Good, StudyMode::Flip, 1, T0 + 60_000).unwrap();
     }
     for (guid, _, want) in &came {
-        assert_eq!(source(&lib, guid).answered, *want, "{guid}");
+        let state = source(&lib, guid);
+        assert_eq!(state.answered, *want, "{guid}");
+        // One that can't say has what it shows to go by.
+        let shows = want.is_none().then(|| [(*guid).to_string(), "A".to_string()]);
+        assert_eq!(state.shows, shows, "{guid}");
     }
 }
 

@@ -5,9 +5,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU16;
 
+use kata_core::clock::ManualClock;
+use kata_core::event::CardField;
 use kata_core::ids::{CardId, PromptKey};
 use kata_core::model::{CardKind, Grade};
-use kata_core::store::HeldAnswers;
+use kata_core::store::{HeldAnswers, ImportBatch, ImportCollection, Library};
 use kata_import::plan::{
     self, Again, Alone, Choices, Fill, ImportPlan, Index, RowChoice, Settle, Side, SkipWhy, With,
 };
@@ -239,15 +241,19 @@ fn a_card_here_goes_on_with_the_answers_it_follows() {
     let again: Vec<_> =
         package.reviews.iter().map(|r| SourceReview { at_ms: r.at_ms + later, ..*r }).collect();
     package.reviews.extend(again);
-    let took = |package: &Package, answers_to: i64, version: i64| {
-        let state = here(CardKind::Basic, answers_to, PromptKey::Front, version);
+    let took_with = |package: &Package, answers_to: i64, version: i64, front: Option<&str>, now: Choices| {
+        let mut state = here(CardKind::Basic, answers_to, PromptKey::Front, version);
+        state.shows = front.map(|front| [front.to_string(), "edited".to_string()]);
         let known = HashMap::from([("anki:g1".to_string(), state)]);
-        let plan = plan::build(package, &known, Again::Update, NOW);
+        let plan = plan::build(package, &known, now, NOW);
         let of = |c: &plan::PlannedCard| {
             assert!(!c.card.take_fields);
             c.card.reviews.iter().map(|r| r.at_ms - ANSWERED).collect::<Vec<_>>()
         };
         plan.cards.iter().map(of).collect::<Vec<_>>().concat()
+    };
+    let took = |package: &Package, answers_to, version| {
+        took_with(package, answers_to, version, None, Again::Update.into())
     };
     // Exported again without its pictures, or with the first question lost
     // since: the picture is still what the card here asks.
@@ -256,6 +262,13 @@ fn a_card_here_goes_on_with_the_answers_it_follows() {
     package.notes[0].fields[0] = SOUND.into();
     assert_eq!(took(&package, ANSWERED, 4), [later]);
     assert_eq!(took(&package, 0, 4), [0, later]);
+    // Unless it reads as the second card's question.
+    let turned = || sided(&[Side::Out, Side::Back, Side::Front]);
+    for now in [Again::Update.into(), turned()] {
+        assert_eq!(took_with(&package, 0, 4, Some("leaf"), now), [1, later + 1]);
+    }
+    assert_eq!(took_with(&package, 0, 4, Some("green"), turned()), [2, later + 2]);
+    assert_eq!(took_with(&package, 0, 4, Some("bark"), Again::Update.into()), [0, later]);
     assert_eq!(took(&package, 0, 5), [1, later + 1]);
     // One that came in as the second card goes on as that.
     assert_eq!(took(&package, ANSWERED + 1, 4), [later + 1]);
@@ -339,6 +352,157 @@ fn each_side_of_a_card_here_goes_on_with_the_card_it_follows() {
     assert_eq!(took(&heard, Reversed, (1, Front)), [(Front, 1)]);
 }
 
+/// What a note's card takes of its answers when they come after it: it came
+/// in with those of `held`, made with `then`, and all of them follow with
+/// `now` chosen. Its pictures are stored by names of their own.
+fn followed(package: &Package, held: &[SourceReview], then: Choices, now: Choices) -> Vec<(PromptKey, i64)> {
+    followed_after(package, held, then, now, |_, _| ())
+}
+
+/// As [`followed`], for a card something was done to since.
+fn followed_after(
+    package: &Package,
+    held: &[SourceReview],
+    then: Choices,
+    now: Choices,
+    done: impl FnOnce(&mut Library, CardId),
+) -> Vec<(PromptKey, i64)> {
+    let mut lib = Library::open_in_memory(Box::new(ManualClock::new(NOW))).unwrap();
+    let first = Package { reviews: held.to_vec(), ..package.clone() };
+    let plan = plan::build(&first, &HashMap::new(), then, NOW);
+    let mut cards: Vec<_> = plan.cards.into_iter().map(|c| c.card).collect();
+    for card in &mut cards {
+        for side in [&mut card.new.front, &mut card.new.back] {
+            for (name, hash) in [("d.png", "d1"), ("e.png", "e1")] {
+                *side = side.replace(name, &format!("media/{}.png", hash.repeat(32)));
+            }
+        }
+    }
+    let batch = ImportBatch { collection: ImportCollection::New("Words".into()), cards, started_ms: NOW };
+    lib.import_batch(&batch).unwrap();
+    let card = lib.sources("anki:").unwrap()["anki:g1"].card;
+    done(&mut lib, card);
+    let plan = plan::build(package, &lib.sources("anki:").unwrap(), now, NOW);
+    assert!(plan.cards.iter().all(|c| !c.card.take_fields));
+    came(&plan).into_iter().flat_map(|c| c.3).collect()
+}
+
+/// These fields' sides chosen for the type.
+fn sided(sides: &[Side]) -> Choices {
+    Choices { again: Again::Update, fields: [("8".to_string(), sides.to_vec())].into(), ..Choices::default() }
+}
+
+/// Where no answer says which card each side follows, the card's front does.
+#[test]
+fn a_card_turned_round_goes_on_so_when_no_answer_says_it() {
+    use PromptKey::{Back, Front};
+    let as_file = || Choices { again: Again::Update, ..Choices::default() };
+    let turned = || sided(&[Side::Back, Side::Front]);
+    let both = [("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    let words = package(&["Word", "Meaning"], &both, &[(&["inu", "dog"], &[0, 1])]);
+    let round = [(Back, 0), (Front, 1)];
+    let straight = [(Front, 0), (Back, 1)];
+    // Never answered when it came in, whatever is chosen now.
+    assert_eq!(followed(&words, &[], turned(), turned()), round);
+    assert_eq!(followed(&words, &[], turned(), as_file()), round);
+    assert_eq!(followed(&words, &[], as_file(), as_file()), straight);
+    assert_eq!(followed(&words, &[], as_file(), turned()), straight, "it keeps the sides it has");
+    // Last answered in the future, and so held at another time.
+    let ahead = NOW + 1_000;
+    let mut later = words.clone();
+    later.reviews.iter_mut().for_each(|r| r.at_ms += ahead + 1_000 - ANSWERED);
+    let held: Vec<_> = words.reviews.iter().map(|r| SourceReview { at_ms: ahead, ..*r }).collect();
+    let at = |took: Vec<(PromptKey, i64)>| {
+        took.into_iter().map(|(key, at)| (key, at - (ahead + 1_000 - ANSWERED))).collect::<Vec<_>>()
+    };
+    for last in &held {
+        assert_eq!(at(followed(&later, &[*last], turned(), as_file())), round);
+        assert_eq!(at(followed(&later, &[*last], as_file(), as_file())), straight);
+    }
+    // With a picture in its front, stored by another name.
+    let seen = package(&["Word", "Meaning"], &both, &[(&["inu", "dog <img src=\"d.png\">"], &[0, 1])]);
+    assert_eq!(followed(&seen, &[], turned(), as_file()), round);
+    // Of three cards, the front chosen from another.
+    let three = [("{{Word}}", "{{Meaning}}"), ("{{Example}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    let three = package(&["Word", "Example", "Meaning"], &three, &[(&["inu", "inu da", "dog"], &[0, 1, 2])]);
+    let example_front = || sided(&[Side::Out, Side::Front, Side::Back]);
+    assert_eq!(followed(&three, &[], example_front(), example_front()), [(Front, 1)]);
+    // Only its back chosen from another since: it keeps the one it has.
+    let asked_back = [("{{Word}}", "{{Meaning}}"), ("{{Example}}", "{{Word}}"), ("{{Meaning}}", "{{Word}}")];
+    let asked_back =
+        package(&["Word", "Example", "Meaning"], &asked_back, &[(&["inu", "inu da", "dog"], &[0, 1, 2])]);
+    let reversed = |sides: &[Side]| {
+        let mut choices = sided(sides);
+        choices.decks.insert(vec![], RowChoice { kind: Some(CardKind::Reversed), ..RowChoice::default() });
+        choices
+    };
+    let (meaning, example) = ([Side::Front, Side::Out, Side::Back], [Side::Front, Side::Back, Side::Out]);
+    for (then, back) in [(&meaning, 2), (&example, 1)] {
+        for now in [&meaning, &example] {
+            let took = followed(&asked_back, &[], reversed(then), reversed(now));
+            assert_eq!(took, [(Front, 0), (Back, back)], "{then:?} then {now:?}");
+        }
+    }
+    // A back of two fields, with only one chosen since: the file's still.
+    let joined = [
+        ("{{Word}}", "{{Example}} {{Meaning}}"),
+        ("{{Example}}", "{{Word}}"),
+        ("{{Example}} {{Meaning}}", "{{Word}}"),
+    ];
+    let joined =
+        package(&["Word", "Example", "Meaning"], &joined, &[(&["inu", "inu da", "dog"], &[0, 1, 2])]);
+    let both_backs = [Side::Front, Side::Back, Side::Back];
+    assert_eq!(followed(&joined, &[], reversed(&both_backs), reversed(&both_backs)), [(Front, 0), (Back, 2)]);
+    assert_eq!(followed(&joined, &[], reversed(&both_backs), reversed(&example)), [(Front, 0), (Back, 2)]);
+    // Its back edited here besides, the file's before what is chosen since.
+    let edit_back = |lib: &mut Library, card| {
+        lib.edit_card(card, vec![CardField::Back("a dog, inu".into())]).unwrap();
+    };
+    let took = followed_after(&joined, &[], reversed(&both_backs), reversed(&example), edit_back);
+    assert_eq!(took, [(Front, 0), (Back, 2)]);
+    // Two fields that read the same are one for each side.
+    let same = [("{{Word}}", "{{Meaning}}"), ("{{Example}}", "{{Word}}"), ("{{Meaning}}", "{{Word}}")];
+    let same = package(&["Word", "Example", "Meaning"], &same, &[(&["inu", "inu", "dog"], &[0, 1, 2])]);
+    assert_eq!(followed(&same, &[], reversed(&example), reversed(&meaning)), [(Front, 0), (Back, 1)]);
+    // One whose back alone was edited here still asks what it did.
+    let edit = |lib: &mut Library, card| {
+        lib.edit_card(card, vec![CardField::Back("a dog, inu".into())]).unwrap();
+    };
+    assert_eq!(followed_after(&words, &[], turned(), as_file(), edit), round);
+    // A question made a cloze goes on with the blank it asks.
+    let mut cloze = as_file();
+    cloze.decks.insert(vec![], RowChoice { kind: Some(CardKind::Cloze), ..RowChoice::default() });
+    let third = PromptKey::Cloze(NonZeroU16::new(3).unwrap());
+    let hides = package(&["Word", "Meaning"], &both, &[(&["{{c3::inu}} runs", "dog"], &[0, 1])]);
+    assert_eq!(followed(&hides, &[], cloze, as_file()), [(third, 0)]);
+    // Or one whose front was chosen where nothing now says so.
+    assert_eq!(followed(&three, &[], example_front(), as_file()), [(Front, 1)]);
+    assert_eq!(followed_after(&three, &[], example_front(), as_file(), edit), [(Front, 1)]);
+    // Its front alone is known: a card that asks more than that isn't its own.
+    let more = [("{{C}}", "{{A}}"), ("{{D}}", "{{C}} {{D}}"), ("{{B}} {{C}}", "{{A}}")];
+    let more = package(&["A", "B", "C", "D"], &more, &[(&["one", "two", "three", "four"], &[0, 1, 2])]);
+    let second = sided(&[Side::Out, Side::Front, Side::Back, Side::Back]);
+    assert_eq!(followed_after(&more, &[], second, as_file(), edit_back), [(Front, 0)]);
+    // Nor is one that asks with another picture.
+    let seen = [("{{A}}", "{{B}}"), ("{{B}}", "{{A}}")];
+    let note = ["a cat <img src=\"d.png\">", "<img src=\"d.png\">", "<img src=\"e.png\">"];
+    let mut seen = package(&["A", "B", "C"], &seen, &[(&note, &[0, 1])]);
+    for (entry, name) in [("0", "d.png"), ("1", "e.png")] {
+        seen.media.insert(name.into(), MediaEntry { entry: entry.into(), size: 9 });
+    }
+    let mut third = sided(&[Side::Back, Side::Out, Side::Front]);
+    third.decks.insert(vec![], RowChoice { kind: Some(CardKind::Basic), ..RowChoice::default() });
+    assert_eq!(followed(&seen, &[], third, as_file()), [(Front, 0)]);
+    // Only the second card is in the file, as when it is in another deck.
+    let lone = package(&["Word", "Meaning"], &both, &[(&["inu", "dog"], &[1])]);
+    assert_eq!(followed(&lone, &[], turned(), as_file()), [(Front, 1)]);
+    // Two sides that read the same don't say which is which: it goes by what
+    // is chosen for the file, kept from its last import.
+    let alike = package(&["Word", "Meaning"], &both, &[(&["inu", "inu"], &[0, 1])]);
+    assert_eq!(followed(&alike, &[], turned(), turned()), round);
+    assert_eq!(followed(&alike, &[], as_file(), as_file()), straight);
+}
+
 /// A card here that took a version of its note, edited since, and its
 /// source's answers up to a time.
 fn here(kind: CardKind, answers_to: i64, answered: PromptKey, version: i64) -> kata_core::store::SourceState {
@@ -351,6 +515,7 @@ fn here(kind: CardKind, answers_to: i64, answered: PromptKey, version: i64) -> k
         version,
         answers_to,
         answered: (answers_to > 0).then_some(answered),
+        shows: None,
         edited_since: true,
         deleted: false,
         tags: vec![],
