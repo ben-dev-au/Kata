@@ -372,7 +372,7 @@ impl Library {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags,
                     CASE c.kind WHEN 'picture' THEN c.front ELSE
-                      (SELECT max(r.key) FROM reviews r INDEXED BY reviews_by_time
+                      (SELECT max(r.key) FROM reviews r INDEXED BY reviews_by_prompt
                        WHERE r.at = c.source_answers AND r.card = c.id) END
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1

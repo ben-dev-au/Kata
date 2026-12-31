@@ -255,6 +255,8 @@ fn a_card_here_goes_on_with_the_answers_it_follows() {
     assert_eq!(took(&package, 0, 5), [0, later]);
     package.notes[0].fields[0] = SOUND.into();
     assert_eq!(took(&package, ANSWERED, 4), [later]);
+    assert_eq!(took(&package, 0, 4), [0, later]);
+    assert_eq!(took(&package, 0, 5), [1, later + 1]);
     // One that came in as the second card goes on as that.
     assert_eq!(took(&package, ANSWERED + 1, 4), [later + 1]);
     // One made of this very note asks the second card's question, whoever's
@@ -302,6 +304,21 @@ fn each_side_of_a_card_here_goes_on_with_the_card_it_follows() {
     let fields = ["Word", "Example", "Meaning"];
     let three = package(&fields, &three, &[(&["inu", "inu da", "dog"], &[0, 1, 2])]);
     assert_eq!(took(&three, Reversed, (2, Back)), [(Front, 0), (Back, 2)]);
+    // One whose front a person chose, of a type asked as a later card's: only
+    // a first question of nothing but a sound gives way to that one's.
+    let typed = [("{{Word}}", "{{Meaning}}"), ("{{Meaning}}{{type:Word}}", "{{Word}}")];
+    let typed = package(&["Word", "Meaning"], &typed, &[(&["inu", "dog"], &[0, 1])]);
+    assert_eq!(took(&typed, Typed, (0, Front)), [(Front, 0)]);
+    assert_eq!(took(&typed, Typed, (1, Front)), [(Front, 1)]);
+    // Never the same card on both sides.
+    let hinted =
+        [("{{Audio}}", "{{Word}}"), ("{{Word}}", "{{Meaning}}{{Hint}}"), ("{{Meaning}}", "{{Word}}")];
+    let note: (&[&str], &[u32]) = (&[SOUND, "inu", "dog", "a pet"], &[0, 1, 2]);
+    let hinted = package(&["Audio", "Word", "Meaning", "Hint"], &hinted, &[note]);
+    assert_eq!(took(&hinted, Reversed, (1, Back)), [(Front, 0), (Back, 1)]);
+    // A question made a cloze goes on with the blank it asks.
+    let third = PromptKey::Cloze(NonZeroU16::new(3).unwrap());
+    assert_eq!(took(&typed, CardKind::Cloze, (1, third)), [(third, 1)]);
     // One given its front by a person: no card asked its back.
     let heard = [("{{Audio}}", "{{Word}} {{Meaning}}"), ("{{Word}}", "{{Meaning}}")];
     let heard = package(&["Audio", "Word", "Meaning"], &heard, &[(&[SOUND, "inu", "dog"], &[0, 1])]);

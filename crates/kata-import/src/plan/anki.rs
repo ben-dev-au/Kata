@@ -475,41 +475,45 @@ impl<'a> Reader<'a> {
     /// Whose answers a card here that keeps its own fields goes on taking.
     /// Its sides may be ones this file's note no longer makes, or a person's
     /// own, so they are told by the last answer it took: whose that was, and
-    /// which side it was to. A card first given the first card's while asking
-    /// another's question changes to that one's.
+    /// which side it was to. A card first given the answers to nothing but a
+    /// sound changes to those of the card that asks its question.
     fn askers_here(&self, read: &Read, state: &SourceState) -> Askers {
         let from = read.from();
-        let filed = from.askers(self.package, self.index, &read.cards, read.placed, state.kind);
+        let mut filed = from.askers(self.package, self.index, &read.cards, read.placed, state.kind);
         if from.is_by_part() {
             return filed;
         }
         let is_last = |r: &SourceReview| r.at_ms == state.answers_to && grade(r.grade).is_some();
         let gave = read.cards.iter().filter(|c| self.index.answers(self.package, c.id).any(is_last));
         let gave: Vec<u32> = gave.map(|c| c.ord).collect();
+        // The note may be another version of the one the card was made of, or
+        // lack a picture that one had: then the first card is as likely.
+        let is_same = read.note.modified_s == state.version;
         let (Some(key), Some(&ord)) = (state.answered, gave.first()) else {
-            return self.or_first(read, state, filed);
+            let is_sure = is_same && !self.first_asks(read, |held| held == Holds::LostPicture);
+            return if is_sure { filed } else { Askers::FIRST };
         };
+        if let PromptKey::Cloze(blank) = key {
+            filed.blank = blank;
+        }
         let is_back = key == PromptKey::Back;
         let was = if is_back { filed.back } else { Some(filed.front) };
         match ord {
             _ if was.is_some_and(|was| gave.contains(&was)) => filed,
-            0 if !is_back => self.or_first(read, state, filed),
+            0 if !is_back => {
+                let is_heard = !self.first_asks(read, |held| !matches!(held, Holds::Nothing | Holds::Sound));
+                if is_same && is_heard { filed } else { Askers { blank: filed.blank, ..Askers::FIRST } }
+            }
             // Its front was given by a person: what its back asks isn't known.
             _ if !is_back && !self.gives_front(read) => Askers::only(ord),
             _ => filed.with(key, ord),
         }
     }
 
-    /// `filed`, by what the file's note asks, unless a card here may ask what
-    /// that doesn't: one of another version, or of the first card's question
-    /// with a picture this file lacks. That one goes by the first card.
-    fn or_first(&self, read: &Read, state: &SourceState, filed: Askers) -> Askers {
-        let lacks_picture = || {
-            let mut asked = read.t.asked.first().into_iter().flatten();
-            asked.any(|&i| self.held(read, i) == Holds::LostPicture)
-        };
-        let is_filed = filed.front == 0 || read.note.modified_s == state.version && !lacks_picture();
-        if is_filed { filed } else { Askers::FIRST }
+    /// Whether the first card's question has a field that gives a card what
+    /// `is` says.
+    fn first_asks(&self, read: &Read, is: impl Fn(Holds) -> bool) -> bool {
+        read.t.asked.first().into_iter().flatten().any(|&i| is(self.held(read, i)))
     }
 
     /// Whether the note's own fields give its front something to show.

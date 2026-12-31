@@ -153,9 +153,7 @@ impl Askers {
     pub fn with(self, key: PromptKey, ord: u32) -> Askers {
         let Askers { front, back, blank } = self;
         match key {
-            PromptKey::Back if front == ord => {
-                Askers { front: back.unwrap_or(front), back: Some(ord), blank }
-            }
+            PromptKey::Back if front == ord => Askers { front: back.unwrap_or(0), back: Some(ord), blank },
             PromptKey::Back => Askers { front, back: Some(ord), blank },
             _ if back == Some(ord) => Askers { front: ord, back: Some(front), blank },
             _ => Askers { front: ord, back, blank },
