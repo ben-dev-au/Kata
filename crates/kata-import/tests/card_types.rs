@@ -267,6 +267,18 @@ fn a_card_here_goes_on_with_the_answers_it_follows() {
     assert_eq!(took(&package, ANSWERED + 2, 5), [later + 2]);
 }
 
+/// A card never answered goes by the file's note, though that has changed
+/// since, where the first card asks its front.
+#[test]
+fn a_card_here_without_answers_keeps_the_card_that_asks_its_back() {
+    let cards = [("{{Word}}", "{{Meaning}}"), ("{{Audio}}", "{{Word}}"), ("{{Meaning}}", "{{Word}}")];
+    let package = package(&["Audio", "Word", "Meaning"], &cards, &[(&[SOUND, "inu", "dog"], &[0, 1, 2])]);
+    let state = here(CardKind::Reversed, 0, PromptKey::Front, 4);
+    let known = HashMap::from([("anki:g1".to_string(), state)]);
+    let (_, _, _, answers) = came(&plan::build(&package, &known, Again::Update, NOW)).remove(0);
+    assert_eq!(answers, [(PromptKey::Front, 0), (PromptKey::Back, 2)]);
+}
+
 /// The last answer a card took was to one of its sides, and says whose
 /// answers go to that side.
 #[test]
@@ -319,6 +331,8 @@ fn each_side_of_a_card_here_goes_on_with_the_card_it_follows() {
     // A question made a cloze goes on with the blank it asks.
     let third = PromptKey::Cloze(NonZeroU16::new(3).unwrap());
     assert_eq!(took(&typed, CardKind::Cloze, (1, third)), [(third, 1)]);
+    // Even when the answer it took last is no longer in the file.
+    assert_eq!(took(&typed, CardKind::Cloze, (9, third)), [(third, 1)]);
     // One given its front by a person: no card asked its back.
     let heard = [("{{Audio}}", "{{Word}} {{Meaning}}"), ("{{Word}}", "{{Meaning}}")];
     let heard = package(&["Audio", "Word", "Meaning"], &heard, &[(&[SOUND, "inu", "dog"], &[0, 1])]);

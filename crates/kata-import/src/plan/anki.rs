@@ -486,23 +486,25 @@ impl<'a> Reader<'a> {
         let is_last = |r: &SourceReview| r.at_ms == state.answers_to && grade(r.grade).is_some();
         let gave = read.cards.iter().filter(|c| self.index.answers(self.package, c.id).any(is_last));
         let gave: Vec<u32> = gave.map(|c| c.ord).collect();
+        if let Some(PromptKey::Cloze(blank)) = state.answered {
+            filed.blank = blank;
+        }
         // The note may be another version of the one the card was made of, or
         // lack a picture that one had: then the first card is as likely.
         let is_same = read.note.modified_s == state.version;
+        let first = Askers { blank: filed.blank, ..Askers::FIRST };
         let (Some(key), Some(&ord)) = (state.answered, gave.first()) else {
-            let is_sure = is_same && !self.first_asks(read, |held| held == Holds::LostPicture);
-            return if is_sure { filed } else { Askers::FIRST };
+            let is_sure =
+                filed.front == 0 || is_same && !self.first_asks(read, |held| held == Holds::LostPicture);
+            return if is_sure { filed } else { first };
         };
-        if let PromptKey::Cloze(blank) = key {
-            filed.blank = blank;
-        }
         let is_back = key == PromptKey::Back;
         let was = if is_back { filed.back } else { Some(filed.front) };
         match ord {
             _ if was.is_some_and(|was| gave.contains(&was)) => filed,
             0 if !is_back => {
                 let is_heard = !self.first_asks(read, |held| !matches!(held, Holds::Nothing | Holds::Sound));
-                if is_same && is_heard { filed } else { Askers { blank: filed.blank, ..Askers::FIRST } }
+                if is_same && is_heard { filed } else { first }
             }
             // Its front was given by a person: what its back asks isn't known.
             _ if !is_back && !self.gives_front(read) => Askers::only(ord),
