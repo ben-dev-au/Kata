@@ -2,11 +2,15 @@
 //! Types that make several cards of a note, or ask with what a note may
 //! lack: what the one Kata card asks and tells, and whose answers it takes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroU16;
 
-use kata_core::ids::PromptKey;
+use kata_core::ids::{CardId, PromptKey};
 use kata_core::model::{CardKind, Grade};
-use kata_import::plan::{self, Again, Choices, ImportPlan, Index, RowChoice, Side, SkipWhy};
+use kata_core::store::HeldAnswers;
+use kata_import::plan::{
+    self, Again, Alone, Choices, Fill, ImportPlan, Index, RowChoice, Settle, Side, SkipWhy, With,
+};
 use kata_import::{
     MediaEntry, Note, NoteType, Package, SourceCard, SourceKind, SourceReview, SourceState, Template,
 };
@@ -143,6 +147,136 @@ fn a_note_asked_as_a_later_card_takes_that_cards_answers() {
     let (front, answers) = asked("Which pet?", None, None);
     assert!(front.contains("Which pet?"), "{front}");
     assert_eq!(answers, [first]);
+}
+
+/// What a front asks says whose answers it has: not which layout of the
+/// type's it came from.
+#[test]
+fn a_front_takes_the_answers_of_the_card_that_asks_it() {
+    let fields = ["Audio", "Word", "Meaning"];
+    let note = [SOUND, "inu", "dog"];
+    let whose = |cards: &[(&str, &str)], ords: &[u32]| {
+        let (_, front, _, answers) = one(&fields, cards, &note, ords);
+        assert_eq!(front, "inu", "{cards:?}");
+        answers
+    };
+    let later = [(PromptKey::Front, 1)];
+    // The word beside its sound, as every card's question at once is too.
+    let typed = [("{{Audio}}{{type:Meaning}}", "{{Word}}"), ("{{Word}}{{Audio}}{{type:Meaning}}", "")];
+    assert_eq!(whose(&typed, &[0, 1]), later);
+    let three = [
+        ("{{Audio}}", "{{Word}}{{Meaning}}"),
+        ("{{Word}}{{Audio}}", "{{Meaning}}"),
+        ("{{Audio}} {{Word}}", "{{Meaning}}"),
+    ];
+    assert_eq!(whose(&three, &[0, 1, 2]), later);
+    // A first card that asks what another has typed.
+    let turned = [("{{Meaning}}", "{{Word}}"), ("{{Word}}{{type:Meaning}}", "{{Meaning}}")];
+    assert_eq!(whose(&turned, &[0, 1]), later);
+    // One that asks it alone, before one that asked it with a sound.
+    let beside =
+        [("{{Audio}}{{Word}}", "{{Meaning}}"), ("{{Word}}", "{{Meaning}}"), ("{{Audio}}", "{{Meaning}}")];
+    assert_eq!(whose(&beside, &[0, 1, 2]), later);
+    // Of two that ask it, the one the note has.
+    let optional = [
+        ("{{Audio}}", "{{Word}}"),
+        ("{{#Extra}}{{Word}}{{/Extra}}", "{{Meaning}}"),
+        ("{{Word}}", "{{Meaning}}"),
+    ];
+    assert_eq!(whose(&optional, &[0, 2]), [(PromptKey::Front, 2)]);
+    // Where none it has asks it, the first's, as for a type of one card.
+    let plain = [("{{Audio}}", "{{Word}}"), ("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    assert_eq!(whose(&plain, &[0, 2]), [(PromptKey::Front, 0)]);
+}
+
+/// Of a note with these fields and cards, all made, what the choices make.
+fn chosen(fields: &[&str], cards: &[(&str, &str)], note: &[&str], choices: Choices) -> Came {
+    let ords: Vec<u32> = (0..).take(cards.len()).collect();
+    came(&plan::build(&package(fields, cards, &[(note, &ords)]), &HashMap::new(), choices, NOW)).remove(0)
+}
+
+#[test]
+fn a_side_a_person_gives_a_card_has_the_answers_of_the_card_that_asks_it() {
+    let fields = ["Audio", "Word", "Meaning"];
+    let listened = [("{{Audio}}", "{{Word}} {{Meaning}}"), ("{{Word}}", "{{Meaning}}")];
+    // A front given to one that lacked it: no card asked its back.
+    let mut choices = Choices { asks: true, ..Choices::default() };
+    let settle = Settle::Keep(Fill { front: Some(With::Field(1)), back: None });
+    let alone = Alone { why: SkipWhy::EmptyFront, settle, held: None };
+    choices.settled.insert("anki:g1".into(), alone);
+    let came = chosen(&fields, &listened, &[SOUND, "inu", "dog"], choices);
+    assert_eq!(came, (CardKind::Reversed, "inu".into(), "dog".into(), vec![(PromptKey::Front, 1)]));
+
+    // A reversed type's sides turned round take their answers with them.
+    let mut choices = Choices::default();
+    choices.fields.insert("8".into(), vec![Side::Back, Side::Front]);
+    let both = [("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    let (_, front, _, answers) = chosen(&["Word", "Meaning"], &both, &["inu", "dog"], choices);
+    assert_eq!((front.as_str(), answers), ("dog", vec![(PromptKey::Back, 0), (PromptKey::Front, 1)]));
+
+    // Made a cloze, its first blank asks what its front did.
+    let mut choices = Choices::default();
+    choices.decks.insert(vec![], RowChoice { kind: Some(CardKind::Cloze), ..RowChoice::default() });
+    let three = [("{{Audio}}", "{{Word}}"), ("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    let came = chosen(&fields, &three, &[SOUND, "{{c1::inu}} runs", "dog"], choices);
+    assert_eq!((came.0, came.3), (CardKind::Cloze, vec![(PromptKey::Cloze(NonZeroU16::MIN), 1)]));
+}
+
+/// A card that keeps its own fields may ask what this file's note no longer
+/// would: the last answer it took says which card it follows.
+#[test]
+fn a_card_here_goes_on_with_the_answers_it_follows() {
+    let fields = ["Picture", "Term", "Definition"];
+    let mut package =
+        package(&fields, &[SEEN, TERM, TURNED], &[(&["<img src=\"a.png\">", "leaf", "green"], &[0, 1, 2])]);
+    // Each card is answered again, some time later.
+    let later = 1_000;
+    let again: Vec<_> =
+        package.reviews.iter().map(|r| SourceReview { at_ms: r.at_ms + later, ..*r }).collect();
+    package.reviews.extend(again);
+    let took = |package: &Package, answers_to: i64, version: i64| {
+        let known = HashMap::from([("anki:g1".to_string(), here(answers_to, version))]);
+        let plan = plan::build(package, &known, Again::Update, NOW);
+        let of = |c: &plan::PlannedCard| {
+            assert!(!c.card.take_fields);
+            c.card.reviews.iter().map(|r| r.at_ms - ANSWERED).collect::<Vec<_>>()
+        };
+        plan.cards.iter().map(of).collect::<Vec<_>>().concat()
+    };
+    // Exported again without its pictures, or with the first question lost
+    // since: the picture is still what the card here asks.
+    assert_eq!(took(&package, ANSWERED, 5), [later]);
+    assert_eq!(took(&package, 0, 5), [0, later]);
+    package.notes[0].fields[0] = SOUND.into();
+    assert_eq!(took(&package, ANSWERED, 4), [later]);
+    // One that came in as the second card goes on as that.
+    assert_eq!(took(&package, ANSWERED + 1, 4), [later + 1]);
+    // One made of this very note asks the second card's question, whoever's
+    // answers it was first given.
+    assert_eq!(took(&package, ANSWERED, 5), [1, later + 1]);
+    // And one a person gave another front keeps to that card.
+    package.notes[0].fields[0] = "What is it?".into();
+    assert_eq!(took(&package, ANSWERED + 2, 5), [later + 2]);
+}
+
+/// A card here that took a version of its note, edited since, and its
+/// source's answers up to a time.
+fn here(answers_to: i64, version: i64) -> kata_core::store::SourceState {
+    kata_core::store::SourceState {
+        card: CardId::new(),
+        kind: CardKind::Basic,
+        collection: None,
+        path: vec![].into(),
+        decks: vec![].into(),
+        version,
+        answers_to,
+        edited_since: true,
+        deleted: false,
+        tags: vec![],
+        asks: vec![],
+        undone: HashSet::default(),
+        held: HeldAnswers::default(),
+    }
 }
 
 #[test]

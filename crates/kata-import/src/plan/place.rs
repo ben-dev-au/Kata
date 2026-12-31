@@ -66,14 +66,6 @@ fn is_seen(c: char) -> bool {
     !(c.is_whitespace() || c.is_control() || unseen(c) || hides(c))
 }
 
-/// Where a note's fields go, and which of its type's cards, by place, asks the
-/// question that puts on the front: the one whose answers it takes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Placed {
-    pub sides: Vec<Side>,
-    pub asker: u32,
-}
-
 /// Where `note`'s fields go. `held` says what each gives a card, by place.
 ///
 /// Its type's first way that asks and tells something is taken over the last,
@@ -81,11 +73,11 @@ pub(super) struct Placed {
 /// of only a number or a mark. Where Kata can't show all it asks,
 /// the rest may only be a hint: it is taken then only if the last way would
 /// tell its answer with the question, of a type of several cards.
-pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) -> Placed {
-    let Some((together, ways)) = t.ways.split_last() else { return Placed::default() };
+pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) -> Vec<Side> {
+    let Some((together, ways)) = t.ways.split_last() else { return Vec::new() };
     let asks = || (0..together.len()).any(|i| together[i] == Side::Front && held(i) == Holds::Something);
     if ways.iter().all(|sides| sides == together) && (t.kind != CardKind::Basic || asks()) {
-        return Placed { sides: together.clone(), asker: 0 };
+        return together.clone();
     }
     let held: Vec<Holds> = (0..note.fields.len()).map(held).collect();
     let any = |sides: &[Side], side: Side, held_as: &[Holds]| {
@@ -102,14 +94,13 @@ pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) 
     };
     let is_better = |sides: &[Side]| {
         (t.kind == CardKind::Cloze || any(sides, Side::Back, &[Holds::Something, Holds::Signs]))
-            && (!any(sides, Side::Front, &Holds::LOST) || t.cards > 1 && tells_at_once(sides))
+            && (!any(sides, Side::Front, &Holds::LOST) || t.asked.len() > 1 && tells_at_once(sides))
             && keeps_clozes(sides)
     };
     for asked in [Holds::Something, Holds::Signs] {
-        let mut each = ways.iter().zip(&t.askers);
-        let found = each.find(|(sides, _)| any(sides, Side::Front, &[asked]) && is_better(sides));
-        if let Some((sides, &asker)) = found {
-            return Placed { sides: sides.clone(), asker };
+        let found = ways.iter().find(|sides| any(sides, Side::Front, &[asked]) && is_better(sides));
+        if let Some(sides) = found {
+            return sides.clone();
         }
     }
     let mut sides = together.clone();
@@ -126,7 +117,65 @@ pub(super) fn place(t: &Classified, note: &Note, held: impl Fn(usize) -> Holds) 
             sides[first] = Side::Front;
         }
     }
-    Placed { sides, asker: 0 }
+    sides
+}
+
+/// Which of a type's cards, by place, ask what the sides of a note's Kata
+/// card do: the ones whose answers they take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Askers {
+    pub front: u32,
+    /// The one that asks the back of a card asked both ways.
+    pub back: Option<u32>,
+}
+
+impl Askers {
+    /// The type's first card, and its second as the first turned round.
+    pub const FIRST: Askers = Askers { front: 0, back: Some(1) };
+
+    /// One card alone, or the first with the second.
+    pub fn only(ord: u32) -> Askers {
+        if ord == 0 { Askers::FIRST } else { Askers { front: ord, back: None } }
+    }
+
+    /// Of a note with its fields on `sides` and the cards `ords`; `held` says
+    /// what each field gives a card. The first where none asks just that, and
+    /// None when its fields give the front nothing.
+    pub fn of(t: &Classified, ords: &[u32], sides: &[Side], held: impl Fn(usize) -> Holds) -> Option<Askers> {
+        let on = |side: Side| (0..sides.len()).filter(move |&i| sides[i] == side);
+        let is_first = t.asked.first().is_some_and(|asked| on(Side::Front).eq(asked.iter().copied()));
+        let gives = |held: Holds| matches!(held, Holds::Something | Holds::Signs);
+        if !on(Side::Front).any(|i| gives(held(i))) {
+            return None;
+        }
+        if is_first && t.asked.len() <= 2 {
+            return Some(Askers::FIRST);
+        }
+        let held: Vec<Holds> = (0..sides.len()).map(held).collect();
+        let is_shown = |i: &usize| gives(held[*i]);
+        // One that asks all this side shows, and nothing the other tells: one
+        // that asks with nothing lost that this side doesn't have, before the
+        // rest.
+        let asks = |side: Side, other: Side, but: Option<u32>| {
+            let shown: Vec<usize> = on(side).filter(is_shown).collect();
+            let fits = |ord: &&u32| {
+                let asked = t.asked.get(**ord as usize);
+                Some(**ord) != but
+                    && !shown.is_empty()
+                    && asked.is_some_and(|asked| {
+                        shown.iter().all(|i| asked.contains(i))
+                            && !asked.iter().any(|i| sides[*i] == other && is_shown(i))
+                    })
+            };
+            let loses = |ord: &&u32| {
+                t.asked[**ord as usize].iter().any(|&i| sides[i] != side && Holds::LOST.contains(&held[i]))
+            };
+            ords.iter().filter(fits).min_by_key(loses).copied()
+        };
+        let front = asks(Side::Front, Side::Back, None).unwrap_or(0);
+        let back = asks(Side::Back, Side::Front, Some(front)).or(Askers::only(front).back);
+        Some(Askers { front, back })
+    }
 }
 
 /// Where most of a type's notes have their fields, the first met of any as

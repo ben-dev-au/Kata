@@ -512,7 +512,7 @@ fn a_decks_row_counts_the_cards_still_to_check_and_names_the_first() {
     ]);
     package.decks.insert(3, vec!["Other".to_string()]);
     package.notes.push(Note { id: 9, guid: "g9".into(), ..package.notes[0].clone() });
-    package.cards.push(SourceCard { id: 90, note: 9, deck: 3, ..package.cards[0].clone() });
+    package.cards.push(SourceCard { id: 90, note: 9, deck: 3, ..package.cards[0] });
     let (words, verbs) = (vec!["Words".to_string()], vec!["Words".to_string(), "Verbs".to_string()]);
     let asked = |choices: &Choices| {
         let plan = planned(&package, choices);
