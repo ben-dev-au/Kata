@@ -144,6 +144,8 @@
     const isOut = choice === "out";
     const words = !all ? `${name} ${isOut ? "left out" : "kept"}` : isOut ? `${plural(count, "card")} left out` : keptWords(count, count - Math.max(0, waiting(now, from.group) - waiting(before, from.group)), sideOf(from.group.why));
     const it = await checks.find(from, now).catch(() => null);
+    // The deck may be another by now, opened from its count.
+    if (isGone) return;
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
     // A deck's own come before those of the others.
