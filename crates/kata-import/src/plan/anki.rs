@@ -269,20 +269,21 @@ impl From<'_> {
         matches!(self.kind, CardKind::Cloze | CardKind::Picture)
     }
 
-    /// Which of `cards` ask what it does with its fields on `sides`; None
-    /// when they give its front nothing.
+    /// Which of `cards` ask what it does as a card of `kind` with its fields
+    /// on `sides`.
     fn askers(
         &self,
         package: &Package,
         index: &Index,
         cards: &[&SourceCard],
         sides: &[Side],
-    ) -> Option<Askers> {
+        kind: CardKind,
+    ) -> Askers {
         if self.is_by_part() {
-            return cards.first().map(|c| Askers { front: c.ord, back: None });
+            return Askers::only(cards.first().map_or(0, |c| c.ord));
         }
         let ords: Vec<u32> = cards.iter().map(|c| c.ord).collect();
-        Askers::of(self.t, &ords, sides, |i| held(package, &index.media, self.t, self.note, i))
+        Askers::of(self.t, kind, &ords, sides, |i| held(package, &index.media, self.t, self.note, i))
     }
 
     /// How its fields are read; none when the source has only one way.
@@ -637,34 +638,62 @@ impl<'a> Planner<'a> {
         out
     }
 
-    /// Whose answers a card here that keeps its own fields goes on taking:
-    /// those of the card whose answer it took last, as its front may be one
-    /// this file's note no longer makes. One first given the first card's
-    /// while asking another's question changes to that one's.
+    /// Whose answers a card here that keeps its own fields goes on taking.
+    /// Its sides may be ones this file's note no longer makes, or a person's
+    /// own, so they are told by the last answer it took: whose that was, and
+    /// which side it was to. A card first given the first card's while asking
+    /// another's question changes to that one's.
     fn askers_here(&self, read: &Read, state: &SourceState) -> Askers {
         let from = read.from();
-        let filed = from.askers(self.package, self.index, &read.cards, read.placed);
-        if from.is_by_part() || filed == Some(Askers::FIRST) && state.answers_to == 0 {
-            return filed.unwrap_or(Askers::FIRST);
+        let filed = from.askers(self.package, self.index, &read.cards, read.placed, state.kind);
+        if from.is_by_part() {
+            return filed;
         }
         let is_last = |r: &SourceReview| r.at_ms == state.answers_to && grade(r.grade).is_some();
-        let took = |c: &&&SourceCard| self.index.answers(self.package, c.id).any(is_last);
-        let followed = read.cards.iter().find(took).map(|c| c.ord);
-        let has_back = state.kind == CardKind::Reversed;
-        match (filed, followed) {
-            (Some(filed), Some(ord)) if ord == filed.front || has_back && Some(ord) == filed.back => filed,
-            (_, Some(ord)) if ord != 0 => Askers::only(ord),
-            (Some(filed), _) if !self.may_ask_another(read, state) => filed,
-            _ => Askers::FIRST,
+        let gave = read.cards.iter().filter(|c| self.index.answers(self.package, c.id).any(is_last));
+        let gave: Vec<u32> = gave.map(|c| c.ord).collect();
+        let (Some(key), Some(&ord)) = (state.answered, gave.first()) else {
+            return self.or_first(read, state, filed);
+        };
+        let is_back = key == PromptKey::Back;
+        let was = if is_back { filed.back } else { Some(filed.front) };
+        match ord {
+            _ if was.is_some_and(|was| gave.contains(&was)) => filed,
+            0 if !is_back => self.or_first(read, state, filed),
+            // Its front was given by a person: what its back asks isn't known.
+            _ if !is_back && !self.gives_front(read) => Askers::only(ord),
+            _ => filed.with(key, ord),
         }
     }
 
-    /// Whether a card here may ask what the file's note as it is doesn't: of
-    /// another version, or with a picture this file lacks.
-    fn may_ask_another(&self, read: &Read, state: &SourceState) -> bool {
-        let held = |&i: &usize| held(self.package, &self.index.media, read.t, read.note, i);
-        read.note.modified_s != state.version
-            || read.t.asked.first().is_some_and(|asked| asked.iter().any(|i| held(i) == Holds::LostPicture))
+    /// `filed`, by what the file's note asks, unless a card here may ask what
+    /// that doesn't: one of another version, or of the first card's question
+    /// with a picture this file lacks. That one goes by the first card.
+    fn or_first(&self, read: &Read, state: &SourceState, filed: Askers) -> Askers {
+        let lacks_picture = || {
+            let mut asked = read.t.asked.first().into_iter().flatten();
+            asked.any(|&i| self.held(read, i) == Holds::LostPicture)
+        };
+        let is_filed = filed.front == 0 || read.note.modified_s == state.version && !lacks_picture();
+        if is_filed { filed } else { Askers::FIRST }
+    }
+
+    /// Whether the note's own fields give its front something to show.
+    fn gives_front(&self, read: &Read) -> bool {
+        (0..read.placed.len()).any(|i| read.placed[i] == Side::Front && self.held(read, i).is_shown())
+    }
+
+    fn held(&self, read: &Read, i: usize) -> Holds {
+        held(self.package, &self.index.media, read.t, read.note, i)
+    }
+
+    /// Whether the file has any answer a card here may take: one past its
+    /// mark, or held only as undone. A picture card's come from several
+    /// files, so its mark says too little.
+    fn has_answers_for(&self, read: &Read, state: &SourceState) -> bool {
+        let is_new = |r: &SourceReview| r.at_ms > state.answers_to;
+        let any = |c: &&SourceCard| self.index.answers(self.package, c.id).any(is_new);
+        state.kind == CardKind::Picture || !state.undone.is_empty() || read.cards.iter().any(any)
     }
 
     fn new_card(
@@ -785,6 +814,9 @@ impl<'a> Planner<'a> {
             keep_shown(&mut answers, &fields.new);
             (fields.new, fields.changes, fields.inline, answers)
         } else {
+            if !self.has_answers_for(read, state) {
+                return made;
+            }
             let mut answers = state.to_take(&self.answers(read, state.kind, self.askers_here(read, state)));
             // An answer to what the card doesn't ask waits until it does.
             let is_asked = |r: &ImportReview| state.kind != CardKind::Picture || state.asks.contains(&r.key);
@@ -985,7 +1017,6 @@ fn held(package: &Package, media: &BTreeSet<String>, t: &Classified, note: &Note
 fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fields, SkipWhy> {
     let From { note, t, kind, path, said, choices, .. } = from;
     let mut sides = from.sides(how);
-    let askers = from.askers(package, index, &index.cards(package, note.id), &sides);
     // A shape among ordinary clozes has no picture to lie on.
     let shaped = |(field, side): (&String, &Side)| *side == Side::Front && field.contains(occlusion::MARK);
     if t.kind == CardKind::Cloze && note.fields.iter().zip(&sides).any(shaped) {
@@ -1062,12 +1093,13 @@ fn fields(package: &Package, index: &Index, from: &From, how: &How) -> Result<Fi
     file.extend(tag_fields(package, from));
     let mut tags = said.tags.offered(&file);
     tags.retain(|t| !said.tags.leaves_out(t));
-    let fields = Fields {
-        new: NewCard { kind, front, back, extra, tags },
-        changes,
-        inline,
-        askers: askers.unwrap_or(Askers::FIRST),
-    };
+    let mut askers = from.askers(package, index, &index.cards(package, note.id), &sides, kind);
+    if kind == CardKind::Cloze
+        && let Some(PromptKey::Cloze(first)) = prompt_keys(kind, &front).into_iter().min()
+    {
+        askers.blank = first;
+    }
+    let fields = Fields { new: NewCard { kind, front, back, extra, tags }, changes, inline, askers };
     if how.whole && !shows_any_picture(package, &fields) {
         return Err(SkipWhy::ImageOcclusion);
     }

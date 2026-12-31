@@ -220,6 +220,11 @@ fn a_side_a_person_gives_a_card_has_the_answers_of_the_card_that_asks_it() {
     let three = [("{{Audio}}", "{{Word}}"), ("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
     let came = chosen(&fields, &three, &[SOUND, "{{c1::inu}} runs", "dog"], choices);
     assert_eq!((came.0, came.3), (CardKind::Cloze, vec![(PromptKey::Cloze(NonZeroU16::MIN), 1)]));
+    // Whatever that blank's number.
+    let mut choices = Choices::default();
+    choices.decks.insert(vec![], RowChoice { kind: Some(CardKind::Cloze), ..RowChoice::default() });
+    let came = chosen(&fields, &three, &[SOUND, "{{c3::inu}} runs", "dog"], choices);
+    assert_eq!(came.3, [(PromptKey::Cloze(NonZeroU16::new(3).unwrap()), 1)]);
 }
 
 /// A card that keeps its own fields may ask what this file's note no longer
@@ -235,7 +240,8 @@ fn a_card_here_goes_on_with_the_answers_it_follows() {
         package.reviews.iter().map(|r| SourceReview { at_ms: r.at_ms + later, ..*r }).collect();
     package.reviews.extend(again);
     let took = |package: &Package, answers_to: i64, version: i64| {
-        let known = HashMap::from([("anki:g1".to_string(), here(answers_to, version))]);
+        let state = here(CardKind::Basic, answers_to, PromptKey::Front, version);
+        let known = HashMap::from([("anki:g1".to_string(), state)]);
         let plan = plan::build(package, &known, Again::Update, NOW);
         let of = |c: &plan::PlannedCard| {
             assert!(!c.card.take_fields);
@@ -259,17 +265,61 @@ fn a_card_here_goes_on_with_the_answers_it_follows() {
     assert_eq!(took(&package, ANSWERED + 2, 5), [later + 2]);
 }
 
+/// The last answer a card took was to one of its sides, and says whose
+/// answers go to that side.
+#[test]
+fn each_side_of_a_card_here_goes_on_with_the_card_it_follows() {
+    use CardKind::{Basic, Reversed, Typed};
+    use PromptKey::{Back, Front};
+    let took = |package: &Package, kind: CardKind, last: (u32, PromptKey)| {
+        let mut package = package.clone();
+        let later = |r: &SourceReview| SourceReview { at_ms: r.at_ms + 1_000, ..*r };
+        package.reviews = package.reviews.iter().flat_map(|r| [*r, later(r)]).collect();
+        // Each was answered once by the time it came in, the last of them last.
+        let last_at = ANSWERED + i64::from(last.0);
+        let known = HashMap::from([("anki:g1".to_string(), here(kind, last_at, last.1, 5))]);
+        let plan = plan::build(&package, &known, Again::Update, NOW);
+        let (_, _, _, answers) = came(&plan).remove(0);
+        answers
+            .into_iter()
+            .filter(|(_, at)| *at >= 1_000)
+            .map(|(key, at)| (key, at - 1_000))
+            .collect::<Vec<_>>()
+    };
+    let both = [("{{Word}}", "{{Meaning}}"), ("{{Meaning}}", "{{Word}}")];
+    let both = package(&["Word", "Meaning"], &both, &[(&["inu", "dog"], &[0, 1])]);
+    assert_eq!(took(&both, Reversed, (1, Back)), [(Front, 0), (Back, 1)]);
+    // Made another kind here since: its front is still the first card's.
+    for kind in [Basic, Typed] {
+        assert_eq!(took(&both, kind, (1, Back)), [(Front, 0)], "{kind:?}");
+    }
+    // One whose sides a person turned round stays so, whichever was last.
+    for last in [(1, Front), (0, Back)] {
+        assert_eq!(took(&both, Reversed, last), [(Back, 0), (Front, 1)], "{last:?}");
+    }
+    // One asked back by the third card, as a person chose, keeps both.
+    let three = [("{{Word}}", "{{Meaning}}"), ("{{Example}}", "{{Word}}"), ("{{Meaning}}", "{{Word}}")];
+    let fields = ["Word", "Example", "Meaning"];
+    let three = package(&fields, &three, &[(&["inu", "inu da", "dog"], &[0, 1, 2])]);
+    assert_eq!(took(&three, Reversed, (2, Back)), [(Front, 0), (Back, 2)]);
+    // One given its front by a person: no card asked its back.
+    let heard = [("{{Audio}}", "{{Word}} {{Meaning}}"), ("{{Word}}", "{{Meaning}}")];
+    let heard = package(&["Audio", "Word", "Meaning"], &heard, &[(&[SOUND, "inu", "dog"], &[0, 1])]);
+    assert_eq!(took(&heard, Reversed, (1, Front)), [(Front, 1)]);
+}
+
 /// A card here that took a version of its note, edited since, and its
 /// source's answers up to a time.
-fn here(answers_to: i64, version: i64) -> kata_core::store::SourceState {
+fn here(kind: CardKind, answers_to: i64, answered: PromptKey, version: i64) -> kata_core::store::SourceState {
     kata_core::store::SourceState {
         card: CardId::new(),
-        kind: CardKind::Basic,
+        kind,
         collection: None,
         path: vec![].into(),
         decks: vec![].into(),
         version,
         answers_to,
+        answered: (answers_to > 0).then_some(answered),
         edited_since: true,
         deleted: false,
         tags: vec![],

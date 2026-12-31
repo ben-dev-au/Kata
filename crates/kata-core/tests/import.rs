@@ -231,6 +231,35 @@ fn importing_again_never_repeats_moved_answers() {
     assert_eq!(source(&lib, "g1").answers_to, T0 + 2 * DAY_MS, "the source's own time");
 }
 
+/// Which side a card's last answer from its source was to, whatever was
+/// answered here since.
+#[test]
+fn a_card_says_which_side_its_sources_last_answer_was_to() {
+    let (mut lib, _) = device_at(T0);
+    let to = |key, at_ms| ImportReview { key, ..answer(at_ms) };
+    let (front, back) = (PromptKey::Front, PromptKey::Back);
+    let came: [(&str, Vec<ImportReview>, Option<PromptKey>); 5] = [
+        ("front", vec![to(back, T0 - 2 * DAY_MS), to(front, T0 - DAY_MS)], Some(front)),
+        ("back", vec![to(front, T0 - 2 * DAY_MS), to(back, T0 - DAY_MS)], Some(back)),
+        ("both", vec![to(back, T0 - DAY_MS), to(front, T0 - DAY_MS)], Some(front)),
+        ("later", vec![to(front, T0 - DAY_MS), to(back, T0 + DAY_MS)], None),
+        ("never", vec![], None),
+    ];
+    let card = |(guid, reviews, _): &(&str, Vec<ImportReview>, _)| {
+        let mut c = from_file(guid, guid, 1);
+        (c.new.kind, c.reviews) = (CardKind::Reversed, reviews.clone());
+        c
+    };
+    first(&mut lib, came.iter().map(card).collect());
+    for (guid, _, _) in &came {
+        let prompt = PromptRef { card: source(&lib, guid).card, key: PromptKey::Front };
+        lib.review_at(prompt, Grade::Good, StudyMode::Flip, 1, T0 + 60_000).unwrap();
+    }
+    for (guid, _, want) in &came {
+        assert_eq!(source(&lib, guid).answered, *want, "{guid}");
+    }
+}
+
 #[test]
 fn only_answers_past_the_mark_come_in() {
     let (mut lib, _) = device_at(T0);

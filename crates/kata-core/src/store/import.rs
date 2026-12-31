@@ -214,6 +214,10 @@ pub struct SourceState {
     pub version: i64,
     /// The latest source answer time the card has taken (0 for none).
     pub answers_to: i64,
+    /// The question that answer was to, of a card that isn't a picture; the
+    /// front where one of both was. None when it was from the future, and so
+    /// is held at another time.
+    pub answered: Option<PromptKey>,
     /// A content field was edited after the card last took the file's.
     pub edited_since: bool,
     pub deleted: bool,
@@ -367,7 +371,9 @@ impl Library {
     pub fn sources(&self, prefix: &str) -> Result<HashMap<String, SourceState>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT c.id, col.id, c.source, c.source_version, c.source_answers, c.live, {}, d.id, c.kind, c.tags,
-                    CASE c.kind WHEN 'picture' THEN c.front END
+                    CASE c.kind WHEN 'picture' THEN c.front ELSE
+                      (SELECT max(r.key) FROM reviews r INDEXED BY reviews_by_time
+                       WHERE r.at = c.source_answers AND r.card = c.id) END
              FROM cards c INDEXED BY cards_by_source LEFT JOIN decks d ON d.id = c.deck
                   LEFT JOIN collections col ON col.id = d.tree_collection AND col.live = 1
              WHERE c.source >= ?1 AND c.source < ?2
@@ -385,6 +391,7 @@ impl Library {
                     collection: r.get::<_, Option<Uuid>>(1)?.map(CollectionId::from_uuid),
                     version: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     answers_to: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                    answered: None,
                     deleted: !r.get::<_, bool>(5)?,
                     edited_since: r.get(6)?,
                     tags: Vec::new(),
@@ -401,9 +408,14 @@ impl Library {
             ))
         })?;
         for row in rows {
-            let (source, mut state, deck, kind, tags, picture) = row?;
+            let (source, mut state, deck, kind, tags, front_or_key) = row?;
             state.kind = kind.as_deref().map_or(Ok(CardKind::Basic), kind_from_text)?;
-            state.asks = picture.map_or_else(Vec::new, |front| prompt_keys(CardKind::Picture, &front));
+            match front_or_key {
+                Some(front) if state.kind == CardKind::Picture => {
+                    state.asks = prompt_keys(CardKind::Picture, &front);
+                }
+                key => state.answered = key.and_then(|key| key.parse().ok()),
+            }
             state.tags = tags.as_deref().map_or(Ok(Vec::new()), list_from_json)?;
             if let Some(deck) = deck {
                 let (path, decks) = match ways.entry(deck) {

@@ -165,7 +165,7 @@ pub(super) fn prompt_for(kind: CardKind, ord: u32, askers: Askers, by_part: bool
             .and_then(NonZeroU16::new)
             .map(PromptKey::Cloze),
         // A question made a cloze asks with its first blank.
-        (CardKind::Cloze, n) => (n == askers.front).then_some(PromptKey::Cloze(NonZeroU16::MIN)),
+        (CardKind::Cloze, n) => (n == askers.front).then_some(PromptKey::Cloze(askers.blank)),
         (_, n) if n == askers.front => Some(PromptKey::Front),
         (CardKind::Reversed, n) if Some(n) == askers.back => Some(PromptKey::Back),
         _ => None,

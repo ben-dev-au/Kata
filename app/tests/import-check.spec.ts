@@ -215,7 +215,8 @@ test("a_count_to_check_starts_under_its_decks_name_and_stays_in_its_column", asy
       const [pill, name, cell] = [e.querySelector("span"), e.parentElement?.querySelector("b"), e.closest(".name")].map((of) => of?.getBoundingClientRect() ?? new DOMRect());
       return { under: (pill?.top ?? 0) >= (name?.bottom ?? 0), before: (pill?.left ?? 0) - (name?.left ?? 0), room: (cell?.right ?? 0) - (pill?.right ?? 0) };
     });
-    if (under) expect(before).toBeLessThan(2);
+    // Where there's no room for that it starts further back.
+    if (under) expect(isPhone(page) ? Math.max(0, before) : Math.abs(before)).toBeLessThan(2);
     expect(room).toBeGreaterThanOrEqual(2);
   }
 });
