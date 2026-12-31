@@ -44,8 +44,9 @@
     await turnTo("[data-pick=which]");
   }
 
-  async function toCheck(card: Checking) {
+  async function toCheck(card: Checking, deck: readonly string[] | null) {
     view.show("check", plan);
+    view.deck = deck;
     view.checking = card;
     view.isCardOpen = true;
     // Its heading takes the focus once it's read.
@@ -90,7 +91,7 @@
     {:else if view.tab === "check"}
       <Check {flow} {plan} {view} {typeWords} />
     {:else}
-      {#if plan.rows.length > 1}<Table {flow} {plan} {view} ontype={(id) => void toType(id)} oncheck={(card) => void toCheck(card)} />{/if}
+      {#if plan.rows.length > 1}<Table {flow} {plan} {view} ontype={(id) => void toType(id)} oncheck={(card, deck) => void toCheck(card, deck ?? null)} />{/if}
       <NotComing {plan} />
     {/if}
   {/if}

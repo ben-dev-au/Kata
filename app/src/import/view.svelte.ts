@@ -2,7 +2,7 @@
 // What the import page shows of its plan: which tab, the decks opened, the
 // type and card looked at. None of it changes what is imported.
 import { SvelteSet } from "svelte/reactivity";
-import type { ImportPlan, SkipWhy, SourceType } from "../core/api";
+import type { ImportPlan, RowAsks, SkipWhy, SourceType } from "../core/api";
 import { rowId, type Choices } from "./choices";
 import type { GroupRef } from "./settle";
 import { deckTree, rowsWith } from "./tree";
@@ -54,6 +54,8 @@ export class ImportView {
   /** The card of that type its preview shows. */
   example = $state.raw<CardAt | null>(null);
   checking = $state.raw<Checking | null>(null);
+  /** The deck whose count opened the first of its cards: the rest of them come next. */
+  deck: readonly string[] | null = null;
   /** On a phone the list and the card open from it take turns. */
   isCardOpen = $state(false);
   /** Asked for from another tab: its heading takes the focus once it shows. */
@@ -91,6 +93,15 @@ export class ImportView {
     const { path } = firstWith(plan, id);
     for (let depth = 1; depth <= path.length; depth += 1) this.openOfType.add(rowId({ path: path.slice(0, depth), card: null }));
   }
+}
+
+/** The card a deck's count opens. */
+export const firstOf = ({ key, path, type, why }: RowAsks["first"]): Checking => ({ key, path, group: { type, why } });
+
+/** The first card still to settle of the deck at `path` and those inside it. */
+export function firstIn(plan: ImportPlan, path: readonly string[]): Checking | null {
+  const asks = plan.rows.find((row) => row.path.length === path.length && row.path.every((name, i) => name === path[i]))?.asks;
+  return asks ? firstOf(asks.first) : null;
 }
 
 /** The first deck that itself holds cards of the type `id`. */

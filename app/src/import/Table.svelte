@@ -21,7 +21,7 @@
   import { fitting } from "./tag-fit";
   import TickBox from "./TickBox.svelte";
   import { deckTree, fullName, named, type Deck } from "./tree";
-  import type { Checking, ImportView } from "./view.svelte";
+  import { firstOf, type Checking, type ImportView } from "./view.svelte";
   import { checkTitle, n, plural, stateWords, TEXT_WORDS, toCheckWords } from "./words";
 
   interface Props {
@@ -30,8 +30,8 @@
     view: ImportView;
     /** Shows a source type's fields. */
     ontype: (id: string) => void;
-    /** Shows a card to check. */
-    oncheck: (card: Checking) => void;
+    /** Shows a card to check; one opened from a deck's count, with the deck. */
+    oncheck: (card: Checking, deck?: readonly string[]) => void;
   }
 
   const { flow, plan, view, ontype, oncheck }: Props = $props();
@@ -106,7 +106,7 @@
         {#if deck && row.total > 0}<DeckName {deck} inside={deck.inside.length} open={open.has(deck.id)} ontoggle={() => toggle(deck.id)} />{:else}<b class="open">{named(row)}</b>{/if}
         {#if deck && row.asks}
           {@const { cards, first } = row.asks}
-          <button type="button" class="to-check" aria-label="{toCheckWords(cards)} in {name}" data-check-deck onclick={() => oncheck({ key: first.key, path: first.path, group: { type: first.type, why: first.why } })}><span>{toCheckWords(cards)}</span></button>
+          <button type="button" class="to-check" aria-label="{toCheckWords(cards)} in {name}" data-check-deck onclick={() => oncheck(firstOf(first), row.path)}><span><b>{n(cards)}</b> to check<Icon name="chevron" /></span></button>
         {/if}
       </div>
     </div>
@@ -344,7 +344,6 @@
     flex: 1;
     flex-wrap: wrap;
     align-items: center;
-    column-gap: 0.5rem;
     min-width: 0;
   }
 
@@ -353,24 +352,45 @@
     flex: none;
     align-items: center;
     min-height: 1.75rem;
-    margin-inline-start: auto;
+    max-width: 100%;
     padding: 0;
     border: 0;
     background: none;
     cursor: pointer;
   }
 
+  /* Under a name it starts where the name does, or as near as it fits. */
+  .to-check::before {
+    flex: 0 999 auto;
+    width: 1.375rem;
+    content: "";
+  }
+
   /* As the number on To check, which it opens. */
   .to-check span {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.25rem;
     padding: 0 0.5rem;
     border-radius: 999px;
     background: var(--select);
     color: var(--ink);
     font-size: 0.8125rem;
-    font-weight: 600;
     line-height: 1.5rem;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  .to-check b {
+    font-weight: 600;
+  }
+
+  .to-check :global(.icon) {
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-inline-end: -0.125rem;
+    color: var(--muted);
   }
 
   .to-check:hover span {
@@ -389,6 +409,13 @@
 
   .asking > .name {
     align-items: start;
+  }
+
+  /* Where the count goes under most names, it is nearer its own than the next. */
+  @container (max-width: 62rem) {
+    :global(.app.wide) .asking > .name {
+      padding-block-end: 0.5rem;
+    }
   }
 
   .asking > .name :global(:is(label, [data-open-deck])) {
@@ -423,18 +450,23 @@
   :global(.app:not(.wide)) .to-check {
     align-items: start;
     min-height: 2.75rem;
-    margin-inline: 1.375rem auto;
   }
 
   /* Text so large the name has the width to itself: so has the count. */
   @container (max-width: 14rem) {
     :global(.app:not(.wide)) .to-check {
       flex-shrink: 1;
-      margin-inline-start: 0;
     }
 
     .to-check span {
+      display: block;
+      flex-shrink: 1;
+      border-radius: 0.75rem;
       white-space: normal;
+    }
+
+    .to-check :global(.icon) {
+      display: none;
     }
   }
 

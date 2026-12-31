@@ -12,7 +12,7 @@
   import type { ImportFlow } from "./flow.svelte";
   import { askAgain, askForSide, settleAll, settleOne, sideOf, takeBack, undoAll, waiting } from "./settle";
   import Unread from "./Unread.svelte";
-  import { draftId, type ImportView } from "./view.svelte";
+  import { draftId, firstIn, type ImportView } from "./view.svelte";
   import { checkTitle, keptWords, n, plural } from "./words";
 
   const { flow, plan, view, typeWords }: { flow: ImportFlow; plan: ImportPlan; view: ImportView; typeWords: string } = $props();
@@ -90,6 +90,7 @@
 
   async function open(one: Listed, card: ImportNote) {
     view.settled = null;
+    view.deck = null;
     view.checking = { key: card.key, path: card.path, group: one.group };
     view.isCardOpen = true;
     if (isPhone()) await toHeading();
@@ -145,7 +146,10 @@
     const it = await checks.find(from, now).catch(() => null);
     // Given one side, it may lack the other: it stays open for that.
     const isHalfway = it?.asks === true;
-    const next = isHalfway ? it.card : await checks.after(from, now).catch(() => null);
+    // A deck's own come before those of the others.
+    const nextInDeck = view.deck && firstIn(now, view.deck);
+    if (nextInDeck === null) view.deck = null;
+    const next = isHalfway ? it.card : (nextInDeck ?? (await checks.after(from, now).catch(() => null)));
     await checks.read(now, next ?? from);
     if (isGone) return;
     // What was opened meanwhile stays open.
